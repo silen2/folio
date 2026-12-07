@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: vi.fn() }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({ WebviewWindow: vi.fn() }));
@@ -12,24 +13,47 @@ import {
   breadcrumbSegments,
   expandedPathsForFile,
   findNodeByPath,
+  isPathAffectedByChanges,
   isPathInsideWorkspace,
   joinEntryPath,
   parentDir,
   relativePath,
   resolveWorkspaceLink,
+  samePath,
   supportedFileKind,
 } from "./paths";
 import { parseCsvTable, serializeCsv } from "./csv";
 import { isValidJson, prettyJsonOrRaw, transformJson } from "./json";
-import { findInText, lineRange, splitHighlightSegments } from "./search";
+import {
+  buildCenteredSnippet,
+  extractContextLines,
+  findAllMatchesInText,
+  findInText,
+  groupMatchesByFile,
+  lineRange,
+  replaceAllInText,
+  replaceSingleOccurrence,
+  splitHighlightSegments,
+} from "./search";
 import { canStartCompare, getValidCompareTabs, resolveComparePair } from "./tabs";
+import {
+  flattenWorkspaceFiles,
+  rankQuickOpenFiles,
+  sliceHighlightedRanges,
+} from "./quickOpen";
+import { formatPanguSpacing } from "./pangu";
 import { canRecordShortcut, normaliseShortcut } from "./shortcuts";
 import {
   clampAppearance,
+  clampContentZoom,
   clampSidebarWidth,
   defaultAppearance,
+  loadStoredAppearance,
+  loadStoredContentZoom,
   normalizeLocale,
+  normalizePageWidth,
   normalizeTheme,
+  preferenceKeys,
   resolveTheme,
 } from "./preferences";
 import { translate } from "./i18n";
@@ -126,6 +150,82 @@ describe("search", () => {
       { text: "!", match: false },
     ]);
   });
+
+  it("supports regex, case-sensitivity, single/all replace, centered snippets, grouping, and context", () => {
+    const doc = "Alpha beta\nALPHA gamma\nbeta 123\nline4\nline5";
+    const sensitive = findAllMatchesInText(doc, "Alpha", { caseSensitive: true, regex: false });
+    expect(sensitive.matches).toHaveLength(1);
+    expect(sensitive.matches[0].line).toBe(1);
+
+    const regexHits = findAllMatchesInText(doc, "beta\\s+\\d+", { caseSensitive: false, regex: true });
+    expect(regexHits.matches).toHaveLength(1);
+    expect(regexHits.matches[0].text).toBe("beta 123");
+
+    const invalid = findAllMatchesInText(doc, "[broken", { caseSensitive: false, regex: true });
+    expect(invalid.error).toBeTruthy();
+    expect(invalid.matches).toEqual([]);
+
+    const singleReplaced = replaceSingleOccurrence(doc, "Alpha", sensitive.matches[0], "Omega", {
+      caseSensitive: true,
+      regex: false,
+    });
+    expect(singleReplaced.startsWith("Omega beta")).toBe(true);
+
+    const allReplaced = replaceAllInText(doc, "alpha", "X", { caseSensitive: false, regex: false });
+    expect(allReplaced.count).toBe(2);
+    expect(allReplaced.content).toContain("X beta\nX gamma");
+
+    // Multiline ^ anchor, capture backreferences ($1), and lookbehind regex replace
+    const multiDoc = "foo 1\nbar foo 2\nfoo 3";
+    const anchored = findAllMatchesInText(multiDoc, "^foo\\s+(\\d+)", {
+      caseSensitive: false,
+      regex: true,
+    });
+    expect(anchored.matches).toHaveLength(2);
+    const expandedAll = replaceAllInText(multiDoc, "^foo\\s+(\\d+)", "item-$1", {
+      caseSensitive: false,
+      regex: true,
+    });
+    expect(expandedAll.count).toBe(2);
+    expect(expandedAll.content).toBe("item-1\nbar foo 2\nitem-3");
+
+    const lookbehindHits = findAllMatchesInText(multiDoc, "(?<=bar )foo", {
+      caseSensitive: false,
+      regex: true,
+    });
+    expect(lookbehindHits.matches).toHaveLength(1);
+    expect(
+      replaceSingleOccurrence(multiDoc, "(?<=bar )foo", lookbehindHits.matches[0], "baz", {
+        caseSensitive: false,
+        regex: true,
+      }),
+    ).toBe("foo 1\nbar baz 2\nfoo 3");
+
+    // Long line snippet centers around the matched keyword instead of clipping it away
+    const longLine = `${"a".repeat(120)}TARGET_TOKEN${"b".repeat(120)}`;
+    const centered = buildCenteredSnippet(longLine, "TARGET_TOKEN", {}, 60);
+    expect(centered.snippet).toContain("TARGET_TOKEN");
+    expect(centered.truncatedStart).toBe(true);
+    expect(centered.truncatedEnd).toBe(true);
+
+    // Grouping & context lines
+    const groups = groupMatchesByFile(
+      [
+        { path: "D:\\ws\\docs\\a.md", line: 2, text: "foo" },
+        { path: "D:\\ws\\docs\\a.md", line: 9, text: "foo 2" },
+        { path: "D:\\ws\\data.json", line: 1, text: "foo" },
+      ],
+      "D:\\ws",
+    );
+    expect(groups).toHaveLength(2);
+    expect(groups[0].fileName).toBe("a.md");
+    expect(groups[0].dirPath).toBe("docs");
+    expect(groups[0].matches).toHaveLength(2);
+
+    const ctx = extractContextLines(doc, 3, 1);
+    expect(ctx.map((c) => c.lineNumber)).toEqual([2, 3, 4]);
+    expect(ctx[1].isTarget).toBe(true);
+  });
 });
 
 describe("shortcuts & preferences & i18n", () => {
@@ -152,8 +252,31 @@ describe("shortcuts & preferences & i18n", () => {
     expect(clampAppearance(defaultAppearance, "fontSize", 40).fontSize).toBe(24);
     expect(clampAppearance(defaultAppearance, "lineHeight", 0.5).lineHeight).toBe(1.2);
     expect(clampSidebarWidth(900)).toBe(440);
+    expect(clampContentZoom(50)).toBe(70);
+    expect(clampContentZoom(240)).toBe(180);
+    expect(clampContentZoom(120)).toBe(120);
+    localStorage.setItem(preferenceKeys.contentZoom, "130");
+    expect(loadStoredContentZoom()).toBe(130);
+    localStorage.removeItem(preferenceKeys.contentZoom);
     expect(normalizeLocale("en-US")).toBe("en-US");
     expect(normalizeLocale("other")).toBe("zh-CN");
+
+    expect(normalizePageWidth("default")).toBe("default");
+    expect(normalizePageWidth("wide")).toBe("wide");
+    expect(normalizePageWidth("full")).toBe("full");
+    expect(normalizePageWidth("unexpected")).toBe("default");
+
+    localStorage.setItem(
+      preferenceKeys.appearance,
+      JSON.stringify({ fontFamily: "Consolas", fontSize: 15, lineHeight: 1.6, theme: "paper" }),
+    );
+    expect(loadStoredAppearance().pageWidth).toBe("default");
+    localStorage.setItem(
+      preferenceKeys.appearance,
+      JSON.stringify({ fontFamily: "Consolas", fontSize: 15, lineHeight: 1.6, theme: "paper", pageWidth: "wide" }),
+    );
+    expect(loadStoredAppearance().pageWidth).toBe("wide");
+    localStorage.removeItem(preferenceKeys.appearance);
   });
 
   it("translates strings with interpolation across locales", () => {
@@ -161,6 +284,9 @@ describe("shortcuts & preferences & i18n", () => {
     expect(translate("en-US", "已选 {count}/4", { count: 3 })).toBe("3/4 selected");
     expect(translate("en-US", "纯净白")).toBe("Pure White");
     expect(translate("en-US", "暖纸白")).toBe("Warm Paper");
+    expect(translate("en-US", "页宽设置")).toBe("Page Width");
+    expect(translate("en-US", "较宽")).toBe("Wide");
+    expect(translate("en-US", "全宽")).toBe("Full");
   });
 });
 
@@ -233,5 +359,101 @@ describe("tab split compare helpers", () => {
       a.node.path,
       b.node.path,
     ]);
+  });
+
+  it("matches normalized Windows verbatim and ancestor paths for watcher events", () => {
+    expect(samePath("\\\\?\\D:\\Docs\\Project\\", "d:/docs/project")).toBe(true);
+    expect(isPathAffectedByChanges("D:\\Docs\\sub\\note.md", ["\\\\?\\d:\\docs\\sub\\note.md"])).toBe(true);
+    expect(isPathAffectedByChanges("D:\\Docs\\sub\\note.md", ["D:\\Docs\\sub"])).toBe(true);
+    expect(isPathAffectedByChanges("D:\\Docs\\sub\\note.md", ["D:\\Docs\\other.md"])).toBe(false);
+    expect(isPathAffectedByChanges("D:\\Docs\\sub\\note.md", [])).toBe(true);
+  });
+
+  it("ranks Quick Open files by fuzzy subsequence, Chinese pinyin initials/full, and recency", () => {
+    const tree = [
+      {
+        name: "docs",
+        path: "D:\\ws\\docs",
+        is_dir: true,
+        children: [
+          { name: "2026周报.md", path: "D:\\ws\\docs\\2026周报.md", is_dir: false, extension: "md" as const },
+          { name: "阅读笔记.md", path: "D:\\ws\\docs\\阅读笔记.md", is_dir: false, extension: "md" as const },
+        ],
+      },
+      { name: "README.md", path: "D:\\ws\\README.md", is_dir: false, extension: "md" as const },
+      { name: "settings.json", path: "D:\\ws\\settings.json", is_dir: false, extension: "json" as const },
+    ];
+    const files = flattenWorkspaceFiles(tree, "D:\\ws");
+    expect(files).toHaveLength(4);
+
+    // Recency priority when query is empty
+    const recentFirst = rankQuickOpenFiles(files, "", {
+      activePath: "D:\\ws\\settings.json",
+      openPaths: new Set(["D:\\ws\\settings.json", "D:\\ws\\docs\\阅读笔记.md"]),
+      recentOrder: new Map([["D:\\ws\\docs\\阅读笔记.md", 0]]),
+    });
+    expect(recentFirst[0].file.name).toBe("settings.json");
+    expect(recentFirst[1].file.name).toBe("阅读笔记.md");
+
+    // Fuzzy English subsequence
+    const fuzzy = rankQuickOpenFiles(files, "rdm", {
+      openPaths: new Set(),
+      recentOrder: new Map(),
+    });
+    expect(fuzzy[0].file.name).toBe("README.md");
+
+    // Chinese Pinyin initials ("zb" -> "2026周报.md") with exact character indices
+    const pyInitials = rankQuickOpenFiles(files, "zb", {
+      openPaths: new Set(),
+      recentOrder: new Map(),
+    });
+    expect(pyInitials[0].file.name).toBe("2026周报.md");
+    expect(sliceHighlightedRanges(pyInitials[0].file.name, pyInitials[0].nameMatches)).toEqual([
+      { text: "2026", match: false },
+      { text: "周报", match: true },
+      { text: ".md", match: false },
+    ]);
+
+    // Chinese full pinyin ("yuedubiji" -> "阅读笔记.md")
+    const pyFull = rankQuickOpenFiles(files, "yuedubiji", {
+      openPaths: new Set(),
+      recentOrder: new Map(),
+    });
+    expect(pyFull[0].file.name).toBe("阅读笔记.md");
+  });
+
+  it("formats Chinese-English spacing cleanly while preserving frontmatter, code, math, and URLs", () => {
+    const input = [
+      "---",
+      "title: 测试v1文档",
+      "---",
+      "",
+      "使用React18和TypeScript开发，性能提升50%以上。",
+      "查看[中文API文档](https://example.com/文档v2)与`const x = '测试123'`以及$E=mc^2$公式。",
+      "",
+      "```ts",
+      'const msg = "保留代码块123不修改";',
+      "```",
+      "",
+      "$$",
+      "x_{测试1} = 100",
+      "$$",
+    ].join("\n");
+
+    const res = formatPanguSpacing(input, true);
+    expect(res.changed).toBe(true);
+    expect(res.changes).toBeGreaterThanOrEqual(7);
+    expect(res.text).toContain("title: 测试v1文档"); // frontmatter untouched
+    expect(res.text).toContain("使用 React18 和 TypeScript 开发，性能提升 50% 以上。");
+    expect(res.text).toContain(
+      "查看[中文 API 文档](https://example.com/文档v2)与`const x = '测试123'`以及$E=mc^2$公式。",
+    );
+    expect(res.text).toContain('const msg = "保留代码块123不修改";'); // fenced code untouched
+    expect(res.text).toContain("x_{测试1} = 100"); // block math untouched
+
+    // Running a second time is idempotent
+    const second = formatPanguSpacing(res.text, true);
+    expect(second.changed).toBe(false);
+    expect(second.changes).toBe(0);
   });
 });

@@ -7,6 +7,7 @@ export type CsvViewMode = "table" | "text";
 export type Locale = "zh-CN" | "en-US";
 export type ThemePreference = "light" | "paper" | "dark" | "system";
 export type ResolvedTheme = "light" | "paper" | "dark";
+export type PageWidth = "default" | "wide" | "full";
 export type JsonTransform = "format" | "minify" | "escape" | "unescape" | "validate";
 export type SaveState = "idle" | "saving" | "saved";
 export type UpdateStatus =
@@ -35,6 +36,15 @@ export interface DropTarget {
   file?: string | null;
 }
 
+export interface WorkspaceChangeEvent {
+  root: string;
+  paths: string[];
+}
+
+export type ExternalChangeState =
+  | { kind: "modified"; diskContent: string }
+  | { kind: "deleted" };
+
 export interface OpenTab {
   node: FileNode;
   content: string;
@@ -43,6 +53,12 @@ export interface OpenTab {
   jsonViewMode: JsonViewMode;
   csvViewMode: CsvViewMode;
   csvHasHeader: boolean;
+  externalChange?: ExternalChangeState;
+}
+
+export interface SearchOptions {
+  caseSensitive: boolean;
+  regex: boolean;
 }
 
 export interface SearchMatch {
@@ -55,6 +71,8 @@ export interface SearchFocus {
   path: string;
   line: number;
   query: string;
+  caseSensitive?: boolean;
+  regex?: boolean;
 }
 
 export type CsvGridRow = Record<string, string> & { __rowId: string };
@@ -76,6 +94,7 @@ export interface AppearanceSettings {
   fontSize: number;
   lineHeight: number;
   theme: ThemePreference;
+  pageWidth: PageWidth;
 }
 
 export interface TextTypeSettings {

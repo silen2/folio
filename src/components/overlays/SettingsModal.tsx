@@ -12,6 +12,7 @@ import appIcon from "../../assets/folio-icon.png";
 import type {
   AppearanceSettings,
   Locale,
+  PageWidth,
   ShortcutSettings,
   TextTypeSettings,
   ThemePreference,
@@ -20,6 +21,7 @@ import type {
 } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { canRecordShortcut, normaliseShortcut } from "../../lib/shortcuts";
+import { PageWidthPicker } from "../workspace/PageWidthPicker";
 import { Modal } from "./Modal";
 
 export type SettingsTab = "appearance" | "general" | "reading" | "shortcuts";
@@ -38,6 +40,7 @@ export interface SettingsModalProps {
   updateProxy?: string;
   onChangeLocale: (locale: Locale) => void;
   onChangeTheme: (theme: ThemePreference) => void;
+  onChangePageWidth?: (width: PageWidth) => void;
   onChangeFontFamily: (font: string) => void;
   onChangeFontSize: (size: number) => void;
   onChangeLineHeight: (lineHeight: number) => void;
@@ -83,6 +86,7 @@ export function SettingsModal({
   updateProxy = "",
   onChangeLocale,
   onChangeTheme,
+  onChangePageWidth,
   onChangeFontFamily,
   onChangeFontSize,
   onChangeLineHeight,
@@ -216,6 +220,20 @@ export function SettingsModal({
                         </button>
                       );
                     })}
+                  </div>
+                </section>
+
+                <section className="settings-section">
+                  <h3 className="settings-section-title">{t("页宽设置")}</h3>
+                  <p className="settings-section-desc">
+                    {t("控制 Markdown 与纯文本阅读时的正文最大宽度，与顶栏菜单实时同步。")}
+                  </p>
+                  <div className="settings-page-width-wrap">
+                    <PageWidthPicker
+                      value={appearance.pageWidth}
+                      onChange={(width) => onChangePageWidth?.(width)}
+                      t={t}
+                    />
                   </div>
                 </section>
 

@@ -16,9 +16,11 @@ export interface StatusBarProps {
   isDirty: boolean;
   saveState: SaveState;
   autoSaveEnabled?: boolean;
+  contentZoom?: number;
   showQuickControls: boolean;
   themePreference: ThemePreference;
   locale: Locale;
+  onResetZoom?: () => void;
   onCycleTheme: () => void;
   onToggleLocale: () => void;
   t: Translator;
@@ -58,9 +60,11 @@ export function StatusBar({
   isDirty,
   saveState,
   autoSaveEnabled = false,
+  contentZoom = 100,
   showQuickControls,
   themePreference,
   locale,
+  onResetZoom,
   onCycleTheme,
   onToggleLocale,
   t,
@@ -117,6 +121,16 @@ export function StatusBar({
       </div>
 
       <div className="statusbar-group">
+        {contentZoom !== 100 && onResetZoom && (
+          <button
+            type="button"
+            className="statusbar-button is-zoom"
+            title={t("点击恢复 100% 缩放 (Ctrl+0)")}
+            onClick={onResetZoom}
+          >
+            {contentZoom}%
+          </button>
+        )}
         {autoSaveEnabled && (
           <span className="statusbar-badge">{t("已开启自动保存")}</span>
         )}

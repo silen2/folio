@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { DEMO_WORKSPACE_ROOT } from "./lib/demoWorkspace";
@@ -258,5 +258,409 @@ describe("App end-to-end workspace flows", () => {
     fireEvent.contextMenu(screen.getByRole("tab", { name: "README.md" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "关闭全部页" }));
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("hot-reloads clean tabs on external changes and protects dirty tabs with a reload banner", async () => {
+    let emitWatch: ((event: { root: string; paths: string[] }) => void) | undefined;
+    const mockWin = {
+      isMaximized: vi.fn().mockResolvedValue(false),
+      onResized: vi.fn().mockResolvedValue(() => {}),
+      onCloseRequested: vi.fn().mockResolvedValue(() => {}),
+      onDragDropEvent: vi.fn().mockResolvedValue(() => {}),
+      setTitle: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+
+    let diskText = "# Version 1";
+    const runtimeSpy = vi.spyOn(desktop, "isDesktopRuntime").mockReturnValue(true);
+    const winSpy = vi.spyOn(desktop, "currentDesktopWindow").mockReturnValue(mockWin as never);
+    const startupSpy = vi.spyOn(desktop, "getStartupFile").mockResolvedValue(null);
+    const filterSpy = vi.spyOn(desktop, "filterExistingDirectories").mockResolvedValue([]);
+    const watchSpy = vi.spyOn(desktop, "watchWorkspace").mockResolvedValue(undefined);
+    const unwatchSpy = vi.spyOn(desktop, "unwatchWorkspace").mockResolvedValue(undefined);
+    const listenSpy = vi.spyOn(desktop, "onWorkspaceChanged").mockImplementation(async (cb) => {
+      emitWatch = cb;
+      return () => {};
+    });
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockResolvedValue([
+      {
+        name: "note.md",
+        path: "D:\\ws\\note.md",
+        is_dir: false,
+        extension: "md",
+      },
+    ]);
+    const readSpy = vi.spyOn(desktop, "readTextFile").mockImplementation(async () => diskText);
+
+    try {
+      window.history.pushState({}, "", "/?workspace=D%3A%5Cws&file=D%3A%5Cws%5Cnote.md");
+      render(<App />);
+
+      await waitFor(() => {
+        expect(screen.getByLabelText("文件编辑器")).toHaveValue("# Version 1");
+      });
+      expect(watchSpy).toHaveBeenCalledWith("D:\\ws");
+
+      // 1. Clean tab silently hot-reloads when disk changes externally
+      diskText = "# Version 2 from AI";
+      emitWatch?.({ root: "D:\\ws", paths: ["D:\\ws\\note.md"] });
+      await waitFor(() => {
+        expect(screen.getByLabelText("文件编辑器")).toHaveValue("# Version 2 from AI");
+      });
+
+      // 2. Dirty tab preserves user's local edits and displays the conflict banner
+      fireEvent.change(screen.getByLabelText("文件编辑器"), {
+        target: { value: "# My unsaved draft" },
+      });
+      diskText = "# Version 3 external";
+      emitWatch?.({ root: "D:\\ws", paths: ["D:\\ws\\note.md"] });
+
+      await waitFor(() => {
+        expect(screen.getByText(/此文件已在外部被修改/)).toBeInTheDocument();
+      });
+      expect(screen.getByLabelText("文件编辑器")).toHaveValue("# My unsaved draft");
+
+      // Clicking "重新加载" replaces content with disk version and dismisses the banner
+      fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+      expect(screen.getByLabelText("文件编辑器")).toHaveValue("# Version 3 external");
+      expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+
+      // 3. External deletion shows deletion banner instead of crashing
+      readSpy.mockRejectedValueOnce(new Error("No such file"));
+      emitWatch?.({ root: "D:\\ws", paths: ["D:\\ws\\note.md"] });
+      await waitFor(() => {
+        expect(screen.getByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+      });
+    } finally {
+      runtimeSpy.mockRestore();
+      winSpy.mockRestore();
+      startupSpy.mockRestore();
+      filterSpy.mockRestore();
+      watchSpy.mockRestore();
+      unwatchSpy.mockRestore();
+      listenSpy.mockRestore();
+      scanSpy.mockRestore();
+      readSpy.mockRestore();
+    }
+  });
+
+  it("switches page width live from topbar document menu and syncs with appearance settings", async () => {
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "文档菜单" })).toBeInTheDocument();
+    });
+
+    const shell = container.querySelector(".app-shell");
+    expect(shell).toHaveAttribute("data-page-width", "default");
+
+    fireEvent.click(screen.getByRole("button", { name: "文档菜单" }));
+    expect(screen.getByText("为当前窗口选择合适页宽")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "较宽" }));
+    expect(shell).toHaveAttribute("data-page-width", "wide");
+    // Popover remains open for live visual comparison
+    expect(screen.getByText("为当前窗口选择合适页宽")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "更多外观设置…" }));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "偏好设置" })).toBeInTheDocument();
+    });
+
+    const settingsDialog = screen.getByRole("dialog", { name: "偏好设置" });
+    expect(within(settingsDialog).getByRole("radio", { name: "较宽" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    fireEvent.click(within(settingsDialog).getByRole("radio", { name: "全宽" }));
+    expect(shell).toHaveAttribute("data-page-width", "full");
+    expect(localStorage.getItem(preferenceKeys.appearance)).toContain('"pageWidth":"full"');
+  });
+
+  it("supports floating Ctrl+F find/replace with reading-mode highlights and grouped dual-pane Ctrl+Shift+F search", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
+    });
+
+    // Switch README.md to pure reading mode and press Ctrl+F
+    fireEvent.click(screen.getByRole("button", { name: "阅读" }));
+    expect(screen.queryByLabelText("文件编辑器")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const findRegion = screen.getByRole("search", { name: "文件内搜索" });
+    const findInput = within(findRegion).getByPlaceholderText("查找…");
+    fireEvent.change(findInput, { target: { value: "Folio" } });
+
+    // Highlights appear directly inside Markdown reading mode without kicking user to split mode!
+    await waitFor(() => {
+      expect(document.querySelectorAll("mark.md-search-mark").length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByLabelText("文件编辑器")).not.toBeInTheDocument();
+
+    // Expand Replace row and replace one occurrence cleanly
+    fireEvent.click(within(findRegion).getByRole("button", { name: "切换替换" }));
+    const replaceInput = within(findRegion).getByPlaceholderText("替换为…");
+    fireEvent.change(replaceInput, { target: { value: "FolioPro" } });
+    fireEvent.click(within(findRegion).getByRole("button", { name: "替换" }));
+    await waitFor(() => {
+      expect(document.querySelector(".markdown-article")?.textContent).toContain("FolioPro");
+    });
+
+    // Switch from floating bar directly into dual-pane workspace search (Ctrl+Shift+F)
+    fireEvent.click(within(findRegion).getByRole("button", { name: "在项目中搜索" }));
+    const projectDialog = await screen.findByRole("dialog", { name: "全项目搜索" });
+    expect(within(projectDialog).getByDisplayValue("Folio")).toBeInTheDocument();
+
+    // Grouped results + right-hand live context preview appear automatically
+    await waitFor(() => {
+      expect(within(projectDialog).getByText(/命中 \d+ 个文件，共 \d+ 处/)).toBeInTheDocument();
+    });
+    const previewPane = within(projectDialog).getByRole("complementary", { name: "上下文预览" });
+    await waitFor(() => {
+      expect(previewPane.querySelector(".search-preview-line.is-target")).toBeTruthy();
+    });
+
+    // Filter down to JSON files only and confirm non-JSON matches are filtered out
+    fireEvent.click(within(projectDialog).getByRole("button", { name: "JSON" }));
+    await waitFor(() => {
+      expect(within(projectDialog).queryByText("README.md")).not.toBeInTheDocument();
+    });
+  });
+
+  it("supports body-only zoom shortcuts, statusbar reset, and always-on-top toggle in document menu", async () => {
+    const pinSpy = vi.spyOn(desktop, "setDesktopAlwaysOnTop").mockResolvedValue(true);
+    try {
+      const { container } = render(<App />);
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "文档菜单" })).toBeInTheDocument();
+      });
+
+      const shell = container.querySelector(".app-shell") as HTMLElement;
+      expect(shell.style.getPropertyValue("--content-zoom")).toBe("1");
+
+      // Ctrl+= zooms body up to 110% and displays clickable StatusBar zoom indicator
+      fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+      expect(shell.style.getPropertyValue("--content-zoom")).toBe("1.1");
+      expect(screen.getByRole("button", { name: "110%" })).toBeInTheDocument();
+      expect(localStorage.getItem(preferenceKeys.contentZoom)).toBe("110");
+
+      // Ctrl+0 resets zoom back to 100% and hides indicator
+      fireEvent.keyDown(window, { key: "0", ctrlKey: true });
+      expect(shell.style.getPropertyValue("--content-zoom")).toBe("1");
+      expect(screen.queryByRole("button", { name: "110%" })).not.toBeInTheDocument();
+
+      // Open topbar document menu and toggle Always-on-Top
+      fireEvent.click(screen.getByRole("button", { name: "文档菜单" }));
+      const pinSwitch = screen.getByRole("switch", { name: "窗口置顶" });
+      fireEvent.click(pinSwitch);
+      await waitFor(() => {
+        expect(pinSpy).toHaveBeenCalledWith(true);
+      });
+      expect(screen.getByRole("button", { name: "取消窗口置顶" })).toBeInTheDocument();
+
+      // Unpin directly from the active topbar pin indicator
+      fireEvent.click(screen.getByRole("button", { name: "取消窗口置顶" }));
+      await waitFor(() => {
+        expect(pinSpy).toHaveBeenCalledWith(false);
+      });
+    } finally {
+      pinSpy.mockRestore();
+    }
+  });
+
+  it("supports Ctrl+1..9 tab switching, Ctrl+Shift+T reopen closed tab, and Ctrl+/ shortcuts modal", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "README.md" })).toBeInTheDocument();
+    });
+
+    // Open two additional tabs so we have 3 tabs total
+    fireEvent.click(screen.getByRole("button", { name: "data" }));
+    fireEvent.click(screen.getByRole("button", { name: "settings.json" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "settings.json" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "notes" }));
+    fireEvent.click(screen.getByRole("button", { name: "reading-notes.txt" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "reading-notes.txt" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    // Ctrl+1 jumps to first tab, Ctrl+9 jumps to last tab, Ctrl+2 jumps to second tab
+    fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+    expect(screen.getByRole("tab", { name: "README.md" })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(window, { key: "9", ctrlKey: true });
+    expect(screen.getByRole("tab", { name: "reading-notes.txt" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    fireEvent.keyDown(window, { key: "2", ctrlKey: true });
+    expect(screen.getByRole("tab", { name: "settings.json" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Close active tab with Ctrl+W, then restore it with Ctrl+Shift+T
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+    expect(screen.queryByRole("tab", { name: "settings.json" })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "T", ctrlKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "settings.json" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    // Press Ctrl+/ to open the Shortcuts Cheat Sheet modal, then jump to Settings -> Shortcuts
+    fireEvent.keyDown(window, { key: "/", ctrlKey: true });
+    const shortcutsDialog = screen.getByRole("dialog", { name: "快捷键速查" });
+    expect(within(shortcutsDialog).getByText("恢复已关闭标签页")).toBeInTheDocument();
+
+    fireEvent.click(within(shortcutsDialog).getByRole("button", { name: "自定义搜索快捷键…" }));
+    const settingsDialog = await screen.findByRole("dialog", { name: "偏好设置" });
+    expect(within(settingsDialog).getByText("搜索当前文件")).toBeInTheDocument();
+  });
+
+  it("opens Ctrl+P Quick Open switcher, fuzzy-matches files, and opens on Enter", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "README.md" })).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+    const dialog = screen.getByRole("dialog", { name: "快速切换文件" });
+    const input = within(dialog).getByPlaceholderText("输入文件名、路径或拼音首字母…");
+
+    fireEvent.change(input, { target: { value: "rnt" } });
+    expect(within(dialog).getByRole("option", { name: /reading-notes\.txt/ })).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "reading-notes.txt" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+    expect(screen.queryByRole("dialog", { name: "快速切换文件" })).not.toBeInTheDocument();
+  });
+
+  it("formats CJK/Latin spacing via topbar document menu Pangu action", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("文件编辑器"), {
+      target: { value: "使用Folio阅读Markdown文档和JSON配置" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "文档菜单" }));
+    fireEvent.click(screen.getByRole("button", { name: "盘古之白（中英文加空格）" }));
+
+    expect(screen.getByLabelText("文件编辑器")).toHaveValue(
+      "使用 Folio 阅读 Markdown 文档和 JSON 配置",
+    );
+    const toastRegion = screen.getByRole("region", { name: "通知" });
+    expect(within(toastRegion).getByText(/已优化 \d+ 处中英文间距/)).toBeInTheDocument();
+
+    // Repeated zoom actions update one grouped toast in-place instead of spamming duplicates
+    fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+    expect(within(toastRegion).getByText("正文缩放 120%")).toBeInTheDocument();
+    expect(within(toastRegion).queryByText("正文缩放 110%")).not.toBeInTheDocument();
+
+    // Clicking close button dismisses a toast immediately
+    const closeBtns = within(toastRegion).getAllByRole("button", { name: "关闭" });
+    fireEvent.click(closeBtns[0]);
+    expect(within(toastRegion).queryByText(/已优化 \d+ 处中英文间距/)).not.toBeInTheDocument();
+  });
+
+  it("prevents modal overlap, picks textarea selection for Ctrl+F, closes FindBar on global Escape, and registers drag-drop once", async () => {
+    const onDragDropEvent = vi.fn().mockResolvedValue(() => {});
+    const mockWin = {
+      isMaximized: vi.fn().mockResolvedValue(false),
+      isAlwaysOnTop: vi.fn().mockResolvedValue(false),
+      onResized: vi.fn().mockResolvedValue(() => {}),
+      onCloseRequested: vi.fn().mockResolvedValue(() => {}),
+      onDragDropEvent,
+      setTitle: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const runtimeSpy = vi.spyOn(desktop, "isDesktopRuntime").mockReturnValue(true);
+    const winSpy = vi.spyOn(desktop, "currentDesktopWindow").mockReturnValue(mockWin as never);
+    const startupSpy = vi.spyOn(desktop, "getStartupFile").mockResolvedValue(null);
+    const filterSpy = vi.spyOn(desktop, "filterExistingDirectories").mockResolvedValue([]);
+    const watchSpy = vi.spyOn(desktop, "watchWorkspace").mockResolvedValue(undefined);
+    const unwatchSpy = vi.spyOn(desktop, "unwatchWorkspace").mockResolvedValue(undefined);
+    const listenSpy = vi.spyOn(desktop, "onWorkspaceChanged").mockResolvedValue(() => {});
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockResolvedValue([
+      { name: "a.md", path: "D:\\ws\\a.md", is_dir: false, extension: "md" },
+      { name: "b.md", path: "D:\\ws\\b.md", is_dir: false, extension: "md" },
+    ]);
+    const readSpy = vi.spyOn(desktop, "readTextFile").mockImplementation(async (p) =>
+      p.endsWith("a.md") ? "Hello Folio World" : "Second File Content",
+    );
+
+    try {
+      window.history.pushState({}, "", "/?workspace=D%3A%5Cws&file=D%3A%5Cws%5Ca.md");
+      render(<App />);
+
+      const textarea = (await screen.findByLabelText("文件编辑器")) as HTMLTextAreaElement;
+      await waitFor(() => expect(textarea.value).toBe("Hello Folio World"));
+
+      // Open another file and confirm onDragDropEvent was only registered ONCE (zero listener leak!)
+      fireEvent.click(screen.getByRole("button", { name: "b.md" }));
+      await waitFor(() => expect(textarea.value).toBe("Second File Content"));
+      expect(onDragDropEvent).toHaveBeenCalledTimes(1);
+
+      // Select "File" inside textarea, press Ctrl+F -> pre-fills find query with textarea selection
+      textarea.focus();
+      textarea.setSelectionRange(7, 11);
+      fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+      const findBar = screen.getByRole("search", { name: "文件内搜索" });
+      expect(within(findBar).getByPlaceholderText("查找…")).toHaveValue("File");
+
+      // Move focus back to textarea, press Escape -> global Escape still closes FindReplaceBar
+      textarea.focus();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("search", { name: "文件内搜索" })).not.toBeInTheDocument();
+
+      // Mutual modal exclusion: opening Ctrl+P then pressing Ctrl+/ closes Ctrl+P cleanly
+      fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+      expect(screen.getByRole("dialog", { name: "快速切换文件" })).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "/", ctrlKey: true });
+      expect(screen.queryByRole("dialog", { name: "快速切换文件" })).not.toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "快捷键速查" })).toBeInTheDocument();
+    } finally {
+      runtimeSpy.mockRestore();
+      winSpy.mockRestore();
+      startupSpy.mockRestore();
+      filterSpy.mockRestore();
+      watchSpy.mockRestore();
+      unwatchSpy.mockRestore();
+      listenSpy.mockRestore();
+      scanSpy.mockRestore();
+      readSpy.mockRestore();
+    }
   });
 });

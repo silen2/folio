@@ -75,6 +75,14 @@
   --shadow-sm: 0 4px 14px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
   --shadow-md: 0 14px 36px rgba(15, 23, 42, 0.095), 0 3px 10px rgba(15, 23, 42, 0.045);
   --shadow-lg: 0 28px 64px rgba(15, 23, 42, 0.16), 0 6px 18px rgba(15, 23, 42, 0.06);
+  --shadow-popover:
+    0 0 0 0.5px rgba(15, 23, 42, 0.09),
+    0 12px 32px -4px rgba(15, 23, 42, 0.11),
+    0 3px 8px -2px rgba(15, 23, 42, 0.05);
+  --shadow-dialog:
+    0 0 0 0.5px rgba(15, 23, 42, 0.1),
+    0 28px 64px -8px rgba(15, 23, 42, 0.18),
+    0 6px 18px -4px rgba(15, 23, 42, 0.06);
 
   --scrollbar-thumb: rgba(15, 23, 42, 0.15);
   --scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
@@ -100,6 +108,20 @@
   --json-number: #b45309;
   --json-bool: #7c3aed;
   --json-null: #8891a2;
+
+  --hl-comment: #6e7781;
+  --hl-keyword: #cf222e;
+  --hl-string: #0a3069;
+  --hl-number: #0550ae;
+  --hl-function: #8250df;
+  --hl-type: #953800;
+  --hl-attr: #116329;
+  --hl-variable: #24292f;
+  --hl-meta: #57606a;
+  --hl-addition: #116329;
+  --hl-addition-bg: rgba(22, 163, 74, 0.12);
+  --hl-deletion: #cf222e;
+  --hl-deletion-bg: rgba(220, 38, 38, 0.1);
 }
 
 /* ============================================================================
@@ -154,6 +176,14 @@
   --shadow-sm: 0 4px 14px rgba(45, 34, 20, 0.07), 0 1px 3px rgba(45, 34, 20, 0.04);
   --shadow-md: 0 14px 36px rgba(45, 34, 20, 0.11), 0 3px 10px rgba(45, 34, 20, 0.05);
   --shadow-lg: 0 28px 64px rgba(45, 34, 20, 0.18), 0 6px 18px rgba(45, 34, 20, 0.08);
+  --shadow-popover:
+    0 0 0 0.5px rgba(66, 51, 32, 0.13),
+    0 12px 32px -4px rgba(45, 34, 20, 0.13),
+    0 3px 8px -2px rgba(45, 34, 20, 0.055);
+  --shadow-dialog:
+    0 0 0 0.5px rgba(66, 51, 32, 0.15),
+    0 28px 64px -8px rgba(45, 34, 20, 0.2),
+    0 6px 18px -4px rgba(45, 34, 20, 0.08);
 
   --scrollbar-thumb: rgba(66, 51, 32, 0.18);
   --scrollbar-thumb-hover: rgba(66, 51, 32, 0.32);
@@ -179,6 +209,20 @@
   --json-number: #a15c0d;
   --json-bool: #6d409e;
   --json-null: #8e8374;
+
+  --hl-comment: #857a6b;
+  --hl-keyword: #9f2d2d;
+  --hl-string: #2a6a42;
+  --hl-number: #9c5611;
+  --hl-function: #663d94;
+  --hl-type: #214c77;
+  --hl-attr: #1f6773;
+  --hl-variable: #241f19;
+  --hl-meta: #6e6355;
+  --hl-addition: #2a6a42;
+  --hl-addition-bg: rgba(47, 125, 76, 0.13);
+  --hl-deletion: #a83232;
+  --hl-deletion-bg: rgba(197, 48, 48, 0.11);
 }
 
 /* ============================================================================
@@ -233,6 +277,14 @@
   --shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.5);
   --shadow-lg: 0 30px 72px rgba(0, 0, 0, 0.68);
+  --shadow-popover:
+    0 0 0 0.5px rgba(255, 255, 255, 0.11),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 16px 40px -4px rgba(0, 0, 0, 0.54);
+  --shadow-dialog:
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.065),
+    0 30px 72px -8px rgba(0, 0, 0, 0.72);
 
   --scrollbar-thumb: rgba(255, 255, 255, 0.13);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
@@ -258,4 +310,18 @@
   --json-number: #fbbf24;
   --json-bool: #c4b5fd;
   --json-null: #697282;
+
+  --hl-comment: #7b8496;
+  --hl-keyword: #f472b6;
+  --hl-string: #7dd3a8;
+  --hl-number: #fbbf24;
+  --hl-function: #c4b5fd;
+  --hl-type: #7dd3fc;
+  --hl-attr: #93c5fd;
+  --hl-variable: #e2e8f0;
+  --hl-meta: #94a3b8;
+  --hl-addition: #4ade80;
+  --hl-addition-bg: rgba(74, 222, 128, 0.14);
+  --hl-deletion: #f87171;
+  --hl-deletion-bg: rgba(248, 113, 113, 0.15);
 }

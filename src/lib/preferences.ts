@@ -1,6 +1,7 @@
 import type {
   AppearanceSettings,
   Locale,
+  PageWidth,
   ResolvedTheme,
   ShortcutSettings,
   TextTypeSettings,
@@ -15,6 +16,7 @@ export const preferenceKeys = {
   textTypes: "better-md.text-type-settings",
   locale: "better-md.locale",
   sidebarWidth: "better-md.sidebar-width",
+  contentZoom: "better-md.content-zoom",
   updateProxy: "better-md.update-proxy",
 } as const;
 
@@ -28,6 +30,7 @@ export const defaultAppearance: AppearanceSettings = {
   fontSize: 14,
   lineHeight: 1.7,
   theme: "system",
+  pageWidth: "default",
 };
 
 export const defaultTextTypeSettings: TextTypeSettings = {
@@ -41,6 +44,11 @@ export const DEFAULT_SIDEBAR_WIDTH = 264;
 export const MIN_SIDEBAR_WIDTH = 200;
 export const MAX_SIDEBAR_WIDTH = 440;
 
+export const DEFAULT_CONTENT_ZOOM = 100;
+export const MIN_CONTENT_ZOOM = 70;
+export const MAX_CONTENT_ZOOM = 180;
+export const CONTENT_ZOOM_STEP = 10;
+
 export function normalizeTheme(value: unknown): ThemePreference {
   if (value === "light" || value === "paper" || value === "dark" || value === "system") {
     return value;
@@ -49,6 +57,13 @@ export function normalizeTheme(value: unknown): ThemePreference {
     return "dark";
   }
   return "system";
+}
+
+export function normalizePageWidth(value: unknown): PageWidth {
+  if (value === "default" || value === "wide" || value === "full") {
+    return value;
+  }
+  return "default";
 }
 
 export function resolveTheme(
@@ -81,6 +96,11 @@ export function clampAppearance(
 export function clampSidebarWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_SIDEBAR_WIDTH;
   return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(width)));
+}
+
+export function clampContentZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return DEFAULT_CONTENT_ZOOM;
+  return Math.max(MIN_CONTENT_ZOOM, Math.min(MAX_CONTENT_ZOOM, Math.round(zoom)));
 }
 
 export function readStoredRecord<T extends object>(serialized: string | null, defaults: T): T {
@@ -120,6 +140,7 @@ export function loadStoredAppearance(): AppearanceSettings {
     fontSize: clampAppearance(defaultAppearance, "fontSize", Number(raw.fontSize)).fontSize,
     lineHeight: clampAppearance(defaultAppearance, "lineHeight", Number(raw.lineHeight)).lineHeight,
     theme: normalizeTheme(raw.theme),
+    pageWidth: normalizePageWidth(raw.pageWidth),
   };
 }
 
@@ -138,6 +159,11 @@ export function loadStoredLocale(): Locale {
 export function loadStoredSidebarWidth(): number {
   const raw = window.localStorage.getItem(preferenceKeys.sidebarWidth);
   return raw ? clampSidebarWidth(Number(raw)) : DEFAULT_SIDEBAR_WIDTH;
+}
+
+export function loadStoredContentZoom(): number {
+  const raw = window.localStorage.getItem(preferenceKeys.contentZoom);
+  return raw ? clampContentZoom(Number(raw)) : DEFAULT_CONTENT_ZOOM;
 }
 
 export function savePreference(key: string, value: unknown): void {

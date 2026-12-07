@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { check } from "@tauri-apps/plugin-updater";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -8,7 +9,9 @@ import type {
   FileKind,
   FileNode,
   SearchMatch,
+  SearchOptions,
   StartupFile,
+  WorkspaceChangeEvent,
 } from "../types/workspace";
 import {
   DEMO_WORKSPACE_ROOT,
@@ -118,11 +121,18 @@ export async function searchWorkspace(
   root: string,
   extensions: FileKind[],
   query: string,
+  options?: Partial<SearchOptions>,
 ): Promise<SearchMatch[]> {
   if (!isDesktopRuntime() && isDemoMode()) {
-    return demoSearchWorkspace(extensions, query);
+    return demoSearchWorkspace(extensions, query, options);
   }
-  return invoke<SearchMatch[]>("search_workspace", { root, extensions, query });
+  return invoke<SearchMatch[]>("search_workspace", {
+    root,
+    extensions,
+    query,
+    caseSensitive: Boolean(options?.caseSensitive),
+    isRegex: Boolean(options?.regex),
+  });
 }
 
 export async function getStartupFile(): Promise<StartupFile | null> {
@@ -132,6 +142,25 @@ export async function getStartupFile(): Promise<StartupFile | null> {
 
 export async function resolveDropTarget(path: string): Promise<DropTarget> {
   return invoke<DropTarget>("resolve_drop_target", { path });
+}
+
+export async function watchWorkspace(root: string): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  await invoke<void>("watch_workspace", { root });
+}
+
+export async function unwatchWorkspace(): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  await invoke<void>("unwatch_workspace");
+}
+
+export async function onWorkspaceChanged(
+  handler: (event: WorkspaceChangeEvent) => void,
+): Promise<() => void> {
+  if (!isDesktopRuntime()) return () => {};
+  return listen<WorkspaceChangeEvent>("workspace-changed", (event) => {
+    handler(event.payload);
+  });
 }
 
 export function chooseWorkspaceDirectory(title: string) {
@@ -157,6 +186,12 @@ export async function setDesktopWindowTitle(title: string): Promise<void> {
   } catch {
     // Fallback gracefully if capability is unavailable.
   }
+}
+
+export async function setDesktopAlwaysOnTop(enabled: boolean): Promise<boolean> {
+  if (!isDesktopRuntime()) return enabled;
+  await currentDesktopWindow().setAlwaysOnTop(enabled);
+  return enabled;
 }
 
 export function createWorkspaceWindow(label: string, url: string, title: string) {

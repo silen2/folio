@@ -1,4 +1,35 @@
 /* ============================================================================
+   Editor Stage Host & Live Markdown Search Highlight Marks
+   ============================================================================ */
+.editor-stage-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.markdown-article mark.md-search-mark {
+  background: var(--highlight-bg);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition:
+    background var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.markdown-article mark.md-search-mark.is-active {
+  background: color-mix(in srgb, var(--warning) 48%, transparent);
+  box-shadow: 0 0 0 1.5px var(--highlight-border);
+  border-radius: 3px;
+}
+
+/* ============================================================================
    Empty Workspace State & Lazy Loading State
    ============================================================================ */
 .editor-empty {
@@ -53,6 +84,37 @@
 }
 
 /* ============================================================================
+   Document Reading Page Width Scale (Default / Wide / Full)
+   ============================================================================ */
+.app-shell,
+[data-page-width="default"] {
+  --page-max-width: 740px;
+  --page-split-max-width: 700px;
+  --page-text-max-width: 840px;
+  --page-plain-max-width: 920px;
+  --page-compare-max-width: 720px;
+  --page-compare-plain-max-width: 780px;
+}
+
+[data-page-width="wide"] {
+  --page-max-width: 980px;
+  --page-split-max-width: 940px;
+  --page-text-max-width: 1080px;
+  --page-plain-max-width: 1180px;
+  --page-compare-max-width: 960px;
+  --page-compare-plain-max-width: 1040px;
+}
+
+[data-page-width="full"] {
+  --page-max-width: 100%;
+  --page-split-max-width: 100%;
+  --page-text-max-width: 100%;
+  --page-plain-max-width: 100%;
+  --page-compare-max-width: 100%;
+  --page-compare-plain-max-width: 100%;
+}
+
+/* ============================================================================
    Document Surfaces (Plain Text & Markdown)
    ============================================================================ */
 .document-stage {
@@ -99,9 +161,10 @@
 }
 
 .plain-text-stage .source-textarea {
-  max-width: 920px;
+  max-width: var(--page-plain-max-width, 920px);
   margin: 0 auto;
   padding: 36px 48px 72px;
+  transition: max-width 180ms var(--ease-out);
 }
 
 /* Markdown Split, Preview & Collapsible TOC Rail */
@@ -120,9 +183,10 @@
 }
 
 .markdown-stage.is-text .source-textarea {
-  max-width: 840px;
+  max-width: var(--page-text-max-width, 840px);
   margin: 0 auto;
   padding: 36px 48px 72px;
+  transition: max-width 180ms var(--ease-out);
 }
 
 .markdown-preview-scroll {
@@ -168,10 +232,12 @@
 }
 
 .outline-item {
+  position: relative;
   display: block;
   width: 100%;
-  padding: 6px 8px;
+  padding: 6px 8px 6px 10px;
   border-radius: 6px;
+  border-left: 2px solid transparent;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.4;
@@ -181,6 +247,7 @@
   white-space: nowrap;
   transition:
     background var(--transition-fast),
+    border-color var(--transition-fast),
     color var(--transition-fast);
 }
 
@@ -193,6 +260,13 @@
 .outline-item.level-2 { padding-left: 16px; }
 .outline-item.level-3 { padding-left: 26px; font-size: 11.5px; color: var(--text-muted); }
 
+.outline-item.is-active {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 620;
+}
+
 .outline-empty {
   padding: 16px 10px;
   font-size: 12px;
@@ -203,18 +277,19 @@
    Publication-Grade Markdown Typography
    ============================================================================ */
 .markdown-article {
-  max-width: 740px;
+  max-width: var(--page-max-width, 740px);
   margin: 0 auto;
   padding: 38px 46px 88px;
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 15.5px;
+  font-size: calc(15.5px * var(--content-zoom, 1));
   line-height: 1.8;
   word-wrap: break-word;
+  transition: max-width 180ms var(--ease-out);
 }
 
 .markdown-stage.is-split .markdown-article {
-  max-width: 700px;
+  max-width: var(--page-split-max-width, 700px);
   padding: 30px 34px 76px;
 }
 
@@ -386,14 +461,174 @@
   padding: 0;
   border: 0;
   background: transparent;
+  font-size: calc(12.5px * var(--content-zoom, 1));
+}
+
+.md-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Syntax Highlighting (highlight.js / lowlight classes mapped to 3-theme tokens) */
+.md-code-card .hljs-comment,
+.md-code-card .hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+
+.md-code-card .hljs-keyword,
+.md-code-card .hljs-selector-tag,
+.md-code-card .hljs-subst,
+.md-code-card .hljs-template-tag {
+  color: var(--hl-keyword);
+  font-weight: 560;
+}
+
+.md-code-card .hljs-string,
+.md-code-card .hljs-doctag,
+.md-code-card .hljs-regexp {
+  color: var(--hl-string);
+}
+
+.md-code-card .hljs-number,
+.md-code-card .hljs-literal,
+.md-code-card .hljs-symbol,
+.md-code-card .hljs-bullet {
+  color: var(--hl-number);
+}
+
+.md-code-card .hljs-title,
+.md-code-card .hljs-title.function_,
+.md-code-card .hljs-section {
+  color: var(--hl-function);
+  font-weight: 560;
+}
+
+.md-code-card .hljs-type,
+.md-code-card .hljs-title.class_,
+.md-code-card .hljs-built_in {
+  color: var(--hl-type);
+}
+
+.md-code-card .hljs-attr,
+.md-code-card .hljs-attribute,
+.md-code-card .hljs-property,
+.md-code-card .hljs-name,
+.md-code-card .hljs-tag {
+  color: var(--hl-attr);
+}
+
+.md-code-card .hljs-variable,
+.md-code-card .hljs-params,
+.md-code-card .hljs-template-variable {
+  color: var(--hl-variable);
+}
+
+.md-code-card .hljs-meta,
+.md-code-card .hljs-meta .hljs-keyword {
+  color: var(--hl-meta);
+}
+
+.md-code-card .hljs-addition {
+  color: var(--hl-addition);
+  background: var(--hl-addition-bg);
+}
+
+.md-code-card .hljs-deletion {
+  color: var(--hl-deletion);
+  background: var(--hl-deletion-bg);
+}
+
+/* Mermaid Diagram Block */
+.md-mermaid-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-surface-subtle);
+}
+
+.md-mermaid-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4.5px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.md-mermaid-tab:hover {
+  color: var(--text-primary);
+}
+
+.md-mermaid-tab.is-active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+.md-mermaid-canvas {
+  display: flex;
+  justify-content: center;
+  padding: 20px 18px;
+  overflow-x: auto;
+  background: var(--bg-canvas);
+}
+
+.md-mermaid-canvas svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.md-mermaid-loading {
+  padding: 24px 16px;
+  text-align: center;
   font-size: 12.5px;
+  color: var(--text-muted);
+  background: var(--bg-canvas);
+}
+
+.md-mermaid-error-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  background: var(--danger-soft);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+/* KaTeX Math Typography Polish */
+.markdown-article .katex-display {
+  margin: 1.25em 0;
+  padding: 10px 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-surface) 65%, transparent);
+}
+
+.markdown-article .katex {
+  font-size: 1.06em;
+  color: var(--text-primary);
 }
 
 .markdown-article table {
   width: 100%;
   border-collapse: collapse;
   margin: 1.35em 0;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--content-zoom, 1));
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -862,13 +1097,14 @@
 }
 
 .compare-pane-scroll .markdown-article {
-  max-width: 720px;
+  max-width: var(--page-compare-max-width, 720px);
   margin: 0 auto;
 }
 
 .compare-plain-wrap {
-  max-width: 780px;
+  max-width: var(--page-compare-plain-max-width, 780px);
   margin: 0 auto;
+  transition: max-width 180ms var(--ease-out);
 }
 
 .compare-fallback-note {

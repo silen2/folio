@@ -1,3 +1,4 @@
+use crate::ignore_rules::IgnoreStack;
 use serde::Serialize;
 use std::{
     env,
@@ -45,31 +46,10 @@ pub fn supported(path: &Path, extensions: &[String]) -> Option<String> {
         .any(|item| item == kind)
         .then(|| kind.to_string())
 }
-const IGNORED_DIRS: &[&str] = &[
-    ".git",
-    ".hg",
-    ".svn",
-    ".idea",
-    ".vscode",
-    ".next",
-    ".nuxt",
-    ".venv",
-    "__pycache__",
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-];
 const MAX_SEARCH_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_SEARCH_RESULTS: usize = 500;
 
-fn is_ignored_dir(name: &str) -> bool {
-    IGNORED_DIRS
-        .iter()
-        .any(|ignored| ignored.eq_ignore_ascii_case(name))
-}
-
-pub fn scan(path: &Path, extensions: &[String]) -> Vec<FileNode> {
+fn scan_with_ignore(path: &Path, extensions: &[String], ignore: &IgnoreStack) -> Vec<FileNode> {
     let mut nodes = fs::read_dir(path)
         .ok()
         .into_iter()
@@ -78,16 +58,18 @@ pub fn scan(path: &Path, extensions: &[String]) -> Vec<FileNode> {
             let entry = entry.ok()?;
             let item = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if item.is_dir() {
-                if is_ignored_dir(&name) {
-                    return None;
-                }
+            let is_dir = item.is_dir();
+            if ignore.should_ignore(path, &item, &name, is_dir) {
+                return None;
+            }
+            if is_dir {
+                let child_ignore = ignore.enter_dir(&item);
                 Some(FileNode {
                     name,
                     path: item.to_string_lossy().into_owned(),
                     is_dir: true,
                     extension: None,
-                    children: Some(scan(&item, extensions)),
+                    children: Some(scan_with_ignore(&item, extensions, &child_ignore)),
                 })
             } else {
                 supported(&item, extensions).map(|extension| FileNode {
@@ -102,6 +84,11 @@ pub fn scan(path: &Path, extensions: &[String]) -> Vec<FileNode> {
         .collect::<Vec<_>>();
     nodes.sort_by_key(|node| (!node.is_dir, node.name.to_lowercase()));
     nodes
+}
+
+pub fn scan(path: &Path, extensions: &[String]) -> Vec<FileNode> {
+    let ignore = IgnoreStack::for_root(path);
+    scan_with_ignore(path, extensions, &ignore)
 }
 pub fn scan_root(path: &Path, extensions: &[String]) -> Result<Vec<FileNode>, String> {
     if !path.exists() {
@@ -247,7 +234,7 @@ pub fn rename_workspace_entry_in_workspace(
         return Err("Files must use .md, .json, .txt, or .csv.".into());
     }
     fs::rename(&path, &target).map_err(|error| error.to_string())?;
-    Ok(target)
+    Ok(strip_verbatim_prefix(&target))
 }
 #[tauri::command]
 pub fn rename_workspace_entry(
@@ -258,13 +245,30 @@ pub fn rename_workspace_entry(
     rename_workspace_entry_in_workspace(Path::new(&root), Path::new(&path), &new_name)
         .map(|path| path.to_string_lossy().into_owned())
 }
-pub fn delete_workspace_entry_in_workspace(root: &Path, path: &Path) -> Result<(), String> {
-    let (_, path) = resolve_workspace_path(root, path)?;
-    if path.is_dir() {
-        fs::remove_dir_all(path).map_err(|error| error.to_string())
-    } else {
-        fs::remove_file(path).map_err(|error| error.to_string())
+pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{stripped}"));
     }
+    if let Some(stripped) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(stripped);
+    }
+    path.to_path_buf()
+}
+
+fn delete_workspace_entry_with<F>(root: &Path, path: &Path, deleter: F) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let (_, canonical) = resolve_workspace_path(root, path)?;
+    let normalized = strip_verbatim_prefix(&canonical);
+    deleter(&normalized)
+}
+
+pub fn delete_workspace_entry_in_workspace(root: &Path, path: &Path) -> Result<(), String> {
+    delete_workspace_entry_with(root, path, |target| {
+        trash::delete(target).map_err(|error| error.to_string())
+    })
 }
 #[tauri::command]
 pub fn delete_workspace_entry(root: String, path: String) -> Result<(), String> {
@@ -283,39 +287,86 @@ pub fn startup_file() -> Option<StartupFile> {
         if !path.is_file() || supported(&path, &supported_types).is_none() {
             return None;
         }
-        let path = path.canonicalize().ok()?;
+        let path = strip_verbatim_prefix(&path.canonicalize().ok()?);
         Some(StartupFile {
             path: path.to_string_lossy().into_owned(),
             workspace: path.parent()?.to_string_lossy().into_owned(),
         })
     })
 }
-pub fn collect_files(
+enum LineMatcher {
+    PlainInsensitive(String),
+    PlainSensitive(String),
+    Regex(regex::Regex),
+}
+
+impl LineMatcher {
+    fn build(query: &str, case_sensitive: bool, is_regex: bool) -> Result<Option<Self>, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if is_regex {
+            let compiled = regex::RegexBuilder::new(trimmed)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|error| format!("Invalid regular expression: {error}"))?;
+            Ok(Some(Self::Regex(compiled)))
+        } else if case_sensitive {
+            Ok(Some(Self::PlainSensitive(trimmed.to_string())))
+        } else {
+            Ok(Some(Self::PlainInsensitive(trimmed.to_lowercase())))
+        }
+    }
+
+    fn is_match(&self, line: &str) -> bool {
+        match self {
+            Self::PlainInsensitive(needle) => line.to_lowercase().contains(needle),
+            Self::PlainSensitive(needle) => line.contains(needle),
+            Self::Regex(re) => re.is_match(line),
+        }
+    }
+}
+
+fn collect_files_with_matcher(
     path: &Path,
     extensions: &[String],
-    query: &str,
+    matcher: &LineMatcher,
+    ignore: &IgnoreStack,
     results: &mut Vec<SearchResult>,
 ) {
     if results.len() >= MAX_SEARCH_RESULTS {
         return;
     }
-    let Ok(entries) = fs::read_dir(path) else {
+    let Ok(read_dir) = fs::read_dir(path) else {
         return;
     };
-    let normalized_query = query.to_lowercase();
-    if normalized_query.is_empty() {
-        return;
-    }
-    for entry in entries.flatten() {
+    let mut entries: Vec<_> = read_dir.flatten().collect();
+    entries.sort_by(|left, right| {
+        let left_is_dir = left.path().is_dir();
+        let right_is_dir = right.path().is_dir();
+        left_is_dir
+            .cmp(&right_is_dir)
+            .then_with(|| {
+                left.file_name()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .cmp(&right.file_name().to_string_lossy().to_lowercase())
+            })
+    });
+    for entry in entries {
         if results.len() >= MAX_SEARCH_RESULTS {
             break;
         }
         let item = entry.path();
-        if item.is_dir() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !is_ignored_dir(&name) {
-                collect_files(&item, extensions, query, results);
-            }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_dir = item.is_dir();
+        if ignore.should_ignore(path, &item, &name, is_dir) {
+            continue;
+        }
+        if is_dir {
+            let child_ignore = ignore.enter_dir(&item);
+            collect_files_with_matcher(&item, extensions, matcher, &child_ignore, results);
         } else if supported(&item, extensions).is_some() {
             let within_limit = item
                 .metadata()
@@ -326,7 +377,7 @@ pub fn collect_files(
             }
             if let Ok(text) = fs::read_to_string(&item) {
                 for (index, line) in text.lines().enumerate() {
-                    if line.to_lowercase().contains(&normalized_query) {
+                    if matcher.is_match(line) {
                         results.push(SearchResult {
                             path: item.to_string_lossy().into_owned(),
                             line: index + 1,
@@ -341,18 +392,57 @@ pub fn collect_files(
         }
     }
 }
+
+pub fn collect_files_with_options(
+    path: &Path,
+    extensions: &[String],
+    query: &str,
+    case_sensitive: bool,
+    is_regex: bool,
+    results: &mut Vec<SearchResult>,
+) -> Result<(), String> {
+    let Some(matcher) = LineMatcher::build(query, case_sensitive, is_regex)? else {
+        return Ok(());
+    };
+    let ignore = IgnoreStack::for_root(path);
+    collect_files_with_matcher(path, extensions, &matcher, &ignore, results);
+    Ok(())
+}
+
+pub fn collect_files(
+    path: &Path,
+    extensions: &[String],
+    query: &str,
+    results: &mut Vec<SearchResult>,
+) {
+    let _ = collect_files_with_options(path, extensions, query, false, false, results);
+}
+
 #[tauri::command]
-pub fn search_workspace(root: String, extensions: Vec<String>, query: String) -> Vec<SearchResult> {
+pub fn search_workspace(
+    root: String,
+    extensions: Vec<String>,
+    query: String,
+    case_sensitive: Option<bool>,
+    is_regex: Option<bool>,
+) -> Result<Vec<SearchResult>, String> {
     let mut results = Vec::new();
-    collect_files(&PathBuf::from(root), &extensions, &query, &mut results);
-    results
+    collect_files_with_options(
+        &PathBuf::from(root),
+        &extensions,
+        &query,
+        case_sensitive.unwrap_or(false),
+        is_regex.unwrap_or(false),
+        &mut results,
+    )?;
+    Ok(results)
 }
 
 pub fn resolve_drop_path(raw: &Path) -> Result<DropTarget, String> {
     if !raw.exists() {
         return Err("The dropped path does not exist.".into());
     }
-    let canonical = raw.canonicalize().map_err(|error| error.to_string())?;
+    let canonical = strip_verbatim_prefix(&raw.canonicalize().map_err(|error| error.to_string())?);
     if canonical.is_dir() {
         return Ok(DropTarget {
             workspace: canonical.to_string_lossy().into_owned(),
@@ -426,6 +516,46 @@ mod tests {
         fs::remove_dir_all(root).expect("cleanup");
     }
     #[test]
+    fn searches_with_case_sensitivity_and_regex() {
+        let root = fixture();
+        let mut sensitive = Vec::new();
+        collect_files_with_options(
+            &root,
+            &["md".into(), "json".into()],
+            "BetterMD",
+            true,
+            false,
+            &mut sensitive,
+        )
+        .expect("case-sensitive search");
+        assert_eq!(sensitive.len(), 1);
+        assert!(sensitive[0].path.ends_with("README.md"));
+
+        let mut regex_hits = Vec::new();
+        collect_files_with_options(
+            &root,
+            &["md".into(), "json".into()],
+            r"wel\w+|name.*better",
+            false,
+            true,
+            &mut regex_hits,
+        )
+        .expect("regex search");
+        assert_eq!(regex_hits.len(), 2);
+
+        let err = collect_files_with_options(
+            &root,
+            &["md".into()],
+            "[unclosed",
+            false,
+            true,
+            &mut Vec::new(),
+        )
+        .expect_err("invalid regex must error");
+        assert!(err.contains("Invalid regular expression"));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+    #[test]
     fn writes_supported_file_inside_workspace() {
         let root = fixture();
         let file = root.join("README.md");
@@ -464,9 +594,25 @@ mod tests {
         assert!(invalid.contains(".md"));
         let source = root.join("README.md");
         assert!(rename_workspace_entry_in_workspace(&root, &source, "../outside.md").is_err());
-        delete_workspace_entry_in_workspace(&root, &source).expect("delete file");
+
+        // Verify deletion routes through normalized non-verbatim path without polluting real OS Recycle Bin
+        let mut trashed = Vec::new();
+        delete_workspace_entry_with(&root, &source, |target| {
+            let text = target.to_string_lossy().into_owned();
+            assert!(!text.starts_with(r"\\?\"), "verbatim prefix should be stripped for OS trash");
+            trashed.push(target.to_path_buf());
+            fs::remove_file(target).map_err(|e| e.to_string())
+        })
+        .expect("trash file");
+        assert_eq!(trashed.len(), 1);
         assert!(!source.exists());
-        assert!(delete_workspace_entry_in_workspace(&root, &root).is_err());
+
+        // Refuses deleting the workspace root itself or paths outside workspace
+        assert!(delete_workspace_entry_with(&root, &root, |_| Ok(())).is_err());
+        let outside = env::temp_dir().join("folio-outside-delete-check.md");
+        fs::write(&outside, "safe").expect("outside");
+        assert!(delete_workspace_entry_with(&root, &outside, |_| Ok(())).is_err());
+        fs::remove_file(outside).expect("cleanup outside");
         fs::remove_dir_all(root).expect("cleanup");
     }
     #[test]
@@ -486,19 +632,48 @@ mod tests {
         fs::remove_dir_all(root).expect("cleanup");
     }
     #[test]
+    fn preserves_build_dir_in_plain_docs_and_respects_gitignore_rules() {
+        let root = fixture();
+        fs::create_dir_all(root.join("build")).expect("build dir");
+        fs::write(root.join("build/roadmap.md"), "BETTERMD roadmap").expect("roadmap");
+        fs::write(root.join("draft.md"), "BETTERMD draft").expect("draft");
+        fs::write(root.join("keep.draft.md"), "BETTERMD keep").expect("keep");
+        fs::write(root.join(".gitignore"), "draft.md\n*.draft.md\n!keep.draft.md\n").expect("gi");
+
+        // No package.json/Cargo.toml -> build/ is visible & searchable; gitignored draft.md is hidden, negated keep.draft.md stays!
+        let nodes = scan(&root, &["md".into(), "json".into()]);
+        assert!(nodes.iter().any(|node| node.name == "build"));
+        assert!(nodes.iter().all(|node| node.name != "draft.md"));
+        assert!(nodes.iter().any(|node| node.name == "keep.draft.md"));
+
+        let mut results = Vec::new();
+        collect_files(&root, &["md".into()], "BETTERMD", &mut results);
+        assert!(results.iter().any(|r| r.path.ends_with("roadmap.md")));
+        assert!(results.iter().any(|r| r.path.ends_with("keep.draft.md")));
+        assert!(results.iter().all(|r| !r.path.ends_with("draft.md") || r.path.ends_with("keep.draft.md")));
+
+        // Once package.json is present beside build/, build/ is treated as build artifact & skipped
+        fs::write(root.join("package.json"), "{}").expect("pkg");
+        let code_nodes = scan(&root, &["md".into(), "json".into()]);
+        assert!(code_nodes.iter().all(|node| node.name != "build"));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+    #[test]
     fn resolves_dropped_folders_and_supported_files() {
         let root = fixture();
-        let canonical_root = root.canonicalize().expect("canon root");
+        let expected_root = strip_verbatim_prefix(&root.canonicalize().expect("canon root"));
         let dir_target = resolve_drop_path(&root).expect("drop folder");
-        assert_eq!(dir_target.workspace, canonical_root.to_string_lossy());
+        assert_eq!(dir_target.workspace, expected_root.to_string_lossy());
+        assert!(!dir_target.workspace.starts_with(r"\\?\"));
         assert_eq!(dir_target.file, None);
 
         let md_path = root.join("README.md");
         let file_target = resolve_drop_path(&md_path).expect("drop md");
-        assert_eq!(file_target.workspace, canonical_root.to_string_lossy());
+        assert_eq!(file_target.workspace, expected_root.to_string_lossy());
+        let expected_md = strip_verbatim_prefix(&md_path.canonicalize().expect("canon md"));
         assert_eq!(
             file_target.file,
-            Some(md_path.canonicalize().expect("canon md").to_string_lossy().into_owned())
+            Some(expected_md.to_string_lossy().into_owned())
         );
 
         assert!(resolve_drop_path(&root.join("image.png")).is_err());

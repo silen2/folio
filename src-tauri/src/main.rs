@@ -1,7 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ignore_rules;
+mod watcher;
 mod workspace;
 
+use tauri::Manager;
+use watcher::{unwatch_workspace, watch_workspace, WorkspaceWatcher};
 use workspace::{
     create_workspace_entry, delete_workspace_entry, filter_existing_directories, read_text_file,
     rename_workspace_entry, resolve_drop_target, scan_workspace, search_workspace, startup_file,
@@ -10,11 +14,20 @@ use workspace::{
 
 fn main() {
     tauri::Builder::default()
+        .manage(WorkspaceWatcher::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let state = window.state::<WorkspaceWatcher>();
+                state.unwatch_label(window.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             scan_workspace,
             filter_existing_directories,
+            watch_workspace,
+            unwatch_workspace,
             read_text_file,
             write_text_file,
             create_workspace_entry,
@@ -43,6 +56,10 @@ mod capability_tests {
         assert!(
             has("core:window:allow-destroy"),
             "missing core:window:allow-destroy (required when onCloseRequested is registered)"
+        );
+        assert!(
+            has("core:window:allow-set-always-on-top"),
+            "missing core:window:allow-set-always-on-top (required for Always-on-Top toggle)"
         );
     }
 }

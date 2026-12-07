@@ -8,12 +8,12 @@ import {
   Table,
   X,
 } from "lucide-react";
-import type { FileKind, Locale, OpenTab } from "../../types/workspace";
+import type { FileKind, Locale, OpenTab, ResolvedTheme } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { parseCsvTable } from "../../lib/csv";
 import { isValidJson } from "../../lib/json";
 import { relativePath } from "../../lib/paths";
-import { MarkdownPreviewArticle } from "./MarkdownEditor";
+import { MarkdownPreviewArticle, type MarkdownSearchHighlight } from "./MarkdownEditor";
 import { JsonTreeView } from "./JsonTreeView";
 
 export interface SplitCompareViewProps {
@@ -22,6 +22,9 @@ export interface SplitCompareViewProps {
   activePath?: string;
   workspaceRoot: string;
   locale: Locale;
+  resolvedTheme?: ResolvedTheme;
+  searchHighlight?: MarkdownSearchHighlight;
+  onPreviewMatchCount?: (count: number) => void;
   onFocusPane: (path: string) => void;
   onOpenLink: (sourcePath: string, href: string) => void;
   onSwapPanes: () => void;
@@ -76,6 +79,9 @@ function CompareCsvReadOnly({
 function ComparePaneContent({
   tab,
   locale,
+  resolvedTheme,
+  searchHighlight,
+  onPreviewMatchCount,
   onOpenLink,
   onExitCompare,
   onNotify,
@@ -83,6 +89,9 @@ function ComparePaneContent({
 }: {
   tab: OpenTab;
   locale: Locale;
+  resolvedTheme: ResolvedTheme;
+  searchHighlight?: MarkdownSearchHighlight;
+  onPreviewMatchCount?: (count: number) => void;
   onOpenLink: (sourcePath: string, href: string) => void;
   onExitCompare: () => void;
   onNotify: (message: string) => void;
@@ -94,7 +103,10 @@ function ComparePaneContent({
     return (
       <MarkdownPreviewArticle
         value={tab.content}
+        resolvedTheme={resolvedTheme}
         onOpenLink={(href) => onOpenLink(tab.node.path, href)}
+        searchHighlight={searchHighlight}
+        onPreviewMatchCount={onPreviewMatchCount}
         t={t}
       />
     );
@@ -136,6 +148,9 @@ export function SplitCompareView({
   activePath,
   workspaceRoot,
   locale,
+  resolvedTheme = "light",
+  searchHighlight,
+  onPreviewMatchCount,
   onFocusPane,
   onOpenLink,
   onSwapPanes,
@@ -231,6 +246,9 @@ export function SplitCompareView({
           <ComparePaneContent
             tab={leftTab}
             locale={locale}
+            resolvedTheme={resolvedTheme}
+            searchHighlight={leftFocused ? searchHighlight : undefined}
+            onPreviewMatchCount={leftFocused ? onPreviewMatchCount : undefined}
             onOpenLink={onOpenLink}
             onExitCompare={onExitCompare}
             onNotify={onNotify}
@@ -310,6 +328,9 @@ export function SplitCompareView({
           <ComparePaneContent
             tab={rightTab}
             locale={locale}
+            resolvedTheme={resolvedTheme}
+            searchHighlight={rightFocused ? searchHighlight : undefined}
+            onPreviewMatchCount={rightFocused ? onPreviewMatchCount : undefined}
             onOpenLink={onOpenLink}
             onExitCompare={onExitCompare}
             onNotify={onNotify}

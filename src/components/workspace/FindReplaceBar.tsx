@@ -1,0 +1,267 @@
+import { useEffect, useRef, type KeyboardEvent } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  FolderSearch,
+  Replace,
+  ReplaceAll,
+  X,
+} from "lucide-react";
+import type { Translator } from "../../lib/i18n";
+
+export interface FindReplaceBarProps {
+  query: string;
+  replaceValue: string;
+  showReplace: boolean;
+  caseSensitive: boolean;
+  regex: boolean;
+  regexError?: string;
+  matchCount: number;
+  activeIndex: number;
+  canReplace: boolean;
+  openSignal: number;
+  onQueryChange: (value: string) => void;
+  onReplaceChange: (value: string) => void;
+  onToggleReplace: () => void;
+  onToggleCaseSensitive: () => void;
+  onToggleRegex: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onReplaceCurrent: () => void;
+  onReplaceAll: () => void;
+  onSwitchToProjectSearch: () => void;
+  onClose: () => void;
+  t: Translator;
+}
+
+export function FindReplaceBar({
+  query,
+  replaceValue,
+  showReplace,
+  caseSensitive,
+  regex,
+  regexError,
+  matchCount,
+  activeIndex,
+  canReplace,
+  openSignal,
+  onQueryChange,
+  onReplaceChange,
+  onToggleReplace,
+  onToggleCaseSensitive,
+  onToggleRegex,
+  onPrev,
+  onNext,
+  onReplaceCurrent,
+  onReplaceAll,
+  onSwitchToProjectSearch,
+  onClose,
+  t,
+}: FindReplaceBarProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [openSignal]);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // Do not intercept Escape if a modal dialog is open on top of the find bar
+      if (document.querySelector(".modal-backdrop")) return;
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, [onClose]);
+
+  const handleFindKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.shiftKey) onPrev();
+      else onNext();
+    }
+  };
+
+  const handleReplaceKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.ctrlKey || event.metaKey) onReplaceAll();
+      else onReplaceCurrent();
+    }
+  };
+
+  const hasQuery = Boolean(query.trim());
+  const hasMatches = matchCount > 0 && !regexError;
+  const replaceDisabled = !canReplace || !hasQuery || !hasMatches;
+
+  return (
+    <div
+      className={`find-bar ${showReplace ? "has-replace" : ""} ${regexError ? "has-error" : ""}`}
+      role="search"
+      aria-label={t("文件内搜索")}
+    >
+      <div className="find-bar-row">
+        <button
+          type="button"
+          className={`icon-btn icon-btn-sm find-bar-expand ${showReplace ? "is-active" : ""}`}
+          title={t("切换替换")}
+          aria-label={t("切换替换")}
+          aria-expanded={showReplace}
+          onClick={onToggleReplace}
+        >
+          {showReplace ? (
+            <ChevronDown size={13.5} strokeWidth={2} />
+          ) : (
+            <ChevronRight size={13.5} strokeWidth={2} />
+          )}
+        </button>
+
+        <div className={`find-input-shell ${regexError ? "is-invalid" : ""}`}>
+          <input
+            ref={inputRef}
+            className="find-bar-input"
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            onKeyDown={handleFindKeyDown}
+            placeholder={t("查找…")}
+            aria-label={t("文件内搜索")}
+            spellCheck={false}
+          />
+          <div className="find-inline-toggles">
+            <button
+              type="button"
+              className={`search-flag-btn ${caseSensitive ? "is-active" : ""}`}
+              title={t("区分大小写")}
+              aria-label={t("区分大小写")}
+              aria-pressed={caseSensitive}
+              onClick={onToggleCaseSensitive}
+            >
+              Aa
+            </button>
+            <button
+              type="button"
+              className={`search-flag-btn ${regex ? "is-active" : ""}`}
+              title={t("正则表达式")}
+              aria-label={t("正则表达式")}
+              aria-pressed={regex}
+              onClick={onToggleRegex}
+            >
+              .*
+            </button>
+          </div>
+        </div>
+
+        <span
+          className={`find-bar-count ${hasQuery && !hasMatches ? "is-empty" : ""}`}
+          title={regexError}
+        >
+          {regexError
+            ? t("正则表达式无效")
+            : hasQuery
+              ? matchCount > 0
+                ? `${Math.min(activeIndex + 1, matchCount)} / ${matchCount}`
+                : t("无结果")
+              : ""}
+        </span>
+
+        <div className="find-bar-actions">
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            title={t("上一个匹配 (Shift+Enter)")}
+            aria-label={t("上一个匹配 (Shift+Enter)")}
+            disabled={!hasMatches}
+            onClick={onPrev}
+          >
+            <ChevronUp size={14} strokeWidth={2} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            title={t("下一个匹配 (Enter)")}
+            aria-label={t("下一个匹配 (Enter)")}
+            disabled={!hasMatches}
+            onClick={onNext}
+          >
+            <ChevronDown size={14} strokeWidth={2} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            title={t("在项目中搜索")}
+            aria-label={t("在项目中搜索")}
+            onClick={onSwitchToProjectSearch}
+          >
+            <FolderSearch size={13.5} strokeWidth={1.9} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            title={t("关闭")}
+            aria-label={t("关闭")}
+            onClick={onClose}
+          >
+            <X size={14} strokeWidth={2} />
+          </button>
+        </div>
+      </div>
+
+      {showReplace && (
+        <div className="find-bar-row find-bar-replace-row">
+          <span className="find-bar-replace-spacer" aria-hidden="true" />
+          <div className="find-input-shell">
+            <input
+              className="find-bar-input"
+              value={replaceValue}
+              onChange={(event) => onReplaceChange(event.target.value)}
+              onKeyDown={handleReplaceKeyDown}
+              placeholder={t("替换为…")}
+              aria-label={t("替换")}
+              disabled={!canReplace}
+              title={!canReplace ? t("分页对比模式下暂不支持替换") : undefined}
+              spellCheck={false}
+            />
+          </div>
+          <div className="find-bar-replace-actions">
+            <button
+              type="button"
+              className="find-action-btn"
+              title={!canReplace ? t("分页对比模式下暂不支持替换") : t("替换")}
+              disabled={replaceDisabled}
+              onClick={onReplaceCurrent}
+            >
+              <Replace size={13} strokeWidth={1.9} />
+              <span>{t("替换")}</span>
+            </button>
+            <button
+              type="button"
+              className="find-action-btn"
+              title={!canReplace ? t("分页对比模式下暂不支持替换") : t("全部替换")}
+              disabled={replaceDisabled}
+              onClick={onReplaceAll}
+            >
+              <ReplaceAll size={13} strokeWidth={1.9} />
+              <span>{t("全部替换")}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/desktop", () => ({
@@ -6,13 +6,32 @@ vi.mock("../lib/desktop", () => ({
   currentDesktopWindow: vi.fn(),
 }));
 
+const mermaidRenderMock = vi.fn(async (_id: string, code: string) => {
+  if (code.includes("INVALID")) {
+    throw new Error("Syntax error in Mermaid");
+  }
+  return { svg: `<svg data-testid="rendered-mermaid"><text>${code}</text></svg>` };
+});
+
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: vi.fn(),
+    render: mermaidRenderMock,
+  },
+}));
+
 import { translate } from "../lib/i18n";
 import { WelcomeView } from "./welcome/WelcomeView";
 import { Sidebar } from "./workspace/Sidebar";
+import { FileTree, flattenVisibleTree } from "./workspace/FileTree";
 import { ContextMenu } from "./workspace/ContextMenu";
 import { EditorHeader } from "./workspace/EditorHeader";
 import { TabBar } from "./workspace/TabBar";
-import { extractMarkdownHeadings, MarkdownEditor } from "./editors/MarkdownEditor";
+import {
+  computeActiveHeadingIndex,
+  extractMarkdownHeadings,
+  MarkdownEditor,
+} from "./editors/MarkdownEditor";
 import { formatJsonPath, JsonTreeView } from "./editors/JsonTreeView";
 import { SettingsModal } from "./overlays/SettingsModal";
 import { SearchModal } from "./overlays/SearchModal";
@@ -272,6 +291,73 @@ describe("EditorHeader and MarkdownEditor", () => {
     expect(screen.getByRole("button", { name: /复制/ })).toBeInTheDocument();
   });
 
+  it("renders KaTeX math, syntax-highlighted code blocks, lazy Mermaid diagrams, and TOC scroll spy", async () => {
+    expect(computeActiveHeadingIndex([-200, 10, 180], 200, 400, 1000)).toBe(1);
+    expect(computeActiveHeadingIndex([120, 320], 0, 400, 1000)).toBe(0);
+    expect(computeActiveHeadingIndex([-400, -100, 200], 600, 400, 1000)).toBe(2);
+    expect(computeActiveHeadingIndex([], 0, 400, 400)).toBe(-1);
+
+    const richMd = [
+      "# Math & Diagrams",
+      "",
+      "Inline formula $E = mc^2$ and block:",
+      "",
+      "$$",
+      "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
+      "$$",
+      "",
+      "## Highlighted Code",
+      "",
+      "```ts",
+      "export const answer: number = 42;",
+      "```",
+      "",
+      "## Architecture",
+      "",
+      "```mermaid",
+      "graph LR",
+      "  A --> B",
+      "```",
+    ].join("\n");
+
+    const { container } = render(
+      <MarkdownEditor
+        value={richMd}
+        viewMode="preview"
+        resolvedTheme="dark"
+        outlineOpen
+        onCloseOutline={vi.fn()}
+        onChange={vi.fn()}
+        onOpenLink={vi.fn()}
+        textareaRef={{ current: null }}
+        t={t}
+      />,
+    );
+
+    // KaTeX inline & block formulas rendered
+    expect(container.querySelector(".katex")).toBeTruthy();
+    expect(container.querySelector(".katex-display")).toBeTruthy();
+
+    // Syntax highlighting tokens present for TypeScript fenced block
+    expect(container.querySelector(".md-code-card .hljs-keyword")).toBeTruthy();
+
+    // Lazy Mermaid diagram rendered & toggles cleanly between diagram and source
+    await waitFor(() => {
+      expect(screen.getByTestId("rendered-mermaid")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "源码" }));
+    expect(screen.queryByTestId("rendered-mermaid")).not.toBeInTheDocument();
+    expect(screen.getByText(/A --> B/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "图表" }));
+    expect(screen.getByTestId("rendered-mermaid")).toBeInTheDocument();
+
+    // Clicking an Outline TOC item marks it active
+    const archBtn = screen.getByRole("button", { name: "Architecture" });
+    fireEvent.click(archBtn);
+    expect(archBtn).toHaveAttribute("aria-current", "location");
+    expect(archBtn.className).toContain("is-active");
+  });
+
   it("renders TabBar and JsonTreeView with path formatting and filtering", () => {
     const onSelectTab = vi.fn();
     const onCloseTab = vi.fn();
@@ -332,21 +418,29 @@ describe("EditorHeader and MarkdownEditor", () => {
 });
 
 describe("Overlays (Settings, Search, Entry, Confirm)", () => {
-  it("allows selecting themes and recording shortcuts in SettingsModal", () => {
+  it("allows selecting themes, page width, and recording shortcuts in SettingsModal", () => {
     const onChangeTheme = vi.fn();
+    const onChangePageWidth = vi.fn();
     const onChangeShortcut = vi.fn();
     const onClose = vi.fn();
 
     render(
       <SettingsModal
         locale="zh-CN"
-        appearance={{ fontFamily: "JetBrains Mono", fontSize: 14, lineHeight: 1.7, theme: "light" }}
+        appearance={{
+          fontFamily: "JetBrains Mono",
+          fontSize: 14,
+          lineHeight: 1.7,
+          theme: "light",
+          pageWidth: "default",
+        }}
         textTypes={{ markdownView: "split", markdownSyncScroll: true, autoSave: false, autoSaveDelayMs: 1200 }}
         shortcuts={{ find: "Ctrl+F", projectFind: "Ctrl+Shift+F" }}
         recentCount={1}
         updateStatus="idle"
         onChangeLocale={vi.fn()}
         onChangeTheme={onChangeTheme}
+        onChangePageWidth={onChangePageWidth}
         onChangeFontFamily={vi.fn()}
         onChangeFontSize={vi.fn()}
         onChangeLineHeight={vi.fn()}
@@ -366,6 +460,9 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     fireEvent.click(screen.getByRole("radio", { name: /深邃暗/ }));
     expect(onChangeTheme).toHaveBeenCalledWith("dark");
 
+    fireEvent.click(screen.getByRole("radio", { name: /较宽/ }));
+    expect(onChangePageWidth).toHaveBeenCalledWith("wide");
+
     fireEvent.click(screen.getByRole("button", { name: /快捷键/ }));
     fireEvent.click(screen.getByRole("button", { name: "Ctrl+F" }));
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
@@ -373,6 +470,75 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("supports keyboard navigation (Arrow keys, F2 rename, Delete) in FileTree", () => {
+    const childFile = {
+      name: "guide.md",
+      path: "D:\\ws\\docs\\guide.md",
+      is_dir: false,
+      extension: "md" as const,
+    };
+    const folder = {
+      name: "docs",
+      path: "D:\\ws\\docs",
+      is_dir: true,
+      children: [childFile],
+    };
+    const rootFile = {
+      name: "README.md",
+      path: "D:\\ws\\README.md",
+      is_dir: false,
+      extension: "md" as const,
+    };
+
+    expect(flattenVisibleTree([folder, rootFile], new Set()).map((i) => i.node.name)).toEqual([
+      "docs",
+      "README.md",
+    ]);
+    expect(
+      flattenVisibleTree([folder, rootFile], new Set([folder.path])).map((i) => i.node.name),
+    ).toEqual(["docs", "guide.md", "README.md"]);
+
+    const onToggleDir = vi.fn();
+    const onRenameNode = vi.fn();
+    const onDeleteNode = vi.fn();
+
+    render(
+      <FileTree
+        nodes={[folder, rootFile]}
+        expanded={new Set([folder.path])}
+        onToggleDir={onToggleDir}
+        onOpenFile={vi.fn()}
+        onOpenContextMenu={vi.fn()}
+        onRenameNode={onRenameNode}
+        onDeleteNode={onDeleteNode}
+        t={t}
+      />,
+    );
+
+    const docsBtn = screen.getByRole("button", { name: "docs" });
+    const guideBtn = screen.getByRole("button", { name: "guide.md" });
+    const readmeBtn = screen.getByRole("button", { name: "README.md" });
+
+    docsBtn.focus();
+    fireEvent.keyDown(docsBtn, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(guideBtn);
+
+    fireEvent.keyDown(guideBtn, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(readmeBtn);
+
+    fireEvent.keyDown(readmeBtn, { key: "F2" });
+    expect(onRenameNode).toHaveBeenCalledWith(rootFile);
+
+    fireEvent.keyDown(readmeBtn, { key: "Delete" });
+    expect(onDeleteNode).toHaveBeenCalledWith(rootFile);
+
+    fireEvent.keyDown(guideBtn, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(docsBtn);
+
+    fireEvent.keyDown(docsBtn, { key: "ArrowLeft" });
+    expect(onToggleDir).toHaveBeenCalledWith(folder.path);
   });
 
   it("navigates and selects highlighted matches in SearchModal", () => {

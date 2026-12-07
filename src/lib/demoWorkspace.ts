@@ -1,4 +1,5 @@
-import type { FileKind, FileNode, SearchMatch } from "../types/workspace";
+import type { FileKind, FileNode, SearchMatch, SearchOptions } from "../types/workspace";
+import { compileSearchRegex } from "./search";
 
 export const DEMO_WORKSPACE_ROOT = "D:\\Documents\\Folio-Guide";
 
@@ -182,16 +183,27 @@ export function demoDeleteEntry(path: string): void {
   demoDirs.delete(path);
 }
 
-export function demoSearchWorkspace(extensions: FileKind[], query: string): SearchMatch[] {
-  const needle = query.trim().toLocaleLowerCase();
-  if (!needle) return [];
+export function demoSearchWorkspace(
+  extensions: FileKind[],
+  query: string,
+  options?: Partial<SearchOptions>,
+): SearchMatch[] {
+  const { regex, error } = compileSearchRegex(query, options);
+  if (error) {
+    throw new Error(`Invalid regular expression: ${error}`);
+  }
+  if (!regex) return [];
   const allowed = new Set(extensions);
   const matches: SearchMatch[] = [];
-  for (const [path, content] of demoFiles.entries()) {
+  const sortedEntries = [...demoFiles.entries()].sort((a, b) =>
+    a[0].toLowerCase().localeCompare(b[0].toLowerCase()),
+  );
+  for (const [path, content] of sortedEntries) {
     const kind = inferKind(path);
     if (!kind || !allowed.has(kind)) continue;
     content.split(/\r?\n/).forEach((line, index) => {
-      if (line.toLocaleLowerCase().includes(needle)) {
+      regex.lastIndex = 0;
+      if (regex.test(line)) {
         matches.push({ path, line: index + 1, text: line });
       }
     });

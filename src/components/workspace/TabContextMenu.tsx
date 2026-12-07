@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Columns2, CopyX, SquareX, Unlink2, X } from "lucide-react";
+import { Columns2, CopyX, RotateCcw, SquareX, Unlink2, X } from "lucide-react";
 import type { Translator } from "../../lib/i18n";
 
 export interface TabContextMenuState {
@@ -14,7 +14,9 @@ export interface TabContextMenuProps {
   canCompare: boolean;
   compareDisabledReason?: string;
   canCloseOthers: boolean;
+  canReopenClosed?: boolean;
   onToggleCompare: (path: string) => void;
+  onReopenClosedTab?: () => void;
   onCloseTab: (path: string) => void;
   onCloseOtherTabs: (path: string) => void;
   onCloseAllTabs: () => void;
@@ -28,7 +30,9 @@ export function TabContextMenu({
   canCompare,
   compareDisabledReason,
   canCloseOthers,
+  canReopenClosed = false,
   onToggleCompare,
+  onReopenClosedTab,
   onCloseTab,
   onCloseOtherTabs,
   onCloseAllTabs,
@@ -93,6 +97,28 @@ export function TabContextMenu({
       </button>
 
       <div className="menu-separator" role="separator" />
+
+      {onReopenClosedTab && (
+        <>
+          <button
+            type="button"
+            className="menu-item"
+            role="menuitem"
+            disabled={!canReopenClosed}
+            onClick={() => {
+              onReopenClosedTab();
+              onClose();
+            }}
+          >
+            <span className="menu-item-icon">
+              <RotateCcw size={13.5} strokeWidth={1.85} />
+            </span>
+            <span className="menu-item-label">{t("恢复已关闭标签页")}</span>
+            <kbd className="keycap">Ctrl+Shift+T</kbd>
+          </button>
+          <div className="menu-separator" role="separator" />
+        </>
+      )}
 
       <button
         type="button"

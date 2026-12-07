@@ -50,6 +50,8 @@ export interface SidebarProps {
   onToggleDir: (path: string) => void;
   onOpenFile: (node: FileNode) => void;
   onOpenContextMenu: (node: FileNode, x: number, y: number) => void;
+  onRenameNode?: (node: FileNode) => void;
+  onDeleteNode?: (node: FileNode) => void;
   onSelectTheme: (theme: ThemePreference) => void;
   onToggleLocale: () => void;
   onOpenSettings: () => void;
@@ -94,6 +96,8 @@ export function Sidebar({
   onToggleDir,
   onOpenFile,
   onOpenContextMenu,
+  onRenameNode,
+  onDeleteNode,
   onSelectTheme,
   onToggleLocale,
   onOpenSettings,
@@ -275,6 +279,8 @@ export function Sidebar({
             onToggleDir={onToggleDir}
             onOpenFile={onOpenFile}
             onOpenContextMenu={onOpenContextMenu}
+            onRenameNode={onRenameNode}
+            onDeleteNode={onDeleteNode}
             t={t}
           />
         ) : (

@@ -1,16 +1,23 @@
-import type { MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import {
   BookOpen,
   ChevronRight,
   Code2,
   Columns2,
   FolderTree,
+  Keyboard,
   ListTree,
   Menu,
+  Minus,
+  MoreHorizontal,
   PanelLeftOpen,
+  Pin,
+  Plus,
   Save,
   Search,
   Settings,
+  SlidersHorizontal,
+  Sparkles,
   Table,
   Unlink2,
 } from "lucide-react";
@@ -18,13 +25,16 @@ import type {
   CsvViewMode,
   FileKind,
   JsonViewMode,
+  PageWidth,
   SaveState,
   ViewMode,
 } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { breadcrumbSegments } from "../../lib/paths";
 import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
+import { MAX_CONTENT_ZOOM, MIN_CONTENT_ZOOM } from "../../lib/preferences";
 import { WindowControls } from "../chrome/WindowControls";
+import { PageWidthPicker } from "./PageWidthPicker";
 
 export interface EditorHeaderProps {
   workspaceRoot: string;
@@ -41,6 +51,16 @@ export interface EditorHeaderProps {
   toolFeedback?: string;
   isDirty: boolean;
   saveState: SaveState;
+  pageWidth?: PageWidth;
+  contentZoom?: number;
+  alwaysOnTop?: boolean;
+  onChangePageWidth?: (width: PageWidth) => void;
+  onZoomIn?: () => void;
+  onZoomOut?: () => void;
+  onResetZoom?: () => void;
+  onToggleAlwaysOnTop?: () => void;
+  onFormatPangu?: () => void;
+  onOpenShortcuts?: () => void;
   onExpandSidebar: () => void;
   onToggleMenu: () => void;
   onOpenSearch: () => void;
@@ -70,6 +90,16 @@ export function EditorHeader({
   toolFeedback,
   isDirty,
   saveState,
+  pageWidth = "default",
+  contentZoom = 100,
+  alwaysOnTop = false,
+  onChangePageWidth,
+  onZoomIn,
+  onZoomOut,
+  onResetZoom,
+  onToggleAlwaysOnTop,
+  onFormatPangu,
+  onOpenShortcuts,
   onExpandSidebar,
   onToggleMenu,
   onOpenSearch,
@@ -84,6 +114,26 @@ export function EditorHeader({
   t,
 }: EditorHeaderProps) {
   const segments = currentPath ? breadcrumbSegments(workspaceRoot, currentPath) : [];
+  const [docMenuOpen, setDocMenuOpen] = useState(false);
+  const docMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!docMenuOpen) return;
+    const onPointerDown = (event: globalThis.MouseEvent) => {
+      if (docMenuRef.current && !docMenuRef.current.contains(event.target as Node)) {
+        setDocMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDocMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [docMenuOpen]);
 
   const handleDragMouseDown = (event: MouseEvent<HTMLDivElement>) => {
     if (event.button === 0 && event.detail === 1 && isDesktopRuntime()) {
@@ -278,6 +328,164 @@ export function EditorHeader({
             <span>{saveState === "saving" ? t("保存中…") : t("保存")}</span>
           </button>
         )}
+
+        {alwaysOnTop && onToggleAlwaysOnTop && (
+          <button
+            type="button"
+            className="icon-btn is-active"
+            title={t("取消窗口置顶")}
+            aria-label={t("取消窗口置顶")}
+            aria-pressed="true"
+            onClick={onToggleAlwaysOnTop}
+          >
+            <Pin size={14} strokeWidth={2} />
+          </button>
+        )}
+
+        <div className="doc-menu-wrap" ref={docMenuRef}>
+          <button
+            type="button"
+            className={`icon-btn ${docMenuOpen ? "is-active" : ""}`}
+            title={t("文档菜单")}
+            aria-label={t("文档菜单")}
+            aria-haspopup="dialog"
+            aria-expanded={docMenuOpen}
+            onClick={() => setDocMenuOpen((open) => !open)}
+          >
+            <MoreHorizontal size={15.5} strokeWidth={1.9} />
+          </button>
+
+          {docMenuOpen && (
+            <div className="doc-menu-popover" role="dialog" aria-label={t("文档菜单")}>
+              <div className="doc-menu-section">
+                <div className="doc-menu-header">
+                  <span className="doc-menu-title">{t("页宽设置")}</span>
+                  <span className="doc-menu-hint">{t("为当前窗口选择合适页宽")}</span>
+                </div>
+                <PageWidthPicker
+                  value={pageWidth}
+                  onChange={(nextWidth) => onChangePageWidth?.(nextWidth)}
+                  t={t}
+                />
+              </div>
+
+              {(onZoomOut || onZoomIn || onResetZoom) && (
+                <>
+                  <div className="menu-separator" />
+                  <div className="doc-menu-row">
+                    <span className="doc-menu-row-label">{t("正文缩放")}</span>
+                    <div className="zoom-stepper" role="group" aria-label={t("正文缩放")}>
+                      <button
+                        type="button"
+                        className="zoom-step-btn"
+                        title={t("缩小正文")}
+                        aria-label={t("缩小正文")}
+                        disabled={contentZoom <= MIN_CONTENT_ZOOM}
+                        onClick={onZoomOut}
+                      >
+                        <Minus size={12.5} strokeWidth={2} />
+                      </button>
+                      <button
+                        type="button"
+                        className="zoom-value-btn"
+                        title={t("恢复默认缩放")}
+                        aria-label={t("恢复默认缩放")}
+                        onClick={onResetZoom}
+                      >
+                        {contentZoom}%
+                      </button>
+                      <button
+                        type="button"
+                        className="zoom-step-btn"
+                        title={t("放大正文")}
+                        aria-label={t("放大正文")}
+                        disabled={contentZoom >= MAX_CONTENT_ZOOM}
+                        onClick={onZoomIn}
+                      >
+                        <Plus size={12.5} strokeWidth={2} />
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {onToggleAlwaysOnTop && (
+                <div className="doc-menu-row">
+                  <span className="doc-menu-row-label">
+                    <Pin size={13.5} strokeWidth={1.9} className="doc-menu-row-icon" />
+                    <span>{t("窗口置顶")}</span>
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={alwaysOnTop}
+                    aria-label={t("窗口置顶")}
+                    className={`toggle-switch is-compact ${alwaysOnTop ? "is-on" : ""}`}
+                    onClick={onToggleAlwaysOnTop}
+                  >
+                    <span className="toggle-thumb" />
+                  </button>
+                </div>
+              )}
+
+              {onFormatPangu && (fileKind === "md" || fileKind === "text") && (
+                <>
+                  <div className="menu-separator" />
+                  <button
+                    type="button"
+                    className="menu-item"
+                    disabled={compareMode}
+                    title={
+                      compareMode
+                        ? t("分页对比模式下暂不支持排版优化")
+                        : t("自动在中英文与数字之间补齐空格，跳过代码与链接")
+                    }
+                    onClick={() => {
+                      setDocMenuOpen(false);
+                      onFormatPangu();
+                    }}
+                  >
+                    <span className="menu-item-icon">
+                      <Sparkles size={14} strokeWidth={1.85} />
+                    </span>
+                    <span className="menu-item-label">{t("盘古之白（中英文加空格）")}</span>
+                  </button>
+                </>
+              )}
+
+              <div className="menu-separator" />
+              {onOpenShortcuts && (
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    setDocMenuOpen(false);
+                    onOpenShortcuts();
+                  }}
+                >
+                  <span className="menu-item-icon">
+                    <Keyboard size={14} strokeWidth={1.85} />
+                  </span>
+                  <span className="menu-item-label">{t("快捷键速查")}</span>
+                  <kbd className="keycap">Ctrl+/</kbd>
+                </button>
+              )}
+              <button
+                type="button"
+                className="menu-item"
+                onClick={() => {
+                  setDocMenuOpen(false);
+                  onOpenSettings();
+                }}
+              >
+                <span className="menu-item-icon">
+                  <SlidersHorizontal size={14} strokeWidth={1.85} />
+                </span>
+                <span className="menu-item-label">{t("更多外观设置…")}</span>
+              </button>
+            </div>
+          )}
+        </div>
 
         {!sidebarVisible && (
           <>

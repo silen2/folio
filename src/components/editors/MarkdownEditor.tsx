@@ -1,5 +1,7 @@
 import {
   isValidElement,
+  useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -9,9 +11,115 @@ import {
 } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import rehypeHighlight from "rehype-highlight";
 import { Check, Copy, X } from "lucide-react";
-import type { ViewMode } from "../../types/workspace";
+import type { ResolvedTheme, ViewMode } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import { splitHighlightSegments } from "../../lib/search";
+import { MermaidBlock } from "./MermaidBlock";
+
+export interface MarkdownSearchHighlight {
+  query: string;
+  caseSensitive: boolean;
+  regex: boolean;
+  activeIndex: number;
+  focusNonce?: number;
+}
+
+interface HastNode {
+  type: string;
+  value?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+}
+
+function hasSkippedClass(properties?: Record<string, unknown>): boolean {
+  const raw = properties?.className;
+  const classes = Array.isArray(raw)
+    ? raw.map(String)
+    : typeof raw === "string"
+      ? raw.split(/\s+/)
+      : [];
+  return classes.some(
+    (cls) =>
+      cls === "katex" ||
+      cls === "katex-mathml" ||
+      cls === "katex-html" ||
+      cls === "language-mermaid",
+  );
+}
+
+function createRehypeSearchHighlight(
+  query: string,
+  caseSensitive: boolean,
+  regex: boolean,
+) {
+  return () => (tree: HastNode) => {
+    let matchCounter = 0;
+
+    const visit = (node: HastNode) => {
+      if (!node.children || node.children.length === 0) return;
+      if (
+        node.type === "element" &&
+        (node.tagName === "script" ||
+          node.tagName === "style" ||
+          node.tagName === "math" ||
+          node.tagName === "svg" ||
+          hasSkippedClass(node.properties))
+      ) {
+        return;
+      }
+      const nextChildren: HastNode[] = [];
+      for (const child of node.children) {
+        if (child.type === "text" && child.value) {
+          const segments = splitHighlightSegments(child.value, query, {
+            caseSensitive,
+            regex,
+          });
+          if (segments.length === 1 && !segments[0].match) {
+            nextChildren.push(child);
+            continue;
+          }
+          for (const seg of segments) {
+            if (!seg.match) {
+              nextChildren.push({ type: "text", value: seg.text });
+            } else {
+              const currentIdx = matchCounter;
+              matchCounter += 1;
+              nextChildren.push({
+                type: "element",
+                tagName: "mark",
+                properties: {
+                  className: ["md-search-mark"],
+                  dataSearchIndex: String(currentIdx),
+                },
+                children: [{ type: "text", value: seg.text }],
+              });
+            }
+          }
+        } else {
+          visit(child);
+          nextChildren.push(child);
+        }
+      }
+      node.children = nextChildren;
+    };
+
+    visit(tree);
+  };
+}
+
+function extractReactText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractReactText).join("");
+  if (isValidElement(node)) {
+    return extractReactText((node.props as { children?: ReactNode })?.children);
+  }
+  return "";
+}
 
 export interface OutlineHeading {
   index: number;
@@ -35,7 +143,9 @@ export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
       headings.push({
         index,
         level: match[1].length as 1 | 2 | 3,
-        text: match[2].replace(/[*_`~]/g, ""),
+        text: match[2]
+          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+          .replace(/[*_`~]/g, ""),
       });
       index += 1;
     }
@@ -43,11 +153,35 @@ export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
   return headings;
 }
 
+export function computeActiveHeadingIndex(
+  relativeTops: number[],
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  threshold = 72,
+): number {
+  if (relativeTops.length === 0) return -1;
+  if (scrollHeight > clientHeight + 4 && scrollTop + clientHeight >= scrollHeight - 8) {
+    return relativeTops.length - 1;
+  }
+  let active = -1;
+  for (let i = 0; i < relativeTops.length; i += 1) {
+    if (relativeTops[i] <= threshold) {
+      active = i;
+    } else {
+      break;
+    }
+  }
+  return active >= 0 ? active : 0;
+}
+
 function CodeBlockCard({
   children,
+  resolvedTheme,
   t,
 }: {
   children?: ReactNode;
+  resolvedTheme: ResolvedTheme;
   t: Translator;
 }) {
   const [copied, setCopied] = useState(false);
@@ -61,8 +195,12 @@ function CodeBlockCard({
   const language = langMatch ? langMatch[1] : "text";
   const rawCode =
     codeChild && codeChild.props?.children != null
-      ? String(codeChild.props.children).replace(/\n$/, "")
+      ? extractReactText(codeChild.props.children).replace(/\n$/, "")
       : "";
+
+  if (language.toLowerCase() === "mermaid") {
+    return <MermaidBlock code={rawCode} resolvedTheme={resolvedTheme} t={t} />;
+  }
 
   const handleCopy = async () => {
     try {
@@ -94,13 +232,21 @@ function CodeBlockCard({
 
 export function MarkdownPreviewArticle({
   value,
+  resolvedTheme = "light",
   onOpenLink,
+  searchHighlight,
+  onPreviewMatchCount,
   t,
 }: {
   value: string;
+  resolvedTheme?: ResolvedTheme;
   onOpenLink: (href: string) => void;
+  searchHighlight?: MarkdownSearchHighlight;
+  onPreviewMatchCount?: (count: number) => void;
   t: Translator;
 }) {
+  const articleRef = useRef<HTMLElement>(null);
+
   const handleArticleClick = (event: MouseEvent<HTMLElement>) => {
     const anchor = (event.target as Element).closest("a") as HTMLAnchorElement | null;
     const href = anchor?.getAttribute("href");
@@ -112,15 +258,69 @@ export function MarkdownPreviewArticle({
   const components = useMemo(
     () => ({
       pre: ({ children }: { children?: ReactNode }) => (
-        <CodeBlockCard t={t}>{children}</CodeBlockCard>
+        <CodeBlockCard resolvedTheme={resolvedTheme} t={t}>
+          {children}
+        </CodeBlockCard>
       ),
     }),
-    [t],
+    [resolvedTheme, t],
   );
 
+  const activeQuery = searchHighlight?.query.trim() ? searchHighlight.query : "";
+  const activeCase = Boolean(searchHighlight?.caseSensitive);
+  const activeRegex = Boolean(searchHighlight?.regex);
+
+  const remarkPlugins = useMemo(() => [remarkGfm, remarkMath], []);
+
+  const rehypePlugins = useMemo(() => {
+    const plugins: unknown[] = [
+      [rehypeKatex, { throwOnError: false, strict: false }],
+      [rehypeHighlight, { detect: false, ignoreMissing: true, plainText: ["mermaid"] }],
+    ];
+    if (activeQuery) {
+      plugins.push(createRehypeSearchHighlight(activeQuery, activeCase, activeRegex));
+    }
+    return plugins;
+  }, [activeCase, activeQuery, activeRegex]);
+
+  useEffect(() => {
+    const root = articleRef.current;
+    if (!root) return;
+    const marks = root.querySelectorAll<HTMLElement>("mark.md-search-mark");
+    onPreviewMatchCount?.(marks.length);
+
+    const targetIndex =
+      marks.length > 0
+        ? Math.max(0, Math.min(searchHighlight?.activeIndex ?? 0, marks.length - 1))
+        : -1;
+
+    marks.forEach((mark, idx) => {
+      mark.classList.toggle("is-active", idx === targetIndex);
+    });
+
+    if (targetIndex >= 0) {
+      const target = marks[targetIndex];
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+  }, [
+    activeCase,
+    activeQuery,
+    activeRegex,
+    onPreviewMatchCount,
+    searchHighlight?.activeIndex,
+    searchHighlight?.focusNonce,
+    value,
+  ]);
+
   return (
-    <article className="markdown-article" onClick={handleArticleClick}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+    <article ref={articleRef} className="markdown-article" onClick={handleArticleClick}>
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins as never}
+        rehypePlugins={rehypePlugins as never}
+        components={components}
+      >
         {value}
       </ReactMarkdown>
     </article>
@@ -130,8 +330,11 @@ export function MarkdownPreviewArticle({
 export interface MarkdownEditorProps {
   value: string;
   viewMode: ViewMode;
+  resolvedTheme?: ResolvedTheme;
   outlineOpen: boolean;
   syncScroll?: boolean;
+  searchHighlight?: MarkdownSearchHighlight;
+  onPreviewMatchCount?: (count: number) => void;
   onCloseOutline: () => void;
   onChange: (value: string) => void;
   onOpenLink: (href: string) => void;
@@ -142,8 +345,11 @@ export interface MarkdownEditorProps {
 export function MarkdownEditor({
   value,
   viewMode,
+  resolvedTheme = "light",
   outlineOpen,
   syncScroll = true,
+  searchHighlight,
+  onPreviewMatchCount,
   onCloseOutline,
   onChange,
   onOpenLink,
@@ -152,12 +358,69 @@ export function MarkdownEditor({
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const outlineRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const syncLockRef = useRef<"editor" | "preview" | null>(null);
   const syncTimerRef = useRef<number>();
+  const spyRafRef = useRef<number>();
+  const clickLockUntilRef = useRef<number>(0);
   const [splitRatio, setSplitRatio] = useState(50);
   const [dragging, setDragging] = useState(false);
+  const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
 
   const headings = useMemo(() => extractMarkdownHeadings(value), [value]);
+
+  const updateActiveHeading = useCallback(() => {
+    const container = previewRef.current;
+    if (!container || headings.length === 0) {
+      setActiveHeadingIndex(-1);
+      return;
+    }
+    const targets = Array.from(container.querySelectorAll<HTMLElement>("h1, h2, h3"));
+    if (targets.length === 0) {
+      setActiveHeadingIndex(-1);
+      return;
+    }
+    const containerTop = container.getBoundingClientRect().top;
+    const relativeTops = targets.map((el) => el.getBoundingClientRect().top - containerTop);
+    const nextIdx = computeActiveHeadingIndex(
+      relativeTops,
+      container.scrollTop,
+      container.clientHeight,
+      container.scrollHeight,
+    );
+    setActiveHeadingIndex((prev) => (prev === nextIdx ? prev : nextIdx));
+  }, [headings.length]);
+
+  useEffect(() => {
+    if (viewMode === "text") return;
+    updateActiveHeading();
+  }, [outlineOpen, updateActiveHeading, value, viewMode]);
+
+  useEffect(() => {
+    if (!outlineOpen || activeHeadingIndex < 0) return;
+    const activeBtn = outlineRefs.current.get(activeHeadingIndex);
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeHeadingIndex, outlineOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (spyRafRef.current !== undefined) {
+        window.cancelAnimationFrame(spyRafRef.current);
+      }
+      window.clearTimeout(syncTimerRef.current);
+    };
+  }, []);
+
+  const scheduleScrollSpy = () => {
+    if (Date.now() < clickLockUntilRef.current) return;
+    if (spyRafRef.current !== undefined) return;
+    spyRafRef.current = window.requestAnimationFrame(() => {
+      spyRafRef.current = undefined;
+      updateActiveHeading();
+    });
+  };
 
   const scheduleUnlock = () => {
     window.clearTimeout(syncTimerRef.current);
@@ -180,6 +443,7 @@ export function MarkdownEditor({
   };
 
   const handlePreviewScroll = () => {
+    scheduleScrollSpy();
     if (!syncScroll || viewMode !== "split" || syncLockRef.current === "editor") return;
     const editor = textareaRef.current;
     const preview = previewRef.current;
@@ -214,6 +478,8 @@ export function MarkdownEditor({
   };
 
   const jumpToHeading = (headingIndex: number) => {
+    setActiveHeadingIndex(headingIndex);
+    clickLockUntilRef.current = Date.now() + 450;
     const container = previewRef.current;
     if (!container) return;
     const targets = container.querySelectorAll("h1, h2, h3");
@@ -259,7 +525,14 @@ export function MarkdownEditor({
           className="markdown-preview-scroll"
           onScroll={handlePreviewScroll}
         >
-          <MarkdownPreviewArticle value={value} onOpenLink={onOpenLink} t={t} />
+          <MarkdownPreviewArticle
+            value={value}
+            resolvedTheme={resolvedTheme}
+            onOpenLink={onOpenLink}
+            searchHighlight={searchHighlight}
+            onPreviewMatchCount={onPreviewMatchCount}
+            t={t}
+          />
         </div>
       )}
 
@@ -279,17 +552,25 @@ export function MarkdownEditor({
           </div>
           <div className="markdown-outline-list">
             {headings.length > 0 ? (
-              headings.map((item) => (
-                <button
-                  key={`${item.index}-${item.text}`}
-                  type="button"
-                  className={`outline-item level-${item.level}`}
-                  title={item.text}
-                  onClick={() => jumpToHeading(item.index)}
-                >
-                  {item.text}
-                </button>
-              ))
+              headings.map((item) => {
+                const isActive = item.index === activeHeadingIndex;
+                return (
+                  <button
+                    key={`${item.index}-${item.text}`}
+                    ref={(node) => {
+                      if (node) outlineRefs.current.set(item.index, node);
+                      else outlineRefs.current.delete(item.index);
+                    }}
+                    type="button"
+                    className={`outline-item level-${item.level} ${isActive ? "is-active" : ""}`}
+                    aria-current={isActive ? "location" : undefined}
+                    title={item.text}
+                    onClick={() => jumpToHeading(item.index)}
+                  >
+                    {item.text}
+                  </button>
+                );
+              })
             ) : (
               <div className="outline-empty">{t("暂无标题")}</div>
             )}

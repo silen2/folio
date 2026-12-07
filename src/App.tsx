@@ -28,21 +28,33 @@ import type {
   SearchFocus,
   SearchMatch,
   ViewMode,
+  WorkspaceChangeEvent,
 } from "./types/workspace";
 import {
   ALL_FILE_KINDS,
   baseName,
   expandedPathsForFile,
   findNodeByPath,
+  isPathAffectedByChanges,
   isPathInsideWorkspace,
   joinEntryPath,
+  normalizePathKey,
   parentDir,
   resolveWorkspaceLink,
+  samePath,
   supportedFileKind,
 } from "./lib/paths";
 import { parseCsvTable, serializeCsv } from "./lib/csv";
 import { prettyJsonOrRaw, transformJson } from "./lib/json";
-import { findInText, lineRange } from "./lib/search";
+import { formatPanguSpacing } from "./lib/pangu";
+import {
+  compileSearchRegex,
+  findAllMatchesInText,
+  lineRange,
+  replaceAllInText,
+  replaceSingleOccurrence,
+  type TextMatch,
+} from "./lib/search";
 import {
   canStartCompare,
   getValidCompareTabs,
@@ -50,7 +62,12 @@ import {
   resolveComparePair,
 } from "./lib/tabs";
 import { normaliseShortcut } from "./lib/shortcuts";
-import { DEFAULT_SIDEBAR_WIDTH } from "./lib/preferences";
+import {
+  CONTENT_ZOOM_STEP,
+  DEFAULT_CONTENT_ZOOM,
+  DEFAULT_SIDEBAR_WIDTH,
+  clampContentZoom,
+} from "./lib/preferences";
 import { DEMO_WORKSPACE_ROOT, isDemoMode } from "./lib/demoWorkspace";
 import {
   chooseWorkspaceDirectory,
@@ -62,18 +79,23 @@ import {
   filterExistingDirectories,
   getStartupFile,
   isDesktopRuntime,
+  onWorkspaceChanged,
   readTextFile,
   renameWorkspaceEntry,
   resolveDropTarget,
   scanWorkspace,
   searchWorkspace,
+  setDesktopAlwaysOnTop,
   setDesktopWindowTitle,
+  unwatchWorkspace,
+  watchWorkspace,
   writeWorkspaceTextFile,
 } from "./lib/desktop";
 import { usePreferences } from "./hooks/usePreferences";
 import { useUpdater } from "./hooks/useUpdater";
 import { MainMenu } from "./components/chrome/MainMenu";
 import { StatusBar } from "./components/chrome/StatusBar";
+import { ToastStack, type ToastItem, type ToastTone } from "./components/chrome/ToastStack";
 import { WelcomeView } from "./components/welcome/WelcomeView";
 import { Sidebar } from "./components/workspace/Sidebar";
 import { TabBar } from "./components/workspace/TabBar";
@@ -81,6 +103,8 @@ import {
   TabContextMenu,
   type TabContextMenuState,
 } from "./components/workspace/TabContextMenu";
+import { ExternalChangeBanner } from "./components/workspace/ExternalChangeBanner";
+import { FindReplaceBar } from "./components/workspace/FindReplaceBar";
 import { ContextMenu, type ContextMenuState } from "./components/workspace/ContextMenu";
 import { EditorHeader } from "./components/workspace/EditorHeader";
 import { EmptyEditorState } from "./components/editors/EmptyEditorState";
@@ -88,7 +112,9 @@ import { MarkdownEditor } from "./components/editors/MarkdownEditor";
 import { SplitCompareView } from "./components/editors/SplitCompareView";
 import { JsonTreeView } from "./components/editors/JsonTreeView";
 import { PlainTextEditor } from "./components/editors/PlainTextEditor";
-import { SettingsModal } from "./components/overlays/SettingsModal";
+import { SettingsModal, type SettingsTab } from "./components/overlays/SettingsModal";
+import { ShortcutsModal } from "./components/overlays/ShortcutsModal";
+import { QuickOpenModal } from "./components/overlays/QuickOpenModal";
 import { SearchModal } from "./components/overlays/SearchModal";
 import { EntryModal } from "./components/overlays/EntryModal";
 import { ConfirmDialog } from "./components/overlays/ConfirmDialog";
@@ -112,6 +138,46 @@ type EntryModalState =
   | { mode: "create"; parentPath: string }
   | { mode: "rename"; node: FileNode };
 
+function getActiveSelectionText(): string {
+  const activeEl = document.activeElement;
+  if (
+    activeEl instanceof HTMLTextAreaElement ||
+    (activeEl instanceof HTMLInputElement &&
+      activeEl.type !== "checkbox" &&
+      activeEl.type !== "radio")
+  ) {
+    const start = activeEl.selectionStart ?? 0;
+    const end = activeEl.selectionEnd ?? 0;
+    if (end > start) {
+      return activeEl.value.slice(start, end);
+    }
+  }
+  return window.getSelection()?.toString() ?? "";
+}
+
+function isSameOrDescendantPath(
+  entryPath: string,
+  candidatePath: string,
+  isDir: boolean,
+): boolean {
+  if (samePath(entryPath, candidatePath)) return true;
+  return isDir && isPathInsideWorkspace(entryPath, candidatePath);
+}
+
+function rewriteMovedPath(
+  candidatePath: string,
+  oldPath: string,
+  newPath: string,
+  isDir: boolean,
+): string {
+  if (samePath(candidatePath, oldPath)) return newPath;
+  if (!isDir || !isPathInsideWorkspace(oldPath, candidatePath)) return candidatePath;
+  const oldTrimmed = oldPath.replace(/[\\/]+$/, "");
+  const newTrimmed = newPath.replace(/[\\/]+$/, "");
+  const suffix = candidatePath.slice(oldTrimmed.length);
+  return `${newTrimmed}${suffix}`;
+}
+
 export function App() {
   const prefs = usePreferences();
   const { t } = prefs;
@@ -120,6 +186,7 @@ export function App() {
   const demoEnabled = useMemo(() => !isDesktopRuntime() && isDemoMode(), []);
 
   const [maximized, setMaximized] = useState(false);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [root, setRoot] = useState<string | undefined>(() => {
     const paramRoot = launchParams.get("workspace");
     if (paramRoot) return paramRoot;
@@ -151,14 +218,39 @@ export function App() {
   const [fileHistoryIndex, setFileHistoryIndex] = useState(-1);
 
   const [outlineOpen, setOutlineOpen] = useState(false);
-  const [toolFeedback, setToolFeedback] = useState<string>();
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastsRef = useRef<ToastItem[]>([]);
   const [csvSearchCell, setCsvSearchCell] = useState<{ rowId: string; key: string }>();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [searchScope, setSearchScope] = useState<"file" | "project" | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("appearance");
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [quickOpenVisible, setQuickOpenVisible] = useState(false);
+  const [closedTabsCount, setClosedTabsCount] = useState(0);
+  const closedTabsRef = useRef<FileNode[]>([]);
+
+  // Project-wide Search Modal (Ctrl+Shift+F)
+  const [projectSearchOpen, setProjectSearchOpen] = useState(false);
+  const [projectSearchQuery, setProjectSearchQuery] = useState("");
+  const [projectCaseSensitive, setProjectCaseSensitive] = useState(false);
+  const [projectRegex, setProjectRegex] = useState(false);
+  const [projectSearchKinds, setProjectSearchKinds] = useState<FileKind[]>(() => [...ALL_FILE_KINDS]);
+  const [projectSearchMatches, setProjectSearchMatches] = useState<SearchMatch[]>([]);
+  const [projectSearchError, setProjectSearchError] = useState<string>();
+
+  // In-File Floating Find & Replace Bar (Ctrl+F / Ctrl+H)
+  const [findBarOpen, setFindBarOpen] = useState(false);
+  const [findBarReplaceOpen, setFindBarReplaceOpen] = useState(false);
+  const [findBarOpenSignal, setFindBarOpenSignal] = useState(0);
+  const [findQuery, setFindQuery] = useState("");
+  const [replaceQuery, setReplaceQuery] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findRegex, setFindRegex] = useState(false);
+  const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const [findFocusNonce, setFindFocusNonce] = useState(0);
+  const [previewMatchCount, setPreviewMatchCount] = useState<number | null>(null);
+
   const [pendingSearchFocus, setPendingSearchFocus] = useState<SearchFocus>();
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState>();
@@ -173,8 +265,19 @@ export function App() {
   const csvGridRef = useRef<AgGridReact<CsvGridRow>>(null);
   const tabsRef = useRef<OpenTab[]>(tabs);
   tabsRef.current = tabs;
+  const activeTabPathRef = useRef<string | undefined>(activeTabPath);
+  activeTabPathRef.current = activeTabPath;
+  const comparePairRef = useRef<ComparePair | null>(comparePair);
+  comparePairRef.current = comparePair;
+  const fileHistoryRef = useRef<FileNode[]>(fileHistory);
+  fileHistoryRef.current = fileHistory;
+  const fileHistoryIndexRef = useRef<number>(fileHistoryIndex);
+  fileHistoryIndexRef.current = fileHistoryIndex;
   const rootRef = useRef<string | undefined>(root);
   rootRef.current = root;
+  const rescanSeqRef = useRef(0);
+  const openFileSeqRef = useRef(0);
+  const projectSearchSeqRef = useRef(0);
 
   const activeTab = useMemo(
     () => tabs.find((tab) => tab.node.path === activeTabPath),
@@ -200,8 +303,10 @@ export function App() {
 
   const allowNativeClose = useRef(false);
   const didCheckStartup = useRef(false);
-  const feedbackTimerRef = useRef<number>();
+  const toastIdRef = useRef(0);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
   const savingPathsRef = useRef<Set<string>>(new Set());
+  const recentSelfSavesRef = useRef<Map<string, number>>(new Map());
   const recentFoldersRef = useRef<string[]>(prefs.recentFolders);
   recentFoldersRef.current = prefs.recentFolders;
 
@@ -262,10 +367,72 @@ export function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [pruneMissingRecentFolders, root]);
 
-  const showToolFeedback = useCallback((message: string) => {
-    setToolFeedback(message);
-    window.clearTimeout(feedbackTimerRef.current);
-    feedbackTimerRef.current = window.setTimeout(() => setToolFeedback(undefined), 2600);
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    const next = toastsRef.current.filter((item) => item.id !== id);
+    toastsRef.current = next;
+    setToasts(next);
+  }, []);
+
+  const showToolFeedback = useCallback(
+    (message: string, tone: ToastTone = "info", groupKey?: string) => {
+      const currentList = toastsRef.current;
+      const existing = groupKey
+        ? currentList.find((item) => item.groupKey === groupKey)
+        : undefined;
+
+      let targetId: number;
+      let next: ToastItem[];
+
+      if (existing) {
+        targetId = existing.id;
+        next = currentList.map((item) =>
+          item.id === existing.id ? { ...item, message, tone } : item,
+        );
+      } else {
+        targetId = ++toastIdRef.current;
+        const appended = [...currentList, { id: targetId, message, tone, groupKey }];
+        if (appended.length > 4) {
+          const evicted = appended.slice(0, appended.length - 4);
+          evicted.forEach((item) => {
+            const oldTimer = toastTimersRef.current.get(item.id);
+            if (oldTimer !== undefined) {
+              window.clearTimeout(oldTimer);
+              toastTimersRef.current.delete(item.id);
+            }
+          });
+          next = appended.slice(-4);
+        } else {
+          next = appended;
+        }
+      }
+
+      toastsRef.current = next;
+      setToasts(next);
+
+      const oldTimer = toastTimersRef.current.get(targetId);
+      if (oldTimer !== undefined) window.clearTimeout(oldTimer);
+      const timer = window.setTimeout(() => {
+        toastTimersRef.current.delete(targetId);
+        const filtered = toastsRef.current.filter((item) => item.id !== targetId);
+        toastsRef.current = filtered;
+        setToasts(filtered);
+      }, 2800);
+      toastTimersRef.current.set(targetId, timer);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
   }, []);
 
   const updateTabByPath = useCallback(
@@ -300,14 +467,17 @@ export function App() {
 
   const rescan = useCallback(
     async (folder = root, selectedKinds = kinds) => {
+      const seq = ++rescanSeqRef.current;
       if (!folder) {
         setTree([]);
         return;
       }
       try {
         const result = await scanWorkspace(folder, [...selectedKinds]);
+        if (seq !== rescanSeqRef.current || rootRef.current !== folder) return;
         setTree(result);
       } catch (reason) {
+        if (seq !== rescanSeqRef.current) return;
         const exists = await directoryExists(folder).catch(() => false);
         if (!exists) {
           removeRecentFolder(folder);
@@ -320,7 +490,12 @@ export function App() {
             setTabMenu(undefined);
             setFileHistory([]);
             setFileHistoryIndex(-1);
-            setSearchScope(null);
+            closedTabsRef.current = [];
+            setClosedTabsCount(0);
+            setProjectSearchOpen(false);
+            setFindBarOpen(false);
+            setShortcutsOpen(false);
+            setQuickOpenVisible(false);
           }
           setErrorMessage(
             t("当前工作区文件夹不存在或已被删除：{path}", { path: folder }),
@@ -337,6 +512,116 @@ export function App() {
     void rescan();
   }, [rescan]);
 
+  const handleWorkspaceChanged = useCallback(
+    async (event: WorkspaceChangeEvent) => {
+      const currentRoot = rootRef.current;
+      if (!currentRoot || !samePath(currentRoot, event.root)) return;
+
+      void rescan(currentRoot);
+
+      const now = Date.now();
+      for (const [key, ts] of recentSelfSavesRef.current.entries()) {
+        if (now - ts > 1500) recentSelfSavesRef.current.delete(key);
+      }
+
+      const candidateTabs = tabsRef.current.filter((tab) => {
+        if (!isPathAffectedByChanges(tab.node.path, event.paths)) return false;
+        if (savingPathsRef.current.has(tab.node.path)) return false;
+        const lastSelfSave = recentSelfSavesRef.current.get(normalizePathKey(tab.node.path));
+        if (lastSelfSave && now - lastSelfSave < 1200) return false;
+        return true;
+      });
+
+      let reloadedVisible = false;
+
+      for (const tab of candidateTabs) {
+        try {
+          const raw = await readTextFile(tab.node.path);
+          const nextNormalized =
+            tab.node.extension === "json" ? prettyJsonOrRaw(raw) : raw;
+          const latest = tabsRef.current.find((item) => item.node.path === tab.node.path);
+          if (!latest) continue;
+
+          if (nextNormalized === latest.savedContent) {
+            if (latest.externalChange) {
+              updateTabByPath(latest.node.path, (item) => ({
+                ...item,
+                externalChange: undefined,
+              }));
+            }
+            continue;
+          }
+
+          const latestDirty = latest.content !== latest.savedContent;
+          if (!latestDirty) {
+            updateTabByPath(latest.node.path, (item) => ({
+              ...item,
+              content: nextNormalized,
+              savedContent: nextNormalized,
+              externalChange: undefined,
+            }));
+            if (
+              latest.node.path === activeTabPath ||
+              isPathInComparePair(comparePair, latest.node.path)
+            ) {
+              reloadedVisible = true;
+            }
+          } else {
+            updateTabByPath(latest.node.path, (item) => ({
+              ...item,
+              externalChange: { kind: "modified", diskContent: nextNormalized },
+            }));
+          }
+        } catch {
+          const latest = tabsRef.current.find((item) => item.node.path === tab.node.path);
+          if (!latest) continue;
+          updateTabByPath(latest.node.path, (item) => ({
+            ...item,
+            externalChange: { kind: "deleted" },
+          }));
+        }
+      }
+
+      if (reloadedVisible) {
+        showToolFeedback(t("文件已在外部更新，已自动刷新"), "success", "hot-reload");
+      }
+    },
+    [activeTabPath, comparePair, rescan, showToolFeedback, t, updateTabByPath],
+  );
+
+  const handleWorkspaceChangedRef = useRef(handleWorkspaceChanged);
+  handleWorkspaceChangedRef.current = handleWorkspaceChanged;
+
+  useEffect(() => {
+    if (!root || !isDesktopRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void watchWorkspace(root).catch(() => {
+      // Fallback gracefully if OS watcher cannot be started (e.g. restricted path).
+    });
+    void onWorkspaceChanged((event) => {
+      if (active) void handleWorkspaceChangedRef.current(event);
+    }).then((stop) => {
+      if (!active) stop();
+      else unlisten = stop;
+    });
+
+    const onWindowFocus = () => {
+      if (active && rootRef.current) {
+        void handleWorkspaceChangedRef.current({ root: rootRef.current, paths: [] });
+      }
+    };
+    window.addEventListener("focus", onWindowFocus);
+
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onWindowFocus);
+      unlisten?.();
+      void unwatchWorkspace().catch(() => {});
+    };
+  }, [root]);
+
   useEffect(() => {
     const parts: string[] = [];
     if (current?.name) parts.push(isDirty ? `• ${current.name}` : current.name);
@@ -348,13 +633,27 @@ export function App() {
   useEffect(() => {
     if (!isDesktopRuntime()) return;
     const win = currentDesktopWindow();
+    let active = true;
     let unlisten: (() => void) | undefined;
-    const sync = () => void win.isMaximized().then(setMaximized);
+    const sync = () =>
+      void win.isMaximized().then((value) => {
+        if (active) setMaximized(value);
+      });
     sync();
     void win.onResized(sync).then((stop) => {
-      unlisten = stop;
+      if (!active) stop();
+      else unlisten = stop;
     });
-    return () => unlisten?.();
+    void win
+      .isAlwaysOnTop?.()
+      .then((pinned) => {
+        if (active) setAlwaysOnTop(Boolean(pinned));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -403,29 +702,36 @@ export function App() {
   // Open or activate a document tab (never discards unsaved edits in other tabs!)
   const openFileInTab = useCallback(
     async (node: FileNode, recordHistory = true, nextHistoryIndex?: number) => {
+      const seq = ++openFileSeqRef.current;
+
+      const pushHistory = (targetNode: FileNode) => {
+        if (!recordHistory) return;
+        const base = fileHistoryRef.current.slice(0, fileHistoryIndexRef.current + 1);
+        if (base.at(-1)?.path === targetNode.path) return;
+        const next = [...base, targetNode].slice(-100);
+        fileHistoryRef.current = next;
+        fileHistoryIndexRef.current = next.length - 1;
+        setFileHistory(next);
+        setFileHistoryIndex(next.length - 1);
+      };
+
       if (nextHistoryIndex !== undefined) {
+        fileHistoryIndexRef.current = nextHistoryIndex;
         setFileHistoryIndex(nextHistoryIndex);
       }
 
       const existing = tabsRef.current.find((tab) => tab.node.path === node.path);
       if (existing) {
         setActiveTabPath(existing.node.path);
-        setToolFeedback(undefined);
         setCsvSearchCell(undefined);
-        if (recordHistory) {
-          setFileHistory((prev) => {
-            const base = prev.slice(0, fileHistoryIndex + 1);
-            if (base.at(-1)?.path === node.path) return prev;
-            const next = [...base, node].slice(-100);
-            setFileHistoryIndex(next.length - 1);
-            return next;
-          });
-        }
+        pushHistory(node);
         return;
       }
 
+      const targetRoot = rootRef.current;
       try {
         const raw = await readTextFile(node.path);
+        if (targetRoot !== rootRef.current) return;
         const normalized = node.extension === "json" ? prettyJsonOrRaw(raw) : raw;
         const newTab: OpenTab = {
           node,
@@ -439,55 +745,78 @@ export function App() {
         setTabs((prev) =>
           prev.some((tab) => tab.node.path === node.path) ? prev : [...prev, newTab],
         );
-        setActiveTabPath(node.path);
-        setSaveState("idle");
-        setToolFeedback(undefined);
-        setCsvSearchCell(undefined);
-
-        if (recordHistory) {
-          setFileHistory((prev) => {
-            const base = prev.slice(0, fileHistoryIndex + 1);
-            if (base.at(-1)?.path === node.path) return prev;
-            const next = [...base, node].slice(-100);
-            setFileHistoryIndex(next.length - 1);
-            return next;
-          });
+        if (seq === openFileSeqRef.current) {
+          setActiveTabPath(node.path);
+          setSaveState("idle");
+          setCsvSearchCell(undefined);
+          pushHistory(node);
         }
       } catch (reason) {
         setErrorMessage(t("无法打开文件：{reason}", { reason: String(reason) }));
       }
     },
-    [fileHistoryIndex, prefs.textTypes.markdownView, t],
+    [prefs.textTypes.markdownView, t],
   );
 
-  const removeTabsNow = useCallback((paths: string[]) => {
+  const removeTabsNow = useCallback((paths: string[], recordClosed = true) => {
     if (paths.length === 0) return;
     const removeSet = new Set(paths);
-    setTabs((prev) => {
-      const firstRemovedIdx = prev.findIndex((tab) => removeSet.has(tab.node.path));
-      if (firstRemovedIdx < 0) return prev;
-      const next = prev.filter((tab) => !removeSet.has(tab.node.path));
-      setActiveTabPath((curr) => {
-        if (curr && !removeSet.has(curr)) return curr;
-        const fallback = next[Math.min(firstRemovedIdx, next.length - 1)];
-        return fallback?.node.path;
-      });
-      return next;
-    });
+    const prevTabs = tabsRef.current;
+    const firstRemovedIdx = prevTabs.findIndex((tab) => removeSet.has(tab.node.path));
+    if (firstRemovedIdx < 0) return;
+
+    if (recordClosed) {
+      const closingNodes = prevTabs
+        .filter((tab) => removeSet.has(tab.node.path))
+        .map((tab) => tab.node);
+      if (closingNodes.length > 0) {
+        const nextClosed = [
+          ...closedTabsRef.current.filter((item) => !removeSet.has(item.path)),
+          ...closingNodes,
+        ].slice(-20);
+        closedTabsRef.current = nextClosed;
+        setClosedTabsCount(nextClosed.length);
+      }
+    }
+
+    const nextTabs = prevTabs.filter((tab) => !removeSet.has(tab.node.path));
+    tabsRef.current = nextTabs;
+    setTabs(nextTabs);
+
+    const currActive = activeTabPathRef.current;
+    if (!currActive || removeSet.has(currActive)) {
+      const fallback = nextTabs[Math.min(firstRemovedIdx, nextTabs.length - 1)];
+      setActiveTabPath(fallback?.node.path);
+    }
+
     setComparePair((prev) =>
       prev && (removeSet.has(prev[0]) || removeSet.has(prev[1])) ? null : prev,
     );
     setTabMenu((prev) => (prev && removeSet.has(prev.path) ? undefined : prev));
     setCsvSearchCell(undefined);
-    setToolFeedback(undefined);
   }, []);
 
   const removeTabNow = useCallback(
-    (path: string) => {
-      removeTabsNow([path]);
+    (path: string, recordClosed = true) => {
+      removeTabsNow([path], recordClosed);
     },
     [removeTabsNow],
   );
+
+  const reopenLastClosedTab = useCallback(async () => {
+    while (closedTabsRef.current.length > 0) {
+      const candidate = closedTabsRef.current.pop();
+      setClosedTabsCount(closedTabsRef.current.length);
+      if (!candidate) break;
+      if (tabsRef.current.some((tab) => tab.node.path === candidate.path)) {
+        continue;
+      }
+      setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(candidate.path)]));
+      await openFileInTab(candidate);
+      return;
+    }
+    showToolFeedback(t("没有可恢复的已关闭标签页"), "warning");
+  }, [openFileInTab, showToolFeedback, t]);
 
   const requestCloseTabs = useCallback(
     (paths: string[]) => {
@@ -543,24 +872,22 @@ export function App() {
       setComparePair(pair);
       setActiveTabPath(targetPath);
       setOutlineOpen(false);
-      setToolFeedback(undefined);
     },
     [comparePair],
   );
 
   const handleSwapComparePanes = useCallback(() => {
-    setComparePair((prev) => {
-      if (!prev) return prev;
-      const [leftPath, rightPath] = prev;
-      setTabs((currTabs) => {
-        const leftIdx = currTabs.findIndex((tab) => tab.node.path === leftPath);
-        const rightIdx = currTabs.findIndex((tab) => tab.node.path === rightPath);
-        if (leftIdx < 0 || rightIdx < 0) return currTabs;
-        const copy = [...currTabs];
-        [copy[leftIdx], copy[rightIdx]] = [copy[rightIdx], copy[leftIdx]];
-        return copy;
-      });
-      return [rightPath, leftPath];
+    const prev = comparePairRef.current;
+    if (!prev) return;
+    const [leftPath, rightPath] = prev;
+    setComparePair([rightPath, leftPath]);
+    setTabs((currTabs) => {
+      const leftIdx = currTabs.findIndex((tab) => tab.node.path === leftPath);
+      const rightIdx = currTabs.findIndex((tab) => tab.node.path === rightPath);
+      if (leftIdx < 0 || rightIdx < 0) return currTabs;
+      const copy = [...currTabs];
+      [copy[leftIdx], copy[rightIdx]] = [copy[rightIdx], copy[leftIdx]];
+      return copy;
     });
   }, []);
 
@@ -577,9 +904,13 @@ export function App() {
       setFileHistoryIndex(-1);
       setExpanded(fileToOpen ? expandedPathsForFile(fileToOpen) : new Set());
       setStartupFilePath(fileToOpen);
-      setSearchScope(null);
+      closedTabsRef.current = [];
+      setClosedTabsCount(0);
+      setProjectSearchOpen(false);
+      setFindBarOpen(false);
+      setShortcutsOpen(false);
+      setQuickOpenVisible(false);
       setContextMenu(undefined);
-      setToolFeedback(undefined);
     },
     [recordRecentFolder],
   );
@@ -624,13 +955,42 @@ export function App() {
     [ensureFolderExists, enterWorkspace],
   );
 
-  // Native OS Drag-and-Drop (folders or supported files)
+  const handleNativeDropRef = useRef<(paths: string[]) => void>(() => {});
+  handleNativeDropRef.current = (paths: string[]) => {
+    const firstPath = paths[0];
+    if (!firstPath) return;
+    void resolveDropTarget(firstPath)
+      .then((target) => {
+        const currentRoot = rootRef.current;
+        if (target.file && currentRoot && isPathInsideWorkspace(currentRoot, target.file)) {
+          const ext = supportedFileKind(target.file);
+          if (ext) {
+            setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(target.file!)]));
+            void openFileInTab({
+              name: baseName(target.file),
+              path: target.file,
+              is_dir: false,
+              extension: ext,
+            });
+            return;
+          }
+        }
+        void requestSwitchWorkspace(target.workspace, target.file ?? undefined);
+      })
+      .catch((reason) => {
+        setErrorMessage(t("拖放打开失败：{reason}", { reason: String(reason) }));
+      });
+  };
+
+  // Native OS Drag-and-Drop (folders or supported files) — registered once per window lifecycle
   useEffect(() => {
     if (!isDesktopRuntime()) return;
+    let active = true;
     let unlisten: (() => void) | undefined;
 
     void currentDesktopWindow()
       .onDragDropEvent((event) => {
+        if (!active) return;
         const payload = event.payload;
         if (payload.type === "enter" || payload.type === "over") {
           setDragHovering(true);
@@ -642,39 +1002,19 @@ export function App() {
         }
         if (payload.type === "drop") {
           setDragHovering(false);
-          const firstPath = payload.paths[0];
-          if (!firstPath) return;
-          void resolveDropTarget(firstPath)
-            .then((target) => {
-              const currentRoot = rootRef.current;
-              if (target.file && currentRoot && isPathInsideWorkspace(currentRoot, target.file)) {
-                const ext = supportedFileKind(target.file);
-                if (ext) {
-                  setExpanded(
-                    (prev) => new Set([...prev, ...expandedPathsForFile(target.file!)]),
-                  );
-                  void openFileInTab({
-                    name: baseName(target.file),
-                    path: target.file,
-                    is_dir: false,
-                    extension: ext,
-                  });
-                  return;
-                }
-              }
-              void requestSwitchWorkspace(target.workspace, target.file ?? undefined);
-            })
-            .catch((reason) => {
-              setErrorMessage(t("拖放打开失败：{reason}", { reason: String(reason) }));
-            });
+          handleNativeDropRef.current(payload.paths);
         }
       })
       .then((stop) => {
-        unlisten = stop;
+        if (!active) stop();
+        else unlisten = stop;
       });
 
-    return () => unlisten?.();
-  }, [openFileInTab, requestSwitchWorkspace, t]);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   const openWorkspaceInNewWindow = useCallback(
     async (folder: string, fileToOpen?: string) => {
@@ -762,7 +1102,12 @@ export function App() {
     setTabMenu(undefined);
     setFileHistory([]);
     setFileHistoryIndex(-1);
-    setSearchScope(null);
+    closedTabsRef.current = [];
+    setClosedTabsCount(0);
+    setProjectSearchOpen(false);
+    setFindBarOpen(false);
+    setShortcutsOpen(false);
+    setQuickOpenVisible(false);
   }, []);
 
   const saveTabByPath = useCallback(
@@ -774,11 +1119,18 @@ export function App() {
       if (savingPathsRef.current.has(path)) return false;
 
       const snapshot = target.content;
+      const pathKey = normalizePathKey(path);
       savingPathsRef.current.add(path);
+      recentSelfSavesRef.current.set(pathKey, Date.now());
       setSaveState("saving");
       try {
         await writeWorkspaceTextFile(currentRoot, path, snapshot);
-        updateTabByPath(path, (tab) => ({ ...tab, savedContent: snapshot }));
+        recentSelfSavesRef.current.set(pathKey, Date.now());
+        updateTabByPath(path, (tab) => ({
+          ...tab,
+          savedContent: snapshot,
+          externalChange: undefined,
+        }));
         setSaveState("saved");
         window.setTimeout(() => setSaveState("idle"), 1500);
         return true;
@@ -862,7 +1214,12 @@ export function App() {
       setTabMenu(undefined);
       setFileHistory([]);
       setFileHistoryIndex(-1);
-      setSearchScope(null);
+      closedTabsRef.current = [];
+      setClosedTabsCount(0);
+      setProjectSearchOpen(false);
+      setFindBarOpen(false);
+      setShortcutsOpen(false);
+      setQuickOpenVisible(false);
     } else if (action.type === "close-window") {
       finishCloseWindow();
     }
@@ -883,7 +1240,7 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (settingsOpen) return;
+      if (settingsOpen || entryModal || deleteTarget || pendingAction || errorMessage) return;
       const key = normaliseShortcut(event);
 
       if (activeTabPath && key === "Ctrl+S") {
@@ -895,6 +1252,56 @@ export function App() {
       if (activeTabPath && key === "Ctrl+W") {
         event.preventDefault();
         requestCloseTab(activeTabPath);
+        return;
+      }
+
+      if (root && key === "Ctrl+Shift+T") {
+        event.preventDefault();
+        void reopenLastClosedTab();
+        return;
+      }
+
+      if (
+        root &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key >= "1" &&
+        event.key <= "9"
+      ) {
+        const list = tabsRef.current;
+        if (list.length > 0) {
+          event.preventDefault();
+          const digit = Number(event.key);
+          const target = digit === 9 ? list[list.length - 1] : list[digit - 1];
+          if (target) {
+            setActiveTabPath(target.node.path);
+            setCsvSearchCell(undefined);
+          }
+        }
+        return;
+      }
+
+      if (root && key === "Ctrl+P") {
+        event.preventDefault();
+        setMenuOpen(false);
+        setProjectSearchOpen(false);
+        setFindBarOpen(false);
+        setShortcutsOpen(false);
+        setQuickOpenVisible((open) => !open);
+        return;
+      }
+
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        (event.key === "/" || event.code === "Slash")
+      ) {
+        event.preventDefault();
+        setMenuOpen(false);
+        setProjectSearchOpen(false);
+        setQuickOpenVisible(false);
+        setShortcutsOpen((open) => !open);
         return;
       }
 
@@ -911,6 +1318,10 @@ export function App() {
       if (key === "Ctrl+," || key === "Ctrl+Alt+S") {
         event.preventDefault();
         setMenuOpen(false);
+        setProjectSearchOpen(false);
+        setQuickOpenVisible(false);
+        setShortcutsOpen(false);
+        setSettingsInitialTab("appearance");
         setSettingsOpen(true);
         return;
       }
@@ -921,19 +1332,81 @@ export function App() {
         return;
       }
 
+      if (root && (event.ctrlKey || event.metaKey) && !event.altKey) {
+        if (
+          event.key === "=" ||
+          event.key === "+" ||
+          event.code === "Equal" ||
+          event.code === "NumpadAdd"
+        ) {
+          event.preventDefault();
+          const next = clampContentZoom(prefs.contentZoom + CONTENT_ZOOM_STEP);
+          prefs.setContentZoom(next);
+          showToolFeedback(t("正文缩放 {zoom}%", { zoom: next }), "info", "zoom");
+          return;
+        }
+        if (
+          event.key === "-" ||
+          event.key === "_" ||
+          event.code === "Minus" ||
+          event.code === "NumpadSubtract"
+        ) {
+          event.preventDefault();
+          const next = clampContentZoom(prefs.contentZoom - CONTENT_ZOOM_STEP);
+          prefs.setContentZoom(next);
+          showToolFeedback(t("正文缩放 {zoom}%", { zoom: next }), "info", "zoom");
+          return;
+        }
+        if (event.key === "0" || event.code === "Digit0" || event.code === "Numpad0") {
+          event.preventDefault();
+          prefs.setContentZoom(DEFAULT_CONTENT_ZOOM);
+          showToolFeedback(t("正文缩放 {zoom}%", { zoom: DEFAULT_CONTENT_ZOOM }), "info", "zoom");
+          return;
+        }
+      }
+
       if (root && prefs.shortcuts.find && key === prefs.shortcuts.find) {
         event.preventDefault();
-        setSearchScope(current ? "file" : "project");
-        setSearchQuery("");
-        setSearchMatches([]);
+        setMenuOpen(false);
+        setQuickOpenVisible(false);
+        setShortcutsOpen(false);
+        if (current) {
+          const selectedText = getActiveSelectionText();
+          if (selectedText && !selectedText.includes("\n") && selectedText.length <= 120) {
+            setFindQuery(selectedText);
+          }
+          setProjectSearchOpen(false);
+          setFindBarOpen(true);
+          setFindBarOpenSignal((n) => n + 1);
+        } else {
+          setProjectSearchOpen(true);
+        }
+        return;
+      }
+
+      if (root && current && key === "Ctrl+H") {
+        event.preventDefault();
+        const selectedText = getActiveSelectionText();
+        if (selectedText && !selectedText.includes("\n") && selectedText.length <= 120) {
+          setFindQuery(selectedText);
+        }
+        setMenuOpen(false);
+        setQuickOpenVisible(false);
+        setShortcutsOpen(false);
+        setProjectSearchOpen(false);
+        setFindBarOpen(true);
+        setFindBarReplaceOpen(true);
+        setFindBarOpenSignal((n) => n + 1);
         return;
       }
 
       if (root && prefs.shortcuts.projectFind && key === prefs.shortcuts.projectFind) {
         event.preventDefault();
-        setSearchScope("project");
-        setSearchQuery("");
-        setSearchMatches([]);
+        setMenuOpen(false);
+        setFindBarOpen(false);
+        setQuickOpenVisible(false);
+        setShortcutsOpen(false);
+        setProjectSearchOpen(true);
       }
     };
 
@@ -942,12 +1415,21 @@ export function App() {
   }, [
     activeTabPath,
     current,
+    deleteTarget,
+    entryModal,
+    errorMessage,
+    pendingAction,
+    prefs.contentZoom,
+    prefs.setContentZoom,
     prefs.shortcuts.find,
     prefs.shortcuts.projectFind,
+    reopenLastClosedTab,
     requestCloseTab,
     root,
     saveCurrent,
     settingsOpen,
+    showToolFeedback,
+    t,
   ]);
 
   const viewMode: ViewMode = activeTab?.viewMode ?? prefs.textTypes.markdownView;
@@ -982,7 +1464,7 @@ export function App() {
     if (!csvTable) return;
     const selected = csvGridRef.current?.api.getSelectedRows() ?? [];
     if (!selected.length) {
-      showToolFeedback(t("请先选择要删除的行"));
+      showToolFeedback(t("请先选择要删除的行"), "warning");
       return;
     }
     const ids = new Set(selected.map((row) => row.__rowId));
@@ -1007,7 +1489,7 @@ export function App() {
     try {
       const next = transformJson(content, action);
       if (action === "validate") {
-        showToolFeedback(t("JSON 格式有效"));
+        showToolFeedback(t("JSON 格式有效"), "success");
         return;
       }
       setActiveContent(next);
@@ -1045,39 +1527,40 @@ export function App() {
           });
         }
       } else {
-        const openTab = tabsRef.current.find((tab) => tab.node.path === entryModal.node.path);
-        if (openTab && openTab.content !== openTab.savedContent) {
+        const oldPath = entryModal.node.path;
+        const isDir = entryModal.node.is_dir;
+        const dirtyAffected = tabsRef.current.some(
+          (tab) =>
+            isSameOrDescendantPath(oldPath, tab.node.path, isDir) &&
+            tab.content !== tab.savedContent,
+        );
+        if (dirtyAffected) {
           setErrorMessage(t("请先保存或放弃当前文件的更改，再重命名。"));
           return;
         }
-        const nextPath = await renameWorkspaceEntry(root, entryModal.node.path, name);
-        const nextExt = entryModal.node.is_dir ? undefined : supportedFileKind(nextPath);
-        const nextName = baseName(nextPath);
-        setTabs((prev) =>
-          prev.map((tab) =>
-            tab.node.path === entryModal.node.path
-              ? { ...tab, node: { ...tab.node, path: nextPath, name: nextName, extension: nextExt } }
-              : tab,
-          ),
-        );
-        if (activeTabPath === entryModal.node.path) {
-          setActiveTabPath(nextPath);
+        const nextPath = await renameWorkspaceEntry(root, oldPath, name);
+        const rewriteNode = (node: FileNode): FileNode => {
+          if (!isSameOrDescendantPath(oldPath, node.path, isDir)) return node;
+          const updatedPath = rewriteMovedPath(node.path, oldPath, nextPath, isDir);
+          const updatedName = baseName(updatedPath);
+          const updatedExt = node.is_dir ? undefined : supportedFileKind(updatedPath);
+          return { ...node, path: updatedPath, name: updatedName, extension: updatedExt };
+        };
+
+        setTabs((prev) => prev.map((tab) => ({ ...tab, node: rewriteNode(tab.node) })));
+        if (activeTabPath && isSameOrDescendantPath(oldPath, activeTabPath, isDir)) {
+          setActiveTabPath(rewriteMovedPath(activeTabPath, oldPath, nextPath, isDir));
         }
         setComparePair((prev) => {
           if (!prev) return prev;
-          const nextLeft = prev[0] === entryModal.node.path ? nextPath : prev[0];
-          const nextRight = prev[1] === entryModal.node.path ? nextPath : prev[1];
+          const nextLeft = rewriteMovedPath(prev[0], oldPath, nextPath, isDir);
+          const nextRight = rewriteMovedPath(prev[1], oldPath, nextPath, isDir);
           return nextLeft === prev[0] && nextRight === prev[1]
             ? prev
             : [nextLeft, nextRight];
         });
-        setFileHistory((items) =>
-          items.map((item) =>
-            item.path === entryModal.node.path
-              ? { ...item, path: nextPath, name: nextName, extension: nextExt }
-              : item,
-          ),
-        );
+        setFileHistory((items) => items.map(rewriteNode));
+        closedTabsRef.current = closedTabsRef.current.map(rewriteNode);
         setEntryModal(undefined);
         await rescan();
       }
@@ -1088,46 +1571,302 @@ export function App() {
 
   const handleConfirmDelete = async () => {
     if (!root || !deleteTarget) return;
-    const openTab = tabsRef.current.find((tab) => tab.node.path === deleteTarget.path);
-    if (openTab && openTab.content !== openTab.savedContent) {
+    const targetPath = deleteTarget.path;
+    const isDir = deleteTarget.is_dir;
+    const affectedTabs = tabsRef.current.filter((tab) =>
+      isSameOrDescendantPath(targetPath, tab.node.path, isDir),
+    );
+    if (affectedTabs.some((tab) => tab.content !== tab.savedContent)) {
       setErrorMessage(t("请先保存或放弃当前文件的更改，再删除。"));
       return;
     }
     try {
-      await deleteWorkspaceEntry(root, deleteTarget.path);
-      if (openTab) removeTabNow(deleteTarget.path);
-      setFileHistory((items) => items.filter((item) => item.path !== deleteTarget.path));
+      await deleteWorkspaceEntry(root, targetPath);
+      if (affectedTabs.length > 0) {
+        removeTabsNow(
+          affectedTabs.map((tab) => tab.node.path),
+          false,
+        );
+      }
+      closedTabsRef.current = closedTabsRef.current.filter(
+        (item) => !isSameOrDescendantPath(targetPath, item.path, isDir),
+      );
+      setClosedTabsCount(closedTabsRef.current.length);
+      setFileHistory((items) =>
+        items.filter((item) => !isSameOrDescendantPath(targetPath, item.path, isDir)),
+      );
       setDeleteTarget(undefined);
+      showToolFeedback(t("已移至回收站"), "success");
       await rescan();
     } catch (reason) {
       setErrorMessage(t("文件操作失败：{reason}", { reason: String(reason) }));
     }
   };
 
-  const runSearch = useCallback(async () => {
-    if (!searchScope || !searchQuery.trim()) {
-      setSearchMatches([]);
+  const runProjectSearch = useCallback(async () => {
+    const seq = ++projectSearchSeqRef.current;
+    if (!projectSearchOpen || !root || !projectSearchQuery.trim()) {
+      setProjectSearchMatches([]);
+      setProjectSearchError(undefined);
       return;
     }
-    if (searchScope === "file") {
-      setSearchMatches(findInText(content, searchQuery, current?.path ?? ""));
-    } else if (root) {
-      try {
-        const matches = await searchWorkspace(root, [...kinds], searchQuery);
-        setSearchMatches(matches);
-      } catch {
-        setSearchMatches([]);
+    if (projectRegex) {
+      const { error } = compileSearchRegex(projectSearchQuery, {
+        caseSensitive: projectCaseSensitive,
+        regex: true,
+      });
+      if (error) {
+        setProjectSearchMatches([]);
+        setProjectSearchError(error);
+        return;
       }
     }
-  }, [content, current?.path, kinds, root, searchQuery, searchScope]);
+    try {
+      const matches = await searchWorkspace(root, projectSearchKinds, projectSearchQuery, {
+        caseSensitive: projectCaseSensitive,
+        regex: projectRegex,
+      });
+      if (seq !== projectSearchSeqRef.current) return;
+      setProjectSearchError(undefined);
+      setProjectSearchMatches(matches);
+    } catch (reason) {
+      if (seq !== projectSearchSeqRef.current) return;
+      setProjectSearchMatches([]);
+      setProjectSearchError(String(reason));
+    }
+  }, [
+    projectCaseSensitive,
+    projectRegex,
+    projectSearchKinds,
+    projectSearchOpen,
+    projectSearchQuery,
+    root,
+  ]);
 
   useEffect(() => {
-    if (!searchScope) return;
+    if (!projectSearchOpen) return;
     const timer = window.setTimeout(() => {
-      void runSearch();
-    }, 130);
+      void runProjectSearch();
+    }, 120);
     return () => window.clearTimeout(timer);
-  }, [runSearch, searchScope]);
+  }, [projectSearchOpen, runProjectSearch]);
+
+  const toggleProjectKindFilter = useCallback((kind: FileKind | "all") => {
+    setProjectSearchKinds((prev) => {
+      if (kind === "all") return [...ALL_FILE_KINDS];
+      if (prev.length === ALL_FILE_KINDS.length) return [kind];
+      if (prev.includes(kind)) {
+        const next = prev.filter((item) => item !== kind);
+        return next.length > 0 ? next : [...ALL_FILE_KINDS];
+      }
+      return [...prev, kind];
+    });
+  }, []);
+
+  const loadFilePreview = useCallback(async (path: string): Promise<string> => {
+    const openTab = tabsRef.current.find((tab) => samePath(tab.node.path, path));
+    if (openTab) return openTab.content;
+    return readTextFile(path);
+  }, []);
+
+  // In-File Floating Find & Replace engine
+  const isMarkdownPreviewOnly =
+    current?.extension === "md" && (viewMode === "preview" || isComparingActive);
+
+  const fileFindResult = useMemo(() => {
+    if (!findBarOpen || !current || !findQuery.trim()) {
+      return { matches: [] as TextMatch[], error: undefined as string | undefined };
+    }
+    return findAllMatchesInText(content, findQuery, {
+      caseSensitive: findCaseSensitive,
+      regex: findRegex,
+    });
+  }, [content, current, findBarOpen, findCaseSensitive, findQuery, findRegex]);
+
+  const activeFileMatchCount = isMarkdownPreviewOnly
+    ? (previewMatchCount ?? fileFindResult.matches.length)
+    : fileFindResult.matches.length;
+
+  useEffect(() => {
+    if (!current) {
+      setFindBarOpen(false);
+    }
+    setFindActiveIndex(0);
+    setPreviewMatchCount(null);
+  }, [current?.path]);
+
+  useEffect(() => {
+    if (!findBarOpen || !isMarkdownPreviewOnly) {
+      setPreviewMatchCount(null);
+    }
+  }, [findBarOpen, isMarkdownPreviewOnly]);
+
+  useEffect(() => {
+    setFindActiveIndex(0);
+  }, [findQuery, findCaseSensitive, findRegex]);
+
+  useEffect(() => {
+    if (activeFileMatchCount === 0) {
+      setFindActiveIndex(0);
+    } else if (findActiveIndex >= activeFileMatchCount) {
+      setFindActiveIndex(activeFileMatchCount - 1);
+    }
+  }, [activeFileMatchCount, findActiveIndex]);
+
+  const focusMatchInEditor = useCallback(
+    (match: TextMatch, moveFocusToEditor = false) => {
+      if (!current) return;
+      if (current.extension === "csv" && csvViewMode === "table") {
+        const rowIndex = match.line - (csvHasHeader ? 2 : 1);
+        const row = csvTable?.rows[rowIndex];
+        const { regex: matcher } = compileSearchRegex(findQuery, {
+          caseSensitive: findCaseSensitive,
+          regex: findRegex,
+        });
+        const key = row
+          ? csvTable?.keys.find((col) => {
+              const cell = row[col] ?? "";
+              if (!matcher) return false;
+              matcher.lastIndex = 0;
+              return matcher.test(cell);
+            })
+          : undefined;
+        if (row && key) {
+          setCsvSearchCell({ rowId: row.__rowId, key });
+          requestAnimationFrame(() => {
+            const api = csvGridRef.current?.api;
+            api?.ensureIndexVisible(rowIndex, "middle");
+            api?.ensureColumnVisible(key, "middle");
+            if (moveFocusToEditor) api?.setFocusedCell(rowIndex, key);
+          });
+        }
+        return;
+      }
+
+      if (current.extension === "json" && jsonViewMode === "code") {
+        requestAnimationFrame(() => {
+          const view = jsonEditorRef.current?.view;
+          if (!view) return;
+          view.dispatch({
+            selection: { anchor: match.start, head: match.end },
+            effects: EditorView.scrollIntoView(match.start, { y: "center" }),
+          });
+          if (moveFocusToEditor) view.focus();
+        });
+        return;
+      }
+
+      const editor = textareaRef.current;
+      if (!editor) return;
+      requestAnimationFrame(() => {
+        editor.setSelectionRange(match.start, match.end);
+        const linePx = prefs.appearance.fontSize * prefs.appearance.lineHeight;
+        const targetScrollTop = Math.max(
+          0,
+          (match.line - 1) * linePx - editor.clientHeight * 0.36,
+        );
+        editor.scrollTop = targetScrollTop;
+        if (moveFocusToEditor) editor.focus();
+      });
+    },
+    [
+      csvHasHeader,
+      csvTable,
+      csvViewMode,
+      current,
+      findCaseSensitive,
+      findQuery,
+      findRegex,
+      jsonViewMode,
+      prefs.appearance.fontSize,
+      prefs.appearance.lineHeight,
+    ],
+  );
+
+  useEffect(() => {
+    if (!findBarOpen || isMarkdownPreviewOnly || fileFindResult.matches.length === 0) return;
+    const clampedIdx = Math.max(0, Math.min(findActiveIndex, fileFindResult.matches.length - 1));
+    const match = fileFindResult.matches[clampedIdx];
+    if (match) {
+      focusMatchInEditor(match, false);
+    }
+  }, [
+    fileFindResult.matches,
+    findActiveIndex,
+    findBarOpen,
+    findFocusNonce,
+    focusMatchInEditor,
+    isMarkdownPreviewOnly,
+  ]);
+
+  const navigateFileFind = useCallback(
+    (delta: 1 | -1) => {
+      if (activeFileMatchCount <= 0) return;
+      setFindActiveIndex((idx) => (idx + delta + activeFileMatchCount) % activeFileMatchCount);
+      setFindFocusNonce((n) => n + 1);
+    },
+    [activeFileMatchCount],
+  );
+
+  const handleReplaceCurrent = useCallback(() => {
+    if (isComparingActive || !current || fileFindResult.error) return;
+    if (fileFindResult.matches.length === 0) return;
+    const idx = Math.max(0, Math.min(findActiveIndex, fileFindResult.matches.length - 1));
+    const target = fileFindResult.matches[idx];
+    if (!target) return;
+    const nextContent = replaceSingleOccurrence(
+      content,
+      findQuery,
+      target,
+      replaceQuery,
+      { caseSensitive: findCaseSensitive, regex: findRegex },
+    );
+    if (nextContent !== content) {
+      setActiveContent(nextContent);
+      setFindFocusNonce((n) => n + 1);
+      showToolFeedback(t("已替换 1 处"), "success");
+    }
+  }, [
+    content,
+    current,
+    fileFindResult.error,
+    fileFindResult.matches,
+    findActiveIndex,
+    findCaseSensitive,
+    findQuery,
+    findRegex,
+    isComparingActive,
+    replaceQuery,
+    setActiveContent,
+    showToolFeedback,
+    t,
+  ]);
+
+  const handleReplaceAll = useCallback(() => {
+    if (isComparingActive || !current || fileFindResult.error) return;
+    const { content: nextContent, count, error } = replaceAllInText(
+      content,
+      findQuery,
+      replaceQuery,
+      { caseSensitive: findCaseSensitive, regex: findRegex },
+    );
+    if (error || count === 0) return;
+    setActiveContent(nextContent);
+    setFindActiveIndex(0);
+    showToolFeedback(t("已替换 {count} 处", { count }), "success");
+  }, [
+    content,
+    current,
+    fileFindResult.error,
+    findCaseSensitive,
+    findQuery,
+    findRegex,
+    isComparingActive,
+    replaceQuery,
+    setActiveContent,
+    showToolFeedback,
+    t,
+  ]);
 
   const handleSelectSearchMatch = (match: SearchMatch) => {
     const target = match.path ? findNodeByPath(tree, match.path) : current;
@@ -1135,8 +1874,14 @@ export function App() {
       setErrorMessage(t("找不到该搜索结果对应的文件，请刷新工作区后重试。"));
       return;
     }
-    setPendingSearchFocus({ path: target.path, line: match.line, query: searchQuery });
-    setSearchScope(null);
+    setPendingSearchFocus({
+      path: target.path,
+      line: match.line,
+      query: projectSearchQuery,
+      caseSensitive: projectCaseSensitive,
+      regex: projectRegex,
+    });
+    setProjectSearchOpen(false);
     if (target.path !== current?.path) {
       setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(target.path)]));
       void openFileInTab(target);
@@ -1145,23 +1890,29 @@ export function App() {
 
   useEffect(() => {
     if (!pendingSearchFocus || current?.path !== pendingSearchFocus.path) return;
+    const focusOpts = {
+      caseSensitive: Boolean(pendingSearchFocus.caseSensitive),
+      regex: Boolean(pendingSearchFocus.regex),
+    };
     const { start, end } = lineRange(content, pendingSearchFocus.line);
     const lineText = content.slice(start, end).replace(/\r$/, "");
-    const matchOffset = lineText
-      .toLocaleLowerCase()
-      .indexOf(pendingSearchFocus.query.toLocaleLowerCase());
+    const { regex: matcher } = compileSearchRegex(pendingSearchFocus.query, focusOpts);
+    const hit = matcher ? matcher.exec(lineText) : null;
+    const matchOffset = hit ? hit.index : 0;
+    const matchLength = hit && hit[0].length > 0 ? hit[0].length : Math.max(1, pendingSearchFocus.query.length);
     const from = start + Math.max(0, matchOffset);
-    const to = from + Math.max(1, pendingSearchFocus.query.length);
+    const to = from + matchLength;
 
     if (current?.extension === "csv" && csvViewMode === "table") {
       const rowIndex = pendingSearchFocus.line - (csvHasHeader ? 2 : 1);
       const row = csvTable?.rows[rowIndex];
       const key = row
-        ? csvTable?.keys.find((col) =>
-            row[col]
-              ?.toLocaleLowerCase()
-              .includes(pendingSearchFocus.query.toLocaleLowerCase()),
-          )
+        ? csvTable?.keys.find((col) => {
+            const cell = row[col] ?? "";
+            if (!matcher) return false;
+            matcher.lastIndex = 0;
+            return matcher.test(cell);
+          })
         : undefined;
       if (row && key) {
         setCsvSearchCell({ rowId: row.__rowId, key });
@@ -1176,13 +1927,25 @@ export function App() {
           t(rowIndex < 0 ? "命中表头，已保留搜索结果" : "未能定位到对应单元格"),
         );
       }
+    } else if (current?.extension === "md" && viewMode === "preview") {
+      // Keep the user in reading mode and highlight + scroll straight to the matching occurrence!
+      setCsvSearchCell(undefined);
+      const { matches: allHits } = findAllMatchesInText(
+        content,
+        pendingSearchFocus.query,
+        focusOpts,
+      );
+      const targetIdx = allHits.findIndex((item) => item.line >= pendingSearchFocus.line);
+      setFindQuery(pendingSearchFocus.query);
+      setFindCaseSensitive(focusOpts.caseSensitive);
+      setFindRegex(focusOpts.regex);
+      setFindBarOpen(true);
+      setFindActiveIndex(targetIdx >= 0 ? targetIdx : 0);
+      setFindFocusNonce((n) => n + 1);
     } else {
       setCsvSearchCell(undefined);
       if (isComparingActive) {
         setComparePair(null);
-      }
-      if (current?.extension === "md" && viewMode === "preview") {
-        updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
       }
       if (current?.extension === "json" && jsonViewMode === "tree") {
         updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }));
@@ -1199,6 +1962,13 @@ export function App() {
           const editor = textareaRef.current;
           editor?.focus();
           editor?.setSelectionRange(from, to);
+          if (editor) {
+            const linePx = prefs.appearance.fontSize * prefs.appearance.lineHeight;
+            editor.scrollTop = Math.max(
+              0,
+              (pendingSearchFocus.line - 1) * linePx - editor.clientHeight * 0.36,
+            );
+          }
         }
       });
     }
@@ -1213,6 +1983,8 @@ export function App() {
     isComparingActive,
     jsonViewMode,
     pendingSearchFocus,
+    prefs.appearance.fontSize,
+    prefs.appearance.lineHeight,
     showToolFeedback,
     t,
     updateActiveTab,
@@ -1255,20 +2027,46 @@ export function App() {
     handleOpenMarkdownLinkFrom(current.path, href);
   };
 
-  const openSearchModal = () => {
-    setSearchScope(current ? "file" : "project");
-    setSearchQuery("");
-    setSearchMatches([]);
+  const openProjectSearchModal = () => {
+    setFindBarOpen(false);
+    setProjectSearchOpen(true);
   };
 
   const toggleLocale = () => {
     prefs.setLocale(prefs.locale === "zh-CN" ? "en-US" : "zh-CN");
   };
 
+  const handleToggleAlwaysOnTop = useCallback(async () => {
+    const next = !alwaysOnTop;
+    try {
+      await setDesktopAlwaysOnTop(next);
+      setAlwaysOnTop(next);
+      showToolFeedback(t(next ? "已开启窗口置顶" : "已取消窗口置顶"), "info", "pin");
+    } catch (reason) {
+      setErrorMessage(t("无法执行此操作") + `: ${String(reason)}`);
+    }
+  }, [alwaysOnTop, showToolFeedback, t]);
+
+  const handleFormatPangu = useCallback(() => {
+    if (!current || (current.extension !== "md" && current.extension !== "text")) return;
+    if (isComparingActive) return;
+    const result = formatPanguSpacing(content, current.extension === "md");
+    if (!result.changed) {
+      showToolFeedback(t("排版已很规整，无需调整"), "info", "pangu");
+      return;
+    }
+    setActiveContent(result.text);
+    showToolFeedback(t("已优化 {count} 处中英文间距", { count: result.changes }), "success", "pangu");
+  }, [content, current, isComparingActive, setActiveContent, showToolFeedback, t]);
+
+  const zoomScale = prefs.contentZoom / 100;
+  const scaledEditorFontSize = Math.round(prefs.appearance.fontSize * zoomScale * 10) / 10;
+
   const shellStyle = {
     "--editor-font": prefs.appearance.fontFamily,
-    "--editor-font-size": `${prefs.appearance.fontSize}px`,
+    "--editor-font-size": `${scaledEditorFontSize}px`,
     "--editor-line-height": String(prefs.appearance.lineHeight),
+    "--content-zoom": String(zoomScale),
   } as CSSProperties;
 
   const pendingDirtyCount = useMemo(() => {
@@ -1284,7 +2082,12 @@ export function App() {
   const pendingIsMultiDirty = pendingDirtyCount > 1;
 
   return (
-    <div className="app-shell" data-theme={prefs.resolvedTheme} style={shellStyle}>
+    <div
+      className="app-shell"
+      data-theme={prefs.resolvedTheme}
+      data-page-width={prefs.appearance.pageWidth}
+      style={shellStyle}
+    >
       {!root ? (
         <WelcomeView
           recentFolders={prefs.recentFolders}
@@ -1320,12 +2123,12 @@ export function App() {
                 canGoBack={fileHistoryIndex > 0}
                 canGoForward={fileHistoryIndex < fileHistory.length - 1}
                 menuOpen={menuOpen}
-                findShortcut={prefs.shortcuts.find}
+                findShortcut={prefs.shortcuts.projectFind}
                 themePreference={prefs.appearance.theme}
                 locale={prefs.locale}
                 onToggleMenu={() => setMenuOpen((open) => !open)}
                 onCollapseSidebar={() => setSidebarVisible(false)}
-                onOpenSearch={openSearchModal}
+                onOpenSearch={openProjectSearchModal}
                 onHistory={(direction) => {
                   const nextIdx = fileHistoryIndex + direction;
                   const target = fileHistory[nextIdx];
@@ -1357,6 +2160,8 @@ export function App() {
                 }
                 onOpenFile={(node) => void openFileInTab(node)}
                 onOpenContextMenu={(node, x, y) => setContextMenu({ node, x, y })}
+                onRenameNode={(node) => setEntryModal({ mode: "rename", node })}
+                onDeleteNode={(node) => setDeleteTarget(node)}
                 onSelectTheme={prefs.setTheme}
                 onToggleLocale={toggleLocale}
                 onOpenSettings={() => {
@@ -1389,12 +2194,27 @@ export function App() {
                 outlineOpen={outlineOpen}
                 jsonViewMode={jsonViewMode}
                 csvViewMode={csvViewMode}
-                toolFeedback={toolFeedback}
                 isDirty={isDirty}
                 saveState={saveState}
+                pageWidth={prefs.appearance.pageWidth}
+                contentZoom={prefs.contentZoom}
+                alwaysOnTop={alwaysOnTop}
+                onChangePageWidth={prefs.setPageWidth}
+                onZoomIn={() => {
+                  const next = clampContentZoom(prefs.contentZoom + CONTENT_ZOOM_STEP);
+                  prefs.setContentZoom(next);
+                }}
+                onZoomOut={() => {
+                  const next = clampContentZoom(prefs.contentZoom - CONTENT_ZOOM_STEP);
+                  prefs.setContentZoom(next);
+                }}
+                onResetZoom={() => prefs.setContentZoom(DEFAULT_CONTENT_ZOOM)}
+                onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
+                onFormatPangu={handleFormatPangu}
+                onOpenShortcuts={() => setShortcutsOpen(true)}
                 onExpandSidebar={() => setSidebarVisible(true)}
                 onToggleMenu={() => setMenuOpen((open) => !open)}
-                onOpenSearch={openSearchModal}
+                onOpenSearch={openProjectSearchModal}
                 onOpenSettings={() => {
                   setMenuOpen(false);
                   setSettingsOpen(true);
@@ -1424,7 +2244,6 @@ export function App() {
                 comparePair={compareTabs ? comparePair : null}
                 onSelectTab={(path) => {
                   setActiveTabPath(path);
-                  setToolFeedback(undefined);
                   setCsvSearchCell(undefined);
                 }}
                 onCloseTab={requestCloseTab}
@@ -1436,106 +2255,195 @@ export function App() {
                 t={t}
               />
 
-              {!current ? (
-                <EmptyEditorState
-                  onNewEntry={() => setEntryModal({ mode: "create", parentPath: root })}
-                  onOpenSearch={() => {
-                    setSearchScope("project");
-                    setSearchQuery("");
-                    setSearchMatches([]);
+              {activeTab?.externalChange && (
+                <ExternalChangeBanner
+                  change={activeTab.externalChange}
+                  onReload={() => {
+                    const change = activeTab.externalChange;
+                    if (!change || change.kind !== "modified") return;
+                    updateTabByPath(activeTab.node.path, (item) => ({
+                      ...item,
+                      content: change.diskContent,
+                      savedContent: change.diskContent,
+                      externalChange: undefined,
+                    }));
+                    showToolFeedback(t("文件已在外部更新，已自动刷新"), "success", "hot-reload");
                   }}
-                  t={t}
-                />
-              ) : isComparingActive && compareTabs ? (
-                <SplitCompareView
-                  leftTab={compareTabs[0]}
-                  rightTab={compareTabs[1]}
-                  activePath={activeTabPath}
-                  workspaceRoot={root}
-                  locale={prefs.locale}
-                  onFocusPane={(path) => {
-                    if (activeTabPath !== path) {
-                      setActiveTabPath(path);
-                      setToolFeedback(undefined);
-                    }
+                  onDismiss={() => {
+                    updateTabByPath(activeTab.node.path, (item) => ({
+                      ...item,
+                      externalChange: undefined,
+                    }));
                   }}
-                  onOpenLink={handleOpenMarkdownLinkFrom}
-                  onSwapPanes={handleSwapComparePanes}
-                  onExitCompare={() => setComparePair(null)}
-                  onNotify={showToolFeedback}
-                  t={t}
-                />
-              ) : current.extension === "md" ? (
-                <MarkdownEditor
-                  value={content}
-                  viewMode={viewMode}
-                  outlineOpen={outlineOpen}
-                  syncScroll={prefs.textTypes.markdownSyncScroll}
-                  onCloseOutline={() => setOutlineOpen(false)}
-                  onChange={setActiveContent}
-                  onOpenLink={handleOpenMarkdownLink}
-                  textareaRef={textareaRef}
-                  t={t}
-                />
-              ) : current.extension === "json" ? (
-                jsonViewMode === "tree" ? (
-                  <JsonTreeView
-                    value={content}
-                    onSwitchToCode={() =>
-                      updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }))
-                    }
-                    onNotify={showToolFeedback}
-                    t={t}
-                  />
-                ) : (
-                  <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
-                    <LazyJsonEditor
-                      value={content}
-                      resolvedTheme={prefs.resolvedTheme}
-                      onChange={(value) => {
-                        setActiveContent(value);
-                        setToolFeedback(undefined);
-                      }}
-                      onAction={handleJsonAction}
-                      editorRef={jsonEditorRef}
-                      t={t}
-                    />
-                  </Suspense>
-                )
-              ) : current.extension === "csv" && csvViewMode === "table" && csvTable ? (
-                <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
-                  <LazyCsvEditor
-                    table={csvTable}
-                    resolvedTheme={prefs.resolvedTheme}
-                    fontFamily={prefs.appearance.fontFamily}
-                    fontSize={prefs.appearance.fontSize}
-                    hasHeader={csvHasHeader}
-                    searchHighlightCell={csvSearchCell}
-                    gridRef={csvGridRef}
-                    onRowsChange={(rows) => {
-                      writeCsv(csvTable, rows);
-                      setToolFeedback(undefined);
-                    }}
-                    onToggleHeader={() =>
-                      updateActiveTab((tab) => ({
-                        ...tab,
-                        csvHasHeader: !tab.csvHasHeader,
-                      }))
-                    }
-                    onFormatCsv={handleFormatCsv}
-                    onAddRow={handleAddCsvRow}
-                    onDeleteRows={handleDeleteCsvRows}
-                    t={t}
-                  />
-                </Suspense>
-              ) : (
-                <PlainTextEditor
-                  value={content}
-                  onChange={setActiveContent}
-                  textareaRef={textareaRef}
+                  onCloseTab={() => removeTabNow(activeTab.node.path)}
                   t={t}
                 />
               )}
+
+              <div className="editor-stage-wrap">
+                {findBarOpen && current && (
+                  <FindReplaceBar
+                    query={findQuery}
+                    replaceValue={replaceQuery}
+                    showReplace={findBarReplaceOpen}
+                    caseSensitive={findCaseSensitive}
+                    regex={findRegex}
+                    regexError={fileFindResult.error}
+                    matchCount={activeFileMatchCount}
+                    activeIndex={findActiveIndex}
+                    canReplace={!isComparingActive}
+                    openSignal={findBarOpenSignal}
+                    onQueryChange={setFindQuery}
+                    onReplaceChange={setReplaceQuery}
+                    onToggleReplace={() => setFindBarReplaceOpen((v) => !v)}
+                    onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
+                    onToggleRegex={() => setFindRegex((v) => !v)}
+                    onPrev={() => navigateFileFind(-1)}
+                    onNext={() => navigateFileFind(1)}
+                    onReplaceCurrent={handleReplaceCurrent}
+                    onReplaceAll={handleReplaceAll}
+                    onSwitchToProjectSearch={() => {
+                      if (findQuery.trim()) setProjectSearchQuery(findQuery);
+                      setProjectCaseSensitive(findCaseSensitive);
+                      setProjectRegex(findRegex);
+                      setFindBarOpen(false);
+                      setProjectSearchOpen(true);
+                    }}
+                    onClose={() => {
+                      setFindBarOpen(false);
+                      if (!isMarkdownPreviewOnly && fileFindResult.matches.length > 0) {
+                        const idx = Math.max(
+                          0,
+                          Math.min(findActiveIndex, fileFindResult.matches.length - 1),
+                        );
+                        const match = fileFindResult.matches[idx];
+                        if (match) focusMatchInEditor(match, true);
+                      }
+                    }}
+                    t={t}
+                  />
+                )}
+
+                {!current ? (
+                  <EmptyEditorState
+                    onNewEntry={() => setEntryModal({ mode: "create", parentPath: root })}
+                    onOpenSearch={openProjectSearchModal}
+                    t={t}
+                  />
+                ) : isComparingActive && compareTabs ? (
+                  <SplitCompareView
+                    leftTab={compareTabs[0]}
+                    rightTab={compareTabs[1]}
+                    activePath={activeTabPath}
+                    workspaceRoot={root}
+                    locale={prefs.locale}
+                    resolvedTheme={prefs.resolvedTheme}
+                    searchHighlight={
+                      findBarOpen && findQuery.trim() && !fileFindResult.error
+                        ? {
+                            query: findQuery,
+                            caseSensitive: findCaseSensitive,
+                            regex: findRegex,
+                            activeIndex: findActiveIndex,
+                            focusNonce: findFocusNonce,
+                          }
+                        : undefined
+                    }
+                    onPreviewMatchCount={setPreviewMatchCount}
+                    onFocusPane={(path) => {
+                      if (activeTabPath !== path) {
+                        setActiveTabPath(path);
+                      }
+                    }}
+                    onOpenLink={handleOpenMarkdownLinkFrom}
+                    onSwapPanes={handleSwapComparePanes}
+                    onExitCompare={() => setComparePair(null)}
+                    onNotify={showToolFeedback}
+                    t={t}
+                  />
+                ) : current.extension === "md" ? (
+                  <MarkdownEditor
+                    value={content}
+                    viewMode={viewMode}
+                    resolvedTheme={prefs.resolvedTheme}
+                    outlineOpen={outlineOpen}
+                    syncScroll={prefs.textTypes.markdownSyncScroll}
+                    searchHighlight={
+                      findBarOpen && findQuery.trim() && !fileFindResult.error
+                        ? {
+                            query: findQuery,
+                            caseSensitive: findCaseSensitive,
+                            regex: findRegex,
+                            activeIndex: findActiveIndex,
+                            focusNonce: findFocusNonce,
+                          }
+                        : undefined
+                    }
+                    onPreviewMatchCount={isMarkdownPreviewOnly ? setPreviewMatchCount : undefined}
+                    onCloseOutline={() => setOutlineOpen(false)}
+                    onChange={setActiveContent}
+                    onOpenLink={handleOpenMarkdownLink}
+                    textareaRef={textareaRef}
+                    t={t}
+                  />
+                ) : current.extension === "json" ? (
+                  jsonViewMode === "tree" ? (
+                    <JsonTreeView
+                      value={content}
+                      onSwitchToCode={() =>
+                        updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }))
+                      }
+                      onNotify={showToolFeedback}
+                      t={t}
+                    />
+                  ) : (
+                    <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
+                      <LazyJsonEditor
+                        value={content}
+                        resolvedTheme={prefs.resolvedTheme}
+                        onChange={(value) => {
+                          setActiveContent(value);
+                        }}
+                        onAction={handleJsonAction}
+                        editorRef={jsonEditorRef}
+                        t={t}
+                      />
+                    </Suspense>
+                  )
+                ) : current.extension === "csv" && csvViewMode === "table" && csvTable ? (
+                  <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
+                    <LazyCsvEditor
+                      table={csvTable}
+                      resolvedTheme={prefs.resolvedTheme}
+                      fontFamily={prefs.appearance.fontFamily}
+                      fontSize={Math.round(scaledEditorFontSize)}
+                      hasHeader={csvHasHeader}
+                      searchHighlightCell={csvSearchCell}
+                      gridRef={csvGridRef}
+                      onRowsChange={(rows) => {
+                        writeCsv(csvTable, rows);
+                      }}
+                      onToggleHeader={() =>
+                        updateActiveTab((tab) => ({
+                          ...tab,
+                          csvHasHeader: !tab.csvHasHeader,
+                        }))
+                      }
+                      onFormatCsv={handleFormatCsv}
+                      onAddRow={handleAddCsvRow}
+                      onDeleteRows={handleDeleteCsvRows}
+                      t={t}
+                    />
+                  </Suspense>
+                ) : (
+                  <PlainTextEditor
+                    value={content}
+                    onChange={setActiveContent}
+                    textareaRef={textareaRef}
+                    t={t}
+                  />
+                )}
+              </div>
 
               <StatusBar
                 fileKind={current?.extension}
@@ -1544,9 +2452,11 @@ export function App() {
                 isDirty={isDirty}
                 saveState={saveState}
                 autoSaveEnabled={prefs.textTypes.autoSave}
+                contentZoom={prefs.contentZoom}
                 showQuickControls={!sidebarVisible}
                 themePreference={prefs.appearance.theme}
                 locale={prefs.locale}
+                onResetZoom={() => prefs.setContentZoom(DEFAULT_CONTENT_ZOOM)}
                 onCycleTheme={prefs.cycleTheme}
                 onToggleLocale={toggleLocale}
                 t={t}
@@ -1627,7 +2537,9 @@ export function App() {
             tabs.length < 2 ? "至少打开两个标签页才可对比" : "仅在阅读模式下可用",
           )}
           canCloseOthers={tabs.length > 1}
+          canReopenClosed={closedTabsCount > 0}
           onToggleCompare={handleToggleCompareTab}
+          onReopenClosedTab={() => void reopenLastClosedTab()}
           onCloseTab={requestCloseTab}
           onCloseOtherTabs={requestCloseOtherTabs}
           onCloseAllTabs={requestCloseAllTabs}
@@ -1638,6 +2550,7 @@ export function App() {
 
       {settingsOpen && (
         <SettingsModal
+          initialTab={settingsInitialTab}
           locale={prefs.locale}
           appearance={prefs.appearance}
           textTypes={prefs.textTypes}
@@ -1650,6 +2563,7 @@ export function App() {
           updateProxy={updater.proxy}
           onChangeLocale={prefs.setLocale}
           onChangeTheme={prefs.setTheme}
+          onChangePageWidth={prefs.setPageWidth}
           onChangeFontFamily={prefs.setFontFamily}
           onChangeFontSize={prefs.setFontSize}
           onChangeLineHeight={prefs.setLineHeight}
@@ -1673,26 +2587,69 @@ export function App() {
           onCheckUpdates={() => void updater.checkForUpdates()}
           onCancelUpdateCheck={updater.cancelCheck}
           onInstallUpdate={() => void updater.installUpdate()}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => {
+            setSettingsOpen(false);
+            setSettingsInitialTab("appearance");
+          }}
           t={t}
         />
       )}
 
-      {searchScope && (
+      {shortcutsOpen && (
+        <ShortcutsModal
+          shortcuts={prefs.shortcuts}
+          onOpenShortcutSettings={() => {
+            setSettingsInitialTab("shortcuts");
+            setSettingsOpen(true);
+          }}
+          onClose={() => setShortcutsOpen(false)}
+          t={t}
+        />
+      )}
+
+      {quickOpenVisible && root && (
+        <QuickOpenModal
+          tree={tree}
+          workspaceRoot={root}
+          activePath={activeTabPath}
+          openPaths={tabs.map((tab) => tab.node.path)}
+          recentPaths={[...fileHistory].reverse().map((node) => node.path)}
+          onSelectFile={(node) => {
+            setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(node.path)]));
+            void openFileInTab(node);
+          }}
+          onClose={() => setQuickOpenVisible(false)}
+          t={t}
+        />
+      )}
+
+      {projectSearchOpen && (
         <SearchModal
-          scope={searchScope}
+          scope="project"
           hasActiveFile={Boolean(current)}
           workspaceRoot={root}
-          query={searchQuery}
-          matches={searchMatches}
-          onScopeChange={(nextScope) => {
-            setSearchScope(nextScope);
-            setSearchMatches([]);
+          query={projectSearchQuery}
+          matches={projectSearchMatches}
+          caseSensitive={projectCaseSensitive}
+          regex={projectRegex}
+          searchError={projectSearchError}
+          selectedKinds={projectSearchKinds}
+          onToggleKindFilter={toggleProjectKindFilter}
+          onToggleCaseSensitive={() => setProjectCaseSensitive((v) => !v)}
+          onToggleRegex={() => setProjectRegex((v) => !v)}
+          onLoadFilePreview={loadFilePreview}
+          onSwitchToInFileFind={() => {
+            if (projectSearchQuery.trim()) setFindQuery(projectSearchQuery);
+            setFindCaseSensitive(projectCaseSensitive);
+            setFindRegex(projectRegex);
+            setProjectSearchOpen(false);
+            setFindBarOpen(true);
+            setFindBarOpenSignal((n) => n + 1);
           }}
-          onQueryChange={setSearchQuery}
-          onSearch={() => void runSearch()}
+          onQueryChange={setProjectSearchQuery}
+          onSearch={() => void runProjectSearch()}
           onSelectMatch={handleSelectSearchMatch}
-          onClose={() => setSearchScope(null)}
+          onClose={() => setProjectSearchOpen(false)}
           t={t}
         />
       )}
@@ -1719,8 +2676,8 @@ export function App() {
           title={t("删除")}
           message={t(
             deleteTarget.is_dir
-              ? "确定删除文件夹「{name}」及其所有内容吗？此操作无法撤销。"
-              : "确定删除文件「{name}」吗？此操作无法撤销。",
+              ? "确定将文件夹「{name}」移至系统回收站吗？可在回收站中恢复。"
+              : "确定将文件「{name}」移至系统回收站吗？可在回收站中恢复。",
             { name: deleteTarget.name },
           )}
           confirmLabel={t("删除")}
@@ -1766,6 +2723,8 @@ export function App() {
           t={t}
         />
       )}
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} t={t} />
     </div>
   );
 }

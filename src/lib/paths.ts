@@ -41,6 +41,28 @@ export function relativePath(root: string | undefined, target: string): string {
   return target;
 }
 
+export function normalizePathKey(path: string): string {
+  return path
+    .replace(/^\\\\\?\\/, "")
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+}
+
+export function samePath(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  return normalizePathKey(a) === normalizePathKey(b);
+}
+
+export function isPathAffectedByChanges(tabPath: string, changedPaths: string[]): boolean {
+  if (changedPaths.length === 0) return true;
+  const target = normalizePathKey(tabPath);
+  return changedPaths.some((item) => {
+    const norm = normalizePathKey(item);
+    return norm === target || target.startsWith(`${norm}/`);
+  });
+}
+
 export function isPathInsideWorkspace(root: string | undefined, target: string): boolean {
   if (!root) return false;
   const normRoot = root.replace(/[\\/]+$/, "").replaceAll("\\", "/").toLowerCase();

@@ -1,4 +1,10 @@
-import type { MouseEvent } from "react";
+import {
+  useMemo,
+  useRef,
+  type KeyboardEvent,
+  type MouseEvent,
+  type MutableRefObject,
+} from "react";
 import {
   AlignLeft,
   Braces,
@@ -12,6 +18,26 @@ import {
 import type { FileKind, FileNode } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 
+export interface VisibleTreeItem {
+  node: FileNode;
+  parentPath?: string;
+}
+
+export function flattenVisibleTree(
+  nodes: FileNode[],
+  expanded: Set<string>,
+  parentPath?: string,
+  out: VisibleTreeItem[] = [],
+): VisibleTreeItem[] {
+  for (const node of nodes) {
+    out.push({ node, parentPath });
+    if (node.is_dir && expanded.has(node.path) && node.children && node.children.length > 0) {
+      flattenVisibleTree(node.children, expanded, node.path, out);
+    }
+  }
+  return out;
+}
+
 export interface FileTreeProps {
   nodes: FileNode[];
   expanded: Set<string>;
@@ -20,8 +46,11 @@ export interface FileTreeProps {
   onToggleDir: (path: string) => void;
   onOpenFile: (node: FileNode) => void;
   onOpenContextMenu: (node: FileNode, x: number, y: number) => void;
+  onRenameNode?: (node: FileNode) => void;
+  onDeleteNode?: (node: FileNode) => void;
   t: Translator;
   nested?: boolean;
+  rowRefs?: MutableRefObject<Map<string, HTMLButtonElement>>;
 }
 
 function FileKindIcon({ kind }: { kind?: FileKind }) {
@@ -39,9 +68,98 @@ export function FileTree({
   onToggleDir,
   onOpenFile,
   onOpenContextMenu,
+  onRenameNode,
+  onDeleteNode,
   t,
   nested = false,
+  rowRefs: externalRowRefs,
 }: FileTreeProps) {
+  const internalRowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const sharedRowRefs = externalRowRefs ?? internalRowRefs;
+
+  const visibleItems = useMemo(
+    () => (nested ? [] : flattenVisibleTree(nodes, expanded)),
+    [expanded, nested, nodes],
+  );
+
+  const focusPath = (targetPath: string) => {
+    const btn = sharedRowRefs.current.get(targetPath);
+    if (!btn) return;
+    btn.focus();
+    if (typeof btn.scrollIntoView === "function") {
+      btn.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const handleTreeKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
+    if (nested || visibleItems.length === 0) return;
+    const rowEl = (event.target as HTMLElement).closest<HTMLElement>("[data-tree-path]");
+    const currentPath = rowEl?.dataset.treePath;
+    if (!currentPath) return;
+    const idx = visibleItems.findIndex((item) => item.node.path === currentPath);
+    if (idx < 0) return;
+    const current = visibleItems[idx];
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      const next = visibleItems[Math.min(visibleItems.length - 1, idx + 1)];
+      if (next) focusPath(next.node.path);
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      const prev = visibleItems[Math.max(0, idx - 1)];
+      if (prev) focusPath(prev.node.path);
+      return;
+    }
+
+    if (event.key === "Home") {
+      event.preventDefault();
+      focusPath(visibleItems[0].node.path);
+      return;
+    }
+
+    if (event.key === "End") {
+      event.preventDefault();
+      focusPath(visibleItems[visibleItems.length - 1].node.path);
+      return;
+    }
+
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (current.node.is_dir) {
+        if (!expanded.has(current.node.path)) {
+          onToggleDir(current.node.path);
+        } else if (current.node.children && current.node.children.length > 0) {
+          focusPath(current.node.children[0].path);
+        }
+      }
+      return;
+    }
+
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (current.node.is_dir && expanded.has(current.node.path)) {
+        onToggleDir(current.node.path);
+      } else if (current.parentPath) {
+        focusPath(current.parentPath);
+      }
+      return;
+    }
+
+    if (event.key === "F2" && onRenameNode) {
+      event.preventDefault();
+      onRenameNode(current.node);
+      return;
+    }
+
+    if (event.key === "Delete" && onDeleteNode) {
+      event.preventDefault();
+      onDeleteNode(current.node);
+    }
+  };
+
   const triggerMenuFromContext = (event: MouseEvent, node: FileNode) => {
     event.preventDefault();
     onOpenContextMenu(node, event.clientX, event.clientY);
@@ -54,22 +172,32 @@ export function FileTree({
   };
 
   return (
-    <ul className={nested ? "tree-children" : "tree-list"}>
+    <ul
+      className={nested ? "tree-children" : "tree-list"}
+      role={nested ? "group" : "tree"}
+      aria-label={nested ? undefined : t("文件")}
+      onKeyDown={nested ? undefined : handleTreeKeyDown}
+    >
       {nodes.map((node) => {
         const isOpen = node.is_dir && expanded.has(node.path);
         const isActive = !node.is_dir && activePath === node.path;
         const isMenuOpen = contextNodePath === node.path;
 
         return (
-          <li key={node.path}>
+          <li key={node.path} role="none">
             <div
               className={`tree-item ${isActive ? "is-active" : ""} ${isMenuOpen ? "is-menu-open" : ""}`}
               onContextMenu={(event) => triggerMenuFromContext(event, node)}
             >
               {node.is_dir ? (
                 <button
+                  ref={(el) => {
+                    if (el) sharedRowRefs.current.set(node.path, el);
+                    else sharedRowRefs.current.delete(node.path);
+                  }}
                   type="button"
                   className="tree-row"
+                  data-tree-path={node.path}
                   aria-expanded={isOpen}
                   onClick={() => onToggleDir(node.path)}
                 >
@@ -87,8 +215,13 @@ export function FileTree({
                 </button>
               ) : (
                 <button
+                  ref={(el) => {
+                    if (el) sharedRowRefs.current.set(node.path, el);
+                    else sharedRowRefs.current.delete(node.path);
+                  }}
                   type="button"
                   className="tree-row"
+                  data-tree-path={node.path}
                   aria-current={isActive ? "page" : undefined}
                   onClick={() => onOpenFile(node)}
                 >
@@ -119,8 +252,11 @@ export function FileTree({
                 onToggleDir={onToggleDir}
                 onOpenFile={onOpenFile}
                 onOpenContextMenu={onOpenContextMenu}
+                onRenameNode={onRenameNode}
+                onDeleteNode={onDeleteNode}
                 t={t}
                 nested
+                rowRefs={sharedRowRefs}
               />
             )}
           </li>

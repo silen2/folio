@@ -2,17 +2,22 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AppearanceSettings,
   Locale,
+  PageWidth,
   ResolvedTheme,
   ShortcutSettings,
   TextTypeSettings,
   ThemePreference,
 } from "../types/workspace";
 import {
+  CONTENT_ZOOM_STEP,
+  DEFAULT_CONTENT_ZOOM,
   clampAppearance,
+  clampContentZoom,
   clampSidebarWidth,
   defaultShortcuts,
   defaultTextTypeSettings,
   loadStoredAppearance,
+  loadStoredContentZoom,
   loadStoredList,
   loadStoredLocale,
   loadStoredRecord,
@@ -45,6 +50,7 @@ export function usePreferences() {
     loadStoredList(preferenceKeys.recentFolders),
   );
   const [sidebarWidth, setSidebarWidthState] = useState<number>(loadStoredSidebarWidth);
+  const [contentZoom, setContentZoomState] = useState<number>(loadStoredContentZoom);
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
 
   useEffect(() => {
@@ -89,6 +95,10 @@ export function usePreferences() {
     savePreference(preferenceKeys.sidebarWidth, sidebarWidth);
   }, [sidebarWidth]);
 
+  useEffect(() => {
+    savePreference(preferenceKeys.contentZoom, contentZoom);
+  }, [contentZoom]);
+
   const t = useCallback(
     (key: string, values?: Record<string, string | number>) =>
       translate(locale, key, values),
@@ -119,8 +129,39 @@ export function usePreferences() {
     setAppearance((prev) => clampAppearance(prev, "lineHeight", value));
   }, []);
 
+  const setPageWidth = useCallback((pageWidth: PageWidth) => {
+    setAppearance((prev) => ({ ...prev, pageWidth }));
+  }, []);
+
   const setSidebarWidth = useCallback((width: number) => {
     setSidebarWidthState(clampSidebarWidth(width));
+  }, []);
+
+  const setContentZoom = useCallback((zoom: number) => {
+    setContentZoomState(clampContentZoom(zoom));
+  }, []);
+
+  const zoomInContent = useCallback(() => {
+    let nextZoom = DEFAULT_CONTENT_ZOOM;
+    setContentZoomState((prev) => {
+      nextZoom = clampContentZoom(prev + CONTENT_ZOOM_STEP);
+      return nextZoom;
+    });
+    return nextZoom;
+  }, []);
+
+  const zoomOutContent = useCallback(() => {
+    let nextZoom = DEFAULT_CONTENT_ZOOM;
+    setContentZoomState((prev) => {
+      nextZoom = clampContentZoom(prev - CONTENT_ZOOM_STEP);
+      return nextZoom;
+    });
+    return nextZoom;
+  }, []);
+
+  const resetContentZoom = useCallback(() => {
+    setContentZoomState(DEFAULT_CONTENT_ZOOM);
+    return DEFAULT_CONTENT_ZOOM;
   }, []);
 
   const recordRecentFolder = useCallback((folder: string) => {
@@ -153,6 +194,7 @@ export function usePreferences() {
     setFontFamily,
     setFontSize,
     setLineHeight,
+    setPageWidth,
     shortcuts,
     setShortcuts,
     textTypes,
@@ -164,6 +206,11 @@ export function usePreferences() {
     clearRecentFolders,
     sidebarWidth,
     setSidebarWidth,
+    contentZoom,
+    setContentZoom,
+    zoomInContent,
+    zoomOutContent,
+    resetContentZoom,
     t,
   };
 }
