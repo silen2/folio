@@ -103,3 +103,14 @@ export interface TextTypeSettings {
   autoSave: boolean;
   autoSaveDelayMs: number;
 }
+
+export interface GeneralSettings {
+  autoCheckUpdates: boolean;
+  restoreSession: boolean;
+}
+
+export interface WorkspaceSessionSnapshot {
+  root: string;
+  tabPaths: string[];
+  activeTabPath?: string;
+}

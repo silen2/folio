@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import {
+  ArrowUpCircle,
   BookOpen,
   ChevronRight,
+  ClipboardCopy,
   Code2,
   Columns2,
+  Download,
   FolderTree,
   Keyboard,
   ListTree,
@@ -13,6 +16,7 @@ import {
   PanelLeftOpen,
   Pin,
   Plus,
+  Printer,
   Save,
   Search,
   Settings,
@@ -34,6 +38,7 @@ import { breadcrumbSegments } from "../../lib/paths";
 import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
 import { MAX_CONTENT_ZOOM, MIN_CONTENT_ZOOM } from "../../lib/preferences";
 import { WindowControls } from "../chrome/WindowControls";
+import { SegmentedTrack } from "../chrome/SegmentedTrack";
 import { PageWidthPicker } from "./PageWidthPicker";
 
 export interface EditorHeaderProps {
@@ -54,12 +59,17 @@ export interface EditorHeaderProps {
   pageWidth?: PageWidth;
   contentZoom?: number;
   alwaysOnTop?: boolean;
+  availableUpdateVersion?: string;
+  onOpenUpdateSettings?: () => void;
   onChangePageWidth?: (width: PageWidth) => void;
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onResetZoom?: () => void;
   onToggleAlwaysOnTop?: () => void;
   onFormatPangu?: () => void;
+  onExportPdf?: () => void;
+  onExportHtml?: () => void;
+  onCopyRichText?: () => void;
   onOpenShortcuts?: () => void;
   onExpandSidebar: () => void;
   onToggleMenu: () => void;
@@ -93,12 +103,17 @@ export function EditorHeader({
   pageWidth = "default",
   contentZoom = 100,
   alwaysOnTop = false,
+  availableUpdateVersion,
+  onOpenUpdateSettings,
   onChangePageWidth,
   onZoomIn,
   onZoomOut,
   onResetZoom,
   onToggleAlwaysOnTop,
   onFormatPangu,
+  onExportPdf,
+  onExportHtml,
+  onCopyRichText,
   onOpenShortcuts,
   onExpandSidebar,
   onToggleMenu,
@@ -150,6 +165,20 @@ export function EditorHeader({
   return (
     <header className="canvas-topbar">
       <div className="canvas-topbar-left">
+        {availableUpdateVersion && onOpenUpdateSettings && (
+          <button
+            type="button"
+            className="update-available-pill"
+            title={t("发现 Folio {version}，点击查看并静默更新", {
+              version: availableUpdateVersion,
+            })}
+            onClick={onOpenUpdateSettings}
+          >
+            <ArrowUpCircle size={13} strokeWidth={2.1} />
+            <span>v{availableUpdateVersion}</span>
+          </button>
+        )}
+
         {!sidebarVisible && (
           <>
             <button
@@ -212,7 +241,12 @@ export function EditorHeader({
 
         {fileKind === "md" && (
           <>
-            <div className="segmented" role="group" aria-label={t("Markdown 视图模式")}>
+            <SegmentedTrack
+              activeKey={compareMode ? "preview" : viewMode}
+              className="segmented"
+              role="group"
+              aria-label={t("Markdown 视图模式")}
+            >
               <button
                 type="button"
                 className={`segmented-item ${!compareMode && viewMode === "text" ? "is-selected" : ""}`}
@@ -241,7 +275,7 @@ export function EditorHeader({
                 <BookOpen size={13} strokeWidth={1.9} />
                 <span>{t("阅读")}</span>
               </button>
-            </div>
+            </SegmentedTrack>
             {!compareMode && viewMode !== "text" && (
               <button
                 type="button"
@@ -258,7 +292,12 @@ export function EditorHeader({
         )}
 
         {fileKind === "json" && (
-          <div className="segmented" role="group" aria-label={t("JSON 工具")}>
+          <SegmentedTrack
+            activeKey={compareMode ? "tree" : jsonViewMode}
+            className="segmented"
+            role="group"
+            aria-label={t("JSON 工具")}
+          >
             <button
               type="button"
               className={`segmented-item ${!compareMode && jsonViewMode === "code" ? "is-selected" : ""}`}
@@ -277,11 +316,16 @@ export function EditorHeader({
               <FolderTree size={13} strokeWidth={1.9} />
               <span>{t("树形")}</span>
             </button>
-          </div>
+          </SegmentedTrack>
         )}
 
         {fileKind === "csv" && (
-          <div className="segmented" role="group" aria-label={t("CSV 工具")}>
+          <SegmentedTrack
+            activeKey={compareMode ? "table" : csvViewMode}
+            className="segmented"
+            role="group"
+            aria-label={t("CSV 工具")}
+          >
             <button
               type="button"
               className={`segmented-item ${compareMode || csvViewMode === "table" ? "is-selected" : ""}`}
@@ -300,7 +344,7 @@ export function EditorHeader({
               <Code2 size={13} strokeWidth={1.9} />
               <span>{t("源码")}</span>
             </button>
-          </div>
+          </SegmentedTrack>
         )}
 
         {compareMode && onExitCompare && (
@@ -453,6 +497,60 @@ export function EditorHeader({
                 </>
               )}
 
+              {!compareMode &&
+                fileKind === "md" &&
+                (onExportPdf || onExportHtml || onCopyRichText) && (
+                  <>
+                    <div className="menu-separator" />
+                    <div className="menu-section-label">{t("导出与分享")}</div>
+                    {onExportPdf && (
+                      <button
+                        type="button"
+                        className="menu-item"
+                        onClick={() => {
+                          setDocMenuOpen(false);
+                          onExportPdf();
+                        }}
+                      >
+                        <span className="menu-item-icon">
+                          <Printer size={14} strokeWidth={1.85} />
+                        </span>
+                        <span className="menu-item-label">{t("打印 / 导出 PDF")}</span>
+                      </button>
+                    )}
+                    {onExportHtml && (
+                      <button
+                        type="button"
+                        className="menu-item"
+                        onClick={() => {
+                          setDocMenuOpen(false);
+                          onExportHtml();
+                        }}
+                      >
+                        <span className="menu-item-icon">
+                          <Download size={14} strokeWidth={1.85} />
+                        </span>
+                        <span className="menu-item-label">{t("导出独立 HTML…")}</span>
+                      </button>
+                    )}
+                    {onCopyRichText && (
+                      <button
+                        type="button"
+                        className="menu-item"
+                        onClick={() => {
+                          setDocMenuOpen(false);
+                          onCopyRichText();
+                        }}
+                      >
+                        <span className="menu-item-icon">
+                          <ClipboardCopy size={14} strokeWidth={1.85} />
+                        </span>
+                        <span className="menu-item-label">{t("复制为富文本")}</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
               <div className="menu-separator" />
               {onOpenShortcuts && (
                 <button
@@ -486,6 +584,20 @@ export function EditorHeader({
             </div>
           )}
         </div>
+
+        {availableUpdateVersion && onOpenUpdateSettings && (
+          <button
+            type="button"
+            className="update-available-pill"
+            title={t("发现 Folio {version}，点击查看并静默更新", {
+              version: availableUpdateVersion,
+            })}
+            onClick={onOpenUpdateSettings}
+          >
+            <ArrowUpCircle size={13} strokeWidth={2.1} />
+            <span>v{availableUpdateVersion}</span>
+          </button>
+        )}
 
         {!sidebarVisible && (
           <>

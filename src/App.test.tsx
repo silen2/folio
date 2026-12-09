@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { APP_VERSION } from "./lib/changelog";
 import { DEMO_WORKSPACE_ROOT } from "./lib/demoWorkspace";
 import * as desktop from "./lib/desktop";
 import { preferenceKeys } from "./lib/preferences";
@@ -661,6 +662,108 @@ describe("App end-to-end workspace flows", () => {
       listenSpy.mockRestore();
       scanSpy.mockRestore();
       readSpy.mockRestore();
+    }
+  });
+
+  it("shows the What's New dialog once after upgrading and lets users reopen it in Settings", async () => {
+    window.localStorage.setItem(preferenceKeys.lastSeenVersion, "0.5.0");
+    window.history.pushState({}, "", "/?demo=1");
+
+    const { unmount } = render(<App />);
+
+    // First open after upgrade displays the post-update popup with version badge & changelog
+    const dialog = await screen.findByRole("dialog", {
+      name: `Folio 已更新至 v${APP_VERSION}`,
+    });
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByText("v0.5.0")).toBeInTheDocument();
+    expect(within(dialog).getByText(`v${APP_VERSION}`)).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "开始使用" }));
+    expect(
+      screen.queryByRole("dialog", { name: `Folio 已更新至 v${APP_VERSION}` }),
+    ).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(preferenceKeys.lastSeenVersion)).toBe(APP_VERSION);
+
+    // Reopening the app on the same version does NOT show the popup again
+    unmount();
+    render(<App />);
+    expect(
+      screen.queryByRole("dialog", { name: `Folio 已更新至 v${APP_VERSION}` }),
+    ).not.toBeInTheDocument();
+
+    // Users can manually reopen release notes from Settings -> General
+    fireEvent.click(screen.getByLabelText("设置"));
+    fireEvent.click(screen.getByRole("button", { name: /通用/ }));
+    fireEvent.click(screen.getByRole("button", { name: "查看更新日志" }));
+    expect(
+      screen.getByRole("dialog", { name: `Folio v${APP_VERSION} 更新日志` }),
+    ).toBeInTheDocument();
+  });
+
+  it("supports Frontmatter cards, interactive task toggles, Markdown shortcuts, favorites, and JSONPath", async () => {
+    render(<App />);
+    const textarea = (await screen.findByLabelText("文件编辑器")) as HTMLTextAreaElement;
+
+    // 1. YAML Frontmatter card & interactive task list toggle in Markdown preview
+    fireEvent.change(textarea, {
+      target: {
+        value: "---\ntitle: Demo\ntags: [folio, docs]\n---\n\n- [ ] Check task\n",
+      },
+    });
+    expect(screen.getByLabelText("文档属性")).toBeInTheDocument();
+    expect(screen.getByText("folio")).toBeInTheDocument();
+
+    const checkbox = document.querySelector<HTMLInputElement>("input.md-task-checkbox");
+    expect(checkbox).not.toBeNull();
+    fireEvent.click(checkbox!);
+    expect(textarea.value).toContain("- [x] Check task");
+
+    // 2. Ctrl+B inside Markdown textarea bolds text without collapsing the sidebar
+    fireEvent.change(textarea, { target: { value: "hello world" } });
+    textarea.focus();
+    textarea.setSelectionRange(6, 11);
+    fireEvent.keyDown(textarea, { key: "b", ctrlKey: true });
+    expect(textarea.value).toBe("hello **world**");
+    expect(document.querySelector(".sidebar-drawer")).toHaveClass("is-open");
+
+    // 3. Star a document via context menu -> appears in Favorites section above file tree
+    const readmeBtn = screen.getByRole("button", { name: "README.md" });
+    fireEvent.contextMenu(readmeBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "收藏文档" }));
+    const favSection = screen.getByLabelText("收藏文档");
+    expect(within(favSection).getByText("README.md")).toBeInTheDocument();
+
+    // 4. Open JSON tree view and test live JSONPath query
+    fireEvent.click(screen.getByRole("button", { name: "data" }));
+    fireEvent.click(screen.getByRole("button", { name: "settings.json" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "settings.json" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "树形" }));
+    const filterInput = screen.getByLabelText("筛选键或值…");
+    fireEvent.change(filterInput, { target: { value: "$.features.singleWindowFlow" } });
+    expect(screen.getByText("JSONPath")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制结果" })).toBeInTheDocument();
+  });
+
+  it("opens external Markdown links via openExternalUrl instead of navigating the app window", async () => {
+    const extSpy = vi.spyOn(desktop, "openExternalUrl").mockResolvedValue(undefined);
+    try {
+      render(<App />);
+      const textarea = (await screen.findByLabelText("文件编辑器")) as HTMLTextAreaElement;
+      fireEvent.change(textarea, {
+        target: { value: "Visit [Folio Repo](https://github.com/silen2/folio)" },
+      });
+
+      const link = screen.getByRole("link", { name: "Folio Repo" });
+      fireEvent.click(link);
+      expect(extSpy).toHaveBeenCalledWith("https://github.com/silen2/folio");
+    } finally {
+      extSpy.mockRestore();
     }
   });
 });

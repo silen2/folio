@@ -65,7 +65,7 @@ textarea:focus-visible {
   background: var(--accent-soft);
 }
 
-/* Subtle organic scrollbars */
+/* Subtle auto-hiding scrollbars: quiet while reading, revealed on container hover */
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -75,14 +75,74 @@ textarea:focus-visible {
   background: transparent;
 }
 
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 *::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
+  background: color-mix(in srgb, var(--scrollbar-thumb) 35%, transparent);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 
+*:hover::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
 *::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* Pure reading surfaces & side rails stay completely clean until hovered */
+.sidebar-tree-scroll::-webkit-scrollbar-thumb,
+.sidebar-favorites-list::-webkit-scrollbar-thumb,
+.markdown-preview-scroll::-webkit-scrollbar-thumb,
+.markdown-outline-list::-webkit-scrollbar-thumb,
+.source-textarea::-webkit-scrollbar-thumb,
+.json-tree-scroll::-webkit-scrollbar-thumb,
+.compare-pane-scroll::-webkit-scrollbar-thumb,
+.welcome-scroll::-webkit-scrollbar-thumb,
+.welcome-recent-body::-webkit-scrollbar-thumb,
+.tab-bar-scroll::-webkit-scrollbar-thumb,
+.settings-body::-webkit-scrollbar-thumb,
+.whats-new-body::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.sidebar-tree-scroll:hover::-webkit-scrollbar-thumb,
+.sidebar-favorites-list:hover::-webkit-scrollbar-thumb,
+.markdown-preview-scroll:hover::-webkit-scrollbar-thumb,
+.markdown-outline-list:hover::-webkit-scrollbar-thumb,
+.source-textarea:hover::-webkit-scrollbar-thumb,
+.json-tree-scroll:hover::-webkit-scrollbar-thumb,
+.compare-pane-scroll:hover::-webkit-scrollbar-thumb,
+.welcome-scroll:hover::-webkit-scrollbar-thumb,
+.welcome-recent-body:hover::-webkit-scrollbar-thumb,
+.tab-bar-scroll:hover::-webkit-scrollbar-thumb,
+.settings-body:hover::-webkit-scrollbar-thumb,
+.whats-new-body:hover::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.sidebar-tree-scroll::-webkit-scrollbar-thumb:hover,
+.sidebar-favorites-list::-webkit-scrollbar-thumb:hover,
+.markdown-preview-scroll::-webkit-scrollbar-thumb:hover,
+.markdown-outline-list::-webkit-scrollbar-thumb:hover,
+.source-textarea::-webkit-scrollbar-thumb:hover,
+.json-tree-scroll::-webkit-scrollbar-thumb:hover,
+.compare-pane-scroll::-webkit-scrollbar-thumb:hover,
+.welcome-scroll::-webkit-scrollbar-thumb:hover,
+.welcome-recent-body::-webkit-scrollbar-thumb:hover,
+.tab-bar-scroll::-webkit-scrollbar-thumb:hover,
+.settings-body::-webkit-scrollbar-thumb:hover,
+.whats-new-body::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
   border: 2px solid transparent;
   background-clip: padding-box;
@@ -190,12 +250,17 @@ textarea:focus-visible {
   color: var(--text-secondary);
   transition:
     background var(--transition-fast),
-    color var(--transition-fast);
+    color var(--transition-fast),
+    transform 100ms var(--ease-out);
 }
 
 .icon-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 .icon-btn.is-active {
@@ -209,8 +274,129 @@ textarea:focus-visible {
   border-radius: 6px;
 }
 
-/* Tactile Segmented Control */
+/* ============================================================================
+   Semantic GPU Icon Micro-Interactions (Transform-only, 0 Layout Cost)
+   ============================================================================ */
+button svg {
+  transition: transform 200ms var(--ease-out);
+}
+
+button:hover:not(:disabled) svg.lucide-settings {
+  transform: rotate(42deg);
+  transition-duration: 280ms;
+}
+
+button:hover:not(:disabled) svg.lucide-plus {
+  transform: rotate(90deg);
+}
+
+button:hover:not(:disabled) svg.lucide-chevron-left {
+  transform: translateX(-1.8px);
+}
+
+button:hover:not(:disabled) svg.lucide-chevron-right {
+  transform: translateX(1.8px);
+}
+
+.tree-toggle:hover svg.lucide-chevron-right,
+.json-tree-toggle:hover svg.lucide-chevron-right,
+.sidebar-favorites-header:hover svg.lucide-chevron-right,
+.frontmatter-toggle-btn:hover svg.lucide-chevron-right {
+  transform: none;
+}
+
+button:hover:not(:disabled) svg.lucide-panel-left-close {
+  transform: translateX(-1.8px);
+}
+
+button:hover:not(:disabled) svg.lucide-panel-left-open {
+  transform: translateX(1.8px);
+}
+
+button:hover:not(:disabled) svg.lucide-locate-fixed {
+  transform: scale(1.14);
+}
+
+button:hover:not(:disabled) svg.lucide-search {
+  transform: scale(1.09);
+}
+
+button:hover:not(:disabled) svg.lucide-sun {
+  transform: rotate(28deg) scale(1.08);
+  transition-duration: 260ms;
+}
+
+button:hover:not(:disabled) svg.lucide-moon {
+  transform: rotate(-16deg) scale(1.06);
+}
+
+button:hover:not(:disabled) svg.lucide-book-open,
+button:hover:not(:disabled) svg.lucide-monitor {
+  transform: translateY(-1px) scale(1.05);
+}
+
+button:hover:not(:disabled) svg.lucide-pin {
+  transform: rotate(-15deg) translateY(-1px);
+}
+
+.icon-btn.is-active svg.lucide-pin {
+  animation: iconPop 220ms var(--ease-out);
+}
+
+button:hover:not(:disabled) svg.lucide-star {
+  transform: scale(1.16) rotate(8deg);
+}
+
+button:hover:not(:disabled) svg.lucide-sparkles {
+  transform: scale(1.12) rotate(12deg);
+}
+
+button:hover:not(:disabled) svg.lucide-rotate-ccw {
+  transform: rotate(-38deg);
+}
+
+button:hover:not(:disabled) svg.lucide-arrow-left-right {
+  transform: scale(1.1);
+}
+
+button:hover:not(:disabled) svg.lucide-arrow-up-circle {
+  transform: translateY(-1.5px);
+}
+
+.md-code-copy.is-copied {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 32%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, var(--bg-elevated));
+}
+
+.md-code-copy.is-copied svg,
+.sidebar-favorites-star {
+  animation: iconPop 220ms var(--ease-out);
+}
+
+.tool-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.win-control:active:not(:disabled) svg {
+  transform: scale(0.88);
+}
+
+@keyframes iconPop {
+  0% {
+    transform: scale(0.72);
+  }
+  60% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Tactile Segmented Control + Sliding Liquid Pill */
 .segmented {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -220,7 +406,27 @@ textarea:focus-visible {
   border: 1px solid var(--border-subtle);
 }
 
+.segmented-indicator {
+  position: absolute;
+  top: 2.5px;
+  bottom: 2.5px;
+  left: 0;
+  z-index: 0;
+  border-radius: 6.5px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms var(--ease-out);
+  will-change: transform, width;
+}
+
 .segmented-item {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -252,6 +458,11 @@ textarea:focus-visible {
   background: var(--bg-elevated);
   color: var(--text-primary);
   box-shadow: var(--shadow-xs);
+}
+
+.segmented.has-sliding-pill .segmented-item.is-selected {
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Mathematically Centered Keycap */
@@ -298,5 +509,183 @@ kbd.keycap {
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes popoverDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.955);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes menuPop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes paletteDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modalRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tabIn {
+  from {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes docReveal {
+  from {
+    opacity: 0.45;
+    transform: translateY(3.5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ============================================================================
+   Clean Print / Export PDF Layout
+   ============================================================================ */
+@media print {
+  @page {
+    margin: 16mm 14mm;
+  }
+
+  html,
+  body,
+  #root,
+  .app-shell,
+  .workspace-shell,
+  .workspace-main,
+  .canvas-sheet,
+  .editor-surface,
+  .editor-stage-wrap,
+  .editor-content-viewport,
+  .markdown-stage,
+  .markdown-preview-pane,
+  .markdown-preview-scroll {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    display: block !important;
+    background: #ffffff !important;
+    color: #14171f !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .sidebar,
+  .sidebar-drawer,
+  .sidebar-resizer,
+  .canvas-topbar,
+  .tab-bar,
+  .canvas-footer,
+  .markdown-outline,
+  .markdown-outline-drawer,
+  .reading-progress-track,
+  .source-pane,
+  .resize-handle,
+  .find-bar,
+  .find-replace-bar,
+  .external-change-banner,
+  .toast-stack,
+  .modal-backdrop,
+  .lightbox-backdrop,
+  .code-block-copy,
+  .md-code-copy,
+  .mermaid-toolbar,
+  .frontmatter-toggle-btn {
+    display: none !important;
+  }
+
+  .markdown-article {
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    font-size: 11pt !important;
+    color: #14171f !important;
+  }
+
+  .markdown-article h1,
+  .markdown-article h2,
+  .markdown-article h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .markdown-article pre,
+  .markdown-article table,
+  .markdown-article blockquote,
+  .markdown-article img,
+  .code-block-card,
+  .mermaid-card,
+  .frontmatter-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+/* Smooth Ephemeral Theme Cross-Fade (Active only for 240ms on theme switch) */
+html.theme-transitioning,
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition:
+    background-color 220ms var(--ease-out),
+    color 180ms var(--ease-out),
+    border-color 200ms var(--ease-out),
+    box-shadow 220ms var(--ease-out),
+    fill 180ms var(--ease-out),
+    stroke 180ms var(--ease-out) !important;
+}
+
+/* Respect OS Reduced-Motion Accessibility Setting */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

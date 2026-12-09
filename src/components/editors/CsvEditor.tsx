@@ -1,4 +1,4 @@
-import { useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useState, type RefObject } from "react";
 import { AgGridReact } from "ag-grid-react";
 import {
   AllCommunityModule,
@@ -8,13 +8,14 @@ import {
   themeQuartz,
   type ColDef,
 } from "ag-grid-community";
-import { Plus, Search, Trash2, X } from "lucide-react";
+import { BarChart3, Download, Plus, Search, Trash2, X } from "lucide-react";
 import type {
   CsvGridRow,
   CsvTable,
   ResolvedTheme,
 } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import { computeCsvColumnStats, formatStatNumber } from "../../lib/csv";
 
 export interface CsvEditorProps {
   table: CsvTable;
@@ -29,6 +30,7 @@ export interface CsvEditorProps {
   onFormatCsv: () => void;
   onAddRow: () => void;
   onDeleteRows: () => void;
+  onExportCsv?: (visibleRows: CsvGridRow[]) => void;
   t: Translator;
 }
 
@@ -104,9 +106,36 @@ export function CsvEditor({
   onFormatCsv,
   onAddRow,
   onDeleteRows,
+  onExportCsv,
   t,
 }: CsvEditorProps) {
   const [quickFilter, setQuickFilter] = useState("");
+  const [selectedColKey, setSelectedColKey] = useState<string>(() => table.keys[0] ?? "column_0");
+  const [displayedRows, setDisplayedRows] = useState<CsvGridRow[]>(table.rows);
+
+  useEffect(() => {
+    setDisplayedRows(table.rows);
+    setSelectedColKey((prev) => (table.keys.includes(prev) ? prev : table.keys[0] ?? "column_0"));
+  }, [table.keys, table.rows]);
+
+  const activeColIndex = Math.max(0, table.keys.indexOf(selectedColKey));
+  const activeColKey = table.keys[activeColIndex] ?? "column_0";
+  const activeColHeader = table.headers[activeColIndex] ?? "";
+
+  const stats = useMemo(
+    () => computeCsvColumnStats(displayedRows, activeColKey, activeColHeader),
+    [activeColHeader, activeColKey, displayedRows],
+  );
+
+  const syncDisplayedRows = () => {
+    const api = gridRef.current?.api;
+    if (!api) return;
+    const visible: CsvGridRow[] = [];
+    api.forEachNodeAfterFilterAndSort((node) => {
+      if (node.data) visible.push(node.data);
+    });
+    setDisplayedRows(visible);
+  };
 
   const theme = useMemo(
     () => buildGridTheme(resolvedTheme, fontFamily, fontSize),
@@ -185,8 +214,74 @@ export function CsvEditor({
             <Trash2 size={13} strokeWidth={1.9} />
             <span>{t("删除选中")}</span>
           </button>
+          {onExportCsv && (
+            <button
+              type="button"
+              className="tool-btn"
+              title={t("导出当前筛选结果为 CSV")}
+              onClick={() => onExportCsv(displayedRows)}
+            >
+              <Download size={13} strokeWidth={1.9} />
+              <span>{t("导出 CSV")}</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {table.keys.length > 0 && (
+        <div className="csv-stats-bar" aria-label={t("列统计摘要")}>
+          <span className="csv-stats-label">
+            <BarChart3 size={12.5} strokeWidth={1.9} />
+            <select
+              className="csv-stats-select"
+              aria-label={t("统计列")}
+              value={activeColKey}
+              onChange={(event) => setSelectedColKey(event.target.value)}
+            >
+              {table.keys.map((key, idx) => (
+                <option key={key} value={key}>
+                  {table.headers[idx]}
+                </option>
+              ))}
+            </select>
+          </span>
+          <span className="csv-stat-chip">
+            {displayedRows.length !== table.rows.length
+              ? t("筛选 {shown} / {total} 行", {
+                  shown: displayedRows.length,
+                  total: table.rows.length,
+                })
+              : t("共 {total} 行", { total: table.rows.length })}
+          </span>
+          <span className="csv-stat-chip">
+            {t("非空 {count}", { count: stats.nonEmpty })}
+          </span>
+          <span className="csv-stat-chip">
+            {t("去重 {count}", { count: stats.uniqueCount })}
+          </span>
+          {stats.numericCount > 0 &&
+            stats.sum !== undefined &&
+            stats.avg !== undefined &&
+            stats.min !== undefined &&
+            stats.max !== undefined && (
+              <>
+                <span className="csv-stat-chip is-numeric">
+                  {t("求和 {value}", { value: formatStatNumber(stats.sum) })}
+                </span>
+                <span className="csv-stat-chip is-numeric">
+                  {t("均值 {value}", { value: formatStatNumber(stats.avg) })}
+                </span>
+                <span className="csv-stat-chip">
+                  {t("范围 {min} ~ {max}", {
+                    min: formatStatNumber(stats.min),
+                    max: formatStatNumber(stats.max),
+                  })}
+                </span>
+              </>
+            )}
+        </div>
+      )}
+
       <div className="csv-stage">
         <AgGridReact<CsvGridRow>
           ref={gridRef}
@@ -198,12 +293,22 @@ export function CsvEditor({
           getRowId={(params) => params.data.__rowId}
           rowSelection={{ mode: "multiRow" }}
           defaultColDef={{ editable: true, sortable: true, resizable: true }}
+          onCellClicked={(event) => {
+            const colId = event.column?.getColId();
+            if (colId && table.keys.includes(colId)) {
+              setSelectedColKey(colId);
+            }
+          }}
+          onFilterChanged={syncDisplayedRows}
+          onSortChanged={syncDisplayedRows}
+          onModelUpdated={syncDisplayedRows}
           onCellValueChanged={(event) => {
             const rows: CsvGridRow[] = [];
             event.api.forEachNode((node) => {
               if (node.data) rows.push(node.data);
             });
             onRowsChange(rows);
+            syncDisplayedRows();
           }}
         />
       </div>

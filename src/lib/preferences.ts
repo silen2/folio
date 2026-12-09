@@ -1,11 +1,13 @@
 import type {
   AppearanceSettings,
+  GeneralSettings,
   Locale,
   PageWidth,
   ResolvedTheme,
   ShortcutSettings,
   TextTypeSettings,
   ThemePreference,
+  WorkspaceSessionSnapshot,
 } from "../types/workspace";
 
 // Preserve the legacy "better-md.*" prefix so existing users keep their settings after the Folio rebrand.
@@ -18,6 +20,11 @@ export const preferenceKeys = {
   sidebarWidth: "better-md.sidebar-width",
   contentZoom: "better-md.content-zoom",
   updateProxy: "better-md.update-proxy",
+  lastSeenVersion: "better-md.last-seen-version",
+  pendingUpdate: "better-md.pending-update",
+  general: "better-md.general-settings",
+  lastSession: "better-md.last-session",
+  favoriteFiles: "better-md.favorite-files",
 } as const;
 
 export const defaultShortcuts: ShortcutSettings = {
@@ -38,6 +45,11 @@ export const defaultTextTypeSettings: TextTypeSettings = {
   markdownSyncScroll: true,
   autoSave: false,
   autoSaveDelayMs: 1200,
+};
+
+export const defaultGeneralSettings: GeneralSettings = {
+  autoCheckUpdates: true,
+  restoreSession: true,
 };
 
 export const DEFAULT_SIDEBAR_WIDTH = 264;
@@ -164,6 +176,47 @@ export function loadStoredSidebarWidth(): number {
 export function loadStoredContentZoom(): number {
   const raw = window.localStorage.getItem(preferenceKeys.contentZoom);
   return raw ? clampContentZoom(Number(raw)) : DEFAULT_CONTENT_ZOOM;
+}
+
+export function loadStoredSession(
+  storage: Storage = window.localStorage,
+): WorkspaceSessionSnapshot | null {
+  try {
+    const raw = storage.getItem(preferenceKeys.lastSession);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const candidate = parsed as Partial<WorkspaceSessionSnapshot>;
+    if (typeof candidate.root !== "string" || !candidate.root.trim()) return null;
+    const tabPaths = Array.isArray(candidate.tabPaths)
+      ? candidate.tabPaths.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : [];
+    return {
+      root: candidate.root,
+      tabPaths: tabPaths.slice(0, 24),
+      activeTabPath:
+        typeof candidate.activeTabPath === "string" && candidate.activeTabPath.trim()
+          ? candidate.activeTabPath
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredSession(
+  session: WorkspaceSessionSnapshot | null,
+  storage: Storage = window.localStorage,
+): void {
+  try {
+    if (!session) {
+      storage.removeItem(preferenceKeys.lastSession);
+      return;
+    }
+    storage.setItem(preferenceKeys.lastSession, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors.
+  }
 }
 
 export function savePreference(key: string, value: unknown): void {

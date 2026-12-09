@@ -5,6 +5,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Component, Path, PathBuf},
+    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -48,6 +49,284 @@ pub fn supported(path: &Path, extensions: &[String]) -> Option<String> {
 }
 const MAX_SEARCH_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_SEARCH_RESULTS: usize = 500;
+const MAX_IMAGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
+
+fn image_mime_type(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_string_lossy().to_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+pub(crate) fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.len() % 4 != 0 {
+        return Err("Invalid base64 payload length.".into());
+    }
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    for chunk in cleaned.chunks_exact(4) {
+        let a = val(chunk[0]).ok_or_else(|| "Invalid base64 character.".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "Invalid base64 character.".to_string())?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]).ok_or_else(|| "Invalid base64 character.".to_string())?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]).ok_or_else(|| "Invalid base64 character.".to_string())?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn read_workspace_image_data_url(root: &Path, path: &Path) -> Result<String, String> {
+    let (_, canonical) = resolve_workspace_path(root, path)?;
+    if !canonical.is_file() {
+        return Err("Image file does not exist.".into());
+    }
+    let mime = image_mime_type(&canonical)
+        .ok_or_else(|| "Unsupported image format.".to_string())?;
+    let meta = canonical.metadata().map_err(|error| error.to_string())?;
+    if meta.len() > MAX_IMAGE_FILE_BYTES {
+        return Err("Image file exceeds the 20 MB preview limit.".into());
+    }
+    let bytes = fs::read(&canonical).map_err(|error| error.to_string())?;
+    Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
+#[tauri::command]
+pub fn read_workspace_image(root: String, path: String) -> Result<String, String> {
+    read_workspace_image_data_url(Path::new(&root), Path::new(&path))
+}
+
+pub fn save_workspace_image_in_workspace(
+    root: &Path,
+    dir: &Path,
+    file_name: &str,
+    base64_data: &str,
+) -> Result<PathBuf, String> {
+    if !valid_entry_name(file_name) {
+        return Err("Invalid image file name.".into());
+    }
+    if image_mime_type(Path::new(file_name)).is_none() {
+        return Err("Unsupported image file extension.".into());
+    }
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    let canonical_dir = if dir.exists() {
+        dir.canonicalize().map_err(|error| error.to_string())?
+    } else {
+        let parent = dir
+            .parent()
+            .ok_or("The image directory has no parent directory.")?
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        if parent != canonical_root && !parent.starts_with(&canonical_root) {
+            return Err("Image directory must belong to the current workspace.".into());
+        }
+        let dir_name = dir
+            .file_name()
+            .ok_or("Invalid image directory name.")?
+            .to_string_lossy();
+        if !valid_entry_name(&dir_name) {
+            return Err("Invalid image directory name.".into());
+        }
+        let created = parent.join(dir_name.as_ref());
+        fs::create_dir_all(&created).map_err(|error| error.to_string())?;
+        created.canonicalize().map_err(|error| error.to_string())?
+    };
+
+    if canonical_dir != canonical_root && !canonical_dir.starts_with(&canonical_root) {
+        return Err("Image directory must belong to the current workspace.".into());
+    }
+
+    let bytes = decode_base64(base64_data)?;
+    if bytes.len() as u64 > MAX_IMAGE_FILE_BYTES {
+        return Err("Pasted image exceeds the 20 MB limit.".into());
+    }
+
+    let target = canonical_dir.join(file_name);
+    fs::write(&target, &bytes).map_err(|error| error.to_string())?;
+    Ok(strip_verbatim_prefix(&target))
+}
+
+#[tauri::command]
+pub fn save_workspace_image(
+    root: String,
+    dir: String,
+    file_name: String,
+    base64_data: String,
+) -> Result<String, String> {
+    save_workspace_image_in_workspace(Path::new(&root), Path::new(&dir), &file_name, &base64_data)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+pub fn export_text_file_to_path(path: &Path, content: &str) -> Result<(), String> {
+    let ext = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "html" | "htm" | "csv" | "md" | "txt" | "json") {
+        return Err("Export target must use .html, .csv, .md, .txt, or .json.".into());
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.exists() {
+            return Err("Export target directory does not exist.".into());
+        }
+    }
+    fs::write(path, content.as_bytes()).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn export_text_file(path: String, content: String) -> Result<(), String> {
+    export_text_file_to_path(Path::new(&path), &content)
+}
+
+#[tauri::command]
+pub fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let raw = Path::new(&path);
+    if !raw.exists() {
+        return Err("Target file or folder does not exist.".into());
+    }
+    let clean = strip_verbatim_prefix(&raw.canonicalize().map_err(|error| error.to_string())?);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        if clean.is_file() {
+            let escaped = clean.to_string_lossy().replace('"', "");
+            Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{escaped}\""))
+                .spawn()
+                .map_err(|error| error.to_string())?;
+        } else {
+            Command::new("explorer.exe")
+                .arg(&clean)
+                .spawn()
+                .map_err(|error| error.to_string())?;
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("-R")
+            .arg(&clean)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let target_dir = if clean.is_dir() {
+            clean.as_path()
+        } else {
+            clean.parent().unwrap_or(clean.as_path())
+        };
+        Command::new("xdg-open")
+            .arg(target_dir)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+}
+
+pub fn validate_external_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|ch| ch.is_control())
+        || trimmed.len() > 2048
+    {
+        return Err("Invalid external URL.".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+    {
+        return Err("Only http://, https://, and mailto: links can be opened externally.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let safe = validate_external_url(&url)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &safe])
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&safe)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&safe)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+}
 
 fn scan_with_ignore(path: &Path, extensions: &[String], ignore: &IgnoreStack) -> Vec<FileNode> {
     let mut nodes = fs::read_dir(path)
@@ -409,6 +688,7 @@ pub fn collect_files_with_options(
     Ok(())
 }
 
+#[cfg(test)]
 pub fn collect_files(
     path: &Path,
     extensions: &[String],
@@ -705,5 +985,68 @@ mod tests {
             ]
         );
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn reads_and_saves_workspace_images_safely_with_base64_roundtrip() {
+        let root = fixture();
+        let sample_png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01];
+        let encoded = encode_base64(sample_png);
+        assert_eq!(decode_base64(&encoded).expect("decode"), sample_png);
+
+        let assets_dir = root.join("assets");
+        let saved = save_workspace_image_in_workspace(&root, &assets_dir, "shot.png", &encoded)
+            .expect("save image");
+        assert!(saved.exists());
+        assert!(!saved.to_string_lossy().starts_with(r"\\?\"));
+
+        let data_url =
+            read_workspace_image_data_url(&root, &saved).expect("read saved image data url");
+        assert_eq!(data_url, format!("data:image/png;base64,{encoded}"));
+
+        // Rejects unsafe extensions & path traversal outside workspace
+        assert!(
+            save_workspace_image_in_workspace(&root, &assets_dir, "bad.exe", &encoded).is_err()
+        );
+        assert!(
+            save_workspace_image_in_workspace(&root, &env::temp_dir(), "escape.png", &encoded)
+                .is_err()
+        );
+        let outside_img = env::temp_dir().join("folio-outside-img.png");
+        fs::write(&outside_img, sample_png).expect("outside img");
+        assert!(read_workspace_image_data_url(&root, &outside_img).is_err());
+        fs::remove_file(outside_img).expect("cleanup outside");
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn exports_allowed_formats_and_blocks_unsafe_extensions() {
+        let root = fixture();
+        let html_target = root.join("report.html");
+        export_text_file_to_path(&html_target, "<h1>OK</h1>").expect("export html");
+        assert_eq!(
+            fs::read_to_string(&html_target).expect("read html"),
+            "<h1>OK</h1>"
+        );
+
+        let csv_target = root.join("table.csv");
+        export_text_file_to_path(&csv_target, "a,b\n1,2").expect("export csv");
+        assert!(csv_target.exists());
+
+        assert!(export_text_file_to_path(&root.join("run.exe"), "nope").is_err());
+        assert!(export_text_file_to_path(&root.join("run.bat"), "nope").is_err());
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn validates_external_url_whitelist() {
+        assert!(validate_external_url("https://github.com/silen2/folio").is_ok());
+        assert!(validate_external_url("http://localhost:1420").is_ok());
+        assert!(validate_external_url("mailto:hi@example.com").is_ok());
+
+        assert!(validate_external_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("https://example.com\nmalicious").is_err());
+        assert!(validate_external_url("").is_err());
     }
 }

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { check } from "@tauri-apps/plugin-updater";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -74,6 +74,48 @@ export async function readTextFile(path: string): Promise<string> {
   return invoke<string>("read_text_file", { path });
 }
 
+const IMAGE_DATA_CACHE = new Map<string, string>();
+const MAX_IMAGE_CACHE_ENTRIES = 64;
+
+export function clearWorkspaceImageCache(): void {
+  IMAGE_DATA_CACHE.clear();
+}
+
+export async function readWorkspaceImage(root: string, path: string): Promise<string> {
+  const cacheKey = `${root}::${path}`.toLowerCase();
+  const cached = IMAGE_DATA_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  if (!isDesktopRuntime()) {
+    throw new Error("Local workspace images require the desktop runtime.");
+  }
+
+  const dataUrl = await invoke<string>("read_workspace_image", { root, path });
+  if (IMAGE_DATA_CACHE.size >= MAX_IMAGE_CACHE_ENTRIES) {
+    const oldestKey = IMAGE_DATA_CACHE.keys().next().value;
+    if (oldestKey) IMAGE_DATA_CACHE.delete(oldestKey);
+  }
+  IMAGE_DATA_CACHE.set(cacheKey, dataUrl);
+  return dataUrl;
+}
+
+export async function saveWorkspaceImage(
+  root: string,
+  dir: string,
+  fileName: string,
+  base64Data: string,
+): Promise<string> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Saving pasted images requires the installed desktop app.");
+  }
+  return invoke<string>("save_workspace_image", {
+    root,
+    dir,
+    fileName,
+    base64Data,
+  });
+}
+
 export async function writeWorkspaceTextFile(
   root: string,
   path: string,
@@ -144,6 +186,21 @@ export async function resolveDropTarget(path: string): Promise<DropTarget> {
   return invoke<DropTarget>("resolve_drop_target", { path });
 }
 
+export async function revealInExplorer(path: string): Promise<void> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Revealing files in Explorer requires the installed desktop app.");
+  }
+  await invoke<void>("reveal_in_explorer", { path });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isDesktopRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await invoke<void>("open_external_url", { url });
+}
+
 export async function watchWorkspace(root: string): Promise<void> {
   if (!isDesktopRuntime()) return;
   await invoke<void>("watch_workspace", { root });
@@ -165,6 +222,34 @@ export async function onWorkspaceChanged(
 
 export function chooseWorkspaceDirectory(title: string) {
   return open({ directory: true, multiple: false, title });
+}
+
+export async function saveExportedTextFile(options: {
+  title: string;
+  defaultPath: string;
+  filterName: string;
+  extensions: string[];
+  content: string;
+}): Promise<string | null> {
+  if (!isDesktopRuntime()) {
+    const blob = new Blob([options.content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = options.defaultPath;
+    link.click();
+    URL.revokeObjectURL(url);
+    return options.defaultPath;
+  }
+
+  const target = await save({
+    title: options.title,
+    defaultPath: options.defaultPath,
+    filters: [{ name: options.filterName, extensions: options.extensions }],
+  });
+  if (!target) return null;
+  await invoke<void>("export_text_file", { path: target, content: options.content });
+  return target;
 }
 
 export const UPDATE_CHECK_TIMEOUT_MS = 15_000;

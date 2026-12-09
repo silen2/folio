@@ -76,7 +76,17 @@
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
   gap: 44px;
   align-items: center;
-  animation: fadeIn 240ms var(--ease-out);
+}
+
+@keyframes welcomeRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 /* Left Editorial Column */
@@ -91,6 +101,7 @@
   display: inline-flex;
   align-items: center;
   gap: 12px;
+  animation: welcomeRise 300ms var(--ease-out) both;
 }
 
 .welcome-emblem {
@@ -101,6 +112,14 @@
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-md);
   background: var(--bg-elevated);
+  transition:
+    transform 220ms var(--ease-out),
+    box-shadow 220ms var(--ease-out);
+}
+
+.welcome-emblem:hover {
+  transform: translateY(-2px) scale(1.03);
+  box-shadow: var(--shadow-lg);
 }
 
 .welcome-emblem img {
@@ -131,6 +150,7 @@
   letter-spacing: -0.035em;
   line-height: 1.18;
   color: var(--text-primary);
+  animation: welcomeRise 320ms var(--ease-out) 40ms both;
 }
 
 .welcome-subtitle {
@@ -140,6 +160,7 @@
   line-height: 1.68;
   color: var(--text-secondary);
   text-wrap: balance;
+  animation: welcomeRise 320ms var(--ease-out) 80ms both;
 }
 
 .welcome-actions {
@@ -148,6 +169,7 @@
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 2px;
+  animation: welcomeRise 320ms var(--ease-out) 115ms both;
 }
 
 .welcome-actions .btn {
@@ -155,6 +177,11 @@
   padding: 0 18px;
   font-size: 13.5px;
   border-radius: 10px;
+}
+
+.welcome-actions .btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 /* Format Bento Capabilities Grid */
@@ -174,14 +201,24 @@
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+  animation: welcomeRise 320ms var(--ease-out) both;
   transition:
     border-color var(--transition-fast),
-    background var(--transition-fast);
+    background var(--transition-fast),
+    box-shadow var(--transition-fast),
+    transform 180ms var(--ease-out);
 }
+
+.bento-tile:nth-child(1) { animation-delay: 145ms; }
+.bento-tile:nth-child(2) { animation-delay: 180ms; }
+.bento-tile:nth-child(3) { animation-delay: 215ms; }
+.bento-tile:nth-child(4) { animation-delay: 250ms; }
 
 .bento-tile:hover {
   border-color: var(--border-default);
   background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
+  transform: translateY(-2px);
 }
 
 .bento-icon {
@@ -192,6 +229,11 @@
   height: 30px;
   border-radius: 8px;
   flex-shrink: 0;
+  transition: transform 200ms var(--ease-out);
+}
+
+.bento-tile:hover .bento-icon {
+  transform: scale(1.08);
 }
 
 .bento-icon.kind-md { background: var(--kind-md-soft); color: var(--kind-md); }
@@ -230,6 +272,7 @@
   background: var(--bg-surface);
   box-shadow: var(--shadow-sm);
   overflow: hidden;
+  animation: welcomeRise 340ms var(--ease-out) 105ms both;
 }
 
 .welcome-recent-header {
@@ -268,13 +311,15 @@
   transition:
     background var(--transition-fast),
     border-color var(--transition-fast),
-    box-shadow var(--transition-fast);
+    box-shadow var(--transition-fast),
+    transform 160ms var(--ease-out);
 }
 
 .recent-row:hover {
   background: var(--bg-elevated);
   border-color: var(--border-subtle);
   box-shadow: var(--shadow-xs);
+  transform: translateY(-1px);
 }
 
 .recent-row-main {
@@ -298,6 +343,11 @@
   border-radius: 10px;
   background: var(--accent-soft);
   color: var(--accent-text);
+  transition: transform 180ms var(--ease-out);
+}
+
+.recent-row:hover .recent-folder-badge {
+  transform: scale(1.06);
 }
 
 .recent-folder-meta {
@@ -332,12 +382,16 @@
   gap: 2px;
   padding-right: 8px;
   opacity: 0;
-  transition: opacity var(--transition-fast);
+  transform: translateX(4px);
+  transition:
+    opacity var(--transition-fast),
+    transform 170ms var(--ease-out);
 }
 
 .recent-row:hover .recent-row-actions,
 .recent-row:focus-within .recent-row-actions {
   opacity: 1;
+  transform: translateX(0);
 }
 
 .welcome-empty-recent {

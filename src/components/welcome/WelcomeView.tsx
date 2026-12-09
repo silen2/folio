@@ -1,6 +1,7 @@
 import type { MouseEvent } from "react";
 import {
   AlignLeft,
+  ArrowUpCircle,
   BookOpen,
   Braces,
   ChevronDown,
@@ -21,12 +22,15 @@ import type { Translator } from "../../lib/i18n";
 import { baseName } from "../../lib/paths";
 import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
 import { WindowControls } from "../chrome/WindowControls";
+import { SegmentedTrack } from "../chrome/SegmentedTrack";
 
 export interface WelcomeViewProps {
   recentFolders: string[];
   themePreference: ThemePreference;
   menuOpen: boolean;
   maximized: boolean;
+  availableUpdateVersion?: string;
+  onOpenUpdateSettings?: () => void;
   onToggleMenu: () => void;
   onChooseFolder: () => void;
   onOpenRecent: (folder: string) => void;
@@ -51,6 +55,8 @@ export function WelcomeView({
   themePreference,
   menuOpen,
   maximized,
+  availableUpdateVersion,
+  onOpenUpdateSettings,
   onToggleMenu,
   onChooseFolder,
   onOpenRecent,
@@ -98,7 +104,12 @@ export function WelcomeView({
         />
 
         <div className="welcome-topbar-right">
-          <div className="segmented" role="radiogroup" aria-label={t("主题风格")}>
+          <SegmentedTrack
+            activeKey={themePreference}
+            className="segmented"
+            role="radiogroup"
+            aria-label={t("主题风格")}
+          >
             {THEME_OPTIONS.map((option) => {
               const Icon = option.icon;
               const selected = themePreference === option.id;
@@ -116,7 +127,21 @@ export function WelcomeView({
                 </button>
               );
             })}
-          </div>
+          </SegmentedTrack>
+
+          {availableUpdateVersion && onOpenUpdateSettings && (
+            <button
+              type="button"
+              className="update-available-pill"
+              title={t("发现 Folio {version}，点击查看并静默更新", {
+                version: availableUpdateVersion,
+              })}
+              onClick={onOpenUpdateSettings}
+            >
+              <ArrowUpCircle size={13} strokeWidth={2.1} />
+              <span>v{availableUpdateVersion}</span>
+            </button>
+          )}
 
           <button
             type="button"

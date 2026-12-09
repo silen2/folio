@@ -27,6 +27,7 @@ export interface SplitCompareViewProps {
   onPreviewMatchCount?: (count: number) => void;
   onFocusPane: (path: string) => void;
   onOpenLink: (sourcePath: string, href: string) => void;
+  onOpenImage?: (src: string, alt?: string) => void;
   onSwapPanes: () => void;
   onExitCompare: () => void;
   onNotify: (message: string) => void;
@@ -78,21 +79,25 @@ function CompareCsvReadOnly({
 
 function ComparePaneContent({
   tab,
+  workspaceRoot,
   locale,
   resolvedTheme,
   searchHighlight,
   onPreviewMatchCount,
   onOpenLink,
+  onOpenImage,
   onExitCompare,
   onNotify,
   t,
 }: {
   tab: OpenTab;
+  workspaceRoot: string;
   locale: Locale;
   resolvedTheme: ResolvedTheme;
   searchHighlight?: MarkdownSearchHighlight;
   onPreviewMatchCount?: (count: number) => void;
   onOpenLink: (sourcePath: string, href: string) => void;
+  onOpenImage?: (src: string, alt?: string) => void;
   onExitCompare: () => void;
   onNotify: (message: string) => void;
   t: Translator;
@@ -104,7 +109,10 @@ function ComparePaneContent({
       <MarkdownPreviewArticle
         value={tab.content}
         resolvedTheme={resolvedTheme}
+        workspaceRoot={workspaceRoot}
+        filePath={tab.node.path}
         onOpenLink={(href) => onOpenLink(tab.node.path, href)}
+        onOpenImage={onOpenImage}
         searchHighlight={searchHighlight}
         onPreviewMatchCount={onPreviewMatchCount}
         t={t}
@@ -153,6 +161,7 @@ export function SplitCompareView({
   onPreviewMatchCount,
   onFocusPane,
   onOpenLink,
+  onOpenImage,
   onSwapPanes,
   onExitCompare,
   onNotify,
@@ -245,11 +254,13 @@ export function SplitCompareView({
         >
           <ComparePaneContent
             tab={leftTab}
+            workspaceRoot={workspaceRoot}
             locale={locale}
             resolvedTheme={resolvedTheme}
             searchHighlight={leftFocused ? searchHighlight : undefined}
             onPreviewMatchCount={leftFocused ? onPreviewMatchCount : undefined}
             onOpenLink={onOpenLink}
+            onOpenImage={onOpenImage}
             onExitCompare={onExitCompare}
             onNotify={onNotify}
             t={t}
@@ -327,11 +338,13 @@ export function SplitCompareView({
         >
           <ComparePaneContent
             tab={rightTab}
+            workspaceRoot={workspaceRoot}
             locale={locale}
             resolvedTheme={resolvedTheme}
             searchHighlight={rightFocused ? searchHighlight : undefined}
             onPreviewMatchCount={rightFocused ? onPreviewMatchCount : undefined}
             onOpenLink={onOpenLink}
+            onOpenImage={onOpenImage}
             onExitCompare={onExitCompare}
             onNotify={onNotify}
             t={t}

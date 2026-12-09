@@ -95,9 +95,63 @@ export function resolveWorkspaceLink(currentPath: string, href: string): string 
   return parts.join(separator);
 }
 
+export function resolveWorkspaceAssetPath(
+  workspaceRoot: string | undefined,
+  currentFilePath: string | undefined,
+  src: string | undefined,
+): string | null {
+  if (!workspaceRoot || !currentFilePath || !src) return null;
+  const trimmed = src.trim();
+  if (
+    !trimmed ||
+    /^(https?:|data:|blob:|asset:|mailto:|#)/i.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const withoutQuery = trimmed.split(/[?#]/)[0];
+  if (!withoutQuery) return null;
+
+  let decoded = withoutQuery;
+  try {
+    decoded = decodeURIComponent(withoutQuery);
+  } catch {
+    // Keep raw path when percent-encoding is malformed.
+  }
+
+  const separator = workspaceRoot.includes("\\") ? "\\" : "/";
+  let resolved: string;
+  if (/^file:\/\//i.test(decoded)) {
+    resolved = decoded
+      .replace(/^file:\/\//i, "")
+      .replace(/^\/([A-Za-z]:)/, "$1")
+      .replaceAll("/", separator);
+  } else if (/^[A-Za-z]:[\\/]/.test(decoded)) {
+    resolved = decoded.replaceAll("/", separator);
+  } else if (decoded.startsWith("/")) {
+    const baseParts = workspaceRoot.replace(/[\\/]+$/, "").split(/[\\/]+/);
+    for (const part of decoded.split(/[\\/]+/)) {
+      if (!part || part === ".") continue;
+      if (part === "..") baseParts.pop();
+      else baseParts.push(part);
+    }
+    resolved = baseParts.join(separator);
+  } else {
+    const baseParts = currentFilePath.split(/[\\/]+/).slice(0, -1);
+    for (const part of decoded.split(/[\\/]+/)) {
+      if (!part || part === ".") continue;
+      if (part === "..") baseParts.pop();
+      else baseParts.push(part);
+    }
+    resolved = baseParts.join(separator);
+  }
+
+  return isPathInsideWorkspace(workspaceRoot, resolved) ? resolved : null;
+}
+
 export function findNodeByPath(nodes: FileNode[], path: string): FileNode | undefined {
   for (const node of nodes) {
-    if (node.path === path) return node;
+    if (samePath(node.path, path)) return node;
     if (node.children) {
       const found = findNodeByPath(node.children, path);
       if (found) return found;

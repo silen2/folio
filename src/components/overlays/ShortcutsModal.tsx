@@ -68,6 +68,14 @@ export function ShortcutsModal({
         { label: "移至系统回收站", keys: ["Delete"] },
       ],
     },
+    {
+      title: "Markdown 写作",
+      rows: [
+        { label: "加粗 / 斜体 / 插入链接", keys: ["Ctrl+B", "Ctrl+I", "Ctrl+K"] },
+        { label: "缩进 / 取消缩进", keys: ["Tab", "Shift+Tab"] },
+        { label: "自动续写列表 / 粘贴截图保存", keys: ["Enter", "Ctrl+V"] },
+      ],
+    },
   ];
 
   return (

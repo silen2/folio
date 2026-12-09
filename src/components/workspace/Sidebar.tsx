@@ -12,7 +12,9 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
+  Star,
   Sun,
+  X,
 } from "lucide-react";
 import appIcon from "../../assets/folio-icon.png";
 import type {
@@ -22,14 +24,16 @@ import type {
   ThemePreference,
 } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
-import { ALL_FILE_KINDS } from "../../lib/paths";
+import { ALL_FILE_KINDS, samePath } from "../../lib/paths";
 import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
+import { SegmentedTrack } from "../chrome/SegmentedTrack";
 import { FileTree } from "./FileTree";
 
 export interface SidebarProps {
   workspaceName: string;
   width: number;
   nodes: FileNode[];
+  favoriteNodes?: FileNode[];
   expanded: Set<string>;
   activePath?: string;
   contextNodePath?: string;
@@ -49,6 +53,7 @@ export interface SidebarProps {
   onNewEntry: () => void;
   onToggleDir: (path: string) => void;
   onOpenFile: (node: FileNode) => void;
+  onToggleFavorite?: (node: FileNode) => void;
   onOpenContextMenu: (node: FileNode, x: number, y: number) => void;
   onRenameNode?: (node: FileNode) => void;
   onDeleteNode?: (node: FileNode) => void;
@@ -76,6 +81,7 @@ export function Sidebar({
   workspaceName,
   width,
   nodes,
+  favoriteNodes = [],
   expanded,
   activePath,
   contextNodePath,
@@ -95,6 +101,7 @@ export function Sidebar({
   onNewEntry,
   onToggleDir,
   onOpenFile,
+  onToggleFavorite,
   onOpenContextMenu,
   onRenameNode,
   onDeleteNode,
@@ -104,6 +111,7 @@ export function Sidebar({
   t,
 }: SidebarProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [favoritesExpanded, setFavoritesExpanded] = useState(true);
   const filterRef = useRef<HTMLDivElement>(null);
   const filterBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -187,6 +195,66 @@ export function Sidebar({
           {findShortcut && <kbd className="keycap">{findShortcut}</kbd>}
         </button>
       </div>
+
+      {favoriteNodes.length > 0 && (
+        <div className="sidebar-favorites" aria-label={t("收藏文档")}>
+          <button
+            type="button"
+            className="sidebar-favorites-header"
+            aria-expanded={favoritesExpanded}
+            onClick={() => setFavoritesExpanded((v) => !v)}
+          >
+            <span className="sidebar-favorites-title">
+              {favoritesExpanded ? (
+                <ChevronDown size={12} strokeWidth={2} />
+              ) : (
+                <ChevronRight size={12} strokeWidth={2} />
+              )}
+              <Star size={12} strokeWidth={2} className="sidebar-favorites-star" />
+              <span>{t("收藏文档")}</span>
+            </span>
+            <span className="sidebar-favorites-count">{favoriteNodes.length}</span>
+          </button>
+          {favoritesExpanded && (
+            <div className="sidebar-favorites-list">
+              {favoriteNodes.map((fav) => {
+                const isActive = samePath(activePath, fav.path);
+                return (
+                  <div
+                    key={fav.path}
+                    className={`sidebar-favorite-row ${isActive ? "is-active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="sidebar-favorite-btn"
+                      title={fav.path}
+                      onClick={() => onOpenFile(fav)}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        onOpenContextMenu(fav, event.clientX, event.clientY);
+                      }}
+                    >
+                      <span className={`format-dot kind-${fav.extension ?? "text"}`} />
+                      <span className="sidebar-favorite-name">{fav.name}</span>
+                    </button>
+                    {onToggleFavorite && (
+                      <button
+                        type="button"
+                        className="sidebar-favorite-remove"
+                        title={t("取消收藏")}
+                        aria-label={t("取消收藏")}
+                        onClick={() => onToggleFavorite(fav)}
+                      >
+                        <X size={12} strokeWidth={2} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="sidebar-section-bar">
         <span className="sidebar-section-label">{t("文件")}</span>
@@ -291,7 +359,12 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-footer">
-        <div className="sidebar-theme-group" role="radiogroup" aria-label={t("主题风格")}>
+        <SegmentedTrack
+          activeKey={themePreference}
+          className="sidebar-theme-group"
+          role="radiogroup"
+          aria-label={t("主题风格")}
+        >
           {THEME_BUTTONS.map((btn) => {
             const Icon = btn.icon;
             const selected = themePreference === btn.id;
@@ -310,7 +383,7 @@ export function Sidebar({
               </button>
             );
           })}
-        </div>
+        </SegmentedTrack>
 
         <div className="sidebar-footer-actions">
           <button

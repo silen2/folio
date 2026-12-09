@@ -7,9 +7,10 @@ mod workspace;
 use tauri::Manager;
 use watcher::{unwatch_workspace, watch_workspace, WorkspaceWatcher};
 use workspace::{
-    create_workspace_entry, delete_workspace_entry, filter_existing_directories, read_text_file,
-    rename_workspace_entry, resolve_drop_target, scan_workspace, search_workspace, startup_file,
-    write_text_file,
+    create_workspace_entry, delete_workspace_entry, export_text_file, filter_existing_directories,
+    open_external_url, read_text_file, read_workspace_image, rename_workspace_entry,
+    resolve_drop_target, reveal_in_explorer, save_workspace_image, scan_workspace,
+    search_workspace, startup_file, write_text_file,
 };
 
 fn main() {
@@ -29,13 +30,18 @@ fn main() {
             watch_workspace,
             unwatch_workspace,
             read_text_file,
+            read_workspace_image,
+            save_workspace_image,
             write_text_file,
+            export_text_file,
             create_workspace_entry,
             rename_workspace_entry,
             delete_workspace_entry,
             search_workspace,
             startup_file,
-            resolve_drop_target
+            resolve_drop_target,
+            reveal_in_explorer,
+            open_external_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folio")
@@ -61,5 +67,35 @@ mod capability_tests {
             has("core:window:allow-set-always-on-top"),
             "missing core:window:allow-set-always-on-top (required for Always-on-Top toggle)"
         );
+    }
+
+    #[test]
+    fn updater_uses_silent_quiet_mode_with_current_user_nsis() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("valid tauri.conf.json");
+        assert_eq!(
+            parsed["bundle"]["windows"]["nsis"]["installMode"].as_str(),
+            Some("currentUser"),
+            "NSIS installer must stay currentUser so quiet updates never stall on UAC"
+        );
+        assert_eq!(
+            parsed["plugins"]["updater"]["windows"]["installMode"].as_str(),
+            Some("quiet"),
+            "Windows updater should run silently without spawning an installer progress dialog"
+        );
+        let associated_exts: Vec<&str> = parsed["bundle"]["fileAssociations"]
+            .as_array()
+            .expect("fileAssociations array")
+            .iter()
+            .flat_map(|item| item["ext"].as_array().into_iter().flatten())
+            .filter_map(|ext| ext.as_str())
+            .collect();
+        for required in ["md", "json", "csv", "txt"] {
+            assert!(
+                associated_exts.contains(&required),
+                "missing file association for .{required}"
+            );
+        }
     }
 }

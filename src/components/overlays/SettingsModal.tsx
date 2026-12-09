@@ -11,6 +11,7 @@ import {
 import appIcon from "../../assets/folio-icon.png";
 import type {
   AppearanceSettings,
+  GeneralSettings,
   Locale,
   PageWidth,
   ShortcutSettings,
@@ -20,8 +21,10 @@ import type {
   ViewMode,
 } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import { APP_VERSION, parseChangelogSections } from "../../lib/changelog";
 import { canRecordShortcut, normaliseShortcut } from "../../lib/shortcuts";
 import { PageWidthPicker } from "../workspace/PageWidthPicker";
+import { SegmentedTrack } from "../chrome/SegmentedTrack";
 import { Modal } from "./Modal";
 
 export type SettingsTab = "appearance" | "general" | "reading" | "shortcuts";
@@ -31,10 +34,13 @@ export interface SettingsModalProps {
   locale: Locale;
   appearance: AppearanceSettings;
   textTypes: TextTypeSettings;
+  general?: GeneralSettings;
   shortcuts: ShortcutSettings;
   recentCount: number;
+  appVersion?: string;
   updateStatus: UpdateStatus;
   updateVersion?: string;
+  updateNotes?: string;
   updateProgress?: number;
   updateError?: string;
   updateProxy?: string;
@@ -48,12 +54,16 @@ export interface SettingsModalProps {
   onToggleMarkdownSyncScroll: (enabled: boolean) => void;
   onToggleAutoSave: (enabled: boolean) => void;
   onChangeAutoSaveDelay: (delayMs: number) => void;
+  onToggleAutoCheckUpdates?: (enabled: boolean) => void;
+  onToggleRestoreSession?: (enabled: boolean) => void;
   onChangeShortcut: (key: keyof ShortcutSettings, value: string) => void;
   onClearRecent: () => void;
   onChangeUpdateProxy?: (proxy: string) => void;
   onCheckUpdates: () => void;
   onCancelUpdateCheck?: () => void;
   onInstallUpdate: () => void;
+  onOpenWhatsNew?: () => void;
+  disableEscape?: boolean;
   onClose: () => void;
   t: Translator;
 }
@@ -77,10 +87,13 @@ export function SettingsModal({
   locale,
   appearance,
   textTypes,
+  general = { autoCheckUpdates: true, restoreSession: true },
   shortcuts,
   recentCount,
+  appVersion = APP_VERSION,
   updateStatus,
   updateVersion,
+  updateNotes,
   updateProgress,
   updateError,
   updateProxy = "",
@@ -94,12 +107,16 @@ export function SettingsModal({
   onToggleMarkdownSyncScroll,
   onToggleAutoSave,
   onChangeAutoSaveDelay,
+  onToggleAutoCheckUpdates,
+  onToggleRestoreSession,
   onChangeShortcut,
   onClearRecent,
   onChangeUpdateProxy,
   onCheckUpdates,
   onCancelUpdateCheck,
   onInstallUpdate,
+  onOpenWhatsNew,
+  disableEscape = false,
   onClose,
   t,
 }: SettingsModalProps) {
@@ -139,7 +156,7 @@ export function SettingsModal({
   const activeTitle = navItems.find((item) => item.id === tab)?.label ?? "外观";
 
   return (
-    <Modal onClose={onClose} disableEscape={Boolean(recording)}>
+    <Modal onClose={onClose} disableEscape={Boolean(recording || disableEscape)}>
       <div className="settings-dialog" role="dialog" aria-modal="true" aria-label={t("偏好设置")}>
         <nav className="settings-nav">
           <div className="settings-nav-brand">
@@ -304,7 +321,7 @@ export function SettingsModal({
                       <h3 className="settings-section-title">{t("界面语言")}</h3>
                       <p className="settings-section-desc">{t("修改后立即生效。")}</p>
                     </div>
-                    <div className="segmented">
+                    <SegmentedTrack activeKey={locale} className="segmented">
                       <button
                         type="button"
                         className={`segmented-item ${locale === "zh-CN" ? "is-selected" : ""}`}
@@ -319,49 +336,99 @@ export function SettingsModal({
                       >
                         {t("English")}
                       </button>
-                    </div>
+                    </SegmentedTrack>
                   </div>
                 </section>
 
                 <section className="settings-section">
                   <div className="settings-inline-row">
                     <div>
-                      <h3 className="settings-section-title">{t("应用更新")}</h3>
+                      <div className="settings-title-with-badge">
+                        <h3 className="settings-section-title">{t("应用更新")}</h3>
+                        <span className="update-version-pill">v{appVersion}</span>
+                      </div>
                       <p className="settings-section-desc">
                         {updateStatus === "available"
-                          ? t("发现 Folio {version}，可下载并安装。", { version: updateVersion ?? "" })
+                          ? t("发现 Folio {version}，可下载并静默更新。", {
+                              version: updateVersion ?? "",
+                            })
                           : updateStatus === "current"
                             ? t("当前已是最新版本。")
                             : updateStatus === "checking"
                               ? t("正在检查更新…")
                               : updateStatus === "installing"
                                 ? updateProgress !== undefined
-                                  ? t("正在下载更新… {progress}%", { progress: updateProgress })
-                                  : t("正在下载并安装更新…")
+                                  ? t("正在下载更新… {progress}%（完成后自动静默更新并重启）", {
+                                      progress: updateProgress,
+                                    })
+                                  : t("正在下载并静默安装更新…")
                                 : updateStatus === "error" && updateError
                                   ? updateError
-                                  : t("从 Folio 的正式发布版本检查更新。")}
+                                  : t("从 Folio 的正式发布版本检查更新，支持下载后自动静默重启升级。")}
                       </p>
                     </div>
-                    {updateStatus === "available" ? (
-                      <button type="button" className="btn btn-primary" onClick={onInstallUpdate}>
-                        {t("下载并安装 {version}", { version: updateVersion ?? "" })}
-                      </button>
-                    ) : updateStatus === "checking" && onCancelUpdateCheck ? (
-                      <button type="button" className="btn" onClick={onCancelUpdateCheck}>
-                        {t("取消")}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={updateStatus === "checking" || updateStatus === "installing"}
-                        onClick={onCheckUpdates}
-                      >
-                        {t("检查更新")}
-                      </button>
-                    )}
+                    <div className="settings-action-group">
+                      {onOpenWhatsNew && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            onClose();
+                            onOpenWhatsNew();
+                          }}
+                        >
+                          {t("查看更新日志")}
+                        </button>
+                      )}
+                      {updateStatus === "available" ? (
+                        <button type="button" className="btn btn-primary" onClick={onInstallUpdate}>
+                          {t("下载并安装 {version}", { version: updateVersion ?? "" })}
+                        </button>
+                      ) : updateStatus === "checking" && onCancelUpdateCheck ? (
+                        <button type="button" className="btn" onClick={onCancelUpdateCheck}>
+                          {t("取消")}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={updateStatus === "checking" || updateStatus === "installing"}
+                          onClick={onCheckUpdates}
+                        >
+                          {t("检查更新")}
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {updateStatus === "installing" && (
+                    <div
+                      className="update-progress-track"
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={updateProgress ?? 0}
+                    >
+                      <div
+                        className="update-progress-fill"
+                        style={{ width: `${Math.max(4, updateProgress ?? 0)}%` }}
+                      />
+                    </div>
+                  )}
+                  {updateStatus === "available" && updateNotes?.trim() && (
+                    <div className="update-notes-preview">
+                      <div className="update-notes-preview-title">
+                        {t("v{version} 更新内容", { version: updateVersion ?? "" })}
+                      </div>
+                      <ul className="update-notes-preview-list">
+                        {parseChangelogSections(updateNotes)
+                          .flatMap((section) => section.items)
+                          .slice(0, 6)
+                          .map((item, idx) => (
+                            <li key={idx}>{item.text.replace(/\*\*/g, "")}</li>
+                          ))}
+                      </ul>
+                    </div>
+                  )}
                   {onChangeUpdateProxy && (
                     <label className="field-group" style={{ marginTop: 4 }}>
                       <span className="field-label">{t("更新代理（可选）")}</span>
@@ -374,7 +441,50 @@ export function SettingsModal({
                       />
                     </label>
                   )}
+                  {onToggleAutoCheckUpdates && (
+                    <div className="settings-inline-row" style={{ marginTop: 8 }}>
+                      <div>
+                        <span className="field-label">{t("启动时自动检查更新")}</span>
+                        <p className="settings-section-desc" style={{ marginTop: 2 }}>
+                          {t("打开应用后后台静默检查新版本，有更新时在顶栏轻提示。")}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={general.autoCheckUpdates}
+                        aria-label={t("启动时自动检查更新")}
+                        className={`toggle-switch ${general.autoCheckUpdates ? "is-on" : ""}`}
+                        onClick={() => onToggleAutoCheckUpdates(!general.autoCheckUpdates)}
+                      >
+                        <span className="toggle-thumb" />
+                      </button>
+                    </div>
+                  )}
                 </section>
+
+                {onToggleRestoreSession && (
+                  <section className="settings-section">
+                    <div className="settings-inline-row">
+                      <div>
+                        <h3 className="settings-section-title">{t("启动时恢复上次会话")}</h3>
+                        <p className="settings-section-desc">
+                          {t("重新打开或更新重启后自动恢复上次的工作区、已打开标签页与当前阅读文档。")}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={general.restoreSession}
+                        aria-label={t("启动时恢复上次会话")}
+                        className={`toggle-switch ${general.restoreSession ? "is-on" : ""}`}
+                        onClick={() => onToggleRestoreSession(!general.restoreSession)}
+                      >
+                        <span className="toggle-thumb" />
+                      </button>
+                    </div>
+                  </section>
+                )}
 
                 <section className="settings-section">
                   <div className="settings-inline-row">
@@ -405,7 +515,7 @@ export function SettingsModal({
                     {t("每次打开 Markdown 文件时自动使用的默认视图模式。")}
                   </p>
                   <div>
-                    <div className="segmented">
+                    <SegmentedTrack activeKey={textTypes.markdownView} className="segmented">
                       {(
                         [
                           ["text", "源码模式"],
@@ -422,7 +532,7 @@ export function SettingsModal({
                           {t(label)}
                         </button>
                       ))}
-                    </div>
+                    </SegmentedTrack>
                   </div>
                 </section>
 
@@ -470,7 +580,7 @@ export function SettingsModal({
                   {textTypes.autoSave && (
                     <div className="settings-inline-row" style={{ marginTop: 6 }}>
                       <span className="field-label">{t("保存延迟")}</span>
-                      <div className="segmented">
+                      <SegmentedTrack activeKey={textTypes.autoSaveDelayMs} className="segmented">
                         {[800, 1200, 2500].map((delay) => (
                           <button
                             key={delay}
@@ -481,7 +591,7 @@ export function SettingsModal({
                             {t("{ms} 毫秒", { ms: delay })}
                           </button>
                         ))}
-                      </div>
+                      </SegmentedTrack>
                     </div>
                   )}
                 </section>

@@ -12,6 +12,7 @@ vi.mock("../lib/desktop", () => ({
 }));
 
 import { useUpdater } from "./useUpdater";
+import { loadPendingUpdate } from "../lib/changelog";
 
 const t = (key: string, values?: Record<string, string | number>) =>
   values
@@ -84,5 +85,75 @@ describe("useUpdater", () => {
     expect(mockCheck).toHaveBeenCalledWith("http://127.0.0.1:7890");
     expect(result.current.status).toBe("error");
     expect(result.current.errorDetail).toContain("无法连接 GitHub 更新服务器");
+  });
+
+  it("exposes release notes and tracks pendingUpdate across download finish and failure", async () => {
+    window.localStorage.clear();
+    const onError = vi.fn();
+    const downloadAndInstall = vi.fn(
+      async (cb: (event: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => void) => {
+        cb({ event: "Started", data: { contentLength: 100 } });
+        cb({ event: "Progress", data: { chunkLength: 60 } });
+        cb({ event: "Finished" });
+      },
+    );
+    mockCheck.mockResolvedValueOnce({
+      version: "0.7.0",
+      body: "### ✨ 新增功能\n- 无感静默重启更新",
+      close: vi.fn().mockResolvedValue(undefined),
+      downloadAndInstall,
+    });
+
+    const { result } = renderHook(() => useUpdater(t, onError));
+    await act(async () => {
+      await result.current.checkForUpdates();
+    });
+
+    expect(result.current.status).toBe("available");
+    expect(result.current.version).toBe("0.7.0");
+    expect(result.current.notes).toContain("无感静默重启更新");
+
+    await act(async () => {
+      await result.current.installUpdate();
+    });
+
+    expect(loadPendingUpdate()).toMatchObject({
+      version: "0.7.0",
+      notes: "### ✨ 新增功能\n- 无感静默重启更新",
+    });
+
+    // If a subsequent install attempt rejects, stale pendingUpdate is cleared
+    downloadAndInstall.mockRejectedValueOnce(new Error("signature mismatch"));
+    await act(async () => {
+      await result.current.installUpdate();
+    });
+    expect(loadPendingUpdate()).toBeNull();
+    expect(result.current.status).toBe("error");
+  });
+
+  it("supports silent startup checks without surfacing network errors", async () => {
+    const onError = vi.fn();
+    mockCheck.mockRejectedValueOnce(new Error("offline"));
+
+    const { result } = renderHook(() => useUpdater(t, onError));
+    await act(async () => {
+      await result.current.checkForUpdates({ silent: true });
+    });
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(result.current.status).toBe("idle");
+
+    mockCheck.mockResolvedValueOnce({
+      version: "0.7.1",
+      body: "### ✨ 新增功能\n- 静默发现新版本",
+      close: vi.fn().mockResolvedValue(undefined),
+      downloadAndInstall: vi.fn(),
+    });
+    await act(async () => {
+      await result.current.checkForUpdates({ silent: true });
+    });
+
+    expect(result.current.status).toBe("available");
+    expect(result.current.version).toBe("0.7.1");
   });
 });

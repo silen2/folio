@@ -410,7 +410,7 @@ describe("EditorHeader and MarkdownEditor", () => {
     );
 
     expect(screen.getByText("Folio", { exact: false })).toBeInTheDocument();
-    fireEvent.change(screen.getByPlaceholderText("筛选键或值…"), { target: { value: "count" } });
+    fireEvent.change(screen.getByLabelText("筛选键或值…"), { target: { value: "count" } });
     expect(screen.getByText("count")).toBeInTheDocument();
     fireEvent.click(screen.getAllByTitle(/复制路径/)[0]);
     expect(onNotify).toHaveBeenCalledWith("已复制路径");

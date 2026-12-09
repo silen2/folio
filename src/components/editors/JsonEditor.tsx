@@ -1,4 +1,5 @@
 import { useMemo, type RefObject } from "react";
+import { Download } from "lucide-react";
 import CodeMirror, {
   oneDarkHighlightStyle,
   type ReactCodeMirrorRef,
@@ -24,6 +25,7 @@ export interface JsonEditorProps {
   resolvedTheme: ResolvedTheme;
   onChange: (value: string) => void;
   onAction: (action: JsonTransform) => void;
+  onExportCsv?: () => void;
   editorRef: RefObject<ReactCodeMirrorRef>;
   t: Translator;
 }
@@ -101,6 +103,7 @@ export function JsonEditor({
   resolvedTheme,
   onChange,
   onAction,
+  onExportCsv,
   editorRef,
   t,
 }: JsonEditorProps) {
@@ -159,6 +162,20 @@ export function JsonEditor({
           >
             {t("校验")}
           </button>
+          {onExportCsv && (
+            <>
+              <span className="topbar-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className="tool-btn"
+                title={t("将当前 JSON 转换为 CSV 表格导出")}
+                onClick={onExportCsv}
+              >
+                <Download size={13} strokeWidth={1.9} />
+                <span>{t("导出 CSV")}</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
       <div className="json-stage">

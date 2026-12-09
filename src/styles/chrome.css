@@ -52,7 +52,8 @@
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover);
-  animation: popIn 130ms var(--ease-out);
+  transform-origin: top left;
+  animation: popoverDrop 145ms var(--ease-out);
 }
 
 .menu-item {
@@ -133,7 +134,8 @@
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover);
-  animation: popIn 130ms var(--ease-out);
+  transform-origin: top left;
+  animation: popoverDrop 145ms var(--ease-out);
 }
 
 .menu-empty {
@@ -253,6 +255,33 @@
 .statusbar-button:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.update-available-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 620;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.update-available-pill:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-inverse);
 }
 
 /* ============================================================================

@@ -5,6 +5,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
@@ -14,9 +16,21 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
-import { Check, Copy, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, ImageOff, Tag, X } from "lucide-react";
 import type { ResolvedTheme, ViewMode } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import { openExternalUrl, readWorkspaceImage } from "../../lib/desktop";
+import {
+  continueMarkdownListOnEnter,
+  extractFrontmatter,
+  indentMarkdownLines,
+  insertMarkdownLink,
+  toggleTaskListCheckbox,
+  wrapMarkdownSelection,
+  type FrontmatterEntry,
+  type TextEditResult,
+} from "../../lib/markdownHelpers";
+import { resolveWorkspaceAssetPath } from "../../lib/paths";
 import { splitHighlightSegments } from "../../lib/search";
 import { MermaidBlock } from "./MermaidBlock";
 
@@ -129,10 +143,12 @@ export interface OutlineHeading {
 
 export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
   const headings: OutlineHeading[] = [];
+  const parsedFm = extractFrontmatter(markdown);
+  const content = parsedFm ? parsedFm.body : markdown;
   let inFence = false;
   let index = 0;
 
-  for (const line of markdown.split(/\r?\n/)) {
+  for (const line of content.split(/\r?\n/)) {
     if (/^\s*(```|~~~)/.test(line)) {
       inFence = !inFence;
       continue;
@@ -218,7 +234,7 @@ function CodeBlockCard({
         <span className="md-code-lang">{language}</span>
         <button
           type="button"
-          className="md-code-copy"
+          className={`md-code-copy ${copied ? "is-copied" : ""}`}
           onClick={() => void handleCopy()}
         >
           {copied ? <Check size={12.5} strokeWidth={2.2} /> : <Copy size={12.5} strokeWidth={1.9} />}
@@ -230,27 +246,205 @@ function CodeBlockCard({
   );
 }
 
+function LocalMarkdownImage({
+  src,
+  alt,
+  title,
+  workspaceRoot,
+  filePath,
+  onOpenImage,
+  t,
+}: {
+  src?: string;
+  alt?: string;
+  title?: string;
+  workspaceRoot?: string;
+  filePath?: string;
+  onOpenImage?: (resolvedSrc: string, alt?: string) => void;
+  t: Translator;
+}) {
+  const localPath = useMemo(
+    () => resolveWorkspaceAssetPath(workspaceRoot, filePath, src),
+    [filePath, src, workspaceRoot],
+  );
+  const [resolvedSrc, setResolvedSrc] = useState<string | undefined>(() =>
+    localPath ? undefined : src,
+  );
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!localPath || !workspaceRoot) {
+      setResolvedSrc(src);
+      setFailed(false);
+      return;
+    }
+    let active = true;
+    setFailed(false);
+    setResolvedSrc(undefined);
+    void readWorkspaceImage(workspaceRoot, localPath)
+      .then((dataUrl) => {
+        if (active) setResolvedSrc(dataUrl);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [localPath, src, workspaceRoot]);
+
+  if (failed) {
+    return (
+      <span className="md-image-fallback" title={src || alt || ""}>
+        <ImageOff size={14} strokeWidth={1.85} />
+        <span>{t("无法加载图片：{name}", { name: alt || src || "" })}</span>
+      </span>
+    );
+  }
+
+  if (!resolvedSrc) {
+    return <span className="md-image-loading">{t("加载图片…")}</span>;
+  }
+
+  return (
+    <img
+      src={resolvedSrc}
+      alt={alt ?? ""}
+      title={title || alt || t("点击放大查看图片")}
+      className="md-zoomable-image"
+      onClick={(event) => {
+        if (!onOpenImage) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenImage(resolvedSrc, alt || title);
+      }}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+function FrontmatterCard({
+  entries,
+  t,
+}: {
+  entries: FrontmatterEntry[];
+  t: Translator;
+}) {
+  const [collapsed, setCollapsed] = useState(false);
+
+  return (
+    <section className="frontmatter-card" aria-label={t("文档属性")}>
+      <div className="frontmatter-header">
+        <span className="frontmatter-title">
+          <Tag size={12.5} strokeWidth={1.9} />
+          <span>{t("文档属性")}</span>
+          <span className="frontmatter-count">{entries.length}</span>
+        </span>
+        <button
+          type="button"
+          className="frontmatter-toggle-btn"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed((v) => !v)}
+        >
+          {collapsed ? <ChevronRight size={13} strokeWidth={2} /> : <ChevronDown size={13} strokeWidth={2} />}
+          <span>{collapsed ? t("展开") : t("收起")}</span>
+        </button>
+      </div>
+      {!collapsed && (
+        <div className="frontmatter-grid">
+          {entries.map((entry) => (
+            <div key={entry.key} className="frontmatter-row">
+              <span className="frontmatter-key">{entry.key}</span>
+              <div className="frontmatter-val">
+                {Array.isArray(entry.value) ? (
+                  <div className="frontmatter-tags">
+                    {entry.value.map((tag, idx) => (
+                      <span key={`${tag}-${idx}`} className="frontmatter-tag">
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span>{entry.value}</span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function MarkdownPreviewArticle({
   value,
   resolvedTheme = "light",
+  workspaceRoot,
+  filePath,
   onOpenLink,
+  onOpenImage,
+  onToggleTask,
   searchHighlight,
   onPreviewMatchCount,
   t,
 }: {
   value: string;
   resolvedTheme?: ResolvedTheme;
+  workspaceRoot?: string;
+  filePath?: string;
   onOpenLink: (href: string) => void;
+  onOpenImage?: (src: string, alt?: string) => void;
+  onToggleTask?: (checkboxIndex: number) => void;
   searchHighlight?: MarkdownSearchHighlight;
   onPreviewMatchCount?: (count: number) => void;
   t: Translator;
 }) {
   const articleRef = useRef<HTMLElement>(null);
+  const parsedFrontmatter = useMemo(() => extractFrontmatter(value), [value]);
+  const markdownBody = parsedFrontmatter ? parsedFrontmatter.body : value;
 
   const handleArticleClick = (event: MouseEvent<HTMLElement>) => {
     const anchor = (event.target as Element).closest("a") as HTMLAnchorElement | null;
-    const href = anchor?.getAttribute("href");
-    if (!anchor || !href || /^(https?:|mailto:|#)/i.test(href)) return;
+    const href = anchor?.getAttribute("href")?.trim();
+    if (!anchor || !href) return;
+
+    if (/^(https?:|mailto:)/i.test(href)) {
+      event.preventDefault();
+      void openExternalUrl(href).catch(() => {});
+      return;
+    }
+
+    if (href.startsWith("#")) {
+      event.preventDefault();
+      const rawAnchor = href.slice(1);
+      let decoded = rawAnchor;
+      try {
+        decoded = decodeURIComponent(rawAnchor);
+      } catch {
+        // Keep raw anchor if malformed percent-encoding.
+      }
+      const slugify = (text: string) =>
+        text
+          .trim()
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s-]/gu, "")
+          .replace(/\s+/g, "-");
+      const targetSlug = slugify(decoded);
+      const headings = Array.from(
+        articleRef.current?.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6") ?? [],
+      );
+      const targetHeading = headings.find(
+        (el) =>
+          el.id === decoded ||
+          slugify(el.textContent ?? "") === targetSlug ||
+          (el.textContent ?? "").trim().toLowerCase() === decoded.trim().toLowerCase(),
+      );
+      if (targetHeading && typeof targetHeading.scrollIntoView === "function") {
+        targetHeading.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      return;
+    }
+
     event.preventDefault();
     onOpenLink(href);
   };
@@ -262,8 +456,54 @@ export function MarkdownPreviewArticle({
           {children}
         </CodeBlockCard>
       ),
+      img: ({ src, alt, title }: { src?: string; alt?: string; title?: string }) => (
+        <LocalMarkdownImage
+          src={src}
+          alt={alt}
+          title={title}
+          workspaceRoot={workspaceRoot}
+          filePath={filePath}
+          onOpenImage={onOpenImage}
+          t={t}
+        />
+      ),
+      input: ({
+        type,
+        checked,
+        disabled,
+        ...rest
+      }: {
+        type?: string;
+        checked?: boolean;
+        disabled?: boolean;
+        className?: string;
+      }) => {
+        if (type === "checkbox" && onToggleTask) {
+          return (
+            <input
+              {...rest}
+              type="checkbox"
+              checked={Boolean(checked)}
+              disabled={false}
+              className="md-task-checkbox"
+              onChange={(event) => {
+                const container = articleRef.current;
+                if (!container) return;
+                const boxes = Array.from(
+                  container.querySelectorAll<HTMLInputElement>('input.md-task-checkbox'),
+                );
+                const idx = boxes.indexOf(event.currentTarget);
+                if (idx >= 0) {
+                  onToggleTask(idx);
+                }
+              }}
+            />
+          );
+        }
+        return <input {...rest} type={type} checked={checked} disabled={disabled} readOnly />;
+      },
     }),
-    [resolvedTheme, t],
+    [filePath, onOpenImage, onToggleTask, resolvedTheme, t, workspaceRoot],
   );
 
   const activeQuery = searchHighlight?.query.trim() ? searchHighlight.query : "";
@@ -316,12 +556,15 @@ export function MarkdownPreviewArticle({
 
   return (
     <article ref={articleRef} className="markdown-article" onClick={handleArticleClick}>
+      {parsedFrontmatter && (
+        <FrontmatterCard entries={parsedFrontmatter.entries} t={t} />
+      )}
       <ReactMarkdown
         remarkPlugins={remarkPlugins as never}
         rehypePlugins={rehypePlugins as never}
-        components={components}
+        components={components as never}
       >
-        {value}
+        {markdownBody}
       </ReactMarkdown>
     </article>
   );
@@ -331,6 +574,8 @@ export interface MarkdownEditorProps {
   value: string;
   viewMode: ViewMode;
   resolvedTheme?: ResolvedTheme;
+  workspaceRoot?: string;
+  filePath?: string;
   outlineOpen: boolean;
   syncScroll?: boolean;
   searchHighlight?: MarkdownSearchHighlight;
@@ -338,6 +583,8 @@ export interface MarkdownEditorProps {
   onCloseOutline: () => void;
   onChange: (value: string) => void;
   onOpenLink: (href: string) => void;
+  onOpenImage?: (src: string, alt?: string) => void;
+  onPasteImage?: (payload: { base64Data: string; ext: string }) => Promise<string | null>;
   textareaRef: RefObject<HTMLTextAreaElement>;
   t: Translator;
 }
@@ -346,6 +593,8 @@ export function MarkdownEditor({
   value,
   viewMode,
   resolvedTheme = "light",
+  workspaceRoot,
+  filePath,
   outlineOpen,
   syncScroll = true,
   searchHighlight,
@@ -353,16 +602,21 @@ export function MarkdownEditor({
   onCloseOutline,
   onChange,
   onOpenLink,
+  onOpenImage,
+  onPasteImage,
   textareaRef,
   t,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const progressBarRef = useRef<HTMLDivElement>(null);
   const outlineRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const syncLockRef = useRef<"editor" | "preview" | null>(null);
   const syncTimerRef = useRef<number>();
   const spyRafRef = useRef<number>();
   const clickLockUntilRef = useRef<number>(0);
+  const filePathRef = useRef<string | undefined>(filePath);
+  filePathRef.current = filePath;
   const [splitRatio, setSplitRatio] = useState(50);
   const [dragging, setDragging] = useState(false);
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
@@ -391,10 +645,26 @@ export function MarkdownEditor({
     setActiveHeadingIndex((prev) => (prev === nextIdx ? prev : nextIdx));
   }, [headings.length]);
 
+  const updateReadingProgress = useCallback(() => {
+    const container = previewRef.current;
+    const bar = progressBarRef.current;
+    if (!container || !bar) return;
+    const maxScroll = container.scrollHeight - container.clientHeight;
+    if (maxScroll <= 24) {
+      bar.style.opacity = "0";
+      bar.style.transform = "scaleX(0)";
+      return;
+    }
+    const ratio = Math.max(0, Math.min(1, container.scrollTop / maxScroll));
+    bar.style.opacity = ratio > 0.004 ? "1" : "0";
+    bar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+  }, []);
+
   useEffect(() => {
     if (viewMode === "text") return;
     updateActiveHeading();
-  }, [outlineOpen, updateActiveHeading, value, viewMode]);
+    updateReadingProgress();
+  }, [outlineOpen, updateActiveHeading, updateReadingProgress, value, viewMode]);
 
   useEffect(() => {
     if (!outlineOpen || activeHeadingIndex < 0) return;
@@ -414,6 +684,7 @@ export function MarkdownEditor({
   }, []);
 
   const scheduleScrollSpy = () => {
+    updateReadingProgress();
     if (Date.now() < clickLockUntilRef.current) return;
     if (spyRafRef.current !== undefined) return;
     spyRafRef.current = window.requestAnimationFrame(() => {
@@ -489,6 +760,128 @@ export function MarkdownEditor({
     }
   };
 
+  const applyTextEdit = useCallback(
+    (result: TextEditResult) => {
+      onChange(result.value);
+      window.requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+        textarea.focus();
+        textarea.setSelectionRange(result.selectionStart, result.selectionEnd);
+      });
+    },
+    [onChange, textareaRef],
+  );
+
+  const handleTextareaKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      const textarea = event.currentTarget;
+      const start = textarea.selectionStart ?? 0;
+      const end = textarea.selectionEnd ?? 0;
+      const mod = event.ctrlKey || event.metaKey;
+
+      if (mod && !event.altKey && !event.shiftKey) {
+        const lower = event.key.toLowerCase();
+        if (lower === "b") {
+          event.preventDefault();
+          event.stopPropagation();
+          applyTextEdit(wrapMarkdownSelection(value, start, end, "**", "**", t("粗体")));
+          return;
+        }
+        if (lower === "i") {
+          event.preventDefault();
+          event.stopPropagation();
+          applyTextEdit(wrapMarkdownSelection(value, start, end, "*", "*", t("斜体")));
+          return;
+        }
+        if (lower === "k") {
+          event.preventDefault();
+          event.stopPropagation();
+          applyTextEdit(insertMarkdownLink(value, start, end));
+          return;
+        }
+        if (event.key === "`") {
+          event.preventDefault();
+          event.stopPropagation();
+          applyTextEdit(wrapMarkdownSelection(value, start, end, "`", "`", "code"));
+          return;
+        }
+      }
+
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "x") {
+        event.preventDefault();
+        event.stopPropagation();
+        applyTextEdit(wrapMarkdownSelection(value, start, end, "~~", "~~", t("删除线")));
+        return;
+      }
+
+      if (event.key === "Tab" && !mod && !event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        applyTextEdit(indentMarkdownLines(value, start, end, event.shiftKey));
+        return;
+      }
+
+      if (event.key === "Enter" && !mod && !event.altKey && !event.shiftKey) {
+        const continued = continueMarkdownListOnEnter(value, start, end);
+        if (continued) {
+          event.preventDefault();
+          event.stopPropagation();
+          applyTextEdit(continued);
+        }
+      }
+    },
+    [applyTextEdit, t, value],
+  );
+
+  const handleTextareaPaste = useCallback(
+    (event: ClipboardEvent<HTMLTextAreaElement>) => {
+      if (!onPasteImage) return;
+      const items = Array.from(event.clipboardData?.items ?? []);
+      const imageItem = items.find((item) => item.type.startsWith("image/"));
+      if (!imageItem) return;
+
+      const file = imageItem.getAsFile();
+      if (!file) return;
+
+      event.preventDefault();
+      const originFilePath = filePathRef.current;
+      const textarea = event.currentTarget;
+      const start = textarea.selectionStart ?? value.length;
+      const end = textarea.selectionEnd ?? value.length;
+      const rawExt = file.type.split("/")[1]?.toLowerCase() ?? "png";
+      const ext = rawExt === "jpeg" ? "jpg" : ["png", "jpg", "gif", "webp"].includes(rawExt) ? rawExt : "png";
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (filePathRef.current !== originFilePath) return;
+        const result = typeof reader.result === "string" ? reader.result : "";
+        const commaIdx = result.indexOf(",");
+        const base64Data = commaIdx >= 0 ? result.slice(commaIdx + 1) : "";
+        if (!base64Data) return;
+
+        void onPasteImage({ base64Data, ext }).then((relSrc) => {
+          if (!relSrc || filePathRef.current !== originFilePath) return;
+          const markdownImg = `![${t("截图")}](${relSrc})`;
+          const currentVal = textareaRef.current?.value ?? value;
+          const safeStart = Math.min(start, currentVal.length);
+          const safeEnd = Math.min(end, currentVal.length);
+          const nextValue =
+            currentVal.slice(0, safeStart) + markdownImg + currentVal.slice(safeEnd);
+          const nextPos = safeStart + markdownImg.length;
+          applyTextEdit({
+            value: nextValue,
+            selectionStart: nextPos,
+            selectionEnd: nextPos,
+          });
+        });
+      };
+      reader.readAsDataURL(file);
+    },
+    [applyTextEdit, onPasteImage, t, textareaRef, value],
+  );
+
   return (
     <div ref={containerRef} className={`markdown-stage is-${viewMode}`}>
       {viewMode !== "preview" && (
@@ -502,6 +895,8 @@ export function MarkdownEditor({
             aria-label={t("文件编辑器")}
             value={value}
             onChange={(event) => onChange(event.target.value)}
+            onKeyDown={handleTextareaKeyDown}
+            onPaste={handleTextareaPaste}
             onScroll={handleEditorScroll}
             placeholder={t("开始输入内容…")}
             spellCheck={false}
@@ -520,62 +915,86 @@ export function MarkdownEditor({
       )}
 
       {viewMode !== "text" && (
-        <div
-          ref={previewRef}
-          className="markdown-preview-scroll"
-          onScroll={handlePreviewScroll}
-        >
-          <MarkdownPreviewArticle
-            value={value}
-            resolvedTheme={resolvedTheme}
-            onOpenLink={onOpenLink}
-            searchHighlight={searchHighlight}
-            onPreviewMatchCount={onPreviewMatchCount}
-            t={t}
-          />
+        <div className="markdown-preview-pane">
+          <div className="reading-progress-track" aria-hidden="true">
+            <div ref={progressBarRef} className="reading-progress-fill" />
+          </div>
+          <div
+            ref={previewRef}
+            className="markdown-preview-scroll"
+            onScroll={handlePreviewScroll}
+          >
+            <MarkdownPreviewArticle
+              value={value}
+              resolvedTheme={resolvedTheme}
+              workspaceRoot={workspaceRoot}
+              filePath={filePath}
+              onOpenLink={onOpenLink}
+              onOpenImage={onOpenImage}
+              onToggleTask={(idx) => onChange(toggleTaskListCheckbox(value, idx))}
+              searchHighlight={searchHighlight}
+              onPreviewMatchCount={onPreviewMatchCount}
+              t={t}
+            />
+          </div>
         </div>
       )}
 
-      {viewMode !== "text" && outlineOpen && (
-        <aside className="markdown-outline" aria-label={t("目录大纲")}>
-          <div className="markdown-outline-header">
-            <span>{t("目录大纲")}</span>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              title={t("关闭")}
-              aria-label={t("关闭")}
-              onClick={onCloseOutline}
-            >
-              <X size={13} strokeWidth={2} />
-            </button>
-          </div>
-          <div className="markdown-outline-list">
-            {headings.length > 0 ? (
-              headings.map((item) => {
-                const isActive = item.index === activeHeadingIndex;
-                return (
-                  <button
-                    key={`${item.index}-${item.text}`}
-                    ref={(node) => {
-                      if (node) outlineRefs.current.set(item.index, node);
-                      else outlineRefs.current.delete(item.index);
-                    }}
-                    type="button"
-                    className={`outline-item level-${item.level} ${isActive ? "is-active" : ""}`}
-                    aria-current={isActive ? "location" : undefined}
-                    title={item.text}
-                    onClick={() => jumpToHeading(item.index)}
-                  >
-                    {item.text}
-                  </button>
-                );
-              })
-            ) : (
-              <div className="outline-empty">{t("暂无标题")}</div>
-            )}
-          </div>
-        </aside>
+      {viewMode !== "text" && (
+        <div
+          ref={(el) => {
+            if (el && "inert" in el) {
+              (el as HTMLDivElement & { inert: boolean }).inert = !outlineOpen;
+            }
+          }}
+          className={`markdown-outline-drawer ${outlineOpen ? "is-open" : "is-collapsed"}`}
+          aria-hidden={!outlineOpen}
+        >
+          <aside
+            className="markdown-outline"
+            aria-label={outlineOpen ? t("目录大纲") : undefined}
+          >
+            <div className="markdown-outline-header">
+              <span>{t("目录大纲")}</span>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title={t("关闭")}
+                aria-label={t("关闭")}
+                tabIndex={outlineOpen ? 0 : -1}
+                onClick={onCloseOutline}
+              >
+                <X size={13} strokeWidth={2} />
+              </button>
+            </div>
+            <div className="markdown-outline-list">
+              {headings.length > 0 ? (
+                headings.map((item) => {
+                  const isActive = item.index === activeHeadingIndex;
+                  return (
+                    <button
+                      key={`${item.index}-${item.text}`}
+                      ref={(node) => {
+                        if (node) outlineRefs.current.set(item.index, node);
+                        else outlineRefs.current.delete(item.index);
+                      }}
+                      type="button"
+                      tabIndex={outlineOpen ? 0 : -1}
+                      className={`outline-item level-${item.level} ${isActive ? "is-active" : ""}`}
+                      aria-current={isActive ? "location" : undefined}
+                      title={item.text}
+                      onClick={() => jumpToHeading(item.index)}
+                    >
+                      {item.text}
+                    </button>
+                  );
+                })
+              ) : (
+                <div className="outline-empty">{t("暂无标题")}</div>
+              )}
+            </div>
+          </aside>
+        </div>
       )}
     </div>
   );

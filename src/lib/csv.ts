@@ -36,3 +36,72 @@ export function serializeCsv(table: CsvTable, rows = table.rows, hasHeader = tru
     delimiter: table.delimiter,
   });
 }
+
+export interface CsvColumnStats {
+  header: string;
+  totalRows: number;
+  nonEmpty: number;
+  uniqueCount: number;
+  numericCount: number;
+  sum?: number;
+  avg?: number;
+  min?: number;
+  max?: number;
+}
+
+function parseLooseNumber(raw: string): number | null {
+  const cleaned = raw.trim().replaceAll(",", "");
+  if (!cleaned || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned)) {
+    return null;
+  }
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function formatStatNumber(value: number): string {
+  if (Number.isInteger(value)) return value.toLocaleString("en-US");
+  return Number(value.toFixed(4)).toLocaleString("en-US", { maximumFractionDigits: 4 });
+}
+
+export function computeCsvColumnStats(
+  rows: CsvGridRow[],
+  key: string,
+  header: string,
+): CsvColumnStats {
+  const unique = new Set<string>();
+  let nonEmpty = 0;
+  let numericCount = 0;
+  let sum = 0;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+
+  for (const row of rows) {
+    const raw = (row[key] ?? "").trim();
+    if (!raw) continue;
+    nonEmpty += 1;
+    unique.add(raw);
+    const num = parseLooseNumber(raw);
+    if (num !== null) {
+      numericCount += 1;
+      sum += num;
+      if (num < min) min = num;
+      if (num > max) max = num;
+    }
+  }
+
+  return {
+    header,
+    totalRows: rows.length,
+    nonEmpty,
+    uniqueCount: unique.size,
+    numericCount,
+    ...(numericCount > 0
+      ? {
+          sum,
+          avg: sum / numericCount,
+          min,
+          max,
+        }
+      : {}),
+  };
+}

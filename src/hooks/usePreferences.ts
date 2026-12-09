@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppearanceSettings,
+  GeneralSettings,
   Locale,
   PageWidth,
   ResolvedTheme,
@@ -14,6 +15,7 @@ import {
   clampAppearance,
   clampContentZoom,
   clampSidebarWidth,
+  defaultGeneralSettings,
   defaultShortcuts,
   defaultTextTypeSettings,
   loadStoredAppearance,
@@ -27,6 +29,7 @@ import {
   savePreference,
 } from "../lib/preferences";
 import { translate } from "../lib/i18n";
+import { samePath } from "../lib/paths";
 
 function readSystemDark(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -46,9 +49,17 @@ export function usePreferences() {
   const [textTypes, setTextTypes] = useState<TextTypeSettings>(() =>
     loadStoredRecord(preferenceKeys.textTypes, defaultTextTypeSettings),
   );
+  const [general, setGeneral] = useState<GeneralSettings>(() =>
+    loadStoredRecord(preferenceKeys.general, defaultGeneralSettings),
+  );
   const [recentFolders, setRecentFolders] = useState<string[]>(() =>
     loadStoredList(preferenceKeys.recentFolders),
   );
+  const [favoriteFiles, setFavoriteFiles] = useState<string[]>(() =>
+    loadStoredList(preferenceKeys.favoriteFiles),
+  );
+  const favoriteFilesRef = useRef<string[]>(favoriteFiles);
+  favoriteFilesRef.current = favoriteFiles;
   const [sidebarWidth, setSidebarWidthState] = useState<number>(loadStoredSidebarWidth);
   const [contentZoom, setContentZoomState] = useState<number>(loadStoredContentZoom);
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
@@ -66,8 +77,29 @@ export function usePreferences() {
     [appearance.theme, systemDark],
   );
 
+  const prevResolvedThemeRef = useRef<ResolvedTheme | undefined>(undefined);
+
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", resolvedTheme);
+    const rootEl = document.documentElement;
+    const isSwitch =
+      prevResolvedThemeRef.current !== undefined &&
+      prevResolvedThemeRef.current !== resolvedTheme;
+    prevResolvedThemeRef.current = resolvedTheme;
+
+    if (!isSwitch) {
+      rootEl.setAttribute("data-theme", resolvedTheme);
+      return;
+    }
+
+    rootEl.classList.add("theme-transitioning");
+    rootEl.setAttribute("data-theme", resolvedTheme);
+    const timer = window.setTimeout(() => {
+      rootEl.classList.remove("theme-transitioning");
+    }, 240);
+    return () => {
+      window.clearTimeout(timer);
+      rootEl.classList.remove("theme-transitioning");
+    };
   }, [resolvedTheme]);
 
   useEffect(() => {
@@ -88,8 +120,16 @@ export function usePreferences() {
   }, [textTypes]);
 
   useEffect(() => {
+    savePreference(preferenceKeys.general, general);
+  }, [general]);
+
+  useEffect(() => {
     savePreference(preferenceKeys.recentFolders, recentFolders);
   }, [recentFolders]);
+
+  useEffect(() => {
+    savePreference(preferenceKeys.favoriteFiles, favoriteFiles);
+  }, [favoriteFiles]);
 
   useEffect(() => {
     savePreference(preferenceKeys.sidebarWidth, sidebarWidth);
@@ -184,6 +224,20 @@ export function usePreferences() {
     setRecentFolders([]);
   }, []);
 
+  const toggleFavoriteFile = useCallback((path: string): boolean => {
+    const exists = favoriteFilesRef.current.some((item) => samePath(item, path));
+    const next = exists
+      ? favoriteFilesRef.current.filter((item) => !samePath(item, path))
+      : [path, ...favoriteFilesRef.current].slice(0, 60);
+    favoriteFilesRef.current = next;
+    setFavoriteFiles(next);
+    return !exists;
+  }, []);
+
+  const updateFavoritePaths = useCallback((mapper: (paths: string[]) => string[]) => {
+    setFavoriteFiles((prev) => mapper(prev));
+  }, []);
+
   return {
     locale,
     setLocale,
@@ -199,11 +253,16 @@ export function usePreferences() {
     setShortcuts,
     textTypes,
     setTextTypes,
+    general,
+    setGeneral,
     recentFolders,
     recordRecentFolder,
     removeRecentFolder,
     keepExistingRecentFolders,
     clearRecentFolders,
+    favoriteFiles,
+    toggleFavoriteFile,
+    updateFavoritePaths,
     sidebarWidth,
     setSidebarWidth,
     contentZoom,

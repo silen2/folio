@@ -1,5 +1,16 @@
 import { useEffect, useRef } from "react";
-import { Columns2, CopyX, RotateCcw, SquareX, Unlink2, X } from "lucide-react";
+import {
+  Columns2,
+  Copy,
+  CopyX,
+  FolderOpen,
+  Link2,
+  RotateCcw,
+  SquareX,
+  Star,
+  Unlink2,
+  X,
+} from "lucide-react";
 import type { Translator } from "../../lib/i18n";
 
 export interface TabContextMenuState {
@@ -11,11 +22,16 @@ export interface TabContextMenuState {
 export interface TabContextMenuProps {
   menu: TabContextMenuState;
   isCompared: boolean;
+  isFavorite?: boolean;
   canCompare: boolean;
   compareDisabledReason?: string;
   canCloseOthers: boolean;
   canReopenClosed?: boolean;
   onToggleCompare: (path: string) => void;
+  onToggleFavorite?: (path: string) => void;
+  onRevealInExplorer?: (path: string) => void;
+  onCopyPath?: (path: string) => void;
+  onCopyRelativePath?: (path: string) => void;
   onReopenClosedTab?: () => void;
   onCloseTab: (path: string) => void;
   onCloseOtherTabs: (path: string) => void;
@@ -27,11 +43,16 @@ export interface TabContextMenuProps {
 export function TabContextMenu({
   menu,
   isCompared,
+  isFavorite = false,
   canCompare,
   compareDisabledReason,
   canCloseOthers,
   canReopenClosed = false,
   onToggleCompare,
+  onToggleFavorite,
+  onRevealInExplorer,
+  onCopyPath,
+  onCopyRelativePath,
   onReopenClosedTab,
   onCloseTab,
   onCloseOtherTabs,
@@ -58,8 +79,8 @@ export function TabContextMenu({
     };
   }, [onClose]);
 
-  const maxLeft = typeof window !== "undefined" ? Math.max(8, window.innerWidth - 220) : menu.x;
-  const maxTop = typeof window !== "undefined" ? Math.max(8, window.innerHeight - 190) : menu.y;
+  const maxLeft = typeof window !== "undefined" ? Math.max(8, window.innerWidth - 230) : menu.x;
+  const maxTop = typeof window !== "undefined" ? Math.max(8, window.innerHeight - 340) : menu.y;
   const left = Math.min(menu.x, maxLeft);
   const top = Math.min(menu.y, maxTop);
 
@@ -97,6 +118,82 @@ export function TabContextMenu({
       </button>
 
       <div className="menu-separator" role="separator" />
+
+      {(onToggleFavorite || onRevealInExplorer || onCopyPath || onCopyRelativePath) && (
+        <>
+          {onToggleFavorite && (
+            <button
+              type="button"
+              className="menu-item"
+              role="menuitem"
+              onClick={() => {
+                onToggleFavorite(menu.path);
+                onClose();
+              }}
+            >
+              <span className="menu-item-icon">
+                <Star
+                  size={14}
+                  strokeWidth={1.85}
+                  fill={isFavorite ? "currentColor" : "none"}
+                />
+              </span>
+              <span className="menu-item-label">
+                {t(isFavorite ? "取消收藏" : "收藏文档")}
+              </span>
+            </button>
+          )}
+          {onRevealInExplorer && (
+            <button
+              type="button"
+              className="menu-item"
+              role="menuitem"
+              onClick={() => {
+                onRevealInExplorer(menu.path);
+                onClose();
+              }}
+            >
+              <span className="menu-item-icon">
+                <FolderOpen size={14} strokeWidth={1.85} />
+              </span>
+              <span className="menu-item-label">{t("在资源管理器中显示")}</span>
+            </button>
+          )}
+          {onCopyPath && (
+            <button
+              type="button"
+              className="menu-item"
+              role="menuitem"
+              onClick={() => {
+                onCopyPath(menu.path);
+                onClose();
+              }}
+            >
+              <span className="menu-item-icon">
+                <Copy size={14} strokeWidth={1.85} />
+              </span>
+              <span className="menu-item-label">{t("复制绝对路径")}</span>
+            </button>
+          )}
+          {onCopyRelativePath && (
+            <button
+              type="button"
+              className="menu-item"
+              role="menuitem"
+              onClick={() => {
+                onCopyRelativePath(menu.path);
+                onClose();
+              }}
+            >
+              <span className="menu-item-icon">
+                <Link2 size={14} strokeWidth={1.85} />
+              </span>
+              <span className="menu-item-label">{t("复制相对路径")}</span>
+            </button>
+          )}
+          <div className="menu-separator" role="separator" />
+        </>
+      )}
 
       {onReopenClosedTab && (
         <>

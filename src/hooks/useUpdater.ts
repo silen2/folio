@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { UpdateStatus } from "../types/workspace";
 import type { Translator } from "../lib/i18n";
+import { APP_VERSION, clearPendingUpdate, savePendingUpdate } from "../lib/changelog";
 import {
   checkForDesktopUpdate,
   isDesktopRuntime,
@@ -45,6 +46,7 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
   const requestIdRef = useRef(0);
   const [status, setStatus] = useState<UpdateStatus>("idle");
   const [version, setVersion] = useState<string>();
+  const [notes, setNotes] = useState<string>();
   const [downloadProgress, setDownloadProgress] = useState<number>();
   const [errorDetail, setErrorDetail] = useState<string>();
   const [proxy, setProxyState] = useState<string>(loadUpdateProxy);
@@ -60,50 +62,65 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
     setErrorDetail(undefined);
   }, []);
 
-  const checkForUpdates = useCallback(async () => {
-    if (!isDesktopRuntime()) {
-      const msg = t("检查更新仅在已安装的 Folio 桌面应用中可用。");
-      setStatus("error");
-      setErrorDetail(msg);
-      onError(msg);
-      return;
-    }
-
-    const requestId = ++requestIdRef.current;
-    setStatus("checking");
-    setErrorDetail(undefined);
-    setDownloadProgress(undefined);
-
-    try {
-      const previous = pendingUpdate.current;
-      pendingUpdate.current = null;
-      if (previous) {
-        void previous.close().catch(() => {});
-      }
-
-      const update = await withTimeout(
-        checkForDesktopUpdate(proxy),
-        UPDATE_CHECK_TIMEOUT_MS + 3_000,
-        t("请求超时，请检查网络连接或代理设置后重试。"),
-      );
-
-      if (requestId !== requestIdRef.current) {
-        if (update) void update.close().catch(() => {});
+  const checkForUpdates = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!isDesktopRuntime()) {
+        if (silent) return;
+        const msg = t("检查更新仅在已安装的 Folio 桌面应用中可用。");
+        setStatus("error");
+        setErrorDetail(msg);
+        onError(msg);
         return;
       }
 
-      pendingUpdate.current = update;
-      setVersion(update?.version);
-      setStatus(update ? "available" : "current");
-    } catch (reason) {
-      if (requestId !== requestIdRef.current) return;
-      const detail = reason instanceof Error ? reason.message : String(reason);
-      const message = formatUpdateError(detail, t);
-      setStatus("error");
-      setErrorDetail(message);
-      onError(message);
-    }
-  }, [onError, proxy, t]);
+      const requestId = ++requestIdRef.current;
+      if (!silent) {
+        setStatus("checking");
+        setErrorDetail(undefined);
+        setDownloadProgress(undefined);
+        setNotes(undefined);
+      }
+
+      try {
+        const previous = pendingUpdate.current;
+        pendingUpdate.current = null;
+        if (previous) {
+          void previous.close().catch(() => {});
+        }
+
+        const update = await withTimeout(
+          checkForDesktopUpdate(proxy),
+          UPDATE_CHECK_TIMEOUT_MS + 3_000,
+          t("请求超时，请检查网络连接或代理设置后重试。"),
+        );
+
+        if (requestId !== requestIdRef.current) {
+          if (update) void update.close().catch(() => {});
+          return;
+        }
+
+        pendingUpdate.current = update;
+        if (update) {
+          setVersion(update.version);
+          setNotes(update.body ?? undefined);
+          setStatus("available");
+        } else if (!silent) {
+          setVersion(undefined);
+          setNotes(undefined);
+          setStatus("current");
+        }
+      } catch (reason) {
+        if (requestId !== requestIdRef.current || silent) return;
+        const detail = reason instanceof Error ? reason.message : String(reason);
+        const message = formatUpdateError(detail, t);
+        setStatus("error");
+        setErrorDetail(message);
+        onError(message);
+      }
+    },
+    [onError, proxy, t],
+  );
 
   const installUpdate = useCallback(async () => {
     const update = pendingUpdate.current;
@@ -128,11 +145,17 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
             }
           } else if (event.event === "Finished") {
             setDownloadProgress(100);
+            savePendingUpdate({
+              version: update.version,
+              fromVersion: APP_VERSION,
+              notes: update.body ?? undefined,
+            });
           }
         },
         { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS },
       );
     } catch (reason) {
+      clearPendingUpdate();
       const detail = reason instanceof Error ? reason.message : String(reason);
       const message = t("下载更新失败：{reason}", { reason: detail });
       setStatus("error");
@@ -145,6 +168,7 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
   return {
     status,
     version,
+    notes,
     downloadProgress,
     errorDetail,
     proxy,

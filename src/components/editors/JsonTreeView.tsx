@@ -5,15 +5,18 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  Download,
   Hash,
   Search,
   X,
 } from "lucide-react";
 import type { Translator } from "../../lib/i18n";
+import { evaluateJsonPath } from "../../lib/json";
 
 export interface JsonTreeViewProps {
   value: string;
   onSwitchToCode: () => void;
+  onExportCsv?: () => void;
   onNotify: (message: string) => void;
   t: Translator;
 }
@@ -256,6 +259,7 @@ function JsonTreeNode({
 export function JsonTreeView({
   value,
   onSwitchToCode,
+  onExportCsv,
   onNotify,
   t,
 }: JsonTreeViewProps) {
@@ -291,7 +295,11 @@ export function JsonTreeView({
     );
   }
 
-  const needle = filter.trim().toLocaleLowerCase();
+  const jsonPathEval = useMemo(
+    () => (parsed.ok ? evaluateJsonPath(parsed.data, filter) : { active: false, found: false }),
+    [filter, parsed],
+  );
+  const needle = jsonPathEval.active ? "" : filter.trim().toLocaleLowerCase();
 
   const toggleNode = (path: string) => {
     setExpanded((prev) => {
@@ -329,7 +337,7 @@ export function JsonTreeView({
           className="csv-filter-input"
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
-          placeholder={t("筛选键或值…")}
+          placeholder={t("筛选键或值，或输入 JSONPath（如 $.items[0]）…")}
           aria-label={t("筛选键或值…")}
         />
         {filter && (
@@ -354,8 +362,46 @@ export function JsonTreeView({
             <ChevronsDownUp size={13} strokeWidth={1.9} />
             <span>{t("全部折叠")}</span>
           </button>
+          {onExportCsv && (
+            <button
+              type="button"
+              className="tool-btn"
+              title={t("将当前 JSON 转换为 CSV 表格导出")}
+              onClick={onExportCsv}
+            >
+              <Download size={13} strokeWidth={1.9} />
+              <span>{t("导出 CSV")}</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {jsonPathEval.active && (
+        <div className="json-path-result-bar" role="status">
+          <span className="json-path-tag">JSONPath</span>
+          {jsonPathEval.error ? (
+            <span className="json-path-error">{t(jsonPathEval.error)}</span>
+          ) : jsonPathEval.found ? (
+            <>
+              <code className="json-path-preview">
+                {typeof jsonPathEval.value === "string"
+                  ? JSON.stringify(jsonPathEval.value)
+                  : JSON.stringify(jsonPathEval.value)}
+              </code>
+              <button
+                type="button"
+                className="json-action-pill"
+                onClick={() => handleCopyValue(jsonPathEval.value)}
+              >
+                <Copy size={11} strokeWidth={2} />
+                <span>{t("复制结果")}</span>
+              </button>
+            </>
+          ) : (
+            <span className="json-path-miss">{t("未命中节点")}</span>
+          )}
+        </div>
+      )}
 
       <div className="json-tree-scroll" role="tree" aria-label={t("树形")}>
         <JsonTreeNode
