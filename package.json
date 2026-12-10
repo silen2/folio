@@ -10,7 +10,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "package:win": "tauri build --bundles nsis",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "docs:dev": "npm --prefix docs-site run dev",
+    "docs:build": "npm --prefix docs-site run build"
   },
   "dependencies": {
     "@codemirror/lang-json": "^6.0.2",

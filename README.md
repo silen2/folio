@@ -2,71 +2,56 @@
 
 > 原名 BetterMD —— 现已更名为 **Folio**，专注多格式本地文档的极简阅读与编辑体验。
 
-一款为本地 **Markdown、JSON、CSV 与纯文本** 打造的极简桌面阅读与编辑工具（基于 Tauri v2 + React + TypeScript）。
+一款为本地 **Markdown、JSON、CSV 与纯文本** 打造的轻量化桌面阅读与编辑工具（基于 Tauri v2 + React + TypeScript）。
+
+- **在线操作手册（推荐查阅）**：https://silen2.github.io/folio/
+- **最新版本发布页**：https://github.com/silen2/folio/releases/latest
+- **全部历史版本与更新日志**：[CHANGELOG.md](./CHANGELOG.md) · [GitHub Releases](https://github.com/silen2/folio/releases)
 
 ---
 
 ## 下载与安装
 
-- **最新版本发布页（推荐）**：https://github.com/silen2/folio/releases/latest
-- **全部历史版本（Releases）**：https://github.com/silen2/folio/releases
-- **Windows x64 安装包直链（v0.5.0）**：[`Folio_0.5.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.5.0/Folio_0.5.0_x64-setup.exe)
+- **Windows x64 安装包（v0.7.0）**：[`Folio_0.7.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.7.0/Folio_0.7.0_x64-setup.exe)
+- 自动注册 `.md`、`.json`、`.csv`、`.txt` 系统文件关联，并采用 `currentUser` 用户级安装模式。
 
-> **应用内自动更新**：安装后可在 **设置 → 通用 → 应用更新** 一键检查并安装新版；如网络环境需要通过代理访问 GitHub，可在同一位置填写「更新代理（可选）」（例如 `http://127.0.0.1:7890`）。
+> **静默自动更新**：桌面端启动 3 秒后会在后台静默检查更新，也可以在 **设置 → 通用 → 应用更新** 手动检查并静默安装；如网络环境需要通过代理访问 GitHub，可在同一位置填写「更新代理（可选）」（例如 `http://127.0.0.1:7890`）。
 
 ---
 
 ## 核心特性
 
-- **多主题阅读美学**：内置 **纯净白**、**暖纸白**、**深邃暗** 与 **跟随系统** 四种模式，同步覆盖界面、Markdown 排版、CodeMirror 代码高亮与 AG Grid 数据表格。
-- **单窗口与多标签页**：欢迎页与工作区在同一窗口内平滑切换（仍支持在新窗口打开），支持多标签页并行查阅、中键关闭、右键菜单批量关闭，以及阅读模式下的 Chrome 风格「分页对比」双栏阅读。
-- **安全本地文件管理**：侧边栏目录树支持类型筛选、历史前进/后退、定位当前文件，右键或点击 `⋯` 可在工作区内安全新建、重命名与删除，保存采用原子写入并带未保存拦截保护。
-- **高效检索与拖放**：支持当前文件内搜索与工作区全局搜索（实时高亮并精准跳转至对应行或 CSV 单元格），支持直接将本地文件夹或文档拖入窗口打开。
+- **多主题阅读美学与流畅动效**：内置 **纯净白**、**暖纸白**、**深邃暗** 与 **跟随系统** 四种模式（平滑过渡），同步覆盖界面、Markdown 排版、Mermaid、CodeMirror 与 AG Grid；支持三档页宽、正文独立缩放（`70%–180%`）、窗口置顶、液态分段滑块与静默淡出滚动条。
+- **单窗口、多标签页与分页对比**：支持多标签并行查阅、中键关闭、`Ctrl+1–9` 直达、`Ctrl+Shift+T` 恢复已关闭标签、Chrome 风格双栏「分页对比」阅读，以及启动自动恢复上次会话。
+- **工作区安全管理与热重载**：支持收藏文档、资源管理器定位、复制完整/相对路径、回收站安全删除、上下文感知忽略与 `.gitignore` 解析、外部修改实时安全热重载及未保存草稿保护。
+- **高效检索与拼音跳转**：`Ctrl+P` 中文拼音模糊文件快搜、`Ctrl+F`/`Ctrl+H` 悬浮查找替换（含 Markdown 阅读模式正文高亮与正则）、`Ctrl+Shift+F` 全项目双栏上下文预览搜索。
+- **多格式导出与数据分析**：支持导出 PDF、离线独立 HTML 与一键复制富文本；支持 JSON 树形 **JSONPath 实时查询**与导出 CSV；支持 CSV 实时列统计条与筛选结果导出。
 
 ---
 
-## 四类格式使用说明
+## 四类格式能力速览
 
-| 格式 | 核心能力 |
-| --- | --- |
-| **Markdown (`.md`)** | 支持 **源码 / 分栏 / 阅读** 三模式与可拖拽分栏；内置分栏**双向同步滚动**、右侧可收起**目录大纲（TOC）**、带语言标签与一键复制的代码块卡片、预估阅读时长，以及点击相对路径直接打开工作区内关联文档。 |
-| **JSON (`.json`)** | 支持 **源码**（CodeMirror 6 语法高亮、代码折叠、彩虹括号，内置格式化 / 压缩 / 转义 / 去转义 / 校验）与 **树形**（键/值过滤、一键展开折叠、悬停复制 JSONPath 与节点值）双视图切换。 |
-| **CSV (`.csv`)** | 支持 **表格**（AG Grid 排序、筛选、顶部全列即时搜索、行内编辑、首行表头切换、规范化、增删行）与 **源码** 双视图切换。 |
-| **纯文本 (`.txt`)** | 无干扰等宽排版，支持自定义字体、字号与行高。 |
+| 格式 | 核心能力 | 详细手册 |
+| --- | --- | --- |
+| **Markdown (`.md`)** | 阅读/分栏/源码三模式、双向同步滚动、Mermaid 图表、KaTeX 公式、代码高亮复制、YAML Frontmatter 卡片、可点击任务列表、写作快捷键与 `Ctrl+V` 截图自动存图、本地图片全屏灯箱、盘古之白、目录大纲与阅读进度条 | [Markdown 指南](https://silen2.github.io/folio/formats/markdown) |
+| **JSON (`.json`)** | 源码（CodeMirror 6、彩虹括号、格式化/压缩/转义/去转义/校验）与树形（关键词筛选、**JSONPath 实时查询**、复制路径与值）双视图，支持一键导出 CSV | [JSON 指南](https://silen2.github.io/folio/formats/json) |
+| **CSV (`.csv`)** | AG Grid 排序、筛选、全列即时搜索、行内编辑、首行表头切换、规范化、底部**实时列统计条**与筛选结果导出 CSV | [CSV 指南](https://silen2.github.io/folio/formats/csv) |
+| **纯文本 (`.txt`)** | 无干扰等宽排版、自定义字体字号行高、页宽、正文独立缩放与盘古之白 | [纯文本指南](https://silen2.github.io/folio/formats/plaintext) |
 
----
-
-## 快速上手
-
-1. **打开工作区**：在欢迎页点击 **打开文件夹**，或直接把本地文件夹 / 支持的文档拖进窗口即可开始。
-2. **多文档对照**：在左侧目录树点击文件会在顶栏打开新标签页；中键点击标签或按 `Ctrl+W` 可关闭当前标签。
-3. **个性化配置**：点击侧栏左下角齿轮或按 `Ctrl+,` 打开偏好设置，可调整主题、等宽字体/字号/行高、中英文界面、Markdown 默认视图、分栏同步滚动、延迟自动保存及自定义搜索快捷键。
-
-### 常用快捷键
-
-| 快捷键 | 功能 |
-| --- | --- |
-| `Ctrl+S` | 保存当前文档 |
-| `Ctrl+F` | 文件内搜索（可在设置中自定义） |
-| `Ctrl+Shift+F` | 工作区全局搜索（可在设置中自定义） |
-| `Ctrl+W` | 关闭当前标签页 |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换下一个 / 上一个标签页 |
-| `Ctrl+B` | 收起 / 展开侧边栏 |
-| `Ctrl+,` 或 `Ctrl+Alt+S` | 打开偏好设置 |
-| `Esc` | 关闭弹窗或菜单 |
+完整功能教程与交互式快捷键检索器请直接访问 **[Folio 在线操作手册](https://silen2.github.io/folio/)**。
 
 ---
 
 ## 本地开发与构建
 
 ```bash
-# 安装依赖
+# 安装客户端依赖
 npm install
 
 # 启动桌面端开发模式
 npm run tauri dev
 
-# 运行前端测试与构建
+# 运行前端测试与生产构建
 npm test
 npm run build
 
@@ -75,4 +60,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 # 构建 Windows NSIS 安装包
 npm run package:win
+
+# 本地预览或构建操作手册文档站（VitePress）
+npm --prefix docs-site install
+npm run docs:dev
+npm run docs:build
 ```

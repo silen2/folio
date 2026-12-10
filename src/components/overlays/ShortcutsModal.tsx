@@ -1,4 +1,4 @@
-import { Keyboard, SlidersHorizontal, X } from "lucide-react";
+import { BookOpen, Keyboard, SlidersHorizontal, X } from "lucide-react";
 import type { ShortcutSettings } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { Modal } from "./Modal";
@@ -6,6 +6,7 @@ import { Modal } from "./Modal";
 export interface ShortcutsModalProps {
   shortcuts: ShortcutSettings;
   onOpenShortcutSettings: () => void;
+  onOpenManual?: () => void;
   onClose: () => void;
   t: Translator;
 }
@@ -23,6 +24,7 @@ interface ShortcutGroup {
 export function ShortcutsModal({
   shortcuts,
   onOpenShortcutSettings,
+  onOpenManual,
   onClose,
   t,
 }: ShortcutsModalProps) {
@@ -130,17 +132,32 @@ export function ShortcutsModal({
         </div>
 
         <div className="shortcuts-footer">
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => {
-              onClose();
-              onOpenShortcutSettings();
-            }}
-          >
-            <SlidersHorizontal size={13} strokeWidth={1.9} />
-            <span>{t("自定义搜索快捷键…")}</span>
-          </button>
+          <div className="shortcuts-footer-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                onClose();
+                onOpenShortcutSettings();
+              }}
+            >
+              <SlidersHorizontal size={13} strokeWidth={1.9} />
+              <span>{t("自定义搜索快捷键…")}</span>
+            </button>
+            {onOpenManual && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  onClose();
+                  onOpenManual();
+                }}
+              >
+                <BookOpen size={13} strokeWidth={1.9} />
+                <span>{t("查看操作手册")}</span>
+              </button>
+            )}
+          </div>
           <span className="shortcuts-footer-hint">
             <kbd className="keycap">Esc</kbd> {t("关闭")}
           </span>

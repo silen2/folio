@@ -71,6 +71,7 @@ export interface EditorHeaderProps {
   onExportHtml?: () => void;
   onCopyRichText?: () => void;
   onOpenShortcuts?: () => void;
+  onOpenManual?: () => void;
   onExpandSidebar: () => void;
   onToggleMenu: () => void;
   onOpenSearch: () => void;
@@ -115,6 +116,7 @@ export function EditorHeader({
   onExportHtml,
   onCopyRichText,
   onOpenShortcuts,
+  onOpenManual,
   onExpandSidebar,
   onToggleMenu,
   onOpenSearch,
@@ -566,6 +568,21 @@ export function EditorHeader({
                   </span>
                   <span className="menu-item-label">{t("快捷键速查")}</span>
                   <kbd className="keycap">Ctrl+/</kbd>
+                </button>
+              )}
+              {onOpenManual && (
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    setDocMenuOpen(false);
+                    onOpenManual();
+                  }}
+                >
+                  <span className="menu-item-icon">
+                    <BookOpen size={14} strokeWidth={1.85} />
+                  </span>
+                  <span className="menu-item-label">{t("使用手册")}</span>
                 </button>
               )}
               <button

@@ -1,0 +1,191 @@
+:root {
+  --vp-font-family-base:
+    "SF Pro Text", "Segoe UI Variable Text", "Inter", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --vp-font-family-mono:
+    "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, "Microsoft YaHei Mono", monospace;
+
+  /* Folio Royal Sapphire Brand Palette */
+  --vp-c-brand-1: #2563eb;
+  --vp-c-brand-2: #1d4ed8;
+  --vp-c-brand-3: #1e40af;
+  --vp-c-brand-soft: rgba(37, 99, 235, 0.11);
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(125deg, #1d4ed8 0%, #2563eb 52%, #4f46e5 100%);
+  --vp-home-hero-image-background-image: radial-gradient(
+    circle,
+    rgba(37, 99, 235, 0.24) 0%,
+    rgba(79, 70, 229, 0.1) 50%,
+    transparent 74%
+  );
+  --vp-home-hero-image-filter: blur(44px);
+
+  --folio-card-bg: #ffffff;
+  --folio-card-subtle: #f7f8fb;
+  --folio-border: rgba(15, 23, 42, 0.1);
+  --folio-shadow: 0 8px 28px -8px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --folio-kbd-bg: #f3f5f9;
+  --folio-kbd-border: rgba(15, 23, 42, 0.14);
+}
+
+.dark {
+  --vp-c-brand-1: #60a5fa;
+  --vp-c-brand-2: #3b82f6;
+  --vp-c-brand-3: #2563eb;
+  --vp-c-brand-soft: rgba(96, 165, 250, 0.15);
+
+  --vp-home-hero-name-background: linear-gradient(125deg, #93c5fd 0%, #60a5fa 50%, #a5b4fc 100%);
+
+  --folio-card-bg: #161922;
+  --folio-card-subtle: #1d2130;
+  --folio-border: rgba(255, 255, 255, 0.1);
+  --folio-shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.45);
+  --folio-kbd-bg: #222738;
+  --folio-kbd-border: rgba(255, 255, 255, 0.16);
+}
+
+/* Polished Folio Logo in Navbar */
+.VPNavBarTitle .logo {
+  height: 26px;
+  border-radius: 6px;
+}
+
+.VPHero .image-src {
+  max-width: 220px;
+  border-radius: 36px;
+  box-shadow: 0 24px 60px -12px rgba(37, 99, 235, 0.34);
+}
+
+/* Crisp Tactile Keycaps matching Folio App */
+.vp-doc kbd,
+.folio-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 2px 7px;
+  font-family: var(--vp-font-family-mono);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--vp-c-text-1);
+  background: var(--folio-kbd-bg);
+  border: 1px solid var(--folio-kbd-border);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.04);
+  white-space: nowrap;
+}
+
+/* Format Tag Pills */
+.format-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+}
+
+.format-pill.is-md {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.format-pill.is-json {
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.12);
+}
+
+.format-pill.is-csv {
+  color: #047857;
+  background: rgba(5, 150, 105, 0.12);
+}
+
+.format-pill.is-txt {
+  color: #475569;
+  background: rgba(100, 116, 139, 0.13);
+}
+
+.dark .format-pill.is-md {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.dark .format-pill.is-json {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.18);
+}
+
+.dark .format-pill.is-csv {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.18);
+}
+
+.dark .format-pill.is-txt {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.18);
+}
+
+/* Home Feature Card Hover Lift */
+.VPFeatures .VPFeature {
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 200ms ease,
+    box-shadow 200ms ease;
+}
+
+.VPFeatures .VPFeature:hover {
+  transform: translateY(-2px);
+  border-color: var(--vp-c-brand-1);
+  box-shadow: var(--folio-shadow);
+}
+
+/* Interactive Container Shell shared by Vue Demo Widgets */
+.folio-widget {
+  margin: 20px 0 24px;
+  border: 1px solid var(--folio-border);
+  border-radius: 14px;
+  background: var(--folio-card-bg);
+  box-shadow: var(--folio-shadow);
+  overflow: hidden;
+}
+
+.folio-widget-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--folio-card-subtle);
+  border-bottom: 1px solid var(--folio-border);
+}
+
+.folio-widget-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--vp-c-text-1);
+}
+
+.folio-widget-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+}
+
+/* Clean Table Readability */
+.vp-doc table {
+  width: 100%;
+  display: table;
+}

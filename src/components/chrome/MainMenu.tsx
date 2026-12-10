@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  BookOpen,
   ChevronRight,
   Clock,
   ExternalLink,
@@ -19,6 +20,7 @@ export interface MainMenuProps {
   onOpenFolderNewWindow: () => void;
   onOpenRecent: (folder: string) => void;
   onReturnWelcome: () => void;
+  onOpenManual?: () => void;
   onOpenSettings: () => void;
   t: Translator;
 }
@@ -31,6 +33,7 @@ export function MainMenu({
   onOpenFolderNewWindow,
   onOpenRecent,
   onReturnWelcome,
+  onOpenManual,
   onOpenSettings,
   t,
 }: MainMenuProps) {
@@ -105,6 +108,14 @@ export function MainMenu({
       )}
 
       <div className="menu-separator" role="separator" />
+
+      {onOpenManual && (
+        <button type="button" className="menu-item" role="menuitem" onClick={onOpenManual}>
+          <span className="menu-item-icon"><BookOpen size={15} strokeWidth={1.85} /></span>
+          <span className="menu-item-label">{t("使用手册")}</span>
+          <ExternalLink size={12.5} strokeWidth={1.85} style={{ opacity: 0.6 }} />
+        </button>
+      )}
 
       <button type="button" className="menu-item" role="menuitem" onClick={onOpenSettings}>
         <span className="menu-item-icon"><Settings size={15} strokeWidth={1.85} /></span>

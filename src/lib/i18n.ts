@@ -436,6 +436,9 @@ const enUS: Record<string, string> = {
   "检查更新仅在已安装的 Folio 桌面应用中可用。": "Update checks are only available in the installed Folio desktop app.",
   "检查更新失败：{reason}": "Update check failed: {reason}",
   "下载更新失败：{reason}": "Update download failed: {reason}",
+  "使用手册": "User Manual",
+  "查看操作手册": "Open User Manual",
+  "无法打开操作手册：{reason}": "Unable to open user manual: {reason}",
 };
 
 export function translate(

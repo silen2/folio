@@ -95,6 +95,7 @@ import {
   getStartupFile,
   isDesktopRuntime,
   onWorkspaceChanged,
+  openExternalUrl,
   readTextFile,
   renameWorkspaceEntry,
   resolveDropTarget,
@@ -139,6 +140,8 @@ import { SearchModal } from "./components/overlays/SearchModal";
 import { EntryModal } from "./components/overlays/EntryModal";
 import { ConfirmDialog } from "./components/overlays/ConfirmDialog";
 import { ErrorDialog } from "./components/overlays/ErrorDialog";
+
+const USER_MANUAL_URL = "https://silen2.github.io/folio/";
 
 const LazyJsonEditor = lazy(() =>
   import("./components/editors/JsonEditor").then((mod) => ({ default: mod.JsonEditor })),
@@ -1268,6 +1271,12 @@ export function App() {
     },
     [demoEnabled, openWorkspaceInNewWindow, requestSwitchWorkspace, t],
   );
+
+  const openUserManual = useCallback(() => {
+    void openExternalUrl(USER_MANUAL_URL).catch((reason) => {
+      setErrorMessage(t("无法打开操作手册：{reason}", { reason: String(reason) }));
+    });
+  }, [t]);
 
   const finishCloseWindow = useCallback(() => {
     if (!isDesktopRuntime()) return;
@@ -2672,6 +2681,7 @@ export function App() {
                 onExportHtml={() => void handleExportHtml()}
                 onCopyRichText={() => void handleCopyRichText()}
                 onOpenShortcuts={() => setShortcutsOpen(true)}
+                onOpenManual={openUserManual}
                 onExpandSidebar={() => setSidebarVisible(true)}
                 onToggleMenu={() => setMenuOpen((open) => !open)}
                 onOpenSearch={openProjectSearchModal}
@@ -2976,6 +2986,10 @@ export function App() {
             setMenuOpen(false);
             requestReturnWelcome();
           }}
+          onOpenManual={() => {
+            setMenuOpen(false);
+            openUserManual();
+          }}
           onOpenSettings={() => {
             setMenuOpen(false);
             setSettingsOpen(true);
@@ -3112,6 +3126,7 @@ export function App() {
             setSettingsInitialTab("shortcuts");
             setSettingsOpen(true);
           }}
+          onOpenManual={openUserManual}
           onClose={() => setShortcutsOpen(false)}
           t={t}
         />
