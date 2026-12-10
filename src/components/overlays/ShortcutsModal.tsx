@@ -53,7 +53,7 @@ export function ShortcutsModal({
     {
       title: "阅读与视图",
       rows: [
-        { label: "放大 / 缩小正文", keys: ["Ctrl+=", "Ctrl+-"] },
+        { label: "放大 / 缩小正文", keys: ["Ctrl+=", "Ctrl+-", t("Ctrl+滚轮")] },
         { label: "恢复默认缩放", keys: ["Ctrl+0"] },
         { label: "展开 / 收起侧边栏", keys: ["Ctrl+B"] },
         { label: "打开偏好设置", keys: ["Ctrl+,"] },

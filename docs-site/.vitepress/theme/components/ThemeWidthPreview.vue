@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useData } from "vitepress";
+import { resolveDocLang, type DocLang } from "../i18n";
 
 type DemoTheme = "light" | "paper" | "dark";
 type DemoWidth = "default" | "wide" | "full";
@@ -12,6 +14,134 @@ const props = withDefaults(
   { showcase: false },
 );
 
+const { lang } = useData();
+const docLang = computed(() => resolveDocLang(lang.value));
+
+const UI = {
+  zh: {
+    liveLabel: "实时交互预览",
+    liveHint: "点击标签页、主题、页宽或复选框体验",
+    themes: { light: "纯净白", paper: "暖纸白", dark: "深邃暗" },
+    widths: { default: "默认", wide: "较宽", full: "全宽" },
+    starred: "收藏文档",
+    workspace: "工作区 · folio-notes",
+    sidebarFixed: "侧边栏比例恒定",
+    modeMd: "阅读模式",
+    modeJson: "树形 · JSONPath",
+    modeCsv: "AG Grid 表格",
+    mdTitle: "极简排版，专注内容本身",
+    mdBody1: "Folio 为本地 Markdown、JSON、CSV 与纯文本打造无干扰的原生阅读体验。切换主题时界面平滑过渡；调整页宽与 ",
+    mdBody2: " 正文缩放时，四周工具栏与侧边栏始终保持精致紧凑。",
+    task1: "点击复选框直接回写源码任务状态",
+    task2: "按 Ctrl+V 粘贴截图自动保存至 ./assets/",
+    csvHeaders: ["模块", "月活跃次数", "响应耗时", "状态"],
+    csvRows: [
+      { name: "Markdown 阅读器", users: 4280, latency: "12ms", status: "稳定" },
+      { name: "JSONPath 查询", users: 3150, latency: "4ms", status: "稳定" },
+      { name: "CSV 列统计条", users: 2890, latency: "8ms", status: "稳定" },
+      { name: "静默自动更新", users: 2160, latency: "后台", status: "v0.7.1" },
+    ],
+    statsLabel: "列统计 · 月活跃次数",
+    statsRows: "行",
+    statsNonEmpty: "非空",
+    statsSum: "求和",
+    statsAvg: "均值",
+    statusLeft: "UTF-8 · 本地工作区已监听",
+  },
+  en: {
+    liveLabel: "Live Interactive Preview",
+    liveHint: "Click tabs, themes, page widths, or checkboxes",
+    themes: { light: "Pure White", paper: "Warm Paper", dark: "Deep Dark" },
+    widths: { default: "Default", wide: "Wide", full: "Full" },
+    starred: "Starred",
+    workspace: "Workspace · folio-notes",
+    sidebarFixed: "Sidebar stays fixed",
+    modeMd: "Preview",
+    modeJson: "Tree · JSONPath",
+    modeCsv: "AG Grid Table",
+    mdTitle: "Calm typography built for focus",
+    mdBody1: "Folio brings crisp local reading to Markdown, JSON, CSV, and plain text. Themes transition smoothly, while page width and ",
+    mdBody2: " body zoom scale only your content — keeping chrome compact.",
+    task1: "Click checkboxes in Preview to update Markdown source",
+    task2: "Press Ctrl+V to auto-save clipboard screenshots into ./assets/",
+    csvHeaders: ["Module", "Monthly Uses", "Latency", "Status"],
+    csvRows: [
+      { name: "Markdown Reader", users: 4280, latency: "12ms", status: "Stable" },
+      { name: "JSONPath Query", users: 3150, latency: "4ms", status: "Stable" },
+      { name: "CSV Column Stats", users: 2890, latency: "8ms", status: "Stable" },
+      { name: "Silent Updater", users: 2160, latency: "Quiet", status: "v0.7.1" },
+    ],
+    statsLabel: "Column Stats · Monthly Uses",
+    statsRows: "Rows",
+    statsNonEmpty: "Non-empty",
+    statsSum: "Sum",
+    statsAvg: "Avg",
+    statusLeft: "UTF-8 · Watching local workspace",
+  },
+  ja: {
+    liveLabel: "リアルタイム体験プレビュー",
+    liveHint: "タブ・テーマ・本文幅・チェックボックスを操作できます",
+    themes: { light: "ピュアホワイト", paper: "ウォームペーパー", dark: "ディープダーク" },
+    widths: { default: "標準", wide: "ワイド", full: "全幅" },
+    starred: "お気に入り",
+    workspace: "ワークスペース · folio-notes",
+    sidebarFixed: "サイドバー固定比率",
+    modeMd: "閲覧モード",
+    modeJson: "ツリー · JSONPath",
+    modeCsv: "AG Grid テーブル",
+    mdTitle: "内容に集中できるミニマル組版",
+    mdBody1: "ローカルの Markdown・JSON・CSV・テキストに快適な閲覧体験を提供。テーマ切替は滑らかに移行し、ページ幅や ",
+    mdBody2: " 本文ズームは本文のみを拡大縮小します。",
+    task1: "閲覧モードでチェックボックスを直接トグルしてソースへ反映",
+    task2: "Ctrl+V でクリップボード画像を ./assets/ へ自動保存",
+    csvHeaders: ["機能", "月間利用回数", "応答速度", "状態"],
+    csvRows: [
+      { name: "Markdown リーダー", users: 4280, latency: "12ms", status: "安定" },
+      { name: "JSONPath 抽出", users: 3150, latency: "4ms", status: "安定" },
+      { name: "CSV 列統計バー", users: 2890, latency: "8ms", status: "安定" },
+      { name: "サイレント更新", users: 2160, latency: "自動", status: "v0.7.1" },
+    ],
+    statsLabel: "列統計 · 月間利用回数",
+    statsRows: "行",
+    statsNonEmpty: "非空",
+    statsSum: "合計",
+    statsAvg: "平均",
+    statusLeft: "UTF-8 · ローカル変更を監視中",
+  },
+  ko: {
+    liveLabel: "실시간 인터랙티브 미리보기",
+    liveHint: "탭, 테마, 페이지 너비, 체크박스를 직접 눌러보세요",
+    themes: { light: "퓨어 화이트", paper: "웜 페이퍼", dark: "딥 다크" },
+    widths: { default: "기본", wide: "넓게", full: "전체" },
+    starred: "즐겨찾기",
+    workspace: "워크스페이스 · folio-notes",
+    sidebarFixed: "사이드바 비율 고정",
+    modeMd: "읽기 모드",
+    modeJson: "트리 · JSONPath",
+    modeCsv: "AG Grid 테이블",
+    mdTitle: "콘텐츠에 집중하는 미니멀 조판",
+    mdBody1: "로컬 Markdown, JSON, CSV, 텍스트를 깔끔하게 읽고 편집하세요. 테마는 부드럽게 전환되며 페이지 너비와 ",
+    mdBody2: " 본문 확대/축소는 주변 도구 모음 없이 본문에만 적용됩니다.",
+    task1: "읽기 모드에서 체크박스를 클릭해 소스에 즉시 반영",
+    task2: "Ctrl+V로 클립보드 스크린샷을 ./assets/에 자동 저장",
+    csvHeaders: ["모듈", "월간 사용량", "응답 속도", "상태"],
+    csvRows: [
+      { name: "Markdown 리더", users: 4280, latency: "12ms", status: "안정" },
+      { name: "JSONPath 쿼리", users: 3150, latency: "4ms", status: "안정" },
+      { name: "CSV 열 통계 바", users: 2890, latency: "8ms", status: "안정" },
+      { name: "자동 무음 업데이트", users: 2160, latency: "백그라운드", status: "v0.7.1" },
+    ],
+    statsLabel: "열 통계 · 월간 사용량",
+    statsRows: "행",
+    statsNonEmpty: "값 있음",
+    statsSum: "합계",
+    statsAvg: "평균",
+    statusLeft: "UTF-8 · 로컬 워크스페이스 감시 중",
+  },
+} satisfies Record<DocLang, unknown>;
+
+const t = computed(() => UI[docLang.value]);
+
 const theme = ref<DemoTheme>("light");
 const pageWidth = ref<DemoWidth>("default");
 const zoom = ref(100);
@@ -20,16 +150,16 @@ const sidebarOpen = ref(true);
 const task1 = ref(true);
 const task2 = ref(false);
 
-const THEMES: { id: DemoTheme; label: string; dot: string }[] = [
-  { id: "light", label: "纯净白", dot: "#ffffff" },
-  { id: "paper", label: "暖纸白", dot: "#f6efe2" },
-  { id: "dark", label: "深邃暗", dot: "#151923" },
+const THEME_IDS: { id: DemoTheme; dot: string }[] = [
+  { id: "light", dot: "#ffffff" },
+  { id: "paper", dot: "#f6efe2" },
+  { id: "dark", dot: "#151923" },
 ];
 
-const WIDTHS: { id: DemoWidth; label: string; maxWidth: string }[] = [
-  { id: "default", label: "默认", maxWidth: "440px" },
-  { id: "wide", label: "较宽", maxWidth: "600px" },
-  { id: "full", label: "全宽", maxWidth: "100%" },
+const WIDTH_META: { id: DemoWidth; maxWidth: string }[] = [
+  { id: "default", maxWidth: "440px" },
+  { id: "wide", maxWidth: "600px" },
+  { id: "full", maxWidth: "100%" },
 ];
 
 const TABS: { id: DemoTab; name: string; badge: string; folder: string }[] = [
@@ -38,14 +168,7 @@ const TABS: { id: DemoTab; name: string; badge: string; folder: string }[] = [
   { id: "csv", name: "metrics.csv", badge: "CSV", folder: "data" },
 ];
 
-const CSV_ROWS = [
-  { name: "Markdown 阅读器", users: 4280, latency: "12ms", status: "稳定" },
-  { name: "JSONPath 查询", users: 3150, latency: "4ms", status: "稳定" },
-  { name: "CSV 列统计条", users: 2890, latency: "8ms", status: "稳定" },
-  { name: "静默自动更新", users: 2160, latency: "后台", status: "v0.7.0" },
-];
-
-const activeTabMeta = computed(() => TABS.find((t) => t.id === activeTab.value) ?? TABS[0]);
+const activeTabMeta = computed(() => TABS.find((item) => item.id === activeTab.value) ?? TABS[0]);
 
 function stepZoom(delta: number) {
   zoom.value = Math.min(130, Math.max(80, zoom.value + delta));
@@ -54,48 +177,42 @@ function stepZoom(delta: number) {
 
 <template>
   <div :class="['folio-sim-shell', { 'is-showcase': props.showcase }]">
-    <!-- Floating Interactive Controls Bar -->
     <div class="sim-controls-bar">
       <div class="sim-controls-left">
         <span class="sim-live-dot" aria-hidden="true" />
-        <span class="sim-controls-label">实时交互预览</span>
-        <span class="sim-controls-hint">点击标签页、主题、页宽或复选框体验</span>
+        <span class="sim-controls-label">{{ t.liveLabel }}</span>
+        <span class="sim-controls-hint">{{ t.liveHint }}</span>
       </div>
 
       <div class="sim-controls-right">
-        <div class="sim-seg" role="group" aria-label="选择主题">
+        <div class="sim-seg" role="group">
           <button
-            v-for="item in THEMES"
+            v-for="item in THEME_IDS"
             :key="item.id"
             type="button"
             :class="['sim-seg-btn', { 'is-active': theme === item.id }]"
             @click="theme = item.id"
           >
             <span class="sim-swatch-dot" :style="{ background: item.dot }" />
-            <span>{{ item.label }}</span>
+            <span>{{ t.themes[item.id] }}</span>
           </button>
         </div>
 
-        <div v-if="activeTab === 'md'" class="sim-seg" role="group" aria-label="选择页宽">
+        <div v-if="activeTab === 'md'" class="sim-seg" role="group">
           <button
-            v-for="item in WIDTHS"
+            v-for="item in WIDTH_META"
             :key="item.id"
             type="button"
             :class="['sim-seg-btn', { 'is-active': pageWidth === item.id }]"
             @click="pageWidth = item.id"
           >
-            {{ item.label }}
+            {{ t.widths[item.id] }}
           </button>
         </div>
 
-        <div class="sim-seg" role="group" aria-label="正文缩放">
+        <div class="sim-seg" role="group">
           <button type="button" class="sim-seg-btn sim-icon-step" @click="stepZoom(-10)">−</button>
-          <button
-            type="button"
-            class="sim-seg-btn sim-zoom-readout"
-            title="点击复位 100%"
-            @click="zoom = 100"
-          >
+          <button type="button" class="sim-seg-btn sim-zoom-readout" @click="zoom = 100">
             {{ zoom }}%
           </button>
           <button type="button" class="sim-seg-btn sim-icon-step" @click="stepZoom(10)">+</button>
@@ -103,15 +220,12 @@ function stepZoom(delta: number) {
       </div>
     </div>
 
-    <!-- Authentic Frameless Folio Desktop Window -->
     <div :class="['sim-window', `is-${theme}`]">
-      <!-- Top Tab Strip -->
       <div class="sim-titlebar">
         <div class="sim-titlebar-left">
           <button
             type="button"
             class="sim-sidebar-toggle"
-            :title="sidebarOpen ? '收起侧边栏' : '展开侧边栏'"
             @click="sidebarOpen = !sidebarOpen"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -143,12 +257,10 @@ function stepZoom(delta: number) {
         </div>
       </div>
 
-      <!-- Workspace Body -->
       <div class="sim-body">
-        <!-- Animated Sidebar Drawer -->
         <aside :class="['sim-sidebar-drawer', { 'is-collapsed': !sidebarOpen }]">
           <div class="sim-sidebar-inner">
-            <div class="sim-section-label">收藏文档</div>
+            <div class="sim-section-label">{{ t.starred }}</div>
             <button
               type="button"
               :class="['sim-tree-row', { 'is-active': activeTab === 'md' }]"
@@ -158,7 +270,7 @@ function stepZoom(delta: number) {
               <span>README.md</span>
             </button>
 
-            <div class="sim-section-label" style="margin-top: 12px">工作区 · folio-notes</div>
+            <div class="sim-section-label" style="margin-top: 12px">{{ t.workspace }}</div>
             <button
               v-for="tab in TABS"
               :key="tab.id"
@@ -171,13 +283,12 @@ function stepZoom(delta: number) {
             </button>
 
             <div class="sim-sidebar-footer">
-              <span>侧边栏比例恒定</span>
+              <span>{{ t.sidebarFixed }}</span>
               <kbd class="sim-mini-kbd">Ctrl+P</kbd>
             </div>
           </div>
         </aside>
 
-        <!-- Document Canvas -->
         <div class="sim-canvas">
           <div class="sim-doc-header">
             <div class="sim-breadcrumb">
@@ -186,59 +297,52 @@ function stepZoom(delta: number) {
               <strong>{{ activeTabMeta.name }}</strong>
             </div>
             <div class="sim-doc-pills">
-              <span v-if="activeTab === 'md'" class="sim-mode-pill">阅读模式</span>
-              <span v-else-if="activeTab === 'json'" class="sim-mode-pill is-json">树形 · JSONPath</span>
-              <span v-else class="sim-mode-pill is-csv">AG Grid 表格</span>
+              <span v-if="activeTab === 'md'" class="sim-mode-pill">{{ t.modeMd }}</span>
+              <span v-else-if="activeTab === 'json'" class="sim-mode-pill is-json">{{ t.modeJson }}</span>
+              <span v-else class="sim-mode-pill is-csv">{{ t.modeCsv }}</span>
               <span class="sim-menu-dots" aria-hidden="true">⋯</span>
             </div>
           </div>
 
-          <!-- Reading Progress Hairline for Markdown -->
           <div v-if="activeTab === 'md'" class="sim-progress-track" aria-hidden="true">
             <div class="sim-progress-fill" />
           </div>
 
-          <!-- TAB 1: Markdown Preview -->
           <div v-if="activeTab === 'md'" class="sim-doc-viewport">
             <article
               class="sim-md-article"
               :style="{
-                maxWidth: WIDTHS.find((w) => w.id === pageWidth)?.maxWidth,
+                maxWidth: WIDTH_META.find((w) => w.id === pageWidth)?.maxWidth,
                 fontSize: `${(13.5 * zoom) / 100}px`,
               }"
             >
               <div class="sim-fm-card">
                 <span class="sim-fm-label">YAML</span>
-                <span class="sim-fm-kv"><b>version</b> 0.7.0</span>
-                <span class="sim-fm-kv"><b>theme</b> {{ THEMES.find((t) => t.id === theme)?.label }}</span>
+                <span class="sim-fm-kv"><b>version</b> 0.7.1</span>
+                <span class="sim-fm-kv"><b>theme</b> {{ t.themes[theme] }}</span>
                 <span class="sim-fm-tag">local-first</span>
               </div>
 
-              <h4>极简排版，专注内容本身</h4>
+              <h4>{{ t.mdTitle }}</h4>
               <p>
-                Folio 为本地 Markdown、JSON、CSV 与纯文本打造无干扰的原生阅读体验。切换主题时界面平滑过渡；调整页宽与
-                <code>{{ zoom }}%</code> 正文缩放时，四周工具栏与侧边栏始终保持精致紧凑。
+                {{ t.mdBody1 }}<code>{{ zoom }}%</code>{{ t.mdBody2 }}
               </p>
 
               <div class="sim-tasks">
                 <label class="sim-task-item">
                   <input v-model="task1" type="checkbox" />
-                  <span :class="{ 'is-checked': task1 }">点击复选框直接回写源码任务状态</span>
+                  <span :class="{ 'is-checked': task1 }">{{ t.task1 }}</span>
                 </label>
                 <label class="sim-task-item">
                   <input v-model="task2" type="checkbox" />
-                  <span :class="{ 'is-checked': task2 }">按 Ctrl+V 粘贴截图自动保存至 ./assets/</span>
+                  <span :class="{ 'is-checked': task2 }">{{ t.task2 }}</span>
                 </label>
               </div>
             </article>
           </div>
 
-          <!-- TAB 2: JSON Tree + JSONPath -->
           <div v-else-if="activeTab === 'json'" class="sim-doc-viewport">
-            <div
-              class="sim-json-wrap"
-              :style="{ fontSize: `${(12.5 * zoom) / 100}px` }"
-            >
+            <div class="sim-json-wrap" :style="{ fontSize: `${(12.5 * zoom) / 100}px` }">
               <div class="sim-jp-bar">
                 <span class="sim-jp-chip">JSONPath</span>
                 <code>$.formats[*].ext</code>
@@ -246,7 +350,7 @@ function stepZoom(delta: number) {
               </div>
               <div class="sim-json-tree">
                 <div class="sim-jline"><span class="jk">"product"</span>: <span class="js">"Folio"</span>,</div>
-                <div class="sim-jline"><span class="jk">"version"</span>: <span class="js">"0.7.0"</span>,</div>
+                <div class="sim-jline"><span class="jk">"version"</span>: <span class="js">"0.7.1"</span>,</div>
                 <div class="sim-jline"><span class="jk">"silentUpdater"</span>: <span class="jb">true</span>,</div>
                 <div class="sim-jline"><span class="jk">"maxImageMB"</span>: <span class="jn">20</span>,</div>
                 <div class="sim-jline">
@@ -258,20 +362,16 @@ function stepZoom(delta: number) {
             </div>
           </div>
 
-          <!-- TAB 3: CSV Grid + Column Stats -->
           <div v-else class="sim-doc-viewport is-csv-view">
             <div class="sim-csv-table-wrap" :style="{ fontSize: `${(12.5 * zoom) / 100}px` }">
               <table class="sim-csv-table">
                 <thead>
                   <tr>
-                    <th>模块</th>
-                    <th>月活跃次数</th>
-                    <th>响应耗时</th>
-                    <th>状态</th>
+                    <th v-for="head in t.csvHeaders" :key="head">{{ head }}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="row in CSV_ROWS" :key="row.name">
+                  <tr v-for="row in t.csvRows" :key="row.name">
                     <td>{{ row.name }}</td>
                     <td class="is-num">{{ row.users.toLocaleString() }}</td>
                     <td class="is-mono">{{ row.latency }}</td>
@@ -281,20 +381,19 @@ function stepZoom(delta: number) {
               </table>
             </div>
             <div class="sim-csv-stats">
-              <span>列统计 · <b>月活跃次数</b></span>
-              <span>行 <b>4</b></span>
-              <span>非空 <b>4</b></span>
-              <span>求和 <b>12,480</b></span>
-              <span>均值 <b>3,120</b></span>
+              <span><b>{{ t.statsLabel }}</b></span>
+              <span>{{ t.statsRows }} <b>4</b></span>
+              <span>{{ t.statsNonEmpty }} <b>4</b></span>
+              <span>{{ t.statsSum }} <b>12,480</b></span>
+              <span>{{ t.statsAvg }} <b>3,120</b></span>
             </div>
           </div>
 
-          <!-- Status Bar -->
           <div class="sim-statusbar">
-            <span>UTF-8 · 本地工作区已监听</span>
+            <span>{{ t.statusLeft }}</span>
             <div class="sim-status-right">
               <span v-if="zoom !== 100" class="sim-status-zoom">{{ zoom }}%</span>
-              <span>Folio v0.7.0</span>
+              <span>Folio v0.7.1</span>
             </div>
           </div>
         </div>
@@ -406,7 +505,6 @@ function stepZoom(delta: number) {
   color: var(--vp-c-text-1);
 }
 
-/* Frameless Folio Window Container */
 .sim-window {
   border-radius: 16px;
   overflow: hidden;
@@ -414,10 +512,7 @@ function stepZoom(delta: number) {
   box-shadow: var(--folio-shadow-lg);
   background: var(--sim-shell);
   color: var(--sim-text);
-  transition:
-    background-color 220ms ease,
-    color 220ms ease,
-    border-color 220ms ease;
+  transition: background-color 220ms ease, color 220ms ease, border-color 220ms ease;
 }
 
 .sim-window.is-light {
@@ -581,7 +676,7 @@ function stepZoom(delta: number) {
 }
 
 .sim-sidebar-drawer {
-  width: 190px;
+  width: 196px;
   flex-shrink: 0;
   overflow: hidden;
   border-right: 1px solid var(--sim-border);
@@ -595,7 +690,7 @@ function stepZoom(delta: number) {
 }
 
 .sim-sidebar-inner {
-  width: 190px;
+  width: 196px;
   height: 100%;
   padding: 12px 10px;
   display: flex;
@@ -872,7 +967,6 @@ function stepZoom(delta: number) {
   opacity: 0.6;
 }
 
-/* JSON Mini View */
 .sim-json-wrap {
   display: flex;
   flex-direction: column;
@@ -936,7 +1030,6 @@ function stepZoom(delta: number) {
   font-weight: 600;
 }
 
-/* CSV Mini View */
 .sim-csv-table-wrap {
   flex: 1;
   overflow: auto;

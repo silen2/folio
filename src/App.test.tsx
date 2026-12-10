@@ -450,8 +450,29 @@ describe("App end-to-end workspace flows", () => {
       expect(screen.getByRole("button", { name: "110%" })).toBeInTheDocument();
       expect(localStorage.getItem(preferenceKeys.contentZoom)).toBe("110");
 
-      // Ctrl+0 resets zoom back to 100% and hides indicator
-      fireEvent.keyDown(window, { key: "0", ctrlKey: true });
+      // Ctrl + Mouse Wheel zooms body up/down smoothly and intercepts native zoom
+      fireEvent.wheel(window, { ctrlKey: true, deltaY: -100 });
+      expect(shell.style.getPropertyValue("--content-zoom")).toBe("1.2");
+      expect(screen.getByRole("button", { name: "120%" })).toBeInTheDocument();
+
+      // Clicking StatusBar zoom pill opens upward slider popover with presets & magnetic slider
+      fireEvent.click(screen.getByRole("button", { name: "120%" }));
+      const zoomDialog = screen.getByRole("dialog", { name: "正文缩放" });
+      fireEvent.click(within(zoomDialog).getByRole("button", { name: "150%" }));
+      expect(shell.style.getPropertyValue("--content-zoom")).toBe("1.5");
+      fireEvent.change(within(zoomDialog).getByRole("slider", { name: "缩放比例滑块" }), {
+        target: { value: "98" },
+      });
+      expect(shell.style.getPropertyValue("--content-zoom")).toBe("1");
+
+      // Escape dismisses the zoom popover cleanly
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "正文缩放" })).not.toBeInTheDocument();
+
+      // Double-clicking StatusBar zoom pill resets back to 100% directly
+      fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+      expect(shell.style.getPropertyValue("--content-zoom")).toBe("1.1");
+      fireEvent.doubleClick(screen.getByRole("button", { name: "110%" }));
       expect(shell.style.getPropertyValue("--content-zoom")).toBe("1");
       expect(screen.queryByRole("button", { name: "110%" })).not.toBeInTheDocument();
 

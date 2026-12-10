@@ -1,4 +1,5 @@
-import { BookOpen, Monitor, Moon, Sun } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { BookOpen, Minus, Monitor, Moon, Plus, Sun } from "lucide-react";
 import type {
   CsvTable,
   FileKind,
@@ -6,8 +7,18 @@ import type {
   SaveState,
   ThemePreference,
 } from "../../types/workspace";
-import type { Translator } from "../../lib/i18n";
+import { localeShortLabel, type Translator } from "../../lib/i18n";
 import { isValidJson } from "../../lib/json";
+import {
+  CONTENT_ZOOM_PRESETS,
+  CONTENT_ZOOM_SLIDER_STEP,
+  CONTENT_ZOOM_STEP,
+  DEFAULT_CONTENT_ZOOM,
+  MAX_CONTENT_ZOOM,
+  MIN_CONTENT_ZOOM,
+  clampContentZoom,
+  snapContentZoom,
+} from "../../lib/preferences";
 
 export interface StatusBarProps {
   fileKind?: FileKind;
@@ -20,6 +31,7 @@ export interface StatusBarProps {
   showQuickControls: boolean;
   themePreference: ThemePreference;
   locale: Locale;
+  onChangeZoom?: (zoom: number) => void;
   onResetZoom?: () => void;
   onCycleTheme: () => void;
   onToggleLocale: () => void;
@@ -48,8 +60,10 @@ function ThemeMiniIcon({ theme }: { theme: ThemePreference }) {
 }
 
 function estimateReadingMinutes(text: string): number {
-  const cjk = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
-  const words = (text.replace(/[\u4e00-\u9fff]/g, " ").match(/[A-Za-z0-9_]+/g) ?? []).length;
+  const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? []).length;
+  const words = (
+    text.replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, " ").match(/[A-Za-z0-9_]+/g) ?? []
+  ).length;
   return Math.max(1, Math.ceil((cjk / 350) + (words / 220)));
 }
 
@@ -64,11 +78,39 @@ export function StatusBar({
   showQuickControls,
   themePreference,
   locale,
+  onChangeZoom,
   onResetZoom,
   onCycleTheme,
   onToggleLocale,
   t,
 }: StatusBarProps) {
+  const [zoomPopoverOpen, setZoomPopoverOpen] = useState(false);
+  const zoomWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!zoomPopoverOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (zoomWrapRef.current && !zoomWrapRef.current.contains(event.target as Node)) {
+        setZoomPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setZoomPopoverOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [zoomPopoverOpen]);
+
+  const zoomFillPct =
+    ((contentZoom - MIN_CONTENT_ZOOM) / (MAX_CONTENT_ZOOM - MIN_CONTENT_ZOOM)) * 100;
+  const zoomDefaultTickPct =
+    ((DEFAULT_CONTENT_ZOOM - MIN_CONTENT_ZOOM) / (MAX_CONTENT_ZOOM - MIN_CONTENT_ZOOM)) * 100;
   const lineCount = content ? content.split(/\r?\n/).length : 0;
   const charCount = content.length;
   const jsonValid = fileKind === "json" ? isValidJson(content) : true;
@@ -121,15 +163,121 @@ export function StatusBar({
       </div>
 
       <div className="statusbar-group">
-        {contentZoom !== 100 && onResetZoom && (
-          <button
-            type="button"
-            className="statusbar-button is-zoom"
-            title={t("点击恢复 100% 缩放 (Ctrl+0)")}
-            onClick={onResetZoom}
-          >
-            {contentZoom}%
-          </button>
+        {(onChangeZoom || (contentZoom !== DEFAULT_CONTENT_ZOOM && onResetZoom)) && (
+          <div className="statusbar-zoom-wrap" ref={zoomWrapRef}>
+            <button
+              type="button"
+              className={`statusbar-button is-zoom ${contentZoom !== DEFAULT_CONTENT_ZOOM ? "is-modified" : ""} ${zoomPopoverOpen ? "is-open" : ""}`}
+              title={
+                onChangeZoom
+                  ? t("点击调节正文缩放，双击恢复 100% (Ctrl+0)")
+                  : t("点击恢复 100% 缩放 (Ctrl+0)")
+              }
+              aria-expanded={onChangeZoom ? zoomPopoverOpen : undefined}
+              aria-haspopup={onChangeZoom ? "dialog" : undefined}
+              onClick={() => {
+                if (onChangeZoom) {
+                  setZoomPopoverOpen((open) => !open);
+                } else {
+                  onResetZoom?.();
+                }
+              }}
+              onDoubleClick={() => {
+                onResetZoom?.();
+                setZoomPopoverOpen(false);
+              }}
+            >
+              {contentZoom}%
+            </button>
+
+            {onChangeZoom && zoomPopoverOpen && (
+              <div
+                className="zoom-popover"
+                role="dialog"
+                aria-label={t("正文缩放")}
+              >
+                <div className="zoom-popover-header">
+                  <span className="zoom-popover-title">{t("正文缩放")}</span>
+                  <button
+                    type="button"
+                    className={`zoom-popover-reset ${contentZoom === DEFAULT_CONTENT_ZOOM ? "is-default" : ""}`}
+                    title={t("点击恢复 100% 缩放 (Ctrl+0)")}
+                    onClick={() => onResetZoom?.()}
+                  >
+                    {contentZoom}%
+                  </button>
+                </div>
+
+                <div className="zoom-slider-row">
+                  <button
+                    type="button"
+                    className="zoom-step-btn"
+                    title={t("缩小正文")}
+                    aria-label={t("缩小正文")}
+                    disabled={contentZoom <= MIN_CONTENT_ZOOM}
+                    onClick={() => onChangeZoom(clampContentZoom(contentZoom - CONTENT_ZOOM_STEP))}
+                  >
+                    <Minus size={12.5} strokeWidth={2} />
+                  </button>
+
+                  <div
+                    className="zoom-slider-track-wrap"
+                    style={
+                      {
+                        "--zoom-fill-pct": `${zoomFillPct}%`,
+                      } as CSSProperties
+                    }
+                  >
+                    <span
+                      className="zoom-default-tick"
+                      style={{ left: `${zoomDefaultTickPct}%` }}
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="range"
+                      className="zoom-range-input"
+                      min={MIN_CONTENT_ZOOM}
+                      max={MAX_CONTENT_ZOOM}
+                      step={CONTENT_ZOOM_SLIDER_STEP}
+                      value={contentZoom}
+                      aria-label={t("缩放比例滑块")}
+                      onChange={(event) =>
+                        onChangeZoom(snapContentZoom(Number(event.target.value)))
+                      }
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    className="zoom-step-btn"
+                    title={t("放大正文")}
+                    aria-label={t("放大正文")}
+                    disabled={contentZoom >= MAX_CONTENT_ZOOM}
+                    onClick={() => onChangeZoom(clampContentZoom(contentZoom + CONTENT_ZOOM_STEP))}
+                  >
+                    <Plus size={12.5} strokeWidth={2} />
+                  </button>
+                </div>
+
+                <div className="zoom-preset-row">
+                  {CONTENT_ZOOM_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`zoom-preset-btn ${contentZoom === preset ? "is-active" : ""}`}
+                      onClick={() => onChangeZoom(preset)}
+                    >
+                      {preset}%
+                    </button>
+                  ))}
+                </div>
+
+                <div className="zoom-popover-hint">
+                  {t("Ctrl + 滚轮快速缩放 · 双击重置")}
+                </div>
+              </div>
+            )}
+          </div>
         )}
         {autoSaveEnabled && (
           <span className="statusbar-badge">{t("已开启自动保存")}</span>
@@ -162,7 +310,7 @@ export function StatusBar({
               title={t("界面语言")}
               onClick={onToggleLocale}
             >
-              {locale === "zh-CN" ? "中文" : "EN"}
+              {localeShortLabel(locale)}
             </button>
           </>
         )}

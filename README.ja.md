@@ -1,0 +1,112 @@
+<div align="center">
+
+<img src="./src-tauri/icons/128x128@2x.png" alt="Folio Logo" width="92" height="92" />
+
+# Folio
+
+**ローカルの Markdown・JSON・CSV・プレーンテキスト向け軽量デスクトップリーダー＆エディタ**
+
+Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 100% ローカル完結
+
+<p>
+  <a href="./README.md">简体中文</a> &nbsp;|&nbsp;
+  <a href="./README.en.md">English</a> &nbsp;|&nbsp;
+  <strong>日本語</strong> &nbsp;|&nbsp;
+  <a href="./README.ko.md">한국어</a>
+</p>
+
+<p>
+  <a href="https://silen2.github.io/folio/ja/">
+    <img src="https://img.shields.io/badge/Docs-日本語マニュアル-2563eb?style=flat-square" alt="日本語マニュアル" />
+  </a>
+  <a href="https://github.com/silen2/folio/releases/latest">
+    <img src="https://img.shields.io/github/v/release/silen2/folio?style=flat-square&color=1d4ed8&label=Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/silen2/folio/releases">
+    <img src="https://img.shields.io/github/downloads/silen2/folio/total?style=flat-square&color=059669&label=Downloads" alt="Total Downloads" />
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64-0f172a?style=flat-square" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/i18n-中%20%7C%20EN%20%7C%20日%20%7C%20한-4f46e5?style=flat-square" alt="4 Languages" />
+</p>
+
+<p>
+  <a href="https://silen2.github.io/folio/ja/"><strong>オンライン操作マニュアル</strong></a> ·
+  <a href="https://silen2.github.io/folio/ja/guide/getting-started">クイックスタート</a> ·
+  <a href="https://silen2.github.io/folio/ja/reference/shortcuts">ショートカット一覧</a> ·
+  <a href="https://github.com/silen2/folio/releases/latest">最新版をダウンロード</a> ·
+  <a href="https://silen2.github.io/folio/ja/reference/changelog">更新履歴</a>
+</p>
+
+</div>
+
+---
+
+## オンライン操作マニュアル
+
+**簡体字中国語 / English / 日本語 / 한국어** の 4 言語対応インタラクティブマニュアルを公開中：**https://silen2.github.io/folio/ja/**
+
+サイト内には **デスクトップ体験シミュレーター**・**32 個のショートカット検索センター**・**JSONPath オンライン試算ツール** を備えており、初めての方でも全機能をすぐ把握できます。
+
+| 章 | 主な内容 | リンク |
+| --- | --- | --- |
+| **クイックスタート＆便利技 10 選** | インストール、Windows ファイル関連付け、画面構成と隠れた時短テクニック | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/getting-started) |
+| **ワークスペース・サイドバー・タブ** | お気に入り、ごみ箱削除、外部変更自動リロード、`.gitignore` 解析、並べて比較 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/workspace-tabs) |
+| **検索・置換・クイック切替** | `Ctrl+P` あいまい切替、`Ctrl+F` 閲覧モード本文ハイライト・正規表現、`Ctrl+Shift+F` 2 ペイン検索 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/search-navigation) |
+| **書き出し・共有・外観設定** | PDF 印刷、単体 HTML、リッチテキストコピー、3 テーマ・3 段階ページ幅・本文ズーム・最前面表示 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/export-appearance) |
+| **ショートカット検索一覧** | カテゴリ絞り込み・キーワード検索対応の全 32 ショートカット | [一覧を開く →](https://silen2.github.io/folio/ja/reference/shortcuts) |
+| **自動更新・プロキシ・FAQ** | バックグラウンド確認、サイレント更新、更新プロキシ設定、よくある質問 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/updates-proxy) |
+
+---
+
+## 4 つの対応形式
+
+| 形式 | 主な機能 | 詳細ガイド |
+| --- | --- | --- |
+| **Markdown (`.md`)** | 閲覧 / 分割 / ソースの 3 モードと双方向同期スクロール。Mermaid 図、KaTeX 数式、構文ハイライト＆コピー、YAML Frontmatter カード、閲覧モードでのチェックボックス直接操作、`Ctrl+V` スクリーンショット自動保存（`./assets/`）、全画面拡大ライトボックス、自動スペース調整、Scroll Spy 目次＆プログレスバー | [Markdown ガイド](https://silen2.github.io/folio/ja/formats/markdown) |
+| **JSON (`.json`)** | CodeMirror 6 ソース（レインボー括弧・整形 / 圧縮 / エスケープ / アンエスケープ / 検証）とツリー表示（フィルタ、**リアルタイム JSONPath 抽出**、パス＆値コピー）、ワンクリック **CSV 書き出し** | [JSON ガイド](https://silen2.github.io/folio/ja/formats/json) |
+| **CSV (`.csv`)** | 高速 AG Grid テーブル（ソート、列フィルタ、全列即時検索、インライン編集、ヘッダー切替、正規化）、下部の**列統計バー**（行数・非空・一意・合計・平均・最小/最大）と絞り込み結果のみの CSV 書き出し | [CSV ガイド](https://silen2.github.io/folio/ja/formats/csv) |
+| **プレーンテキスト (`.txt`)** | 集中できる等幅組版。フォント・文字サイズ・行間調整、3 段階ページ幅、本文単独ズーム、自動スペース調整、正規表現置換 | [テキストガイド](https://silen2.github.io/folio/ja/formats/plaintext) |
+
+---
+
+## 設計の特徴
+
+- **4 言語フルローカライズ**：アプリ本体と操作マニュアルの両方が **简体中文・English・日本語・한국어** に完全対応し、設定から即座に切り替えられます。
+- **完全ローカル＆安全なサンドボックス**：すべての読み書き・画像表示・検索・書き出しはローカル端末内で完結し、クラウド送信やテレメトリは一切ありません。削除はごみ箱へ移動し、外部変更も未保存編集を保護しながら自動反映します。
+- **3 つの洗練テーマと滑らかなモーション**：ピュアホワイト・ウォームペーパー・ディープダーク・システム連動をスムーズに切り替え。引き出し式サイドバー/目次、流体セグメント切替、ホバー表示スクロールバーを備えます。
+- **邪魔しないサイレント自動更新**：起動 3 秒後にバックグラウンド確認、署名検証・プロキシ対応・ウィザードなしのサイレント更新・更新後の変更点ポップアップに対応。
+
+---
+
+## ダウンロードとインストール
+
+- **最新リリースページ（推奨）**：https://github.com/silen2/folio/releases/latest
+- **Windows x64 インストーラー（v0.7.1）**：[`Folio_0.7.1_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.7.1/Folio_0.7.1_x64-setup.exe)
+- 管理者権限不要の `currentUser` インストール方式を採用し、`.md`・`.json`・`.csv`・`.txt` のファイル関連付けを自動登録します。
+
+> GitHub Releases への接続にプロキシが必要な場合は、アプリ内の **環境設定（`Ctrl+,`）→ 一般 → アプリのアップデート** で「更新プロキシ（任意）」（例：`http://127.0.0.1:7890`）を設定してください。
+
+---
+
+## ローカル開発とビルド
+
+```bash
+# デスクトップ依存関係のインストールと開発起動
+npm install
+npm run tauri dev
+
+# 全テストと本番ビルド
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# Windows NSIS インストーラーの作成
+npm run package:win
+
+# 多言語ドキュメントサイト（VitePress）のプレビュー・ビルド
+npm --prefix docs-site install
+npm run docs:dev
+npm run docs:build
+```
+
+> 旧称 BetterMD から **Folio** へと刷新されました。詳細な変更履歴は [CHANGELOG.md](./CHANGELOG.md) または [日本語更新履歴](https://silen2.github.io/folio/ja/reference/changelog) をご覧ください。

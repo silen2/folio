@@ -1,38 +1,189 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useData } from "vitepress";
+import { resolveDocLang, type DocLang } from "../i18n";
 
 interface Token {
   kind: "key" | "str" | "num" | "bool" | "null" | "plain";
   text: string;
 }
 
-const SAMPLE_DATA = {
-  app: {
-    name: "Folio",
-    version: "0.7.0",
-    engine: "Tauri v2 + React",
+const SAMPLE_BY_LANG: Record<DocLang, Record<string, unknown>> = {
+  zh: {
+    app: { name: "Folio", version: "0.7.1", engine: "Tauri v2 + React" },
+    formats: {
+      markdown: { ext: ".md", features: ["三模式视图", "Mermaid", "KaTeX", "截图自动存图"] },
+      json: { ext: ".json", features: ["格式化", "树形视图", "JSONPath", "导出 CSV"] },
+      csv: { ext: ".csv", features: ["AG Grid 筛选", "列统计条", "导出筛选 CSV"] },
+    },
+    items: [
+      { id: 1, title: "工作区热重载", category: "效率", enabled: true },
+      { id: 2, title: "本地图片灯箱", category: "阅读", enabled: true },
+      { id: 3, title: "盘古之白排版", category: "排版", enabled: true },
+    ],
+    "special-key": "带连字符的键名可用方括号引号读取",
   },
-  formats: {
-    markdown: { ext: ".md", features: ["三模式视图", "Mermaid", "KaTeX", "截图自动存图"] },
-    json: { ext: ".json", features: ["格式化", "树形视图", "JSONPath", "导出 CSV"] },
-    csv: { ext: ".csv", features: ["AG Grid 筛选", "列统计条", "导出筛选 CSV"] },
+  en: {
+    app: { name: "Folio", version: "0.7.1", engine: "Tauri v2 + React" },
+    formats: {
+      markdown: { ext: ".md", features: ["3 Views", "Mermaid", "KaTeX", "Auto-Save Screenshots"] },
+      json: { ext: ".json", features: ["Format", "Tree View", "JSONPath", "Export CSV"] },
+      csv: { ext: ".csv", features: ["AG Grid Filter", "Column Stats", "Filtered CSV Export"] },
+    },
+    items: [
+      { id: 1, title: "Live Hot Reload", category: "Workflow", enabled: true },
+      { id: 2, title: "Local Image Lightbox", category: "Reading", enabled: true },
+      { id: 3, title: "CJK/Latin Auto-Space", category: "Typography", enabled: true },
+    ],
+    "special-key": "Hyphenated keys can be queried with bracket quotes",
   },
-  items: [
-    { id: 1, title: "工作区热重载", category: "效率", enabled: true },
-    { id: 2, title: "本地图片灯箱", category: "阅读", enabled: true },
-    { id: 3, title: "盘古之白排版", category: "排版", enabled: true },
-  ],
-  "special-key": "带连字符的键名可用方括号引号读取",
+  ja: {
+    app: { name: "Folio", version: "0.7.1", engine: "Tauri v2 + React" },
+    formats: {
+      markdown: { ext: ".md", features: ["3 ビュー", "Mermaid", "KaTeX", "スクショ自動保存"] },
+      json: { ext: ".json", features: ["整形", "ツリー表示", "JSONPath", "CSV 書き出し"] },
+      csv: { ext: ".csv", features: ["AG Grid 絞込", "列統計バー", "絞り込み CSV 出力"] },
+    },
+    items: [
+      { id: 1, title: "外部変更リロード", category: "効率", enabled: true },
+      { id: 2, title: "画像ライトボックス", category: "閲覧", enabled: true },
+      { id: 3, title: "自動スペース調整", category: "組版", enabled: true },
+    ],
+    "special-key": "ハイフン付きキーは括弧と引用符で取得できます",
+  },
+  ko: {
+    app: { name: "Folio", version: "0.7.1", engine: "Tauri v2 + React" },
+    formats: {
+      markdown: { ext: ".md", features: ["3가지 보기", "Mermaid", "KaTeX", "스크린샷 자동 저장"] },
+      json: { ext: ".json", features: ["서식 정리", "트리 뷰", "JSONPath", "CSV 내보내기"] },
+      csv: { ext: ".csv", features: ["AG Grid 필터", "열 통계 바", "필터 결과 CSV 출력"] },
+    },
+    items: [
+      { id: 1, title: "워크스페이스 핫 리로드", category: "효율", enabled: true },
+      { id: 2, title: "로컬 이미지 라이트박스", category: "읽기", enabled: true },
+      { id: 3, title: "자동 띄어쓰기", category: "조판", enabled: true },
+    ],
+    "special-key": "하이픈이 있는 키는 대괄호 따옴표로 조회할 수 있습니다",
+  },
 };
 
-const PRESETS = [
-  { label: "全部功能标题", expr: "$.items[*].title" },
-  { label: "版本号", expr: "$.app.version" },
-  { label: "第 2 条记录", expr: "$.items[1]" },
-  { label: "JSON 特性", expr: "$.formats.json.features[*]" },
-  { label: "特殊键名", expr: '$["special-key"]' },
-  { label: "全部扩展名", expr: "$.formats[*].ext" },
-];
+const UI: Record<
+  DocLang,
+  {
+    title: string;
+    badge: string;
+    matched: (n: number) => string;
+    syntaxError: string;
+    noMatch: string;
+    placeholder: string;
+    copy: string;
+    copied: string;
+    sampleLabel: string;
+    outputLabel: string;
+    idleMsg: string;
+    errMsg: string;
+    emptyMsg: string;
+    presets: { label: string; expr: string }[];
+  }
+> = {
+  zh: {
+    title: "JSONPath 交互演练场",
+    badge: "同源解析引擎",
+    matched: (n) => `命中 ${n} 项`,
+    syntaxError: "语法错误",
+    noMatch: "未匹配",
+    placeholder: "输入 $.items[*].title 或点选下方常用表达式…",
+    copy: "复制 JSON",
+    copied: "已复制 ✓",
+    sampleLabel: "输入样例 · sample.json",
+    outputLabel: "提取结果 · Live Output",
+    idleMsg: "请输入以 $ 开头的 JSONPath 表达式（如 $.items[*].title）",
+    errMsg: "JSONPath 语法无效，请检查点号、索引或引号配对。",
+    emptyMsg: "表达式语法正确，但当前数据中无匹配节点。",
+    presets: [
+      { label: "全部功能标题", expr: "$.items[*].title" },
+      { label: "版本号", expr: "$.app.version" },
+      { label: "第 2 条记录", expr: "$.items[1]" },
+      { label: "JSON 特性", expr: "$.formats.json.features[*]" },
+      { label: "特殊键名", expr: '$["special-key"]' },
+      { label: "全部扩展名", expr: "$.formats[*].ext" },
+    ],
+  },
+  en: {
+    title: "Interactive JSONPath Playground",
+    badge: "Same Engine as Folio",
+    matched: (n) => `${n} matched`,
+    syntaxError: "Syntax Error",
+    noMatch: "No Match",
+    placeholder: "Enter $.items[*].title or click a preset below…",
+    copy: "Copy JSON",
+    copied: "Copied ✓",
+    sampleLabel: "Input · sample.json",
+    outputLabel: "Live Output",
+    idleMsg: "Start your expression with $ (for example: $.items[*].title).",
+    errMsg: "Invalid JSONPath syntax. Check dots, array indices, or quotes.",
+    emptyMsg: "Valid expression, but no nodes matched in the sample data.",
+    presets: [
+      { label: "All Item Titles", expr: "$.items[*].title" },
+      { label: "App Version", expr: "$.app.version" },
+      { label: "Second Item", expr: "$.items[1]" },
+      { label: "JSON Features", expr: "$.formats.json.features[*]" },
+      { label: "Hyphenated Key", expr: '$["special-key"]' },
+      { label: "All Extensions", expr: "$.formats[*].ext" },
+    ],
+  },
+  ja: {
+    title: "JSONPath インタラクティブ試算",
+    badge: "アプリ同源エンジン",
+    matched: (n) => `${n} 件一致`,
+    syntaxError: "構文エラー",
+    noMatch: "一致なし",
+    placeholder: "$.items[*].title を入力、または下の例をクリック…",
+    copy: "JSON をコピー",
+    copied: "コピー済み ✓",
+    sampleLabel: "サンプル入力 · sample.json",
+    outputLabel: "抽出結果 · Live Output",
+    idleMsg: "$ から始まる JSONPath 式を入力してください（例: $.items[*].title）。",
+    errMsg: "JSONPath 構文が無効です。ドット・添字・引用符を確認してください。",
+    emptyMsg: "構文は有効ですが、一致するノードがありません。",
+    presets: [
+      { label: "全項目タイトル", expr: "$.items[*].title" },
+      { label: "バージョン", expr: "$.app.version" },
+      { label: "2 件目の要素", expr: "$.items[1]" },
+      { label: "JSON の機能", expr: "$.formats.json.features[*]" },
+      { label: "特殊キー名", expr: '$["special-key"]' },
+      { label: "全拡張子", expr: "$.formats[*].ext" },
+    ],
+  },
+  ko: {
+    title: "JSONPath 인터랙티브 플레이그라운드",
+    badge: "앱 동일 엔진",
+    matched: (n) => `${n}건 일치`,
+    syntaxError: "구문 오류",
+    noMatch: "일치 없음",
+    placeholder: "$.items[*].title 입력 또는 아래 프리셋 클릭…",
+    copy: "JSON 복사",
+    copied: "복사됨 ✓",
+    sampleLabel: "샘플 입력 · sample.json",
+    outputLabel: "실시간 결과 · Live Output",
+    idleMsg: "$로 시작하는 JSONPath 식을 입력하세요(예: $.items[*].title).",
+    errMsg: "JSONPath 구문이 올바르지 않습니다. 점(.), 인덱스, 따옴표를 확인하세요.",
+    emptyMsg: "구문은 올바르지만 일치하는 노드가 없습니다.",
+    presets: [
+      { label: "전체 항목 제목", expr: "$.items[*].title" },
+      { label: "앱 버전", expr: "$.app.version" },
+      { label: "2번째 항목", expr: "$.items[1]" },
+      { label: "JSON 기능", expr: "$.formats.json.features[*]" },
+      { label: "특수 키 이름", expr: '$["special-key"]' },
+      { label: "전체 확장자", expr: "$.formats[*].ext" },
+    ],
+  },
+};
+
+const { lang } = useData();
+const docLang = computed(() => resolveDocLang(lang.value));
+const t = computed(() => UI[docLang.value]);
+const sampleData = computed(() => SAMPLE_BY_LANG[docLang.value]);
 
 const expression = ref("$.items[*].title");
 const copied = ref(false);
@@ -41,11 +192,10 @@ function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return val !== null && typeof val === "object" && !Array.isArray(val);
 }
 
-// Mirrors Folio's exact src/lib/json.ts evaluateJsonPath engine
 function evaluateJsonPath(data: unknown, rawExpr: string) {
   const trimmed = rawExpr.trim();
   if (!trimmed.startsWith("$.") && !trimmed.startsWith("$[") && trimmed !== "$") {
-    return { status: "idle" as const, message: "请输入以 $ 开头的 JSONPath 表达式（如 $.items[*].title）" };
+    return { status: "idle" as const, message: t.value.idleMsg };
   }
   if (trimmed === "$") {
     return { status: "ok" as const, value: data, count: 1 };
@@ -60,7 +210,7 @@ function evaluateJsonPath(data: unknown, rawExpr: string) {
 
   while ((match = tokenPattern.exec(trimmed)) !== null) {
     if (match.index !== cursor) {
-      return { status: "error" as const, message: "JSONPath 语法无效，请检查点号、索引或引号配对。" };
+      return { status: "error" as const, message: t.value.errMsg };
     }
     if (match[1] !== undefined) {
       segments.push({ kind: "key", key: match[1] });
@@ -75,7 +225,7 @@ function evaluateJsonPath(data: unknown, rawExpr: string) {
   }
 
   if (cursor !== trimmed.length || segments.length === 0) {
-    return { status: "error" as const, message: "JSONPath 语法无效，请检查点号、索引或引号配对。" };
+    return { status: "error" as const, message: t.value.errMsg };
   }
 
   let current: unknown[] = [data];
@@ -98,7 +248,7 @@ function evaluateJsonPath(data: unknown, rawExpr: string) {
     }
     current = next;
     if (current.length === 0) {
-      return { status: "empty" as const, message: "表达式语法正确，但当前数据中无匹配节点。" };
+      return { status: "empty" as const, message: t.value.emptyMsg };
     }
   }
 
@@ -137,9 +287,8 @@ function tokenizeJson(jsonText: string): Token[] {
   return tokens;
 }
 
-const result = computed(() => evaluateJsonPath(SAMPLE_DATA, expression.value));
-const formattedSample = JSON.stringify(SAMPLE_DATA, null, 2);
-const sampleTokens = tokenizeJson(formattedSample);
+const result = computed(() => evaluateJsonPath(sampleData.value, expression.value));
+const sampleTokens = computed(() => tokenizeJson(JSON.stringify(sampleData.value, null, 2)));
 const formattedResult = computed(() =>
   result.value.status === "ok" ? JSON.stringify(result.value.value, null, 2) : "",
 );
@@ -169,17 +318,17 @@ async function copyResult() {
           <polyline points="16 18 22 12 16 6" />
           <polyline points="8 6 2 12 8 18" />
         </svg>
-        <span>JSONPath 交互演练场</span>
-        <span class="folio-widget-badge">同源解析引擎</span>
+        <span>{{ t.title }}</span>
+        <span class="folio-widget-badge">{{ t.badge }}</span>
       </div>
       <span v-if="result.status === 'ok'" class="jp-status is-ok">
-        <span class="jp-dot" />命中 {{ result.count }} 项
+        <span class="jp-dot" />{{ t.matched(result.count) }}
       </span>
       <span v-else-if="result.status === 'error'" class="jp-status is-error">
-        <span class="jp-dot" />语法错误
+        <span class="jp-dot" />{{ t.syntaxError }}
       </span>
       <span v-else class="jp-status is-empty">
-        <span class="jp-dot" />未匹配
+        <span class="jp-dot" />{{ t.noMatch }}
       </span>
     </div>
 
@@ -191,8 +340,8 @@ async function copyResult() {
           type="text"
           class="jp-input"
           spellcheck="false"
-          placeholder="输入 $.items[*].title 或点选下方常用表达式…"
-          aria-label="JSONPath 表达式"
+          :placeholder="t.placeholder"
+          aria-label="JSONPath"
         />
         <button
           v-if="result.status === 'ok'"
@@ -200,12 +349,12 @@ async function copyResult() {
           class="jp-copy-btn"
           @click="copyResult"
         >
-          {{ copied ? "已复制 ✓" : "复制 JSON" }}
+          {{ copied ? t.copied : t.copy }}
         </button>
       </div>
       <div class="jp-presets">
         <button
-          v-for="preset in PRESETS"
+          v-for="preset in t.presets"
           :key="preset.expr"
           type="button"
           :class="['jp-preset-chip', { 'is-active': expression === preset.expr }]"
@@ -219,11 +368,11 @@ async function copyResult() {
 
     <div class="jp-panes">
       <div class="jp-pane">
-        <div class="jp-pane-label">输入样例 · sample.json</div>
+        <div class="jp-pane-label">{{ t.sampleLabel }}</div>
         <pre class="jp-code"><code><span v-for="(tok, idx) in sampleTokens" :key="idx" :class="tok.kind !== 'plain' ? `tok-${tok.kind}` : undefined">{{ tok.text }}</span></code></pre>
       </div>
       <div class="jp-pane">
-        <div class="jp-pane-label">提取结果 · Live Output</div>
+        <div class="jp-pane-label">{{ t.outputLabel }}</div>
         <pre v-if="result.status === 'ok'" class="jp-code"><code><span v-for="(tok, idx) in resultTokens" :key="idx" :class="tok.kind !== 'plain' ? `tok-${tok.kind}` : undefined">{{ tok.text }}</span></code></pre>
         <div v-else class="jp-message">{{ result.message }}</div>
       </div>

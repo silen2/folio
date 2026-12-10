@@ -1,4 +1,4 @@
-import type { ResolvedTheme } from "../types/workspace";
+import type { Locale, ResolvedTheme } from "../types/workspace";
 
 function escapeHtml(text: string): string {
   return text
@@ -101,12 +101,13 @@ export function buildStandaloneHtmlDocument(
   title: string,
   articleHtml: string,
   theme: ResolvedTheme = "light",
+  locale: Locale = "zh-CN",
 ): string {
   const p = THEME_PALETTES[theme];
   const katexCss = collectKatexStylesIfNeeded(articleHtml);
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${locale}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />

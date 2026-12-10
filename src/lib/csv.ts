@@ -13,7 +13,11 @@ export function parseCsvTable(text: string, hasHeader: boolean, locale: Locale):
   const headers = keys.map(
     (_, index) =>
       firstRow[index]?.trim() ||
-      (locale === "en-US" ? `Column ${index + 1}` : `列 ${index + 1}`),
+      (locale === "en-US"
+        ? `Column ${index + 1}`
+        : locale === "ko-KR"
+          ? `열 ${index + 1}`
+          : `列 ${index + 1}`),
   );
   const rows = sourceRows.map(
     (row, index) =>

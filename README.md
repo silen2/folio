@@ -9,6 +9,13 @@
 基于 Tauri v2 + React + TypeScript 构建 · 极速启动 · 精致排版 · 100% 本地隐私
 
 <p>
+  <strong>简体中文</strong> &nbsp;|&nbsp;
+  <a href="./README.en.md">English</a> &nbsp;|&nbsp;
+  <a href="./README.ja.md">日本語</a> &nbsp;|&nbsp;
+  <a href="./README.ko.md">한국어</a>
+</p>
+
+<p>
   <a href="https://silen2.github.io/folio/">
     <img src="https://img.shields.io/badge/Docs-在线操作手册-2563eb?style=flat-square" alt="在线操作手册" />
   </a>
@@ -19,7 +26,7 @@
     <img src="https://img.shields.io/github/downloads/silen2/folio/total?style=flat-square&color=059669&label=Downloads" alt="Total Downloads" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0f172a?style=flat-square" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20React-4f46e5?style=flat-square" alt="Tauri v2 + React" />
+  <img src="https://img.shields.io/badge/i18n-中%20%7C%20EN%20%7C%20日%20%7C%20한-4f46e5?style=flat-square" alt="4 Languages" />
 </p>
 
 <p>
@@ -36,9 +43,9 @@
 
 ## 在线操作手册
 
-Folio 已上线完整交互式文档站：**https://silen2.github.io/folio/**
+Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式文档站：**https://silen2.github.io/folio/**
 
-手册内置**实时交互主题/页宽体验台**、**32 项快捷键检索器**与 **JSONPath 在线试算演练场**，方便第一次使用时快速掌握所有隐藏效率技巧：
+手册内置**桌面级实时交互窗口模拟器**、**32 项快捷键检索器**与 **JSONPath 在线试算演练场**，帮助第一次使用时快速掌握全部效率功能：
 
 | 专题 | 核心内容 | 直达链接 |
 | --- | --- | --- |
@@ -64,9 +71,9 @@ Folio 已上线完整交互式文档站：**https://silen2.github.io/folio/**
 
 ## 核心设计理念
 
-- **本地优先与安全沙箱**：所有文档读取、本地图片加载、检索与导出均在本地完成，无账号无上传；删除文件默认移入 Windows 系统回收站，外部修改自动安全热重载并保护未保存草稿。
-- **三套阅读美学与流畅动效**：内置 **纯净白**、**暖纸白**、**深邃暗** 与 **跟随系统**，全界面平滑过渡；配备抽屉式侧边栏/目录大纲、液态分段滑块与静默淡出滚动条，同时尊重系统「减少动态效果」偏好。
-- **键盘流高效操作**：支持 `Ctrl+P` 中文拼音模糊切文件、`Ctrl+1–9` 切标签、`Ctrl+Shift+T` 恢复误关标签、文件树全键盘导航与 `Ctrl+/` 快捷键速查。
+- **多语种原汁原味支持**：客户端界面与在线操作手册均完整支持 **简体中文、English、日本語、한국어** 四国语言，在设置中一键即刻切换。
+- **本地优先与安全沙箱**：所有文档读取、本地图片加载、检索与导出均在本地完成，无账号无上传；删除文件默认移入系统回收站，外部修改自动安全热重载并保护未保存草稿。
+- **三套阅读美学与流畅动效**：内置 **纯净白**、**暖纸白**、**深邃暗** 与 **跟随系统**，全界面平滑过渡；配备抽屉式侧边栏/目录大纲、液态分段滑块与静默淡出滚动条。
 - **无打扰静默自动更新**：桌面端启动 3 秒后台静默检查更新，支持签名校验、代理配置、无向导静默安装与升级后「新版本变化」卡片提示。
 
 ---
@@ -74,7 +81,7 @@ Folio 已上线完整交互式文档站：**https://silen2.github.io/folio/**
 ## 下载与安装
 
 - **最新版本发布页（推荐）**：https://github.com/silen2/folio/releases/latest
-- **Windows x64 安装包（v0.7.0）**：[`Folio_0.7.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.7.0/Folio_0.7.0_x64-setup.exe)
+- **Windows x64 安装包（v0.7.1）**：[`Folio_0.7.1_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.7.1/Folio_0.7.1_x64-setup.exe)
 - 安装包采用 `currentUser` 用户级安装，无需管理员弹窗，并自动注册 `.md`、`.json`、`.csv`、`.txt` 文件关联。
 
 > 若所在网络访问 GitHub 受限，可在客户端 **偏好设置（`Ctrl+,`）→ 通用 → 应用更新** 中填写「更新代理（可选）」（例如 `http://127.0.0.1:7890`）。
@@ -96,7 +103,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 # 打包 Windows NSIS 安装包
 npm run package:win
 
-# 本地启动或构建在线操作手册（VitePress）
+# 本地启动或构建多语在线操作手册（VitePress）
 npm --prefix docs-site install
 npm run docs:dev
 npm run docs:build

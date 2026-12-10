@@ -36,12 +36,16 @@ export interface CsvEditorProps {
 
 function buildGridTheme(resolvedTheme: ResolvedTheme, fontFamily: string, fontSize: number) {
   const fontStack = `${fontFamily}, "JetBrains Mono", Consolas, monospace`;
+  const rowHeight = Math.round(Math.max(28, fontSize * 2.55));
+  const headerHeight = Math.round(Math.max(32, fontSize * 2.7));
 
   if (resolvedTheme === "dark") {
     return themeQuartz.withPart(colorSchemeDark).withParams({
       fontFamily: fontStack,
       fontSize,
       headerFontSize: Math.max(11, Math.round(fontSize * 0.92)),
+      rowHeight,
+      headerHeight,
       backgroundColor: "#14171c",
       foregroundColor: "#eef0f4",
       headerBackgroundColor: "#101318",
@@ -61,6 +65,8 @@ function buildGridTheme(resolvedTheme: ResolvedTheme, fontFamily: string, fontSi
       fontFamily: fontStack,
       fontSize,
       headerFontSize: Math.max(11, Math.round(fontSize * 0.92)),
+      rowHeight,
+      headerHeight,
       backgroundColor: "#faf7f1",
       foregroundColor: "#241f19",
       headerBackgroundColor: "#f4efe5",
@@ -79,6 +85,8 @@ function buildGridTheme(resolvedTheme: ResolvedTheme, fontFamily: string, fontSi
     fontFamily: fontStack,
     fontSize,
     headerFontSize: Math.max(11, Math.round(fontSize * 0.92)),
+    rowHeight,
+    headerHeight,
     backgroundColor: "#ffffff",
     foregroundColor: "#14171f",
     headerBackgroundColor: "#f7f8fb",

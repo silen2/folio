@@ -1,4 +1,36 @@
 import type { Locale } from "../types/workspace";
+import { jaJP } from "./locales/jaJP";
+import { koKR } from "./locales/koKR";
+
+export const SUPPORTED_LOCALES: readonly Locale[] = [
+  "zh-CN",
+  "en-US",
+  "ja-JP",
+  "ko-KR",
+] as const;
+
+export const LOCALE_OPTIONS: readonly { id: Locale; label: string; shortLabel: string }[] = [
+  { id: "zh-CN", label: "简体中文", shortLabel: "中文" },
+  { id: "en-US", label: "English", shortLabel: "EN" },
+  { id: "ja-JP", label: "日本語", shortLabel: "日本語" },
+  { id: "ko-KR", label: "한국어", shortLabel: "한국어" },
+] as const;
+
+export function localeShortLabel(locale: Locale): string {
+  return LOCALE_OPTIONS.find((item) => item.id === locale)?.shortLabel ?? "中文";
+}
+
+export function nextLocale(current: Locale): Locale {
+  const index = SUPPORTED_LOCALES.indexOf(current);
+  return SUPPORTED_LOCALES[(index + 1) % SUPPORTED_LOCALES.length];
+}
+
+export function getUserManualUrl(locale: Locale): string {
+  if (locale === "en-US") return "https://silen2.github.io/folio/en/";
+  if (locale === "ja-JP") return "https://silen2.github.io/folio/ja/";
+  if (locale === "ko-KR") return "https://silen2.github.io/folio/ko/";
+  return "https://silen2.github.io/folio/";
+}
 
 export type Translator = (
   key: string,
@@ -148,6 +180,10 @@ const enUS: Record<string, string> = {
   "放大正文": "Zoom In",
   "恢复默认缩放": "Reset Zoom",
   "点击恢复 100% 缩放 (Ctrl+0)": "Click to reset to 100% (Ctrl+0)",
+  "点击调节正文缩放，双击恢复 100% (Ctrl+0)": "Click to adjust zoom, double-click to reset to 100% (Ctrl+0)",
+  "缩放比例滑块": "Zoom slider",
+  "Ctrl + 滚轮快速缩放 · 双击重置": "Ctrl + Wheel to zoom · Double-click to reset",
+  "Ctrl+滚轮": "Ctrl+Wheel",
   "正文缩放 {zoom}%": "Zoom {zoom}%",
   "窗口置顶": "Always on Top",
   "取消窗口置顶": "Unpin Window",
@@ -318,6 +354,8 @@ const enUS: Record<string, string> = {
   "修改后立即生效。": "Takes effect immediately.",
   "简体中文": "简体中文",
   "English": "English",
+  "日本語": "日本語",
+  "한국어": "한국어",
   "Markdown 默认视图": "Default Markdown View",
   "每次打开 Markdown 文件时自动使用的默认视图模式。": "Default view mode used whenever a Markdown file is opened.",
   "应用更新": "App Updates",
@@ -441,12 +479,19 @@ const enUS: Record<string, string> = {
   "无法打开操作手册：{reason}": "Unable to open user manual: {reason}",
 };
 
+export const LOCALE_DICTIONARIES: Record<Exclude<Locale, "zh-CN">, Record<string, string>> = {
+  "en-US": enUS,
+  "ja-JP": jaJP,
+  "ko-KR": koKR,
+};
+
 export function translate(
   locale: Locale,
   key: string,
   values?: Record<string, string | number>,
 ): string {
-  const base = locale === "en-US" ? enUS[key] ?? key : key;
+  const dict = locale === "zh-CN" ? undefined : LOCALE_DICTIONARIES[locale];
+  const base = dict ? dict[key] ?? enUS[key] ?? key : key;
   if (!values) return base;
   return Object.entries(values).reduce(
     (result, [name, value]) => result.replaceAll(`{${name}}`, String(value)),

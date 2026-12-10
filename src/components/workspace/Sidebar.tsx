@@ -23,7 +23,7 @@ import type {
   Locale,
   ThemePreference,
 } from "../../types/workspace";
-import type { Translator } from "../../lib/i18n";
+import { localeShortLabel, type Translator } from "../../lib/i18n";
 import { ALL_FILE_KINDS, samePath } from "../../lib/paths";
 import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
 import { SegmentedTrack } from "../chrome/SegmentedTrack";
@@ -392,7 +392,7 @@ export function Sidebar({
             title={t("界面语言")}
             onClick={onToggleLocale}
           >
-            {locale === "zh-CN" ? "中文" : "EN"}
+            {localeShortLabel(locale)}
           </button>
           <button
             type="button"

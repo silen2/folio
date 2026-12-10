@@ -257,6 +257,197 @@
   color: var(--text-primary);
 }
 
+.statusbar-zoom-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.statusbar-button.is-zoom {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
+}
+
+.statusbar-button.is-zoom.is-modified,
+.statusbar-button.is-zoom.is-open {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 620;
+}
+
+@keyframes zoomPopoverRise {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.zoom-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 45;
+  width: 244px;
+  padding: 12px 13px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-popover);
+  transform-origin: bottom right;
+  animation: zoomPopoverRise 160ms var(--ease-out) both;
+  user-select: none;
+}
+
+.zoom-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.zoom-popover-title {
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--text-primary);
+}
+
+.zoom-popover-reset {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 650;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.zoom-popover-reset.is-default {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.zoom-popover-reset:hover {
+  background: var(--accent);
+  color: var(--text-inverse);
+}
+
+.zoom-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.zoom-slider-track-wrap {
+  position: relative;
+  flex: 1;
+  height: 22px;
+  display: flex;
+  align-items: center;
+}
+
+.zoom-default-tick {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.zoom-range-input {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 4px;
+  margin: 0;
+  border-radius: 999px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--zoom-fill-pct, 28.57%),
+    var(--border-default) var(--zoom-fill-pct, 28.57%),
+    var(--border-default) 100%
+  );
+  cursor: pointer;
+  outline: none;
+}
+
+.zoom-range-input::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.2);
+  transition: transform 120ms var(--ease-out), box-shadow 120ms ease;
+}
+
+.zoom-range-input::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.zoom-range-input:active::-webkit-slider-thumb {
+  transform: scale(1.06);
+}
+
+.zoom-preset-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.zoom-preset-btn {
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 550;
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.zoom-preset-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+.zoom-preset-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent-border);
+  font-weight: 650;
+}
+
+.zoom-popover-hint {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
 .update-available-pill {
   display: inline-flex;
   align-items: center;

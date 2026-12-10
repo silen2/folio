@@ -20,7 +20,7 @@ import type {
   UpdateStatus,
   ViewMode,
 } from "../../types/workspace";
-import type { Translator } from "../../lib/i18n";
+import { LOCALE_OPTIONS, type Translator } from "../../lib/i18n";
 import { APP_VERSION, parseChangelogSections } from "../../lib/changelog";
 import { canRecordShortcut, normaliseShortcut } from "../../lib/shortcuts";
 import { PageWidthPicker } from "../workspace/PageWidthPicker";
@@ -322,20 +322,16 @@ export function SettingsModal({
                       <p className="settings-section-desc">{t("修改后立即生效。")}</p>
                     </div>
                     <SegmentedTrack activeKey={locale} className="segmented">
-                      <button
-                        type="button"
-                        className={`segmented-item ${locale === "zh-CN" ? "is-selected" : ""}`}
-                        onClick={() => onChangeLocale("zh-CN")}
-                      >
-                        {t("简体中文")}
-                      </button>
-                      <button
-                        type="button"
-                        className={`segmented-item ${locale === "en-US" ? "is-selected" : ""}`}
-                        onClick={() => onChangeLocale("en-US")}
-                      >
-                        {t("English")}
-                      </button>
+                      {LOCALE_OPTIONS.map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          className={`segmented-item ${locale === option.id ? "is-selected" : ""}`}
+                          onClick={() => onChangeLocale(option.id)}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
                     </SegmentedTrack>
                   </div>
                 </section>

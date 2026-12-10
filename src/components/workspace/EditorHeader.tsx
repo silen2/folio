@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import {
   ArrowUpCircle,
   BookOpen,
@@ -36,7 +36,13 @@ import type {
 import type { Translator } from "../../lib/i18n";
 import { breadcrumbSegments } from "../../lib/paths";
 import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
-import { MAX_CONTENT_ZOOM, MIN_CONTENT_ZOOM } from "../../lib/preferences";
+import {
+  CONTENT_ZOOM_SLIDER_STEP,
+  DEFAULT_CONTENT_ZOOM,
+  MAX_CONTENT_ZOOM,
+  MIN_CONTENT_ZOOM,
+  snapContentZoom,
+} from "../../lib/preferences";
 import { WindowControls } from "../chrome/WindowControls";
 import { SegmentedTrack } from "../chrome/SegmentedTrack";
 import { PageWidthPicker } from "./PageWidthPicker";
@@ -62,6 +68,7 @@ export interface EditorHeaderProps {
   availableUpdateVersion?: string;
   onOpenUpdateSettings?: () => void;
   onChangePageWidth?: (width: PageWidth) => void;
+  onChangeZoom?: (zoom: number) => void;
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onResetZoom?: () => void;
@@ -107,6 +114,7 @@ export function EditorHeader({
   availableUpdateVersion,
   onOpenUpdateSettings,
   onChangePageWidth,
+  onChangeZoom,
   onZoomIn,
   onZoomOut,
   onResetZoom,
@@ -452,6 +460,38 @@ export function EditorHeader({
                       </button>
                     </div>
                   </div>
+                  {onChangeZoom && (
+                    <div className="doc-menu-zoom-slider">
+                      <div
+                        className="zoom-slider-track-wrap"
+                        style={
+                          {
+                            "--zoom-fill-pct": `${((contentZoom - MIN_CONTENT_ZOOM) / (MAX_CONTENT_ZOOM - MIN_CONTENT_ZOOM)) * 100}%`,
+                          } as CSSProperties
+                        }
+                      >
+                        <span
+                          className="zoom-default-tick"
+                          style={{
+                            left: `${((DEFAULT_CONTENT_ZOOM - MIN_CONTENT_ZOOM) / (MAX_CONTENT_ZOOM - MIN_CONTENT_ZOOM)) * 100}%`,
+                          }}
+                          aria-hidden="true"
+                        />
+                        <input
+                          type="range"
+                          className="zoom-range-input"
+                          min={MIN_CONTENT_ZOOM}
+                          max={MAX_CONTENT_ZOOM}
+                          step={CONTENT_ZOOM_SLIDER_STEP}
+                          value={contentZoom}
+                          aria-label={t("缩放比例滑块")}
+                          onChange={(event) =>
+                            onChangeZoom(snapContentZoom(Number(event.target.value)))
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
 

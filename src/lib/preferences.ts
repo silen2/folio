@@ -57,9 +57,12 @@ export const MIN_SIDEBAR_WIDTH = 200;
 export const MAX_SIDEBAR_WIDTH = 440;
 
 export const DEFAULT_CONTENT_ZOOM = 100;
-export const MIN_CONTENT_ZOOM = 70;
-export const MAX_CONTENT_ZOOM = 180;
+export const MIN_CONTENT_ZOOM = 60;
+export const MAX_CONTENT_ZOOM = 200;
 export const CONTENT_ZOOM_STEP = 10;
+export const CONTENT_ZOOM_SLIDER_STEP = 5;
+export const CONTENT_ZOOM_PRESETS = [80, 100, 125, 150] as const;
+export const CONTENT_ZOOM_SNAP_THRESHOLD = 4;
 
 export function normalizeTheme(value: unknown): ThemePreference {
   if (value === "light" || value === "paper" || value === "dark" || value === "system") {
@@ -115,6 +118,14 @@ export function clampContentZoom(zoom: number): number {
   return Math.max(MIN_CONTENT_ZOOM, Math.min(MAX_CONTENT_ZOOM, Math.round(zoom)));
 }
 
+export function snapContentZoom(zoom: number): number {
+  const clamped = clampContentZoom(zoom);
+  if (Math.abs(clamped - DEFAULT_CONTENT_ZOOM) <= CONTENT_ZOOM_SNAP_THRESHOLD) {
+    return DEFAULT_CONTENT_ZOOM;
+  }
+  return clamped;
+}
+
 export function readStoredRecord<T extends object>(serialized: string | null, defaults: T): T {
   if (!serialized) return { ...defaults };
   try {
@@ -139,7 +150,10 @@ export function readStoredList(serialized: string | null): string[] {
 }
 
 export function normalizeLocale(value: string | null): Locale {
-  return value === "en-US" ? "en-US" : "zh-CN";
+  if (value === "en-US" || value === "ja-JP" || value === "ko-KR" || value === "zh-CN") {
+    return value;
+  }
+  return "zh-CN";
 }
 
 export function loadStoredAppearance(): AppearanceSettings {

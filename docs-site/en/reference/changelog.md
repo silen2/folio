@@ -1,0 +1,108 @@
+# Changelog
+
+This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
+
+## v0.7.1 (2026-12-10)
+
+### ✨ New Features
+- **Full 4-Language Localization (Chinese / English / Japanese / Korean)**:
+  - Added complete native **Japanese (`ja-JP`)** and **Korean (`ko-KR`)** UI dictionaries across all 418 interface keys with automated 100% key and placeholder parity checks; upgraded **Preferences → General → Interface Language** to a 4-way segmented selector and updated the sidebar and status bar quick language toggles.
+  - Localized headerless CSV column names, exported standalone HTML `<html lang>` attributes, and Markdown reading-time estimation (expanded to count Japanese Kana and Korean Hangul).
+- **Reading Zoom Slider Popover & `Ctrl + Mouse Wheel` Support**:
+  - Expanded body-only zoom range to **`60%–200%`** and added native `Ctrl + Mouse Wheel` and touchpad pinch-to-zoom support with direction-flip reset and an anti-overshoot accumulator (intercepting native WebView2 full-page zoom while gracefully yielding to the fullscreen Image Lightbox and modals).
+  - Kept the zoom percentage pill permanently accessible in the bottom-right status bar: **single-click** opens an upward slider popover with a magnetic `100%` center detent (`5%` step) and `80% / 100% / 125% / 150%` quick presets; **double-click** resets immediately to `100%`. Synced the same slider into the `⋯` Document Menu.
+  - Extended smooth `--content-zoom` scaling to JSON Tree row heights and CSV AG Grid row/header heights for seamless zoom across all four formats.
+- **Multilingual Interactive User Manual & In-App Manual Links**:
+  - Added **User Manual** entry points in the Main Menu, `⋯` Document Menu, and `Ctrl+/` Shortcuts Modal, automatically opening the online manual matching the user's active app language (https://silen2.github.io/folio/).
+  - Launched the 4-language VitePress interactive documentation site and 4-language repository READMEs (`README.md`, `README.en.md`, `README.ja.md`, `README.ko.md`).
+
+---
+
+## v0.7.0 (2026-12-09)
+
+### ✨ New Features
+- **Silent Auto-Updates, Background Checks & Post-Update "What's New" Dialog**:
+  - Upgraded the Windows updater to `quiet` silent installation mode locked to `currentUser`, eliminating manual installer wizard steps; automatically checks open tabs for unsaved changes before restarting so drafts are never lost.
+  - Added silent background update checks 3 seconds after launch (toggleable under **Preferences → General**), displaying a subtle `↑ vX.Y.Z` badge on the header and Welcome screen when a new version is found, with download progress, release-note preview, and a **What's New** button in Settings.
+  - Added an automatic post-update **What's New** dialog on first launch after upgrading (showing the `vOld → vNew` badge and categorized highlights), alongside a **Restore Previous Session on Launch** option to reopen your previous workspace and tabs automatically.
+- **Local Markdown Image Preview & Fullscreen Zoom Lightbox**: Added workspace-jailed secure image reading in the Rust backend (`20 MB` per-image limit) so Markdown Preview and Split View Compare render local relative and workspace paths automatically; click any image to open a fullscreen lightbox with smooth `50%–400%` zooming via mouse wheel, `+`/`-`, `0`, and double-click.
+- **Multi-Format Export & Copy as Rich Text**: Added an **Export & Share** group inside the top-right `⋯` Document Menu supporting **Print / Export PDF** (with dedicated clean `@media print` styling), **Export Standalone HTML…** (bundling theme tokens and inline images for offline viewing), and **Copy as Rich Text** for direct pasting into Feishu, Notion, WeChat, or email clients.
+- **Interactive Markdown Task Lists & YAML Frontmatter Cards**: Click `- [ ]` / `- [x]` checkboxes directly in Preview mode to toggle and write changes cleanly back to source; YAML Frontmatter at the top of Markdown files renders as a collapsible Document Properties card without polluting the Outline TOC.
+- **Markdown Writing Shortcuts & Auto-Save Clipboard Screenshots**: Added source-editor shortcuts `Ctrl+B` (Bold), `Ctrl+I` (Italic), `Ctrl+K` (Link), `Ctrl+Shift+X` (Strikethrough), `` Ctrl+` `` (Inline Code), `Tab / Shift+Tab` multi-line indentation, and smart `Enter` list continuation for bullet, numbered, and task lists; pressing `Ctrl+V` with a clipboard image saves it automatically to `./assets/image-*.png` and inserts relative Markdown image syntax.
+- **Windows File Associations**: Installer automatically registers `.md`, `.json`, `.csv`, and `.txt` file associations for File Explorer "Open with" and double-click launching.
+- **Starred Documents, File Explorer Reveal & Path Copying**: Added **Reveal in File Explorer**, **Copy Full Path**, **Copy Relative Path**, and **Star Document / Remove Star** to both file-tree and tab context menus, plus a collapsible **Starred** section at the top of the sidebar that automatically syncs on file renames and deletions.
+- **Lightweight JSON / CSV Analytics & Export**:
+  - Added a real-time **Column Statistics** bar to CSV tables (filtered rows, non-empty, unique, numeric sum / avg / min / max) plus **Export CSV** for the currently filtered visible rows.
+  - Added live **JSONPath queries** (e.g., `$.items[*].name`) with a match results bar in JSON Tree View, plus 1-click **Export CSV** for JSON object arrays.
+
+### 🎨 Experience & Visual Polish
+- **Smooth Sidebar & Outline Drawer Animations**: Replaced abrupt show/hide toggles with fixed-inner-width sliding drawers (zero text reflow), switching automatically to zero-latency responsiveness during drag resize while honoring `prefers-reduced-motion`.
+- **Liquid Segmented Controls**: Upgraded all 8 segmented controls across the app (view modes, welcome tabs, sidebar filters, settings theme and language pickers, etc.) with GPU-accelerated sliding indicators.
+- **Semantic Button Micro-Interactions & Directional Popovers**: Added crisp GPU `transform` micro-animations to gear, plus, back/forward, sidebar toggle, star, pin, locate, and copy-success controls; main menu, `⋯` menu, context menus, find bar, `Ctrl+P`, `Ctrl+Shift+F`, and centered modals now animate smoothly from their anchor direction.
+- **Smooth Theme Transitions & Lightweight Tab Entrance**: Switching between Pure White, Warm Paper, and Deep Dark transitions softly over 240ms with zero idle overhead; opening or switching tabs animates lightly without remounting CodeMirror or AG Grid instances.
+- **Top Markdown Reading Progress Bar**: Added a `2px` themed gradient progress line at the top of long Markdown views driven directly via `transform: scaleX` for zero React re-renders while scrolling; automatically hidden on short documents and print views.
+- **Staggered Welcome Screen & Auto-Fading Scrollbars**: Added subtle staggered entrance animations and hover depth to Welcome cards and recent items; scrollbars across reading views, sidebar, and modals stay transparent at rest and fade in softly on hover.
+
+### 🐛 Bug Fixes
+- Fixed external `http/https/mailto` links in Markdown Preview hijacking the desktop window instead of opening safely in the system default browser, and added smooth in-page scrolling for `#heading` anchors.
+- Fixed an async race where switching tabs while pasting a clipboard screenshot could insert the image link into the wrong document.
+- Fixed IME composition confirmation (`Enter`) inadvertently triggering Markdown list auto-continuation.
+- Fixed the CSV bottom Column Statistics bar not refreshing immediately after typing into the top quick filter.
+- Fixed an async race condition when manually switching workspaces during startup session restore, and ensured deleted stale tabs are pruned reliably.
+- Fixed a passive event listener warning triggered during wheel zooming in the fullscreen image lightbox.
+- Fixed local Windows dev `vite.config.ts` host binding and stale `vite.config.js` conflicts from `tsc -b`, and cleaned up Rust non-test `dead_code` warnings.
+
+---
+
+## v0.6.0 (2026-12-07)
+
+### ✨ New Features
+- **Real-Time File Watcher & Safe Hot Reload**: Added a Rust `notify` workspace watcher with debouncing and atomic temp-file filtering; clean tabs reload external edits silently while dirty tabs and externally deleted files display a protective top banner to reload or keep your local draft.
+- **Page Width Settings & `⋯` Document Menu**: Added the top-right `⋯` Document Menu featuring three visual page-width cards (**Default / Wide / Full**) that reflow live and stay synced with **Preferences → Appearance**.
+- **Overhauled Search & Replace**:
+  - Upgraded `Ctrl+F` / `Ctrl+H` to a floating top-right find/replace bar supporting **direct rendered highlights and smooth scrolling in Markdown Preview**, Match Case (`Aa`), Regular Expressions (`.*`), single replace, and Replace All.
+  - Upgraded `Ctrl+Shift+F` workspace search into a dual-pane modal with collapsible file groups on the left and live context preview on the right (intelligently excerpting long lines around the match), plus `Aa` / `.*`, `MD / JSON / CSV / TXT` filters, and last-query persistence.
+- **Upgraded Markdown Reading Experience**: Added lazy-loaded **Mermaid diagrams** (theme-synced with Diagram/Source toggle & copy), **KaTeX math** (inline `$...$` and block `$$...$$`), **syntax-highlighted code blocks** (bespoke palettes for Pure White, Warm Paper, and Deep Dark), and **Outline Scroll Spy**.
+- **Body-Only Content Zoom & Always on Top**: Added `Ctrl+=` / `Ctrl+-` / `Ctrl+0` and `⋯` menu body-only zoom (`70%–180%`, keeping sidebar and chrome crisp) with a clickable status bar reset pill, plus an **Always on Top** toggle with a persistent topbar pin indicator.
+- **Safe Deletion to System Recycle Bin**: File and folder deletions now move items safely to the OS Recycle Bin via the `trash` crate so deleted items can be restored anytime.
+- **Context-Aware Ignore & `.gitignore` Parsing**: Skips `build / dist / target / out` only alongside code project manifests (`package.json`, `Cargo.toml`, `pom.xml`, etc.) so plain note folders are never hidden by mistake; supports hierarchical `.gitignore` rules (wildcards, directory patterns, anchored paths, and `!` negation).
+- **Tab & Keyboard Productivity Upgrades**: Added `Ctrl+Shift+T` (Reopen Closed Tab, also in tab context menu), `Ctrl+1–9` direct tab jumping, full sidebar file tree keyboard navigation (`↑/↓/←/→/Enter/F2/Delete`), and the `Ctrl+/` in-app shortcut reference.
+- **`Ctrl+P` Quick Open File**: Added fuzzy subsequence matching, Chinese Pinyin initials and full Pinyin search (`pinyin-pro`), and recent-first ranking.
+- **Auto-Space CJK & Latin**: Added one-click CJK/Latin/number spacing inside the `⋯` menu for Markdown and Plain Text, safely skipping YAML Frontmatter, fenced code blocks, inline code, math formulas, and URLs.
+
+### 🎨 Experience & Visual Polish
+- **Sonner-Style Stacked Toasts**: Replaced truncating topbar status pills with compact bottom-right stacked toast notifications featuring `info / success / warning` icons, in-place deduplication, and click-to-dismiss.
+- **Refined Popover Elevation**: Unified all dropdowns, context menus, find bars, and modals with crisp `0.5px` hairlines and layered ambient shadows tuned for all three themes.
+
+### 🐛 Bug Fixes
+- Fixed selected search results blending into the modal background under Pure White and Warm Paper themes.
+- Fixed native event listener leaks caused by re-registering `onDragDropEvent` on file changes and missing unmount guards on `onResized`.
+- Fixed Windows `\\?\` extended path prefix leaks in `rename_workspace_entry`, `startup_file`, and `resolve_drop_path`, as well as watcher ignore matching issues on mixed-case and UNC paths.
+- Fixed nested `setState` side effects under React 18 StrictMode when swapping Split Compare panes or opening/closing tabs.
+- Fixed out-of-order async overwrite races during workspace search, directory scanning, and file opening, as well as background shortcut bleed-through and duplicate modal stacking during blocking confirmation dialogs.
+- Fixed missing validation/synchronization for open tabs inside renamed or deleted folders.
+- Fixed WebView2 `<textarea>` selection not pre-filling `Ctrl+F`, `Escape` failing to close the find bar once focus left the input, and regex multiline anchors (`^`/`$`) plus lookbehind assertions failing during replacement.
+
+---
+
+## v0.5.0 (2026-11-29)
+
+### ✨ New Features
+- Added a tab context menu (**Split View Compare**, **Close Tab**, **Close Other Tabs**, **Close All Tabs**) and middle-click to close tabs.
+- Added Chrome-style **Split View Compare** side-by-side reading mode with **Swap Left & Right** and **Sync Scroll** (disabling Editor and Split editing toggles during comparison).
+
+---
+
+## v0.4.1 (2026-11-29)
+
+### 🐛 Bug Fixes & Improvements
+- Fixed the top-right window close button becoming unresponsive after registering Tauri v2 `onCloseRequested` without the `core:window:allow-destroy` capability.
+- Updated the Windows Apps & Features and installer description to reflect Folio's lightweight support for Markdown, plain text, CSV, and JSON.
+
+---
+
+## v0.4.0 (2026-11-29)
+
+### ✨ New Features
+- Rebranded as **Folio** with a refreshed modern ribbon `F` icon while preserving full backward compatibility with legacy local configuration files.
+- Added startup and Welcome screen validation for recently opened folders, automatically removing missing paths and preventing broken workspace opens.

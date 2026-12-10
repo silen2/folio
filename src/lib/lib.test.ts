@@ -55,8 +55,15 @@ import {
   normalizeTheme,
   preferenceKeys,
   resolveTheme,
+  snapContentZoom,
 } from "./preferences";
-import { translate } from "./i18n";
+import {
+  LOCALE_DICTIONARIES,
+  getUserManualUrl,
+  localeShortLabel,
+  nextLocale,
+  translate,
+} from "./i18n";
 import {
   createWorkspaceEntry,
   deleteWorkspaceEntry,
@@ -252,13 +259,18 @@ describe("shortcuts & preferences & i18n", () => {
     expect(clampAppearance(defaultAppearance, "fontSize", 40).fontSize).toBe(24);
     expect(clampAppearance(defaultAppearance, "lineHeight", 0.5).lineHeight).toBe(1.2);
     expect(clampSidebarWidth(900)).toBe(440);
-    expect(clampContentZoom(50)).toBe(70);
-    expect(clampContentZoom(240)).toBe(180);
+    expect(clampContentZoom(50)).toBe(60);
+    expect(clampContentZoom(240)).toBe(200);
     expect(clampContentZoom(120)).toBe(120);
+    expect(snapContentZoom(97)).toBe(100);
+    expect(snapContentZoom(103)).toBe(100);
+    expect(snapContentZoom(110)).toBe(110);
     localStorage.setItem(preferenceKeys.contentZoom, "130");
     expect(loadStoredContentZoom()).toBe(130);
     localStorage.removeItem(preferenceKeys.contentZoom);
     expect(normalizeLocale("en-US")).toBe("en-US");
+    expect(normalizeLocale("ja-JP")).toBe("ja-JP");
+    expect(normalizeLocale("ko-KR")).toBe("ko-KR");
     expect(normalizeLocale("other")).toBe("zh-CN");
 
     expect(normalizePageWidth("default")).toBe("default");
@@ -279,14 +291,52 @@ describe("shortcuts & preferences & i18n", () => {
     localStorage.removeItem(preferenceKeys.appearance);
   });
 
-  it("translates strings with interpolation across locales", () => {
+  it("translates strings with interpolation across all 4 locales and preserves full key/placeholder parity", () => {
     expect(translate("zh-CN", "已选 {count}/4", { count: 3 })).toBe("已选 3/4");
     expect(translate("en-US", "已选 {count}/4", { count: 3 })).toBe("3/4 selected");
+    expect(translate("ja-JP", "已选 {count}/4", { count: 3 })).toBe("3/4 件選択中");
+    expect(translate("ko-KR", "已选 {count}/4", { count: 3 })).toBe("3/4개 선택됨");
     expect(translate("en-US", "纯净白")).toBe("Pure White");
-    expect(translate("en-US", "暖纸白")).toBe("Warm Paper");
+    expect(translate("ja-JP", "纯净白")).toBe("ピュアホワイト");
+    expect(translate("ko-KR", "纯净白")).toBe("퓨어 화이트");
     expect(translate("en-US", "页宽设置")).toBe("Page Width");
-    expect(translate("en-US", "较宽")).toBe("Wide");
-    expect(translate("en-US", "全宽")).toBe("Full");
+    expect(translate("ja-JP", "使用手册")).toBe("ユーザーマニュアル");
+    expect(translate("ko-KR", "使用手册")).toBe("사용 설명서");
+
+    expect(localeShortLabel("zh-CN")).toBe("中文");
+    expect(localeShortLabel("en-US")).toBe("EN");
+    expect(localeShortLabel("ja-JP")).toBe("日本語");
+    expect(localeShortLabel("ko-KR")).toBe("한국어");
+
+    expect(nextLocale("zh-CN")).toBe("en-US");
+    expect(nextLocale("en-US")).toBe("ja-JP");
+    expect(nextLocale("ja-JP")).toBe("ko-KR");
+    expect(nextLocale("ko-KR")).toBe("zh-CN");
+
+    expect(getUserManualUrl("zh-CN")).toBe("https://silen2.github.io/folio/");
+    expect(getUserManualUrl("en-US")).toBe("https://silen2.github.io/folio/en/");
+    expect(getUserManualUrl("ja-JP")).toBe("https://silen2.github.io/folio/ja/");
+    expect(getUserManualUrl("ko-KR")).toBe("https://silen2.github.io/folio/ko/");
+
+    expect(parseCsvTable("1,2", false, "ko-KR").headers).toEqual(["열 1", "열 2"]);
+
+    // Verify 100% key coverage & placeholder parity across en-US, ja-JP, and ko-KR
+    const baseKeys = Object.keys(LOCALE_DICTIONARIES["en-US"]).sort();
+    const extractPlaceholders = (text: string) =>
+      Array.from(new Set(text.match(/\{[a-zA-Z0-9_]+\}/g) ?? [])).sort();
+
+    for (const locale of ["ja-JP", "ko-KR"] as const) {
+      const dict = LOCALE_DICTIONARIES[locale];
+      const missing = baseKeys.filter((key) => !(key in dict));
+      const extra = Object.keys(dict).filter((key) => !(key in LOCALE_DICTIONARIES["en-US"]));
+      expect(missing, `${locale} missing keys`).toEqual([]);
+      expect(extra, `${locale} extra keys`).toEqual([]);
+      for (const key of baseKeys) {
+        expect(extractPlaceholders(dict[key]), `${locale} placeholders for "${key}"`).toEqual(
+          extractPlaceholders(key),
+        );
+      }
+    }
   });
 });
 

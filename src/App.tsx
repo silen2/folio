@@ -68,6 +68,7 @@ import {
   resolveComparePair,
 } from "./lib/tabs";
 import { normaliseShortcut } from "./lib/shortcuts";
+import { getUserManualUrl, nextLocale } from "./lib/i18n";
 import {
   APP_VERSION,
   buildReleaseNotice,
@@ -140,8 +141,6 @@ import { SearchModal } from "./components/overlays/SearchModal";
 import { EntryModal } from "./components/overlays/EntryModal";
 import { ConfirmDialog } from "./components/overlays/ConfirmDialog";
 import { ErrorDialog } from "./components/overlays/ErrorDialog";
-
-const USER_MANUAL_URL = "https://silen2.github.io/folio/";
 
 const LazyJsonEditor = lazy(() =>
   import("./components/editors/JsonEditor").then((mod) => ({ default: mod.JsonEditor })),
@@ -1273,10 +1272,10 @@ export function App() {
   );
 
   const openUserManual = useCallback(() => {
-    void openExternalUrl(USER_MANUAL_URL).catch((reason) => {
+    void openExternalUrl(getUserManualUrl(prefs.locale)).catch((reason) => {
       setErrorMessage(t("无法打开操作手册：{reason}", { reason: String(reason) }));
     });
-  }, [t]);
+  }, [prefs.locale, t]);
 
   const finishCloseWindow = useCallback(() => {
     if (!isDesktopRuntime()) return;
@@ -1652,6 +1651,74 @@ export function App() {
     lightboxImage,
     showToolFeedback,
     t,
+  ]);
+
+  const contentZoomRef = useRef(prefs.contentZoom);
+  contentZoomRef.current = prefs.contentZoom;
+  const wheelZoomAccRef = useRef({ acc: 0, lastAt: 0 });
+
+  useEffect(() => {
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (lightboxImage) return;
+      if (
+        !root ||
+        settingsOpen ||
+        shortcutsOpen ||
+        quickOpenVisible ||
+        projectSearchOpen ||
+        Boolean(entryModal) ||
+        Boolean(pendingAction) ||
+        Boolean(deleteTarget) ||
+        Boolean(errorMessage) ||
+        Boolean(whatsNewNotice)
+      ) {
+        return;
+      }
+
+      event.preventDefault();
+      if (event.deltaY === 0) return;
+
+      const now = Date.now();
+      const tracker = wheelZoomAccRef.current;
+      if (
+        now - tracker.lastAt > 350 ||
+        (tracker.acc !== 0 && Math.sign(tracker.acc) !== Math.sign(event.deltaY))
+      ) {
+        tracker.acc = 0;
+      }
+      tracker.lastAt = now;
+      tracker.acc += event.deltaY;
+
+      if (Math.abs(tracker.acc) < 36) return;
+      const step = tracker.acc < 0 ? CONTENT_ZOOM_STEP : -CONTENT_ZOOM_STEP;
+      tracker.acc = 0;
+
+      const next = clampContentZoom(contentZoomRef.current + step);
+      if (next !== contentZoomRef.current) {
+        contentZoomRef.current = next;
+        prefs.setContentZoom(next);
+        showToolFeedback(t("正文缩放 {zoom}%", { zoom: next }), "info", "zoom");
+      }
+    };
+
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => window.removeEventListener("wheel", onWheel);
+  }, [
+    deleteTarget,
+    entryModal,
+    errorMessage,
+    lightboxImage,
+    pendingAction,
+    prefs.setContentZoom,
+    projectSearchOpen,
+    quickOpenVisible,
+    root,
+    settingsOpen,
+    shortcutsOpen,
+    showToolFeedback,
+    t,
+    whatsNewNotice,
   ]);
 
   const viewMode: ViewMode = activeTab?.viewMode ?? prefs.textTypes.markdownView;
@@ -2265,7 +2332,7 @@ export function App() {
   };
 
   const toggleLocale = () => {
-    prefs.setLocale(prefs.locale === "zh-CN" ? "en-US" : "zh-CN");
+    prefs.setLocale(nextLocale(prefs.locale));
   };
 
   const workspaceFavoriteNodes = useMemo(() => {
@@ -2377,7 +2444,7 @@ export function App() {
     try {
       const { html } = cleanArticleForExport(article);
       const baseTitle = current.name.replace(/\.md$/i, "");
-      const doc = buildStandaloneHtmlDocument(baseTitle, html, prefs.resolvedTheme);
+      const doc = buildStandaloneHtmlDocument(baseTitle, html, prefs.resolvedTheme, prefs.locale);
       const savedPath = await saveExportedTextFile({
         title: t("导出独立 HTML…"),
         defaultPath: `${baseTitle}.html`,
@@ -2666,6 +2733,7 @@ export function App() {
                   setSettingsOpen(true);
                 }}
                 onChangePageWidth={prefs.setPageWidth}
+                onChangeZoom={(next) => prefs.setContentZoom(clampContentZoom(next))}
                 onZoomIn={() => {
                   const next = clampContentZoom(prefs.contentZoom + CONTENT_ZOOM_STEP);
                   prefs.setContentZoom(next);
@@ -2936,6 +3004,7 @@ export function App() {
                 showQuickControls={!sidebarVisible}
                 themePreference={prefs.appearance.theme}
                 locale={prefs.locale}
+                onChangeZoom={(next) => prefs.setContentZoom(clampContentZoom(next))}
                 onResetZoom={() => prefs.setContentZoom(DEFAULT_CONTENT_ZOOM)}
                 onCycleTheme={prefs.cycleTheme}
                 onToggleLocale={toggleLocale}

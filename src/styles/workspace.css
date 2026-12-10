@@ -1316,6 +1316,10 @@
   background: var(--bg-hover);
 }
 
+.doc-menu-zoom-slider {
+  padding: 2px 10px 6px;
+}
+
 .toggle-switch.is-compact {
   width: 34px;
   height: 19px;
