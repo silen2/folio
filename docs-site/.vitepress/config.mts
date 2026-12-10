@@ -28,6 +28,7 @@ export default defineConfig({
         items: [
           { text: "下载最新版（Releases）", link: "https://github.com/silen2/folio/releases/latest" },
           { text: "全部历史版本", link: "https://github.com/silen2/folio/releases" },
+          { text: "常见问题（FAQ）", link: "/reference/faq" },
           { text: "GitHub 仓库", link: "https://github.com/silen2/folio" },
         ],
       },

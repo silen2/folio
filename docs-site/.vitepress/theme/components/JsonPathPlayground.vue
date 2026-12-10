@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 
+interface Token {
+  kind: "key" | "str" | "num" | "bool" | "null" | "plain";
+  text: string;
+}
+
 const SAMPLE_DATA = {
   app: {
     name: "Folio",
@@ -24,9 +29,9 @@ const PRESETS = [
   { label: "全部功能标题", expr: "$.items[*].title" },
   { label: "版本号", expr: "$.app.version" },
   { label: "第 2 条记录", expr: "$.items[1]" },
-  { label: "JSON 支持特性", expr: "$.formats.json.features[*]" },
+  { label: "JSON 特性", expr: "$.formats.json.features[*]" },
   { label: "特殊键名", expr: '$["special-key"]' },
-  { label: "全部格式扩展名", expr: "$.formats[*].ext" },
+  { label: "全部扩展名", expr: "$.formats[*].ext" },
 ];
 
 const expression = ref("$.items[*].title");
@@ -101,10 +106,45 @@ function evaluateJsonPath(data: unknown, rawExpr: string) {
   return { status: "ok" as const, value, count: current.length };
 }
 
+function tokenizeJson(jsonText: string): Token[] {
+  const tokens: Token[] = [];
+  const re = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false)\b|\bnull\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(jsonText)) !== null) {
+    if (m.index > last) {
+      tokens.push({ kind: "plain", text: jsonText.slice(last, m.index) });
+    }
+    if (m[1] !== undefined) {
+      if (m[2]) {
+        tokens.push({ kind: "key", text: m[1] });
+        tokens.push({ kind: "plain", text: m[2] });
+      } else {
+        tokens.push({ kind: "str", text: m[1] });
+      }
+    } else if (m[3] !== undefined) {
+      tokens.push({ kind: "bool", text: m[0] });
+    } else if (m[0] === "null") {
+      tokens.push({ kind: "null", text: m[0] });
+    } else {
+      tokens.push({ kind: "num", text: m[0] });
+    }
+    last = re.lastIndex;
+  }
+  if (last < jsonText.length) {
+    tokens.push({ kind: "plain", text: jsonText.slice(last) });
+  }
+  return tokens;
+}
+
 const result = computed(() => evaluateJsonPath(SAMPLE_DATA, expression.value));
 const formattedSample = JSON.stringify(SAMPLE_DATA, null, 2);
+const sampleTokens = tokenizeJson(formattedSample);
 const formattedResult = computed(() =>
   result.value.status === "ok" ? JSON.stringify(result.value.value, null, 2) : "",
+);
+const resultTokens = computed(() =>
+  formattedResult.value ? tokenizeJson(formattedResult.value) : [],
 );
 
 async function copyResult() {
@@ -116,7 +156,7 @@ async function copyResult() {
       copied.value = false;
     }, 1500);
   } catch {
-    // ignore clipboard errors in restricted environments
+    // ignore clipboard errors
   }
 }
 </script>
@@ -125,33 +165,33 @@ async function copyResult() {
   <div class="folio-widget jsonpath-playground">
     <div class="folio-widget-header">
       <div class="folio-widget-title">
-        <span>JSONPath 在线试算演练场</span>
-        <span class="folio-widget-badge">与 Folio 树形视图同源引擎</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--vp-c-brand-1)">
+          <polyline points="16 18 22 12 16 6" />
+          <polyline points="8 6 2 12 8 18" />
+        </svg>
+        <span>JSONPath 交互演练场</span>
+        <span class="folio-widget-badge">同源解析引擎</span>
       </div>
-      <span
-        v-if="result.status === 'ok'"
-        class="jp-status is-ok"
-      >
-        命中 {{ result.count }} 项
+      <span v-if="result.status === 'ok'" class="jp-status is-ok">
+        <span class="jp-dot" />命中 {{ result.count }} 项
       </span>
-      <span
-        v-else-if="result.status === 'error'"
-        class="jp-status is-error"
-      >
-        语法错误
+      <span v-else-if="result.status === 'error'" class="jp-status is-error">
+        <span class="jp-dot" />语法错误
       </span>
-      <span v-else class="jp-status is-empty">未匹配</span>
+      <span v-else class="jp-status is-empty">
+        <span class="jp-dot" />未匹配
+      </span>
     </div>
 
     <div class="jp-controls">
       <div class="jp-input-row">
-        <span class="jp-prefix">JSONPath</span>
+        <span class="jp-prefix">QUERY</span>
         <input
           v-model="expression"
           type="text"
           class="jp-input"
           spellcheck="false"
-          placeholder="输入 $.items[*].title 或点击下方示例…"
+          placeholder="输入 $.items[*].title 或点选下方常用表达式…"
           aria-label="JSONPath 表达式"
         />
         <button
@@ -160,7 +200,7 @@ async function copyResult() {
           class="jp-copy-btn"
           @click="copyResult"
         >
-          {{ copied ? "已复制 ✓" : "复制结果" }}
+          {{ copied ? "已复制 ✓" : "复制 JSON" }}
         </button>
       </div>
       <div class="jp-presets">
@@ -179,12 +219,12 @@ async function copyResult() {
 
     <div class="jp-panes">
       <div class="jp-pane">
-        <div class="jp-pane-label">示例 JSON 数据</div>
-        <pre class="jp-code"><code>{{ formattedSample }}</code></pre>
+        <div class="jp-pane-label">输入样例 · sample.json</div>
+        <pre class="jp-code"><code><span v-for="(tok, idx) in sampleTokens" :key="idx" :class="tok.kind !== 'plain' ? `tok-${tok.kind}` : undefined">{{ tok.text }}</span></code></pre>
       </div>
       <div class="jp-pane">
-        <div class="jp-pane-label">实时匹配结果</div>
-        <pre v-if="result.status === 'ok'" class="jp-code is-result"><code>{{ formattedResult }}</code></pre>
+        <div class="jp-pane-label">提取结果 · Live Output</div>
+        <pre v-if="result.status === 'ok'" class="jp-code"><code><span v-for="(tok, idx) in resultTokens" :key="idx" :class="tok.kind !== 'plain' ? `tok-${tok.kind}` : undefined">{{ tok.text }}</span></code></pre>
         <div v-else class="jp-message">{{ result.message }}</div>
       </div>
     </div>
@@ -193,15 +233,25 @@ async function copyResult() {
 
 <style scoped>
 .jp-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   font-weight: 600;
-  padding: 2px 10px;
+  padding: 3px 10px;
   border-radius: 999px;
+}
+
+.jp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
 }
 
 .jp-status.is-ok {
   color: #047857;
-  background: rgba(16, 185, 129, 0.14);
+  background: rgba(16, 185, 129, 0.13);
 }
 
 .dark .jp-status.is-ok {
@@ -219,7 +269,7 @@ async function copyResult() {
 
 .jp-status.is-empty {
   color: #b45309;
-  background: rgba(217, 119, 6, 0.14);
+  background: rgba(217, 119, 6, 0.13);
 }
 
 .dark .jp-status.is-empty {
@@ -231,7 +281,7 @@ async function copyResult() {
   border-bottom: 1px solid var(--folio-border);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
 }
 
 .jp-input-row {
@@ -242,11 +292,12 @@ async function copyResult() {
 
 .jp-prefix {
   font-family: var(--vp-font-family-mono);
-  font-size: 12px;
-  font-weight: 650;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
   color: var(--vp-c-brand-1);
-  padding: 5px 10px;
-  border-radius: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
   background: var(--vp-c-brand-soft);
   flex-shrink: 0;
 }
@@ -254,38 +305,42 @@ async function copyResult() {
 .jp-input {
   flex: 1;
   min-width: 0;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 8px;
+  height: 38px;
+  padding: 0 13px;
+  border-radius: 10px;
   border: 1px solid var(--folio-border);
-  background: var(--folio-card-subtle);
+  background: var(--folio-surface-2);
   color: var(--vp-c-text-1);
   font-family: var(--vp-font-family-mono);
   font-size: 13px;
   outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
 .jp-input:focus {
   border-color: var(--vp-c-brand-1);
+  background: var(--folio-surface);
   box-shadow: 0 0 0 3px var(--vp-c-brand-soft);
 }
 
 .jp-copy-btn {
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
   border: 1px solid var(--folio-border);
-  background: var(--folio-card-bg);
+  background: var(--folio-surface);
   color: var(--vp-c-text-1);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  transition: all 150ms ease;
 }
 
 .jp-copy-btn:hover {
   border-color: var(--vp-c-brand-1);
   color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
 }
 
 .jp-presets {
@@ -298,26 +353,27 @@ async function copyResult() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 5px 10px;
   border-radius: 8px;
   border: 1px solid var(--folio-border);
-  background: var(--folio-card-subtle);
+  background: var(--folio-surface-2);
   color: var(--vp-c-text-2);
   font-size: 12px;
   cursor: pointer;
-  transition: all 150ms ease;
+  transition: all 150ms var(--folio-ease);
 }
 
 .jp-preset-chip code {
   font-size: 11.5px;
   color: var(--vp-c-brand-1);
   background: transparent;
+  border: none;
   padding: 0;
 }
 
 .jp-preset-chip.is-active,
 .jp-preset-chip:hover {
-  border-color: var(--vp-c-brand-1);
+  border-color: color-mix(in srgb, var(--vp-c-brand-1) 45%, transparent);
   background: var(--vp-c-brand-soft);
   color: var(--vp-c-text-1);
 }
@@ -338,32 +394,51 @@ async function copyResult() {
 }
 
 .jp-pane-label {
-  padding: 8px 14px;
+  padding: 9px 16px;
   font-size: 11.5px;
-  font-weight: 600;
-  color: var(--vp-c-text-2);
-  background: var(--folio-card-subtle);
+  font-weight: 650;
+  color: var(--vp-c-text-3);
+  background: var(--folio-surface-2);
   border-bottom: 1px solid var(--folio-border);
 }
 
 .jp-code {
   margin: 0;
-  padding: 14px;
+  padding: 16px;
   font-family: var(--vp-font-family-mono);
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--vp-c-text-1);
+  font-size: 12.2px;
+  line-height: 1.62;
+  color: var(--vp-c-text-2);
   overflow: auto;
-  max-height: 280px;
+  max-height: 290px;
   background: transparent;
 }
 
-.jp-code.is-result {
-  color: var(--vp-c-brand-1);
+.jp-code .tok-key {
+  color: var(--folio-syn-key);
+  font-weight: 600;
+}
+
+.jp-code .tok-str {
+  color: var(--folio-syn-str);
+}
+
+.jp-code .tok-num {
+  color: var(--folio-syn-num);
+}
+
+.jp-code .tok-bool {
+  color: var(--folio-syn-bool);
+  font-weight: 600;
+}
+
+.jp-code .tok-null {
+  color: var(--folio-syn-null);
+  font-style: italic;
 }
 
 .jp-message {
-  padding: 24px 16px;
+  padding: 28px 18px;
   font-size: 13px;
   color: var(--vp-c-text-2);
 }

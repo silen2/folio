@@ -1,6 +1,7 @@
-# 纯文本 (`.txt`) 完整指南
+# 纯文本完整指南
 
 <span class="format-pill is-txt">.txt</span>
+<span class="format-pill is-txt">等宽精排 · 盘古之白 · 正则替换</span>
 
 对于日志文件、会议速记、Prompt 草稿与纯文本笔记，Folio 提供安静、零干扰的等宽排版阅读与编辑空间。
 

@@ -1,68 +1,105 @@
+<div align="center">
+
+<img src="./src-tauri/icons/128x128@2x.png" alt="Folio Logo" width="92" height="92" />
+
 # Folio
 
-> 原名 BetterMD —— 现已更名为 **Folio**，专注多格式本地文档的极简阅读与编辑体验。
+**轻量化本地 Markdown、JSON、CSV 与纯文本桌面阅读与编辑工具**
 
-一款为本地 **Markdown、JSON、CSV 与纯文本** 打造的轻量化桌面阅读与编辑工具（基于 Tauri v2 + React + TypeScript）。
+基于 Tauri v2 + React + TypeScript 构建 · 极速启动 · 精致排版 · 100% 本地隐私
 
-- **在线操作手册（推荐查阅）**：https://silen2.github.io/folio/
-- **最新版本发布页**：https://github.com/silen2/folio/releases/latest
-- **全部历史版本与更新日志**：[CHANGELOG.md](./CHANGELOG.md) · [GitHub Releases](https://github.com/silen2/folio/releases)
+<p>
+  <a href="https://silen2.github.io/folio/">
+    <img src="https://img.shields.io/badge/Docs-在线操作手册-2563eb?style=flat-square" alt="在线操作手册" />
+  </a>
+  <a href="https://github.com/silen2/folio/releases/latest">
+    <img src="https://img.shields.io/github/v/release/silen2/folio?style=flat-square&color=1d4ed8&label=Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/silen2/folio/releases">
+    <img src="https://img.shields.io/github/downloads/silen2/folio/total?style=flat-square&color=059669&label=Downloads" alt="Total Downloads" />
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64-0f172a?style=flat-square" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20React-4f46e5?style=flat-square" alt="Tauri v2 + React" />
+</p>
+
+<p>
+  <a href="https://silen2.github.io/folio/"><strong>在线操作手册</strong></a> ·
+  <a href="https://silen2.github.io/folio/guide/getting-started">快速上手</a> ·
+  <a href="https://silen2.github.io/folio/reference/shortcuts">快捷键大全</a> ·
+  <a href="https://github.com/silen2/folio/releases/latest">下载最新版</a> ·
+  <a href="./CHANGELOG.md">更新日志</a>
+</p>
+
+</div>
+
+---
+
+## 在线操作手册
+
+Folio 已上线完整交互式文档站：**https://silen2.github.io/folio/**
+
+手册内置**实时交互主题/页宽体验台**、**32 项快捷键检索器**与 **JSONPath 在线试算演练场**，方便第一次使用时快速掌握所有隐藏效率技巧：
+
+| 专题 | 核心内容 | 直达链接 |
+| --- | --- | --- |
+| **快速上手与 Top 10 技巧** | 下载安装、Windows 文件关联、界面区域总览与新手必知效率技巧 | [进入章节 →](https://silen2.github.io/folio/guide/getting-started) |
+| **工作区、侧边栏与标签页** | 收藏文档、安全回收站、实时热重载、`.gitignore` 忽略、分页对比双栏阅读 | [进入章节 →](https://silen2.github.io/folio/guide/workspace-tabs) |
+| **搜索、替换与快速跳转** | `Ctrl+P` 中文拼音快搜、`Ctrl+F` 阅读模式高亮替换、`Ctrl+Shift+F` 双栏全局搜索 | [进入章节 →](https://silen2.github.io/folio/guide/search-navigation) |
+| **导出分享与外观个性化** | 导出 PDF / 离线 HTML / 富文本、三套主题、三档页宽、正文独立缩放、窗口置顶 | [进入章节 →](https://silen2.github.io/folio/guide/export-appearance) |
+| **交互式快捷键大全** | 支持按场景筛选与关键词搜索的 32 项全量快捷键速查中心 | [进入章节 →](https://silen2.github.io/folio/reference/shortcuts) |
+| **自动更新、代理与 FAQ** | 后台静默检查、`quiet` 静默更新、自定义代理与常见问题解答 | [进入章节 →](https://silen2.github.io/folio/guide/updates-proxy) |
+
+---
+
+## 四大格式核心能力
+
+| 格式 | 核心体验 | 详细指南 |
+| --- | --- | --- |
+| **Markdown (`.md`)** | 阅读 / 分栏 / 源码三模式与双向同步滚动；Mermaid 图表、KaTeX 公式、语法高亮复制；YAML Frontmatter 卡片、阅读模式可点击任务复选框；`Ctrl+V` 粘贴截图自动保存至 `./assets/`、本地图片全屏缩放灯箱、一键「盘古之白」、目录大纲与阅读进度条 | [Markdown 指南](https://silen2.github.io/folio/formats/markdown) |
+| **JSON (`.json`)** | CodeMirror 6 源码视图（彩虹括号、格式化 / 压缩 / 转义 / 去转义 / 校验）与交互式树形视图（关键词筛选、**JSONPath 实时查询**、悬停复制路径与值），支持对象数组一键导出 CSV | [JSON 指南](https://silen2.github.io/folio/formats/json) |
+| **CSV (`.csv`)** | 高性能 AG Grid 电子表格（排序、列筛选、全列即时搜索、行内编辑、首行表头切换、规范化），底部实时**列统计条**（行数 / 非空 / 唯一值 / 求和 / 均值 / 最值）与仅导出筛选结果 | [CSV 指南](https://silen2.github.io/folio/formats/csv) |
+| **纯文本 (`.txt`)** | 专注无干扰等宽排版，支持自定义字体字号行高、三档页宽、正文独立缩放、盘古之白与正则替换 | [纯文本指南](https://silen2.github.io/folio/formats/plaintext) |
+
+---
+
+## 核心设计理念
+
+- **本地优先与安全沙箱**：所有文档读取、本地图片加载、检索与导出均在本地完成，无账号无上传；删除文件默认移入 Windows 系统回收站，外部修改自动安全热重载并保护未保存草稿。
+- **三套阅读美学与流畅动效**：内置 **纯净白**、**暖纸白**、**深邃暗** 与 **跟随系统**，全界面平滑过渡；配备抽屉式侧边栏/目录大纲、液态分段滑块与静默淡出滚动条，同时尊重系统「减少动态效果」偏好。
+- **键盘流高效操作**：支持 `Ctrl+P` 中文拼音模糊切文件、`Ctrl+1–9` 切标签、`Ctrl+Shift+T` 恢复误关标签、文件树全键盘导航与 `Ctrl+/` 快捷键速查。
+- **无打扰静默自动更新**：桌面端启动 3 秒后台静默检查更新，支持签名校验、代理配置、无向导静默安装与升级后「新版本变化」卡片提示。
 
 ---
 
 ## 下载与安装
 
+- **最新版本发布页（推荐）**：https://github.com/silen2/folio/releases/latest
 - **Windows x64 安装包（v0.7.0）**：[`Folio_0.7.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.7.0/Folio_0.7.0_x64-setup.exe)
-- 自动注册 `.md`、`.json`、`.csv`、`.txt` 系统文件关联，并采用 `currentUser` 用户级安装模式。
+- 安装包采用 `currentUser` 用户级安装，无需管理员弹窗，并自动注册 `.md`、`.json`、`.csv`、`.txt` 文件关联。
 
-> **静默自动更新**：桌面端启动 3 秒后会在后台静默检查更新，也可以在 **设置 → 通用 → 应用更新** 手动检查并静默安装；如网络环境需要通过代理访问 GitHub，可在同一位置填写「更新代理（可选）」（例如 `http://127.0.0.1:7890`）。
-
----
-
-## 核心特性
-
-- **多主题阅读美学与流畅动效**：内置 **纯净白**、**暖纸白**、**深邃暗** 与 **跟随系统** 四种模式（平滑过渡），同步覆盖界面、Markdown 排版、Mermaid、CodeMirror 与 AG Grid；支持三档页宽、正文独立缩放（`70%–180%`）、窗口置顶、液态分段滑块与静默淡出滚动条。
-- **单窗口、多标签页与分页对比**：支持多标签并行查阅、中键关闭、`Ctrl+1–9` 直达、`Ctrl+Shift+T` 恢复已关闭标签、Chrome 风格双栏「分页对比」阅读，以及启动自动恢复上次会话。
-- **工作区安全管理与热重载**：支持收藏文档、资源管理器定位、复制完整/相对路径、回收站安全删除、上下文感知忽略与 `.gitignore` 解析、外部修改实时安全热重载及未保存草稿保护。
-- **高效检索与拼音跳转**：`Ctrl+P` 中文拼音模糊文件快搜、`Ctrl+F`/`Ctrl+H` 悬浮查找替换（含 Markdown 阅读模式正文高亮与正则）、`Ctrl+Shift+F` 全项目双栏上下文预览搜索。
-- **多格式导出与数据分析**：支持导出 PDF、离线独立 HTML 与一键复制富文本；支持 JSON 树形 **JSONPath 实时查询**与导出 CSV；支持 CSV 实时列统计条与筛选结果导出。
-
----
-
-## 四类格式能力速览
-
-| 格式 | 核心能力 | 详细手册 |
-| --- | --- | --- |
-| **Markdown (`.md`)** | 阅读/分栏/源码三模式、双向同步滚动、Mermaid 图表、KaTeX 公式、代码高亮复制、YAML Frontmatter 卡片、可点击任务列表、写作快捷键与 `Ctrl+V` 截图自动存图、本地图片全屏灯箱、盘古之白、目录大纲与阅读进度条 | [Markdown 指南](https://silen2.github.io/folio/formats/markdown) |
-| **JSON (`.json`)** | 源码（CodeMirror 6、彩虹括号、格式化/压缩/转义/去转义/校验）与树形（关键词筛选、**JSONPath 实时查询**、复制路径与值）双视图，支持一键导出 CSV | [JSON 指南](https://silen2.github.io/folio/formats/json) |
-| **CSV (`.csv`)** | AG Grid 排序、筛选、全列即时搜索、行内编辑、首行表头切换、规范化、底部**实时列统计条**与筛选结果导出 CSV | [CSV 指南](https://silen2.github.io/folio/formats/csv) |
-| **纯文本 (`.txt`)** | 无干扰等宽排版、自定义字体字号行高、页宽、正文独立缩放与盘古之白 | [纯文本指南](https://silen2.github.io/folio/formats/plaintext) |
-
-完整功能教程与交互式快捷键检索器请直接访问 **[Folio 在线操作手册](https://silen2.github.io/folio/)**。
+> 若所在网络访问 GitHub 受限，可在客户端 **偏好设置（`Ctrl+,`）→ 通用 → 应用更新** 中填写「更新代理（可选）」（例如 `http://127.0.0.1:7890`）。
 
 ---
 
 ## 本地开发与构建
 
 ```bash
-# 安装客户端依赖
+# 安装桌面端依赖并启动开发模式
 npm install
-
-# 启动桌面端开发模式
 npm run tauri dev
 
-# 运行前端测试与生产构建
+# 运行全量测试与生产构建
 npm test
 npm run build
-
-# 运行 Rust 后端测试
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# 构建 Windows NSIS 安装包
+# 打包 Windows NSIS 安装包
 npm run package:win
 
-# 本地预览或构建操作手册文档站（VitePress）
+# 本地启动或构建在线操作手册（VitePress）
 npm --prefix docs-site install
 npm run docs:dev
 npm run docs:build
 ```
+
+> 注：本项目原名 BetterMD，现已全面升级为 **Folio**。完整版本演进记录请参阅 [CHANGELOG.md](./CHANGELOG.md)。

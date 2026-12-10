@@ -1,6 +1,7 @@
-# Markdown (`.md`) 完整指南
+# Markdown 完整指南
 
 <span class="format-pill is-md">.md</span>
+<span class="format-pill is-txt">三模式 · Mermaid · KaTeX · 灯箱</span>
 
 Markdown 是 Folio 打磨最深的核心格式，兼顾 **沉浸式精致阅读** 与 **高效流畅写作**。
 

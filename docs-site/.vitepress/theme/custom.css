@@ -1,157 +1,480 @@
+/* ============================================================================
+   Folio Docs — Modern 2026 Editorial & Product Design System
+   Inspired by Linear, Vercel, Raycast & Folio's Royal Sapphire Identity
+   ============================================================================ */
+
 :root {
   --vp-font-family-base:
-    "SF Pro Text", "Segoe UI Variable Text", "Inter", "PingFang SC", "Hiragino Sans GB",
+    "Inter", "SF Pro Text", "Segoe UI Variable Text", "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --vp-font-family-mono:
     "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, "Microsoft YaHei Mono", monospace;
 
-  /* Folio Royal Sapphire Brand Palette */
+  /* Brand Palette: Refined Royal Sapphire → Indigo */
   --vp-c-brand-1: #2563eb;
   --vp-c-brand-2: #1d4ed8;
   --vp-c-brand-3: #1e40af;
-  --vp-c-brand-soft: rgba(37, 99, 235, 0.11);
+  --vp-c-brand-soft: rgba(37, 99, 235, 0.09);
 
-  --vp-home-hero-name-color: transparent;
-  --vp-home-hero-name-background: linear-gradient(125deg, #1d4ed8 0%, #2563eb 52%, #4f46e5 100%);
-  --vp-home-hero-image-background-image: radial-gradient(
-    circle,
-    rgba(37, 99, 235, 0.24) 0%,
-    rgba(79, 70, 229, 0.1) 50%,
-    transparent 74%
-  );
-  --vp-home-hero-image-filter: blur(44px);
+  /* Crisp Elevated Surfaces */
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: #f8f9fc;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #f4f6fa;
+  --vp-c-divider: rgba(15, 23, 42, 0.08);
+  --vp-c-gutter: rgba(15, 23, 42, 0.06);
 
-  --folio-card-bg: #ffffff;
-  --folio-card-subtle: #f7f8fb;
-  --folio-border: rgba(15, 23, 42, 0.1);
-  --folio-shadow: 0 8px 28px -8px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
-  --folio-kbd-bg: #f3f5f9;
-  --folio-kbd-border: rgba(15, 23, 42, 0.14);
+  --vp-c-text-1: #0f172a;
+  --vp-c-text-2: #475569;
+  --vp-c-text-3: #8391a7;
+
+  /* Custom Folio Docs Tokens */
+  --folio-surface: #ffffff;
+  --folio-surface-2: #f7f9fc;
+  --folio-surface-3: #eef2f8;
+  --folio-glass: rgba(255, 255, 255, 0.78);
+  --folio-border: rgba(15, 23, 42, 0.09);
+  --folio-border-strong: rgba(15, 23, 42, 0.16);
+  --folio-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px rgba(15, 23, 42, 0.03);
+  --folio-shadow-md:
+    0 12px 32px -12px rgba(15, 23, 42, 0.1),
+    0 2px 6px -2px rgba(15, 23, 42, 0.05);
+  --folio-shadow-lg:
+    0 32px 72px -20px rgba(15, 23, 42, 0.18),
+    0 8px 24px -8px rgba(37, 99, 235, 0.1);
+  --folio-kbd-bg: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  --folio-kbd-border: rgba(15, 23, 42, 0.15);
+  --folio-dot-color: rgba(15, 23, 42, 0.09);
+  --folio-ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Code & Syntax Accents matching Folio App */
+  --folio-syn-key: #1d4ed8;
+  --folio-syn-str: #047857;
+  --folio-syn-num: #b45309;
+  --folio-syn-bool: #7c3aed;
+  --folio-syn-null: #64748b;
+  --folio-syn-punct: #64748b;
+
+  /* Sidebar & Nav Geometry */
+  --vp-nav-height: 62px;
+  --vp-sidebar-width: 268px;
 }
 
 .dark {
   --vp-c-brand-1: #60a5fa;
   --vp-c-brand-2: #3b82f6;
   --vp-c-brand-3: #2563eb;
-  --vp-c-brand-soft: rgba(96, 165, 250, 0.15);
+  --vp-c-brand-soft: rgba(96, 165, 250, 0.14);
 
-  --vp-home-hero-name-background: linear-gradient(125deg, #93c5fd 0%, #60a5fa 50%, #a5b4fc 100%);
+  --vp-c-bg: #0b0e14;
+  --vp-c-bg-alt: #0f131c;
+  --vp-c-bg-elv: #131823;
+  --vp-c-bg-soft: #141925;
+  --vp-c-divider: rgba(255, 255, 255, 0.08);
+  --vp-c-gutter: rgba(255, 255, 255, 0.06);
 
-  --folio-card-bg: #161922;
-  --folio-card-subtle: #1d2130;
-  --folio-border: rgba(255, 255, 255, 0.1);
-  --folio-shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.45);
-  --folio-kbd-bg: #222738;
-  --folio-kbd-border: rgba(255, 255, 255, 0.16);
+  --vp-c-text-1: #f1f5f9;
+  --vp-c-text-2: #94a3b8;
+  --vp-c-text-3: #64748b;
+
+  --folio-surface: #121722;
+  --folio-surface-2: #161c2a;
+  --folio-surface-3: #1c2436;
+  --folio-glass: rgba(11, 14, 20, 0.78);
+  --folio-border: rgba(255, 255, 255, 0.09);
+  --folio-border-strong: rgba(255, 255, 255, 0.17);
+  --folio-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --folio-shadow-md: 0 18px 42px -12px rgba(0, 0, 0, 0.55);
+  --folio-shadow-lg:
+    0 36px 88px -20px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(255, 255, 255, 0.07);
+  --folio-kbd-bg: linear-gradient(180deg, #1f2637 0%, #171c29 100%);
+  --folio-kbd-border: rgba(255, 255, 255, 0.15);
+  --folio-dot-color: rgba(255, 255, 255, 0.08);
+
+  --folio-syn-key: #93c5fd;
+  --folio-syn-str: #6ee7b7;
+  --folio-syn-num: #fcd34d;
+  --folio-syn-bool: #c4b5fd;
+  --folio-syn-null: #94a3b8;
+  --folio-syn-punct: #64748b;
 }
 
-/* Polished Folio Logo in Navbar */
+/* Smooth Typography Rendering */
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  scroll-behavior: smooth;
+}
+
+/* Sleek Theme-Aware Scrollbars (no harsh OS gray bars in dark mode) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(15, 23, 42, 0.18) transparent;
+}
+
+.dark * {
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.16);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.3);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.dark *::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.dark *::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* ============================================================================
+   Glassmorphic Sticky Top Navigation
+   ============================================================================ */
+.VPNavBar {
+  background-color: var(--folio-glass) !important;
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border-bottom: 1px solid var(--folio-border) !important;
+}
+
+.VPNavBar.has-sidebar .content-body {
+  background-color: transparent !important;
+}
+
+.VPNavBar .divider {
+  display: none;
+}
+
 .VPNavBarTitle .logo {
-  height: 26px;
+  height: 28px;
+  border-radius: 7px;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.22);
+}
+
+.VPNavBarTitle .title {
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  border-bottom: none !important;
+}
+
+/* Modern Search Trigger Button */
+.DocSearch-Button,
+.VPNavBarSearchButton {
+  border-radius: 10px !important;
+  border: 1px solid var(--folio-border) !important;
+  background: var(--folio-surface-2) !important;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease !important;
+}
+
+.DocSearch-Button:hover,
+.VPNavBarSearchButton:hover {
+  border-color: var(--vp-c-brand-1) !important;
+  box-shadow: 0 0 0 3px var(--vp-c-brand-soft) !important;
+}
+
+/* ============================================================================
+   Linear-Style Modern Left Sidebar & Right Outline
+   ============================================================================ */
+.VPSidebar {
+  background-color: var(--vp-c-bg-alt) !important;
+  border-right: 1px solid var(--folio-border);
+}
+
+.VPSidebarItem.level-0 > .item > .text {
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vp-c-text-3) !important;
+  padding-bottom: 4px;
+}
+
+.VPSidebarItem.level-1 .link {
+  border-radius: 8px;
+  padding: 5px 10px !important;
+  margin: 1px 0;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.VPSidebarItem.level-1 .link:hover {
+  background-color: var(--folio-surface-3);
+}
+
+.VPSidebarItem.level-1.is-active > .item > .link {
+  background-color: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+  font-weight: 600;
+}
+
+.VPSidebarItem.level-1.is-active > .item > .link .text {
+  color: var(--vp-c-brand-1) !important;
+}
+
+.VPDocAsideOutline .outline-marker {
+  width: 2px;
+  border-radius: 999px;
+  background-color: var(--vp-c-brand-1);
+}
+
+.VPDocAsideOutline .outline-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--vp-c-text-3);
+}
+
+/* ============================================================================
+   Refined Documentation Prose, Tables, Code Blocks & Callouts
+   ============================================================================ */
+.vp-doc h1 {
+  font-size: clamp(1.9rem, 3vw, 2.35rem);
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  line-height: 1.22;
+}
+
+.vp-doc h2 {
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  border-top: 1px solid var(--folio-border);
+  margin-top: 44px;
+  padding-top: 26px;
+}
+
+.vp-doc h3 {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.vp-doc p,
+.vp-doc li {
+  font-size: 15px;
+  line-height: 1.78;
+}
+
+.vp-doc a {
+  text-decoration: none;
+  font-weight: 500;
+  border-bottom: 1px solid color-mix(in srgb, var(--vp-c-brand-1) 30%, transparent);
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
+.vp-doc a:hover {
+  border-bottom-color: var(--vp-c-brand-1);
+}
+
+.vp-doc .header-anchor,
+.vp-doc .no-link-underline {
+  border-bottom: none !important;
+}
+
+/* Clean Borderless-Feel Modern Tables */
+.vp-doc table {
+  width: 100%;
+  display: table;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--folio-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--folio-surface);
+  box-shadow: var(--folio-shadow-sm);
+  margin: 20px 0;
+}
+
+.vp-doc th {
+  background: var(--folio-surface-2);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--vp-c-text-2);
+  text-align: left;
+  border: none !important;
+  border-bottom: 1px solid var(--folio-border) !important;
+  padding: 11px 16px;
+}
+
+.vp-doc td {
+  border: none !important;
+  border-bottom: 1px solid var(--folio-border) !important;
+  padding: 11px 16px;
+  font-size: 14px;
+  vertical-align: top;
+}
+
+.vp-doc tr:last-child td {
+  border-bottom: none !important;
+}
+
+.vp-doc tr {
+  background-color: transparent !important;
+  transition: background-color 120ms ease;
+}
+
+.vp-doc tbody tr:hover {
+  background-color: var(--folio-surface-2) !important;
+}
+
+/* Crisp Inline Code & Fenced Code Blocks */
+.vp-doc :not(pre) > code {
+  font-size: 0.86em;
+  padding: 2px 6px;
   border-radius: 6px;
+  border: 1px solid var(--folio-border);
+  background: var(--folio-surface-2);
+  color: var(--vp-c-brand-1);
 }
 
-.VPHero .image-src {
-  max-width: 220px;
-  border-radius: 36px;
-  box-shadow: 0 24px 60px -12px rgba(37, 99, 235, 0.34);
+.vp-doc div[class*="language-"] {
+  border-radius: 12px;
+  border: 1px solid var(--folio-border);
+  box-shadow: var(--folio-shadow-sm);
 }
 
-/* Crisp Tactile Keycaps matching Folio App */
+/* Modern Custom Callout Containers */
+.vp-doc .custom-block {
+  border-radius: 12px;
+  border: 1px solid var(--folio-border);
+  border-left: 3px solid var(--vp-c-brand-1);
+  background: var(--folio-surface-2);
+  padding: 16px 20px;
+}
+
+.vp-doc .custom-block.tip {
+  border-left-color: #10b981;
+  background: color-mix(in srgb, #10b981 6%, var(--folio-surface));
+}
+
+.vp-doc .custom-block.warning {
+  border-left-color: #f59e0b;
+  background: color-mix(in srgb, #f59e0b 7%, var(--folio-surface));
+}
+
+.vp-doc .custom-block-title {
+  font-weight: 700;
+  font-size: 13.5px;
+  margin-bottom: 4px;
+}
+
+/* Tactile 3D Keycaps */
 .vp-doc kbd,
 .folio-kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
+  min-width: 24px;
   padding: 2px 7px;
   font-family: var(--vp-font-family-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--vp-c-text-1);
   background: var(--folio-kbd-bg);
   border: 1px solid var(--folio-kbd-border);
   border-bottom-width: 2px;
   border-radius: 6px;
-  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.04);
+  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.06);
   white-space: nowrap;
 }
 
-/* Format Tag Pills */
+/* Format Accent Badges */
 .format-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
+  gap: 6px;
+  padding: 3px 11px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-weight: 650;
+  letter-spacing: 0.01em;
   vertical-align: middle;
+  margin-right: 6px;
+  border: 1px solid transparent;
 }
 
 .format-pill.is-md {
   color: #1d4ed8;
-  background: rgba(37, 99, 235, 0.1);
+  background: rgba(37, 99, 235, 0.09);
+  border-color: rgba(37, 99, 235, 0.18);
 }
 
 .format-pill.is-json {
   color: #b45309;
-  background: rgba(217, 119, 6, 0.12);
+  background: rgba(217, 119, 6, 0.1);
+  border-color: rgba(217, 119, 6, 0.2);
 }
 
 .format-pill.is-csv {
   color: #047857;
-  background: rgba(5, 150, 105, 0.12);
+  background: rgba(5, 150, 105, 0.1);
+  border-color: rgba(5, 150, 105, 0.2);
 }
 
 .format-pill.is-txt {
   color: #475569;
-  background: rgba(100, 116, 139, 0.13);
+  background: rgba(100, 116, 139, 0.11);
+  border-color: rgba(100, 116, 139, 0.2);
 }
 
 .dark .format-pill.is-md {
   color: #93c5fd;
-  background: rgba(59, 130, 246, 0.18);
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(96, 165, 250, 0.25);
 }
 
 .dark .format-pill.is-json {
   color: #fcd34d;
-  background: rgba(245, 158, 11, 0.18);
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.25);
 }
 
 .dark .format-pill.is-csv {
   color: #6ee7b7;
-  background: rgba(16, 185, 129, 0.18);
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.25);
 }
 
 .dark .format-pill.is-txt {
   color: #cbd5e1;
-  background: rgba(148, 163, 184, 0.18);
+  background: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.25);
 }
 
-/* Home Feature Card Hover Lift */
-.VPFeatures .VPFeature {
-  transition:
-    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 200ms ease,
-    box-shadow 200ms ease;
-}
-
-.VPFeatures .VPFeature:hover {
-  transform: translateY(-2px);
-  border-color: var(--vp-c-brand-1);
-  box-shadow: var(--folio-shadow);
-}
-
-/* Interactive Container Shell shared by Vue Demo Widgets */
+/* Shared Interactive Widget Chrome */
 .folio-widget {
-  margin: 20px 0 24px;
+  margin: 24px 0 28px;
   border: 1px solid var(--folio-border);
-  border-radius: 14px;
-  background: var(--folio-card-bg);
-  box-shadow: var(--folio-shadow);
+  border-radius: 16px;
+  background: var(--folio-surface);
+  box-shadow: var(--folio-shadow-md);
   overflow: hidden;
 }
 
@@ -162,15 +485,15 @@
   justify-content: space-between;
   gap: 12px;
   padding: 14px 18px;
-  background: var(--folio-card-subtle);
+  background: var(--folio-surface-2);
   border-bottom: 1px solid var(--folio-border);
 }
 
 .folio-widget-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 14px;
+  gap: 10px;
+  font-size: 13.5px;
   font-weight: 650;
   color: var(--vp-c-text-1);
 }
@@ -178,14 +501,37 @@
 .folio-widget-badge {
   font-size: 11px;
   font-weight: 600;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--vp-c-brand-soft);
   color: var(--vp-c-brand-1);
 }
 
-/* Clean Table Readability */
-.vp-doc table {
-  width: 100%;
-  display: table;
+/* Refined Prev/Next Doc Footer Cards */
+.VPDocFooter .pager-link {
+  border-radius: 12px !important;
+  border: 1px solid var(--folio-border) !important;
+  background: var(--folio-surface) !important;
+  transition:
+    border-color 160ms ease,
+    transform 160ms var(--folio-ease),
+    box-shadow 160ms ease !important;
+}
+
+.VPDocFooter .pager-link:hover {
+  border-color: var(--vp-c-brand-1) !important;
+  transform: translateY(-1px);
+  box-shadow: var(--folio-shadow-md);
+}
+
+.VPFooter {
+  border-top: 1px solid var(--folio-border) !important;
+  background-color: var(--vp-c-bg-alt) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
 }

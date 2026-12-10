@@ -12,7 +12,6 @@ interface ShortcutItem {
 }
 
 const ITEMS: ShortcutItem[] = [
-  // 文件与标签页
   {
     id: "save",
     category: "文件与标签页",
@@ -61,8 +60,6 @@ const ITEMS: ShortcutItem[] = [
     note: "在顶部任意标签上点击鼠标滚轮中键即可关闭。",
     tags: ["鼠标", "中键", "关闭"],
   },
-
-  // 搜索与跳转
   {
     id: "quick-open",
     category: "搜索与跳转",
@@ -76,7 +73,7 @@ const ITEMS: ShortcutItem[] = [
     category: "搜索与跳转",
     label: "文件内查找",
     keys: ["Ctrl+F"],
-    note: "在右上角弹出轻量悬浮查找条，Markdown 阅读模式下直接正文高亮并滚动定位。",
+    note: "右上角轻量悬浮查找条，Markdown 阅读模式下直接正文高亮并滚动定位。",
     customizable: true,
     tags: ["搜索", "查找", "高亮", "find"],
   },
@@ -105,8 +102,6 @@ const ITEMS: ShortcutItem[] = [
     note: "在悬浮查找条聚焦时快速遍历当前文档所有命中位置。",
     tags: ["下一处", "上一处", "匹配"],
   },
-
-  // 阅读与视图
   {
     id: "zoom-in-out",
     category: "阅读与视图",
@@ -155,8 +150,6 @@ const ITEMS: ShortcutItem[] = [
     note: "适用于查找条、菜单、设置窗口、快捷键面板与全屏图片灯箱。",
     tags: ["取消", "退出", "关闭"],
   },
-
-  // 侧边栏文件树
   {
     id: "tree-nav",
     category: "侧边栏文件树",
@@ -197,8 +190,6 @@ const ITEMS: ShortcutItem[] = [
     note: "经确认后移入 Windows 回收站，可随时还原，避免误删不可逆。",
     tags: ["删除", "回收站", "trash"],
   },
-
-  // Markdown 写作
   {
     id: "md-bold",
     category: "Markdown 写作",
@@ -263,8 +254,6 @@ const ITEMS: ShortcutItem[] = [
     note: "截图自动写入当前文档同级 ./assets/image-*.png 并插入相对路径图片语法。",
     tags: ["截图", "图片", "粘贴", "assets"],
   },
-
-  // 图片灯箱
   {
     id: "lightbox-zoom",
     category: "图片灯箱",
@@ -333,15 +322,24 @@ const groupedItems = computed(() => {
   <div class="folio-widget shortcut-explorer">
     <div class="folio-widget-header">
       <div class="folio-widget-title">
-        <span>交互式快捷键检索器</span>
-        <span class="folio-widget-badge">{{ filteredItems.length }} / {{ ITEMS.length }} 项</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--vp-c-brand-1)">
+          <rect x="2" y="4" width="20" height="16" rx="2" />
+          <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10" />
+        </svg>
+        <span>快捷键检索中心</span>
+        <span class="folio-widget-badge">{{ filteredItems.length }} / {{ ITEMS.length }}</span>
       </div>
+
       <div class="shortcut-search-wrap">
+        <svg class="shortcut-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
         <input
           v-model="query"
-          type="search"
+          type="text"
           class="shortcut-search-input"
-          placeholder="搜索功能、场景或按键，如：拼音、截图、Ctrl+P…"
+          placeholder="搜索功能、场景或按键（如：拼音、截图、Ctrl+P）"
           aria-label="筛选快捷键"
         />
         <button
@@ -372,7 +370,7 @@ const groupedItems = computed(() => {
 
     <div class="shortcut-body">
       <div v-if="groupedItems.length === 0" class="shortcut-empty">
-        没有匹配「{{ query }}」的快捷键，换个关键词试试（例如：保存、拼音、截图、回收站）。
+        没有匹配「{{ query }}」的快捷键，试试搜索：保存、拼音、截图、回收站、缩放。
       </div>
 
       <section
@@ -402,20 +400,28 @@ const groupedItems = computed(() => {
 
 <style scoped>
 .shortcut-search-wrap {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   flex: 1 1 260px;
-  max-width: 380px;
+  max-width: 390px;
+}
+
+.shortcut-search-icon {
+  position: absolute;
+  left: 11px;
+  color: var(--vp-c-text-3);
+  pointer-events: none;
 }
 
 .shortcut-search-input {
   width: 100%;
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
+  height: 36px;
+  padding: 0 12px 0 33px;
+  border-radius: 10px;
   border: 1px solid var(--folio-border);
-  background: var(--folio-card-bg);
+  background: var(--folio-surface);
   color: var(--vp-c-text-1);
   font-size: 13px;
   outline: none;
@@ -428,13 +434,14 @@ const groupedItems = computed(() => {
 }
 
 .shortcut-clear-btn {
-  padding: 4px 10px;
+  padding: 5px 10px;
   font-size: 12px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid var(--folio-border);
-  background: var(--folio-card-bg);
+  background: var(--folio-surface);
   color: var(--vp-c-text-2);
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .shortcut-tabs {
@@ -443,22 +450,22 @@ const groupedItems = computed(() => {
   gap: 6px;
   padding: 12px 18px;
   border-bottom: 1px solid var(--folio-border);
-  background: var(--folio-card-bg);
+  background: var(--folio-surface);
 }
 
 .shortcut-tab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 11px;
+  padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: var(--folio-card-subtle);
+  background: var(--folio-surface-2);
   color: var(--vp-c-text-2);
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 550;
   cursor: pointer;
-  transition: all 150ms ease;
+  transition: all 150ms var(--folio-ease);
 }
 
 .shortcut-tab:hover {
@@ -470,60 +477,67 @@ const groupedItems = computed(() => {
   background: var(--vp-c-brand-soft);
   color: var(--vp-c-brand-1);
   border-color: color-mix(in srgb, var(--vp-c-brand-1) 30%, transparent);
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .shortcut-tab-count {
   font-size: 11px;
-  opacity: 0.78;
+  opacity: 0.72;
+  font-family: var(--vp-font-family-mono);
 }
 
 .shortcut-body {
-  padding: 16px 18px 20px;
+  padding: 18px 18px 22px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 22px;
 }
 
 .shortcut-empty {
-  padding: 28px 16px;
+  padding: 32px 16px;
   text-align: center;
   color: var(--vp-c-text-2);
   font-size: 13.5px;
 }
 
 .shortcut-group-heading {
-  margin: 0 0 10px;
-  font-size: 12.5px;
-  font-weight: 650;
-  letter-spacing: 0.03em;
-  color: var(--vp-c-text-2);
+  margin: 0 0 11px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--vp-c-text-3);
 }
 
 .shortcut-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 11px;
 }
 
 .shortcut-card {
-  padding: 12px 14px;
-  border-radius: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
   border: 1px solid var(--folio-border);
-  background: var(--folio-card-subtle);
-  transition: border-color 150ms ease, transform 150ms ease;
+  background: var(--folio-surface-2);
+  transition:
+    border-color 160ms ease,
+    transform 180ms var(--folio-ease),
+    box-shadow 180ms ease;
 }
 
 .shortcut-card:hover {
   border-color: color-mix(in srgb, var(--vp-c-brand-1) 45%, var(--folio-border));
   transform: translateY(-1px);
+  box-shadow: var(--folio-shadow-sm);
 }
 
 .shortcut-card-top {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
 }
 
 .shortcut-card-title-row {
@@ -535,14 +549,14 @@ const groupedItems = computed(() => {
 
 .shortcut-card-label {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--vp-c-text-1);
 }
 
 .shortcut-custom-tag {
   font-size: 10.5px;
-  font-weight: 600;
-  padding: 1px 6px;
+  font-weight: 650;
+  padding: 1px 7px;
   border-radius: 999px;
   background: rgba(16, 185, 129, 0.14);
   color: #059669;
@@ -561,9 +575,9 @@ const groupedItems = computed(() => {
 }
 
 .shortcut-card-note {
-  margin: 7px 0 0;
+  margin: 8px 0 0;
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.58;
   color: var(--vp-c-text-2);
 }
 </style>

@@ -1,6 +1,7 @@
-# CSV (`.csv`) 完整指南
+# CSV 完整指南
 
 <span class="format-pill is-csv">.csv</span>
+<span class="format-pill is-txt">AG Grid 表格 · 列统计 · 筛选导出</span>
 
 Folio 内置高性能 **AG Grid** 数据表格引擎与 **纯文本源码视图**，打开上万行 CSV 依然丝滑流畅，并自带轻量数据分析统计条。
 
