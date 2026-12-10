@@ -63,7 +63,7 @@ Tauri v2 + React + TypeScript 기반 · 즉각 실행 · 정교한 타이포그�
 | 형식 | 주요 기능 | 상세 가이드 |
 | --- | --- | --- |
 | **Markdown (`.md`)** | 읽기 / 분할 / 편집 3가지 모드 및 양방향 스크롤 동기화; Mermaid 다이어그램, KaTeX 수식, 구문 강조 복사; YAML Frontmatter 카드, 읽기 모드 클릭형 작업 체크박스; `Ctrl+V` 스크린샷 `./assets/` 자동 저장, 전체 화면 이미지 라이트박스, 자동 띄어쓰기, Scroll Spy 목차 및 2px 진행 바 | [Markdown 가이드](https://silen2.github.io/folio/ko/formats/markdown) |
-| **JSON (`.json`)** | CodeMirror 6 소스(레인보우 괄호, 서식 정리 / 압축 / 이스케이프 / 언이스케이프 / 검증)와 인터랙티브 트리 뷰(키워드 필터, **실시간 JSONPath 쿼리**, 경로·값 복사), 원클릭 **CSV 내보내기** | [JSON 가이드](https://silen2.github.io/folio/ko/formats/json) |
+| **JSON (`.json`)** | **원본 / 트리 / 테이블 3-뷰 JSON 워크벤치**: 실시간 구문 진단·Sticky JSONPath·Redis 언이스케이프·비표준 JSON 복구·**Java 클래스 생성(Fastjson / Jackson / Lombok)**·**구조화 JSON Diff**; 트리 스마트 요약·타임스탬프/색상/내장 JSON 칩·인라인 비주얼 편집·제로 설정 이상 감지·**Godot 대화 트리 ↔ 번역 CSV 실시간 연동(BBCode 듀얼 모드 및 노드 이동/미리읽기)**; ES `_source` 자동 언래핑 테이블 뷰 및 CSV 내보내기 | [JSON 가이드](https://silen2.github.io/folio/ko/formats/json) |
 | **CSV (`.csv`)** | 고성능 AG Grid 표(정렬, 열 필터, 전체 열 즉시 검색, 인라인 편집, 헤더 행 전환, 정규화), 하단 실시간 **열 통계 바**(행 수·값 있음·고유값·합계·평균·최솟값/최댓값) 및 필터 결과 CSV 내보내기 | [CSV 가이드](https://silen2.github.io/folio/ko/formats/csv) |
 | **일반 텍스트 (`.txt`)** | 방해 없는 고정폭 조판. 글꼴·크기·줄 간격 사용자 지정, 3단계 페이지 너비, 본문 단독 확대/축소, 자동 띄어쓰기 및 정규식 바꾸기 | [일반 텍스트 가이드](https://silen2.github.io/folio/ko/formats/plaintext) |
 

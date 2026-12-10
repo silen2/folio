@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -414,6 +415,275 @@ describe("EditorHeader and MarkdownEditor", () => {
     expect(screen.getByText("count")).toBeInTheDocument();
     fireEvent.click(screen.getAllByTitle(/复制路径/)[0]);
     expect(onNotify).toHaveBeenCalledWith("已复制路径");
+  });
+
+  it("renders Module 2 smart summaries, timestamp chips, color picker, and embedded JSON inspector", () => {
+    const initialJson = JSON.stringify(
+      {
+        dialogue: {
+          id: "DLG_010",
+          speaker: "Hero",
+          accent: "#2563EBCC",
+          createdAt: 1700000000,
+          payload: '{"quest":"Q1","reward":50}',
+        },
+      },
+      null,
+      2,
+    );
+
+    const onChange = vi.fn();
+    const onNotify = vi.fn();
+
+    render(
+      <JsonTreeView
+        value={initialJson}
+        onChange={onChange}
+        onSwitchToCode={vi.fn()}
+        onNotify={onNotify}
+        t={t}
+      />,
+    );
+
+    // 1. Timestamp chip renders and copies formatted local time on click
+    const tsBtn = screen.getByTitle(/本地时间：/);
+    expect(tsBtn).toBeInTheDocument();
+    fireEvent.click(tsBtn);
+    expect(onNotify).toHaveBeenCalledWith(expect.stringMatching(/^已复制时间：/));
+
+    // 2. Color picker swatch writes back updated hex preserving alpha & uppercase
+    const colorInput = screen.getByLabelText(/点击取色并回写 JSON/);
+    fireEvent.change(colorInput, { target: { value: "#ff0055" } });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(onChange.mock.calls[0][0] as string).dialogue.accent).toBe("#FF0055CC");
+
+    // 3. Embedded JSON chip opens inspector modal and saves re-escaped JSON back
+    const embeddedChip = screen.getByTitle(/内嵌 JSON（2 项）/);
+    fireEvent.click(embeddedChip);
+    const dialog = screen.getByRole("dialog", { name: "内嵌转义 JSON 检查器" });
+    expect(dialog).toBeInTheDocument();
+    const textarea = screen.getByRole("textbox", { name: "内嵌转义 JSON 检查器" });
+    fireEvent.change(textarea, { target: { value: '{\n  "quest": "Q2",\n  "reward": 100\n}' } });
+    fireEvent.click(screen.getByRole("button", { name: "保存并转义回写" }));
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(onChange.mock.calls[1][0] as string).dialogue.payload).toBe(
+      '{"quest":"Q2","reward":100}',
+    );
+
+    // 4. Unwrap embedded JSON as native object
+    fireEvent.click(screen.getByTitle(/内嵌 JSON（2 项）/));
+    fireEvent.click(screen.getByRole("button", { name: "展开为原生对象" }));
+    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(onChange.mock.calls[2][0] as string).dialogue.payload).toEqual({
+      quest: "Q1",
+      reward: 50,
+    });
+
+    // 5. Collapsing all reveals smart summary chips on the collapsed container row
+    fireEvent.click(screen.getByRole("button", { name: "全部折叠" }));
+    expect(screen.getByText("DLG_010")).toBeInTheDocument();
+    expect(screen.getByText("Hero")).toBeInTheDocument();
+
+    // 6. Toggling semantic chips off hides smart summaries cleanly
+    fireEvent.click(screen.getByRole("button", { name: "语义芯片" }));
+    expect(screen.queryByText("DLG_010")).not.toBeInTheDocument();
+  });
+
+  it("supports Module 3 Godot CSV binding, BBCode bubbles, inline CSV edit, node jump & playtest", async () => {
+    window.localStorage.clear();
+    const csvPath = "D:\\godot\\loc\\dialogue.csv";
+    const csvContent = [
+      "keys,zh,en",
+      "DLG_INTRO,[b]勇者[/b]{name}，欢迎！,Welcome {name}!",
+      "OPT_GO,立刻出发,Let's go",
+      "DLG_NEXT,,Go ahead",
+    ].join("\n");
+
+    const dialogueJson = JSON.stringify(
+      {
+        start_node: "intro",
+        nodes: {
+          intro: {
+            speaker: "Guide",
+            text_code: "DLG_INTRO",
+            choices: [
+              { text_code: "OPT_GO", next_id: "next_scene" },
+              { text_code: "DLG_DEAD_CODE", next_id: "missing_id" },
+            ],
+          },
+          next_scene: {
+            speaker: "Guide",
+            text_code: "DLG_NEXT",
+            next_id: "END",
+          },
+          orphan_node: {
+            speaker: "Ghost",
+            text_code: "DLG_INTRO",
+          },
+        },
+      },
+      null,
+      2,
+    );
+
+    const workspaceTree = [
+      {
+        name: "loc",
+        path: "D:\\godot\\loc",
+        is_dir: true,
+        children: [
+          { name: "dialogue.csv", path: csvPath, is_dir: false, extension: "csv" as const },
+        ],
+      },
+    ];
+    const openTabs = [
+      {
+        node: { name: "dialogue.csv", path: csvPath, is_dir: false, extension: "csv" as const },
+        content: csvContent,
+        savedContent: csvContent,
+        viewMode: "split" as const,
+        jsonViewMode: "code" as const,
+        csvViewMode: "table" as const,
+        csvHasHeader: true,
+      },
+    ];
+
+    const onSyncExternalFile = vi.fn().mockResolvedValue(undefined);
+    const onNotify = vi.fn();
+
+    render(
+      <JsonTreeView
+        value={dialogueJson}
+        onChange={vi.fn()}
+        onSwitchToCode={vi.fn()}
+        onNotify={onNotify}
+        workspaceRoot="D:\\godot"
+        workspaceTree={workspaceTree}
+        openTabs={openTabs}
+        onSyncExternalFile={onSyncExternalFile}
+        t={t}
+      />,
+    );
+
+    // Expand all nodes so nested fields are visible
+    fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
+
+    // 1. Bind CSV folder via modal
+    fireEvent.click(screen.getByRole("button", { name: "绑定翻译 CSV" }));
+    const dialog = screen.getByRole("dialog", { name: "绑定 Godot 翻译 CSV" });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/loc\s*1 CSV/i));
+    fireEvent.click(screen.getByRole("button", { name: "完成绑定" }));
+
+    // 2. Dialogue bubble renders Godot BBCode & variable chip
+    const bubbles = await screen.findAllByTitle(/点击就地编辑多语种译文/);
+    const bubble = bubbles[0];
+    expect(bubble.textContent).toContain("勇者");
+    expect(bubble.textContent).toContain("{name}");
+
+    // Missing zh translation & dead code warnings show up
+    expect(screen.getByText(/缺少「zh」译文/)).toBeInTheDocument();
+    expect(screen.getByText(/未在绑定 CSV 中找到 code「DLG_DEAD_CODE」/)).toBeInTheDocument();
+
+    // 3. Click dialogue bubble -> edit translation -> save back to CSV
+    fireEvent.click(bubble);
+    expect(screen.getByRole("dialog", { name: "编辑多语种台词" })).toBeInTheDocument();
+    const zhInput = screen.getByLabelText("zh");
+    fireEvent.change(zhInput, { target: { value: "[b]新台词[/b]" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存回写 CSV" }));
+    await vi.waitFor(() => expect(onSyncExternalFile).toHaveBeenCalledTimes(1));
+    expect(onSyncExternalFile.mock.calls[0][0]).toBe(csvPath);
+    expect(onSyncExternalFile.mock.calls[0][1]).toContain("DLG_INTRO,[b]新台词[/b]");
+
+    // 4. Dialogue node jump & back history + broken ref & orphan badge
+    expect(screen.getByText("死链引用：1 处")).toBeInTheDocument();
+    expect(screen.getByText("孤立节点：1 个")).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("跳转到节点 next_scene"));
+    expect(onNotify).toHaveBeenCalledWith("已跳转到节点：next_scene");
+    expect(screen.getByText(/返回上级跳转/)).toBeInTheDocument();
+
+    // 5. Dialogue Playtest walkthrough modal
+    fireEvent.click(screen.getByRole("button", { name: "试读对话" }));
+    const playtestDialog = screen.getByRole("dialog", { name: "Godot 对话走查试读" });
+    expect(playtestDialog).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /立刻出发.*next_scene/ }));
+    expect(screen.getByText("对话结束")).toBeInTheDocument();
+  });
+
+  it("supports Module 4 in-place boolean toggle, value edit, smart clone, skeleton append, key rename, delete & undo/redo", () => {
+    function StatefulTreeHarness() {
+      const [doc, setDoc] = useState(
+        JSON.stringify(
+          {
+            active: true,
+            count: 5,
+            items: [{ id: 1001, title: "Sword" }],
+          },
+          null,
+          2,
+        ),
+      );
+      return (
+        <>
+          <pre data-testid="raw-json">{doc}</pre>
+          <JsonTreeView
+            value={doc}
+            onChange={setDoc}
+            onSwitchToCode={vi.fn()}
+            onNotify={vi.fn()}
+            t={t}
+          />
+        </>
+      );
+    }
+
+    render(<StatefulTreeHarness />);
+    const readJson = () => JSON.parse(screen.getByTestId("raw-json").textContent || "{}");
+
+    // 1. Toggle boolean directly
+    fireEvent.click(screen.getByTitle("点击切换布尔值"));
+    expect(readJson().active).toBe(false);
+
+    // 2. Edit number value inline
+    fireEvent.click(screen.getByLabelText("编辑值 $.count"));
+    const valInput = screen.getByLabelText("编辑值");
+    fireEvent.change(valInput, { target: { value: "42" } });
+    fireEvent.click(screen.getByLabelText("保存编辑"));
+    expect(readJson().count).toBe(42);
+
+    // 3. Smart clone array item -> id auto-increments 1001 -> 1002
+    fireEvent.click(screen.getByLabelText("克隆 $.items[0]"));
+    expect(readJson().items).toHaveLength(2);
+    expect(readJson().items[1]).toEqual({ id: 1002, title: "Sword" });
+
+    // 4. Skeleton append array item -> id auto-increments -> 1003 with empty title
+    fireEvent.click(screen.getByLabelText("按骨架追加元素 $.items"));
+    expect(readJson().items).toHaveLength(3);
+    expect(readJson().items[2]).toEqual({ id: 1003, title: "" });
+
+    // 5. Add field to root object
+    fireEvent.click(screen.getByLabelText("添加字段 $"));
+    fireEvent.change(screen.getByLabelText("输入新键名…"), { target: { value: "version" } });
+    fireEvent.click(screen.getByLabelText("添加字段"));
+    expect(readJson().version).toBe("");
+
+    // 6. Rename key inline
+    fireEvent.doubleClick(screen.getByText("version"));
+    const keyInput = screen.getByLabelText("双击重命名键");
+    fireEvent.change(keyInput, { target: { value: "rev" } });
+    fireEvent.keyDown(keyInput, { key: "Enter" });
+    expect(readJson().rev).toBe("");
+    expect("version" in readJson()).toBe(false);
+
+    // 7. Delete node
+    fireEvent.click(screen.getByLabelText("删除节点 $.rev"));
+    expect("rev" in readJson()).toBe(false);
+
+    // 8. Undo restores deleted key, Redo deletes it again
+    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+    expect("rev" in readJson()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "重做" }));
+    expect("rev" in readJson()).toBe(false);
   });
 });
 

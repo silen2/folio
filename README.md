@@ -63,7 +63,7 @@ Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式�
 | 格式 | 核心体验 | 详细指南 |
 | --- | --- | --- |
 | **Markdown (`.md`)** | 阅读 / 分栏 / 源码三模式与双向同步滚动；Mermaid 图表、KaTeX 公式、语法高亮复制；YAML Frontmatter 卡片、阅读模式可点击任务复选框；`Ctrl+V` 粘贴截图自动保存至 `./assets/`、本地图片全屏缩放灯箱、一键「盘古之白」、目录大纲与阅读进度条 | [Markdown 指南](https://silen2.github.io/folio/formats/markdown) |
-| **JSON (`.json`)** | CodeMirror 6 源码视图（彩虹括号、格式化 / 压缩 / 转义 / 去转义 / 校验）与交互式树形视图（关键词筛选、**JSONPath 实时查询**、悬停复制路径与值），支持对象数组一键导出 CSV | [JSON 指南](https://silen2.github.io/folio/formats/json) |
+| **JSON (`.json`)** | **源码 / 树形 / 表格三视图工作台**：实时红线诊断、Sticky JSONPath、Redis 去转义、脏串修复、**Java 实体类生成（Fastjson / Jackson / Lombok）**、**结构化 JSON Diff**；树形智能摘要、时间戳/色块/内嵌 JSON 芯片、原地可视化编辑、零配置异常检测、**Godot 对话树 ↔ 翻译 CSV 实时映射（BBCode 双态渲染 & 节点跳转试读）**；表格视图自动解壳 ES `_source` 并支持同构字典表与导出 CSV | [JSON 指南](https://silen2.github.io/folio/formats/json) |
 | **CSV (`.csv`)** | 高性能 AG Grid 电子表格（排序、列筛选、全列即时搜索、行内编辑、首行表头切换、规范化），底部实时**列统计条**（行数 / 非空 / 唯一值 / 求和 / 均值 / 最值）与仅导出筛选结果 | [CSV 指南](https://silen2.github.io/folio/formats/csv) |
 | **纯文本 (`.txt`)** | 专注无干扰等宽排版，支持自定义字体字号行高、三档页宽、正文独立缩放、盘古之白与正则替换 | [纯文本指南](https://silen2.github.io/folio/formats/plaintext) |
 

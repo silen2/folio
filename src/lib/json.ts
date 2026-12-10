@@ -1,5 +1,11 @@
 import Papa from "papaparse";
 import type { JsonTransform } from "../types/workspace";
+import {
+  minifyAndEscapeJson,
+  repairDirtyJson,
+  smartUnescapeJson,
+  sortJsonKeysDeep,
+} from "./jsonTools";
 
 export function transformJson(content: string, action: JsonTransform): string {
   if (action === "validate") {
@@ -9,6 +15,10 @@ export function transformJson(content: string, action: JsonTransform): string {
   if (action === "format") return JSON.stringify(JSON.parse(content), null, 2);
   if (action === "minify") return JSON.stringify(JSON.parse(content));
   if (action === "escape") return JSON.stringify(content).slice(1, -1);
+  if (action === "sortKeys") return sortJsonKeysDeep(content);
+  if (action === "smartUnescape") return smartUnescapeJson(content).result;
+  if (action === "minifyEscape") return minifyAndEscapeJson(content);
+  if (action === "repair") return repairDirtyJson(content);
   return JSON.parse(`"${content}"`) as string;
 }
 

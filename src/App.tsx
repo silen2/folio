@@ -145,6 +145,9 @@ import { ErrorDialog } from "./components/overlays/ErrorDialog";
 const LazyJsonEditor = lazy(() =>
   import("./components/editors/JsonEditor").then((mod) => ({ default: mod.JsonEditor })),
 );
+const LazyJsonTableView = lazy(() =>
+  import("./components/editors/JsonTableView").then((mod) => ({ default: mod.JsonTableView })),
+);
 const LazyCsvEditor = lazy(() =>
   import("./components/editors/CsvEditor").then((mod) => ({ default: mod.CsvEditor })),
 );
@@ -281,6 +284,7 @@ export function App() {
   const [previewMatchCount, setPreviewMatchCount] = useState<number | null>(null);
 
   const [pendingSearchFocus, setPendingSearchFocus] = useState<SearchFocus>();
+  const [workspaceChangeTick, setWorkspaceChangeTick] = useState(0);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState>();
   const [tabMenu, setTabMenu] = useState<TabContextMenuState>();
@@ -587,6 +591,7 @@ export function App() {
       const currentRoot = rootRef.current;
       if (!currentRoot || !samePath(currentRoot, event.root)) return;
 
+      setWorkspaceChangeTick((v) => v + 1);
       void rescan(currentRoot);
       clearWorkspaceImageCache();
 
@@ -1789,8 +1794,16 @@ export function App() {
             ? "已压缩"
             : action === "escape"
               ? "已转义"
-              : "已去转义";
-      showToolFeedback(t(msgKey));
+              : action === "sortKeys"
+                ? "已按 Key 递归排序"
+                : action === "smartUnescape"
+                  ? "已智能去转义并格式化"
+                  : action === "minifyEscape"
+                    ? "已压缩并转义"
+                    : action === "repair"
+                      ? "已自动修复并格式化"
+                      : "已去转义";
+      showToolFeedback(t(msgKey), "success");
     } catch (reason) {
       setErrorMessage(t("JSON 操作失败：{reason}", { reason: String(reason) }));
     }
@@ -2508,6 +2521,35 @@ export function App() {
     }
   }, [current, isComparingActive, showToolFeedback, t]);
 
+  const handleSyncExternalFile = useCallback(
+    async (path: string, nextContent: string) => {
+      const currentRoot = rootRef.current;
+      if (!currentRoot) return;
+      const key = normalizePathKey(path);
+      recentSelfSavesRef.current.set(key, Date.now());
+      await writeWorkspaceTextFile(currentRoot, path, nextContent);
+      recentSelfSavesRef.current.set(key, Date.now());
+      updateTabByPath(path, (tab) => ({
+        ...tab,
+        content: nextContent,
+        savedContent: nextContent,
+        externalChange: undefined,
+      }));
+      setWorkspaceChangeTick((v) => v + 1);
+    },
+    [updateTabByPath],
+  );
+
+  const handleOpenFileAtLine = useCallback(
+    (path: string, line: number, query = "") => {
+      const targetNode = findNodeByPath(tree, path);
+      if (!targetNode || targetNode.is_dir) return;
+      setPendingSearchFocus({ path: targetNode.path, line, query });
+      void openFileInTab(targetNode);
+    },
+    [openFileInTab, tree],
+  );
+
   const handleExportJsonToCsv = useCallback(async () => {
     if (!current || current.extension !== "json") return;
     try {
@@ -2931,26 +2973,51 @@ export function App() {
                     t={t}
                   />
                 ) : current.extension === "json" ? (
-                  jsonViewMode === "tree" ? (
+                  jsonViewMode === "table" ? (
+                    <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
+                      <LazyJsonTableView
+                        value={content}
+                        resolvedTheme={prefs.resolvedTheme}
+                        fontFamily={prefs.appearance.fontFamily}
+                        fontSize={Math.round(scaledEditorFontSize)}
+                        onChange={setActiveContent}
+                        onSwitchToCode={() =>
+                          updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }))
+                        }
+                        onExportCsv={() => void handleExportJsonToCsv()}
+                        onNotify={showToolFeedback}
+                        t={t}
+                      />
+                    </Suspense>
+                  ) : jsonViewMode === "tree" ? (
                     <JsonTreeView
                       value={content}
+                      onChange={setActiveContent}
                       onSwitchToCode={() =>
                         updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }))
                       }
                       onExportCsv={() => void handleExportJsonToCsv()}
                       onNotify={showToolFeedback}
+                      workspaceRoot={root}
+                      workspaceTree={tree}
+                      openTabs={tabs}
+                      workspaceChangeTick={workspaceChangeTick}
+                      onSyncExternalFile={handleSyncExternalFile}
+                      onOpenFileAtLine={handleOpenFileAtLine}
                       t={t}
                     />
                   ) : (
                     <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
                       <LazyJsonEditor
                         value={content}
+                        fileName={current.name}
                         resolvedTheme={prefs.resolvedTheme}
                         onChange={(value) => {
                           setActiveContent(value);
                         }}
                         onAction={handleJsonAction}
                         onExportCsv={() => void handleExportJsonToCsv()}
+                        onNotify={(msg) => showToolFeedback(msg, "success")}
                         editorRef={jsonEditorRef}
                         t={t}
                       />

@@ -1,0 +1,1471 @@
+export interface JsonDiagnostic {
+  line: number;
+  column: number;
+  offset: number;
+  endOffset: number;
+  message: string;
+  repairHint?: "unescape" | "repair";
+}
+
+export interface JsonPathSegment {
+  label: string;
+  path: string;
+  offset: number;
+  isArrayItem: boolean;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function formatSegmentPath(parentPath: string, key: string | number, isArrayItem: boolean): string {
+  if (isArrayItem) return `${parentPath}[${key}]`;
+  const strKey = String(key);
+  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(strKey)) {
+    return `${parentPath}.${strKey}`;
+  }
+  return `${parentPath}[${JSON.stringify(strKey)}]`;
+}
+
+function offsetToLineColumn(text: string, offset: number): { line: number; column: number } {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  let line = 1;
+  let lastLineStart = 0;
+  for (let i = 0; i < clamped; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      line += 1;
+      lastLineStart = i + 1;
+    }
+  }
+  return { line, column: clamped - lastLineStart + 1 };
+}
+
+function lineColumnToOffset(text: string, targetLine: number, targetCol: number): number {
+  let line = 1;
+  let index = 0;
+  while (index < text.length && line < targetLine) {
+    if (text.charCodeAt(index) === 10) {
+      line += 1;
+    }
+    index += 1;
+  }
+  return Math.min(text.length, index + Math.max(0, targetCol - 1));
+}
+
+function parseErrorOffset(text: string, errorMessage: string): number {
+  const posMatch = /position\s+(\d+)/i.exec(errorMessage);
+  if (posMatch) {
+    return Math.min(text.length, Number.parseInt(posMatch[1], 10));
+  }
+  const lineColMatch = /line\s+(\d+)\s+column\s+(\d+)/i.exec(errorMessage);
+  if (lineColMatch) {
+    return lineColumnToOffset(
+      text,
+      Number.parseInt(lineColMatch[1], 10),
+      Number.parseInt(lineColMatch[2], 10),
+    );
+  }
+  // Fallback: point at the last non-whitespace character (e.g. Unexpected end of JSON input)
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    if (!/\s/.test(text[i])) return i;
+  }
+  return 0;
+}
+
+function sortValueDeep(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortValueDeep);
+  }
+  if (isPlainObject(value)) {
+    const sorted: Record<string, unknown> = {};
+    const keys = Object.keys(value).sort((a, b) => a.localeCompare(b, "en") || (a < b ? -1 : a > b ? 1 : 0));
+    for (const key of keys) {
+      sorted[key] = sortValueDeep(value[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function sortJsonKeysDeep(text: string): string {
+  const parsed: unknown = JSON.parse(text);
+  return JSON.stringify(sortValueDeep(parsed), null, 2);
+}
+
+export function smartUnescapeJson(text: string): { result: string; layers: number } {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error("JSON 内容为空。");
+  }
+
+  let current: unknown;
+  let layers = 0;
+
+  // Case 1: Raw unquoted escaped JSON copied from Redis CLI / Java logs (e.g. {\"a\":1})
+  if (!trimmed.startsWith('"') && trimmed.includes('\\"')) {
+    try {
+      const unwrapped = JSON.parse(`"${trimmed.replace(/\r?\n/g, "\\n")}"`) as string;
+      current = unwrapped;
+      layers = 1;
+    } catch {
+      // Fall through to standard parsing below
+    }
+  }
+
+  if (current === undefined) {
+    current = JSON.parse(trimmed);
+  }
+
+  // Peel nested JSON string layers (up to 5 layers for double/triple Redis escaping)
+  while (typeof current === "string" && layers < 5) {
+    const inner = current.trim();
+    if (!inner) break;
+    try {
+      const next: unknown = JSON.parse(inner);
+      current = next;
+      layers += 1;
+    } catch {
+      break;
+    }
+  }
+
+  if (typeof current === "string" && layers === 0) {
+    throw new Error("当前字符串不包含可解析的嵌套 JSON。");
+  }
+
+  return {
+    result: JSON.stringify(current, null, 2),
+    layers,
+  };
+}
+
+export function minifyAndEscapeJson(text: string): string {
+  const parsed: unknown = JSON.parse(text);
+  const minified = JSON.stringify(parsed);
+  return JSON.stringify(minified).slice(1, -1);
+}
+
+/**
+ * Safely cleans common Java-log / JSON5 dirty syntax into strict standard JSON:
+ * - Strips // line comments and /* block comments *\/ outside strings (preserving URLs like https://...)
+ * - Converts single-quoted strings ('foo') to valid double-quoted JSON strings
+ * - Quotes simple unquoted JS object keys ({ foo: 1 } -> { "foo": 1 })
+ * - Removes trailing commas before } or ]
+ */
+export function repairDirtyJson(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error("JSON 内容为空。");
+  }
+
+  // Pass 1: Strip comments and normalize single-quoted strings while keeping double-quoted strings intact
+  let pass1 = "";
+  let i = 0;
+  const len = trimmed.length;
+
+  while (i < len) {
+    const ch = trimmed[i];
+    const next = trimmed[i + 1];
+
+    // Double-quoted string: copy verbatim
+    if (ch === '"') {
+      pass1 += ch;
+      i += 1;
+      while (i < len) {
+        const sCh = trimmed[i];
+        pass1 += sCh;
+        i += 1;
+        if (sCh === "\\" && i < len) {
+          pass1 += trimmed[i];
+          i += 1;
+        } else if (sCh === '"') {
+          break;
+        }
+      }
+      continue;
+    }
+
+    // Single-quoted string: convert to double-quoted string
+    if (ch === "'") {
+      pass1 += '"';
+      i += 1;
+      while (i < len) {
+        const sCh = trimmed[i];
+        i += 1;
+        if (sCh === "\\" && i < len) {
+          const esc = trimmed[i];
+          i += 1;
+          if (esc === "'") {
+            pass1 += "'";
+          } else if (esc === '"') {
+            pass1 += '\\"';
+          } else {
+            pass1 += `\\${esc}`;
+          }
+        } else if (sCh === '"') {
+          pass1 += '\\"';
+        } else if (sCh === "'") {
+          break;
+        } else {
+          pass1 += sCh;
+        }
+      }
+      pass1 += '"';
+      continue;
+    }
+
+    // Line comment // ...
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < len && trimmed[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+
+    // Block comment /* ... */
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < len && !(trimmed[i] === "*" && trimmed[i + 1] === "/")) {
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+
+    pass1 += ch;
+    i += 1;
+  }
+
+  // Pass 2: Quote unquoted object keys and strip trailing commas outside strings
+  let pass2 = "";
+  let j = 0;
+  const p1Len = pass1.length;
+
+  while (j < p1Len) {
+    const ch = pass1[j];
+
+    // Copy double-quoted string verbatim
+    if (ch === '"') {
+      pass2 += ch;
+      j += 1;
+      while (j < p1Len) {
+        const sCh = pass1[j];
+        pass2 += sCh;
+        j += 1;
+        if (sCh === "\\" && j < p1Len) {
+          pass2 += pass1[j];
+          j += 1;
+        } else if (sCh === '"') {
+          break;
+        }
+      }
+      continue;
+    }
+
+    // Remove trailing comma before } or ]
+    if (ch === ",") {
+      let look = j + 1;
+      while (look < p1Len && /\s/.test(pass1[look])) {
+        look += 1;
+      }
+      if (pass1[look] === "}" || pass1[look] === "]") {
+        j += 1;
+        continue;
+      }
+      pass2 += ch;
+      j += 1;
+      continue;
+    }
+
+    // Quote unquoted object key after { or , (e.g. { foo_bar: 1 })
+    if (/[A-Za-z_$]/.test(ch)) {
+      const prevNonWs = pass2.trimEnd().slice(-1);
+      if (prevNonWs === "{" || prevNonWs === ",") {
+        let end = j + 1;
+        while (end < p1Len && /[A-Za-z0-9_$-]/.test(pass1[end])) {
+          end += 1;
+        }
+        let colonLook = end;
+        while (colonLook < p1Len && /\s/.test(pass1[colonLook])) {
+          colonLook += 1;
+        }
+        if (pass1[colonLook] === ":") {
+          pass2 += `"${pass1.slice(j, end)}"`;
+          j = end;
+          continue;
+        }
+      }
+    }
+
+    pass2 += ch;
+    j += 1;
+  }
+
+  const parsed: unknown = JSON.parse(pass2);
+  return JSON.stringify(parsed, null, 2);
+}
+
+export function isEscapedJsonStringPayload(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('"') || !trimmed.endsWith('"')) return false;
+  try {
+    const first: unknown = JSON.parse(trimmed);
+    if (typeof first !== "string") return false;
+    const inner = first.trim();
+    if (!inner.startsWith("{") && !inner.startsWith("[") && !inner.startsWith('"')) {
+      return false;
+    }
+    const { layers } = smartUnescapeJson(trimmed);
+    return layers > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function diagnoseJsonSyntax(text: string): JsonDiagnostic | null {
+  if (!text.trim()) return null;
+  try {
+    JSON.parse(text);
+    return null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const offset = parseErrorOffset(text, message);
+    const { line, column } = offsetToLineColumn(text, offset);
+    const endOffset = Math.min(text.length, Math.max(offset + 1, offset));
+
+    let repairHint: "unescape" | "repair" | undefined;
+    try {
+      const unescaped = smartUnescapeJson(text);
+      if (unescaped.layers > 0) {
+        repairHint = "unescape";
+      }
+    } catch {
+      // Not an escaped JSON payload
+    }
+    if (!repairHint) {
+      try {
+        repairDirtyJson(text);
+        repairHint = "repair";
+      } catch {
+        // Not auto-repairable
+      }
+    }
+
+    return {
+      line,
+      column,
+      offset,
+      endOffset,
+      message,
+      repairHint,
+    };
+  }
+}
+
+interface StackFrame {
+  kind: "object" | "array";
+  openOffset: number;
+  currentKey?: string;
+  currentKeyOffset?: number;
+  expectingValue: boolean;
+  arrayIndex: number;
+  arrayItemOffset: number;
+}
+
+/**
+ * Computes the sticky JSONPath breadcrumb trail at a given character offset in JSON source text.
+ * Resilient to partial/invalid JSON after the cursor so it remains live while editing.
+ */
+export function jsonPathAtOffset(text: string, offset: number): JsonPathSegment[] {
+  const limit = Math.max(0, Math.min(offset, text.length));
+  const stack: StackFrame[] = [];
+  let rootOffset = 0;
+
+  // Skip leading whitespace for root offset
+  while (rootOffset < text.length && /\s/.test(text[rootOffset])) {
+    rootOffset += 1;
+  }
+
+  let i = rootOffset;
+  while (i < limit) {
+    const ch = text[i];
+
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+
+    // String token (either object key or string value)
+    if (ch === '"') {
+      const strStart = i;
+      i += 1;
+      while (i < text.length) {
+        const sCh = text[i];
+        i += 1;
+        if (sCh === "\\" && i < text.length) {
+          i += 1;
+        } else if (sCh === '"') {
+          break;
+        }
+      }
+      const strEnd = i;
+      const top = stack.at(-1);
+      if (top && top.kind === "object" && !top.expectingValue) {
+        // Peek ahead for ':' to confirm this string is an object key
+        let colonLook = strEnd;
+        while (colonLook < text.length && /\s/.test(text[colonLook])) {
+          colonLook += 1;
+        }
+        if (text[colonLook] === ":") {
+          let parsedKey = text.slice(strStart + 1, Math.max(strStart + 1, strEnd - 1));
+          try {
+            parsedKey = JSON.parse(text.slice(strStart, strEnd)) as string;
+          } catch {
+            // Keep raw key slice if string is currently being typed
+          }
+          top.currentKey = parsedKey;
+          top.currentKeyOffset = strStart;
+        }
+      }
+      continue;
+    }
+
+    if (ch === "{") {
+      stack.push({
+        kind: "object",
+        openOffset: i,
+        expectingValue: false,
+        arrayIndex: 0,
+        arrayItemOffset: i + 1,
+      });
+      i += 1;
+      continue;
+    }
+
+    if (ch === "[") {
+      stack.push({
+        kind: "array",
+        openOffset: i,
+        expectingValue: true,
+        arrayIndex: 0,
+        arrayItemOffset: i + 1,
+      });
+      i += 1;
+      continue;
+    }
+
+    if (ch === "}" || ch === "]") {
+      if (stack.length > 0) {
+        stack.pop();
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === ":") {
+      const top = stack.at(-1);
+      if (top && top.kind === "object") {
+        top.expectingValue = true;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === ",") {
+      const top = stack.at(-1);
+      if (top) {
+        if (top.kind === "object") {
+          top.currentKey = undefined;
+          top.currentKeyOffset = undefined;
+          top.expectingValue = false;
+        } else {
+          top.arrayIndex += 1;
+          top.arrayItemOffset = i + 1;
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  const segments: JsonPathSegment[] = [
+    { label: "$", path: "$", offset: rootOffset, isArrayItem: false },
+  ];
+  let currentPath = "$";
+
+  for (const frame of stack) {
+    if (frame.kind === "object" && frame.currentKey !== undefined) {
+      currentPath = formatSegmentPath(currentPath, frame.currentKey, false);
+      segments.push({
+        label: frame.currentKey,
+        path: currentPath,
+        offset: frame.currentKeyOffset ?? frame.openOffset,
+        isArrayItem: false,
+      });
+    } else if (frame.kind === "array") {
+      // Check if array has at least one token started before cursor
+      const slice = text.slice(frame.openOffset + 1, limit).trim();
+      if (slice.length > 0) {
+        currentPath = formatSegmentPath(currentPath, frame.arrayIndex, true);
+        segments.push({
+          label: `[${frame.arrayIndex}]`,
+          path: currentPath,
+          offset: frame.arrayItemOffset,
+          isArrayItem: true,
+        });
+      }
+    }
+  }
+
+  return segments;
+}
+
+/* ============================================================================
+   Module 2: Path Mutation, Container Smart Summaries & Semantic Value Chips
+   ============================================================================ */
+
+export function detectJsonIndent(text: string): number | string | undefined {
+  if (!text.includes("\n")) return undefined;
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    const match = /^(\t+| +)\S/.exec(line);
+    if (!match) continue;
+    const indent = match[1];
+    if (indent.startsWith("\t")) return "\t";
+    const width = indent.length;
+    if (width >= 1 && width <= 8) return width;
+  }
+  return 2;
+}
+
+export function setJsonValueAtPath(
+  root: unknown,
+  segments: readonly (string | number)[],
+  nextValue: unknown,
+): unknown {
+  if (segments.length === 0) return nextValue;
+  const [head, ...rest] = segments;
+
+  if (Array.isArray(root)) {
+    const index = typeof head === "number" ? head : Number.parseInt(String(head), 10);
+    if (!Number.isInteger(index) || index < 0 || index >= root.length) {
+      return root;
+    }
+    const copy = root.slice();
+    copy[index] = rest.length === 0 ? nextValue : setJsonValueAtPath(copy[index], rest, nextValue);
+    return copy;
+  }
+
+  if (isPlainObject(root)) {
+    const key = String(head);
+    const copy: Record<string, unknown> = { ...root };
+    copy[key] = rest.length === 0 ? nextValue : setJsonValueAtPath(copy[key], rest, nextValue);
+    return copy;
+  }
+
+  return root;
+}
+
+export function formatJsonWithDetectedIndent(originalText: string, data: unknown): string {
+  const indent = detectJsonIndent(originalText);
+  return JSON.stringify(data, null, indent);
+}
+
+export interface JsonContainerSummaryChip {
+  key?: string;
+  value: string;
+  kind: "id" | "text" | "meta";
+}
+
+const SUMMARY_ID_KEYS = [
+  "id",
+  "node_id",
+  "nodeid",
+  "code",
+  "text_code",
+  "key",
+  "_id",
+  "uid",
+  "uuid",
+  "order_id",
+  "orderid",
+  "user_id",
+  "userid",
+  "item_id",
+  "itemid",
+  "quest_id",
+  "questid",
+];
+
+const SUMMARY_TITLE_KEYS = [
+  "speaker",
+  "character",
+  "actor",
+  "npc",
+  "name",
+  "title",
+  "label",
+  "display_name",
+  "displayname",
+  "username",
+  "user_name",
+  "nickname",
+  "subject",
+  "event",
+];
+
+const SUMMARY_META_KEYS = [
+  "type",
+  "kind",
+  "status",
+  "state",
+  "role",
+  "action",
+  "text",
+  "message",
+  "msg",
+  "content",
+  "desc",
+  "description",
+  "next",
+  "next_id",
+  "nextid",
+  "target",
+];
+
+function formatSummaryScalar(val: unknown, maxLen = 26): string | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === "string") {
+    const compact = val.replace(/\s+/g, " ").trim();
+    if (!compact) return null;
+    return compact.length > maxLen ? `${compact.slice(0, maxLen - 1)}…` : compact;
+  }
+  if (typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  return null;
+}
+
+function pickFromPriorityKeys(
+  obj: Record<string, unknown>,
+  lowerMap: Map<string, string>,
+  priorityKeys: readonly string[],
+  usedKeys: Set<string>,
+): { key: string; value: string } | null {
+  for (const candidate of priorityKeys) {
+    const actualKey = lowerMap.get(candidate);
+    if (!actualKey || usedKeys.has(actualKey)) continue;
+    const formatted = formatSummaryScalar(obj[actualKey]);
+    if (formatted !== null) {
+      usedKeys.add(actualKey);
+      return { key: actualKey, value: formatted };
+    }
+  }
+  return null;
+}
+
+export function summarizeJsonContainer(
+  val: Record<string, unknown> | unknown[],
+): JsonContainerSummaryChip[] {
+  if (Array.isArray(val)) {
+    if (val.length === 0) return [];
+
+    // Primitive array preview
+    const primitiveSamples: string[] = [];
+    let allScalarSample = true;
+    for (let i = 0; i < Math.min(val.length, 3); i += 1) {
+      const formatted = formatSummaryScalar(val[i], 18);
+      if (formatted === null) {
+        allScalarSample = false;
+        break;
+      }
+      primitiveSamples.push(typeof val[i] === "string" ? `"${formatted}"` : formatted);
+    }
+    if (allScalarSample && primitiveSamples.length > 0) {
+      const suffix = val.length > primitiveSamples.length ? `, +${val.length - primitiveSamples.length}` : "";
+      return [{ value: `${primitiveSamples.join(", ")}${suffix}`, kind: "meta" }];
+    }
+
+    // Object array preview: extract primary labels of first 2 objects
+    const itemLabels: string[] = [];
+    for (let i = 0; i < Math.min(val.length, 2); i += 1) {
+      const item = val[i];
+      if (!isPlainObject(item)) continue;
+      const sourceObj = isPlainObject(item._source) ? item._source : item;
+      const lowerMap = new Map<string, string>();
+      for (const k of Object.keys(sourceObj)) {
+        const lower = k.toLowerCase();
+        if (!lowerMap.has(lower)) lowerMap.set(lower, k);
+      }
+      const used = new Set<string>();
+      const primary =
+        pickFromPriorityKeys(sourceObj, lowerMap, SUMMARY_ID_KEYS, used) ??
+        pickFromPriorityKeys(sourceObj, lowerMap, SUMMARY_TITLE_KEYS, used) ??
+        pickFromPriorityKeys(sourceObj, lowerMap, SUMMARY_META_KEYS, used);
+      if (primary) {
+        itemLabels.push(primary.value);
+      }
+    }
+    if (itemLabels.length > 0) {
+      const suffix = val.length > itemLabels.length ? ", …" : "";
+      return [{ value: `${itemLabels.join(", ")}${suffix}`, kind: "meta" }];
+    }
+
+    const firstObj = val.find(isPlainObject);
+    if (firstObj) {
+      const keys = Object.keys(firstObj).slice(0, 3);
+      if (keys.length > 0) {
+        const suffix = Object.keys(firstObj).length > 3 ? ", …" : "";
+        return [{ value: `{ ${keys.join(", ")}${suffix} }`, kind: "meta" }];
+      }
+    }
+    return [];
+  }
+
+  // Plain Object
+  const chips: JsonContainerSummaryChip[] = [];
+  const used = new Set<string>();
+
+  // Special handling for Elasticsearch hit envelopes: { _id, _source: { ... } }
+  if (isPlainObject(val._source)) {
+    const idVal = formatSummaryScalar(val._id);
+    if (idVal !== null) {
+      chips.push({ key: "_id", value: idVal, kind: "id" });
+    }
+    const sourceChips = summarizeJsonContainer(val._source);
+    for (const chip of sourceChips) {
+      if (chips.length >= 3) break;
+      chips.push(chip);
+    }
+    if (chips.length > 0) return chips;
+  }
+
+  const lowerMap = new Map<string, string>();
+  for (const k of Object.keys(val)) {
+    const lower = k.toLowerCase();
+    if (!lowerMap.has(lower)) lowerMap.set(lower, k);
+  }
+
+  const idMatch = pickFromPriorityKeys(val, lowerMap, SUMMARY_ID_KEYS, used);
+  if (idMatch) {
+    chips.push({ key: idMatch.key, value: idMatch.value, kind: "id" });
+  }
+
+  const titleMatch = pickFromPriorityKeys(val, lowerMap, SUMMARY_TITLE_KEYS, used);
+  if (titleMatch) {
+    chips.push({ key: titleMatch.key, value: titleMatch.value, kind: "text" });
+  }
+
+  const metaMatch = pickFromPriorityKeys(val, lowerMap, SUMMARY_META_KEYS, used);
+  if (metaMatch) {
+    chips.push({ key: metaMatch.key, value: metaMatch.value, kind: "meta" });
+  }
+
+  // Fallback to first primitive fields when fewer than 2 priority fields matched
+  if (chips.length < 2) {
+    for (const [key, fieldVal] of Object.entries(val)) {
+      if (chips.length >= 2) break;
+      if (used.has(key)) continue;
+      const formatted = formatSummaryScalar(fieldVal, 22);
+      if (formatted === null) continue;
+      used.add(key);
+      chips.push({ key, value: formatted, kind: "meta" });
+    }
+  }
+
+  return chips.slice(0, 3);
+}
+
+export interface TimestampMeta {
+  raw: number | string;
+  ms: number;
+  unit: "s" | "ms";
+  localText: string;
+  isoText: string;
+}
+
+const MIN_UNIX_SEC = 946_684_800; // 2000-01-01T00:00:00Z
+const MAX_UNIX_SEC = 4_102_444_800; // 2100-01-01T00:00:00Z
+const MIN_UNIX_MS = MIN_UNIX_SEC * 1000;
+const MAX_UNIX_MS = MAX_UNIX_SEC * 1000;
+
+const NON_TIMESTAMP_KEY_RE =
+  /(phone|mobile|tel|fax|zip|postal|isbn|barcode|sku|qq|wechat|card|bank|account|port|price|amount|money|salary|score|hp|mp|atk|def|exp|gold|coin|damage|level|lv|weight|height|width|size|length|count|total|limit|offset|page)/i;
+const POSITIVE_TIMESTAMP_KEY_RE =
+  /(time|date|at$|ts$|timestamp|expire|ttl|created|updated|modified|deleted|start|end|begin|finish|login|last|birth|publish|schedule)/i;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function pad3(n: number): string {
+  return String(n).padStart(3, "0");
+}
+
+export function detectUnixTimestamp(
+  val: unknown,
+  keyName?: string | number,
+): TimestampMeta | null {
+  if (
+    typeof keyName === "string" &&
+    NON_TIMESTAMP_KEY_RE.test(keyName) &&
+    !POSITIVE_TIMESTAMP_KEY_RE.test(keyName)
+  ) {
+    return null;
+  }
+
+  let numeric: number;
+  let unit: "s" | "ms" | null = null;
+
+  if (typeof val === "number") {
+    if (!Number.isFinite(val) || !Number.isInteger(val)) return null;
+    if (val >= MIN_UNIX_SEC && val <= MAX_UNIX_SEC) {
+      numeric = val * 1000;
+      unit = "s";
+    } else if (val >= MIN_UNIX_MS && val <= MAX_UNIX_MS) {
+      numeric = val;
+      unit = "ms";
+    } else {
+      return null;
+    }
+  } else if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (/^\d{10}$/.test(trimmed)) {
+      const sec = Number.parseInt(trimmed, 10);
+      if (sec < MIN_UNIX_SEC || sec > MAX_UNIX_SEC) return null;
+      numeric = sec * 1000;
+      unit = "s";
+    } else if (/^\d{13}$/.test(trimmed)) {
+      const msVal = Number.parseInt(trimmed, 10);
+      if (msVal < MIN_UNIX_MS || msVal > MAX_UNIX_MS) return null;
+      numeric = msVal;
+      unit = "ms";
+    } else {
+      return null;
+    }
+  } else {
+    return null;
+  }
+
+  const date = new Date(numeric);
+  if (Number.isNaN(date.getTime())) return null;
+
+  const base = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  const localText =
+    unit === "ms" && date.getMilliseconds() !== 0
+      ? `${base}.${pad3(date.getMilliseconds())}`
+      : base;
+
+  return {
+    raw: val,
+    ms: numeric,
+    unit,
+    localText,
+    isoText: date.toISOString(),
+  };
+}
+
+export interface EmbeddedJsonMeta {
+  parsed: unknown;
+  formatted: string;
+  kind: "object" | "array";
+  count: number;
+  layers: number;
+}
+
+export function detectEmbeddedJsonString(val: unknown): EmbeddedJsonMeta | null {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  if (trimmed.length < 2) return null;
+  const first = trimmed[0];
+  const last = trimmed[trimmed.length - 1];
+  const looksJsonLike =
+    (first === "{" && last === "}") ||
+    (first === "[" && last === "]") ||
+    (first === '"' && last === '"');
+  if (!looksJsonLike) return null;
+
+  let current: unknown = trimmed;
+  let layers = 0;
+
+  while (typeof current === "string" && layers < 3) {
+    const candidate = current.trim();
+    if (!candidate) break;
+    const cFirst = candidate[0];
+    const cLast = candidate[candidate.length - 1];
+    if (
+      !(cFirst === "{" && cLast === "}") &&
+      !(cFirst === "[" && cLast === "]") &&
+      !(cFirst === '"' && cLast === '"')
+    ) {
+      break;
+    }
+    try {
+      current = JSON.parse(candidate);
+      layers += 1;
+    } catch {
+      break;
+    }
+  }
+
+  if (layers === 0 || current === null || typeof current !== "object") {
+    return null;
+  }
+
+  const count = Array.isArray(current)
+    ? current.length
+    : Object.keys(current as Record<string, unknown>).length;
+  return {
+    parsed: current,
+    formatted: JSON.stringify(current, null, 2),
+    kind: Array.isArray(current) ? "array" : "object",
+    count,
+    layers,
+  };
+}
+
+export function reEscapeEmbeddedJson(editedText: string, layers: number): string {
+  const parsed: unknown = JSON.parse(editedText);
+  let encoded = JSON.stringify(parsed);
+  const depth = Math.max(1, Math.min(layers, 5));
+  for (let i = 1; i < depth; i += 1) {
+    encoded = JSON.stringify(encoded);
+  }
+  return encoded;
+}
+
+export interface HexColorMeta {
+  raw: string;
+  cssColor: string;
+  hex6: string;
+  alphaHex?: string;
+  shorthand: boolean;
+  uppercase: boolean;
+}
+
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+export function detectHexColor(val: unknown): HexColorMeta | null {
+  if (typeof val !== "string") return null;
+  const match = HEX_COLOR_RE.exec(val);
+  if (!match) return null;
+  const digits = match[1];
+  const lettersOnly = digits.replace(/[^a-fA-F]/g, "");
+  const uppercase = lettersOnly.length > 0 && lettersOnly === lettersOnly.toUpperCase();
+
+  let r: string;
+  let g: string;
+  let b: string;
+  let alphaHex: string | undefined;
+  let shorthand = false;
+
+  if (digits.length === 3 || digits.length === 4) {
+    shorthand = true;
+    r = digits[0] + digits[0];
+    g = digits[1] + digits[1];
+    b = digits[2] + digits[2];
+    if (digits.length === 4) {
+      alphaHex = (digits[3] + digits[3]).toLowerCase();
+    }
+  } else {
+    r = digits.slice(0, 2);
+    g = digits.slice(2, 4);
+    b = digits.slice(4, 6);
+    if (digits.length === 8) {
+      alphaHex = digits.slice(6, 8).toLowerCase();
+    }
+  }
+
+  const hex6 = `#${r}${g}${b}`.toLowerCase();
+  const cssColor = alphaHex ? `${hex6}${alphaHex}` : hex6;
+
+  return {
+    raw: val,
+    cssColor,
+    hex6,
+    alphaHex,
+    shorthand,
+    uppercase,
+  };
+}
+
+export function applyHexColorPick(meta: HexColorMeta, pickedHex6: string): string {
+  const clean = /^#[0-9a-fA-F]{6}$/.test(pickedHex6) ? pickedHex6.toLowerCase() : meta.hex6;
+  const combined = meta.alphaHex ? `${clean}${meta.alphaHex}` : clean;
+  return meta.uppercase ? combined.toUpperCase() : combined.toLowerCase();
+}
+
+/* ============================================================================
+   Module 4: In-Place Visual Tree Editor Operations (Clone, Skeleton, Rename, Delete)
+   ============================================================================ */
+
+export type JsonValueKind = "string" | "number" | "boolean" | "null" | "object" | "array";
+
+export function getJsonValueKind(val: unknown): JsonValueKind {
+  if (val === null) return "null";
+  if (Array.isArray(val)) return "array";
+  if (typeof val === "object") return "object";
+  if (typeof val === "number") return "number";
+  if (typeof val === "boolean") return "boolean";
+  return "string";
+}
+
+export function convertJsonValueType(current: unknown, target: JsonValueKind): unknown {
+  if (target === "null") return null;
+  if (target === "object") return isPlainObject(current) ? current : {};
+  if (target === "array") return Array.isArray(current) ? current : [];
+  if (target === "boolean") {
+    if (typeof current === "boolean") return current;
+    if (typeof current === "string") return current.trim().toLowerCase() === "true";
+    return Boolean(current);
+  }
+  if (target === "number") {
+    if (typeof current === "number") return current;
+    if (typeof current === "boolean") return current ? 1 : 0;
+    const parsed = Number(String(current ?? "").trim());
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  // string
+  if (typeof current === "string") return current;
+  if (current === null || current === undefined) return "";
+  return typeof current === "object" ? JSON.stringify(current) : String(current);
+}
+
+function deepCloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function inferNumericStep(prefix: string, width: number, siblings: Iterable<string>): number {
+  const nums: number[] = [];
+  for (const s of siblings) {
+    if (!s.startsWith(prefix)) continue;
+    const tail = s.slice(prefix.length);
+    if (/^\d+$/.test(tail) && tail.length >= Math.min(width, tail.length)) {
+      nums.push(Number.parseInt(tail, 10));
+    }
+  }
+  if (nums.length >= 2) {
+    const sorted = [...new Set(nums)].sort((a, b) => a - b);
+    const diffs = new Set<number>();
+    for (let i = 1; i < sorted.length; i += 1) {
+      diffs.add(sorted[i] - sorted[i - 1]);
+    }
+    if (diffs.size === 1) {
+      const step = [...diffs][0];
+      if (step > 0 && step <= 100) return step;
+    }
+  }
+  return 1;
+}
+
+export function incrementSmartToken(raw: string, existing: ReadonlySet<string>): string {
+  const match = /^(.*?)(\d+)$/.exec(raw);
+  if (match) {
+    const prefix = match[1];
+    const numStr = match[2];
+    const width = numStr.length;
+    const step = inferNumericStep(prefix, width, existing);
+    let nextNum = Number.parseInt(numStr, 10) + step;
+    let candidate = `${prefix}${String(nextNum).padStart(width, "0")}`;
+    let guard = 0;
+    while (existing.has(candidate) && guard < 1000) {
+      nextNum += step;
+      candidate = `${prefix}${String(nextNum).padStart(width, "0")}`;
+      guard += 1;
+    }
+    return candidate;
+  }
+
+  let candidate = `${raw}_copy`;
+  let counter = 2;
+  while (existing.has(candidate) && counter < 1000) {
+    candidate = `${raw}_${counter}`;
+    counter += 1;
+  }
+  return candidate;
+}
+
+const SMART_INCREMENT_ID_KEYS = new Set(["id", "node_id", "nodeid", "code", "text_code", "key"]);
+
+function smartIncrementObjectIds(
+  cloned: Record<string, unknown>,
+  siblingObjects: Record<string, unknown>[],
+): void {
+  for (const [key, val] of Object.entries(cloned)) {
+    if (!SMART_INCREMENT_ID_KEYS.has(key.toLowerCase())) continue;
+
+    if (typeof val === "number" && Number.isInteger(val)) {
+      let maxVal = val;
+      for (const sib of siblingObjects) {
+        const sv = sib[key];
+        if (typeof sv === "number" && Number.isInteger(sv) && sv > maxVal) {
+          maxVal = sv;
+        }
+      }
+      cloned[key] = maxVal + 1;
+    } else if (typeof val === "string" && /\d+$/.test(val)) {
+      const existing = new Set<string>([val]);
+      for (const sib of siblingObjects) {
+        if (typeof sib[key] === "string") existing.add(sib[key] as string);
+      }
+      cloned[key] = incrementSmartToken(val, existing);
+    }
+  }
+}
+
+export function getJsonValueAtPath(
+  root: unknown,
+  segments: readonly (string | number)[],
+): unknown {
+  let curr: unknown = root;
+  for (const seg of segments) {
+    if (Array.isArray(curr) && typeof seg === "number") {
+      curr = curr[seg];
+    } else if (isPlainObject(curr)) {
+      curr = curr[String(seg)];
+    } else {
+      return undefined;
+    }
+  }
+  return curr;
+}
+
+export function deleteJsonNodeAtPath(
+  root: unknown,
+  segments: readonly (string | number)[],
+): unknown {
+  if (segments.length === 0) return root;
+  const parentSegments = segments.slice(0, -1);
+  const targetKey = segments[segments.length - 1];
+  const parent = getJsonValueAtPath(root, parentSegments);
+
+  if (Array.isArray(parent) && typeof targetKey === "number") {
+    const nextArr = parent.filter((_, i) => i !== targetKey);
+    return setJsonValueAtPath(root, parentSegments, nextArr);
+  }
+  if (isPlainObject(parent)) {
+    const keyStr = String(targetKey);
+    const nextObj: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(parent)) {
+      if (k !== keyStr) nextObj[k] = v;
+    }
+    return setJsonValueAtPath(root, parentSegments, nextObj);
+  }
+  return root;
+}
+
+export function renameJsonKeyAtPath(
+  root: unknown,
+  parentSegments: readonly (string | number)[],
+  oldKey: string,
+  newKey: string,
+): { nextRoot: unknown; error?: string } {
+  const trimmed = newKey.trim();
+  if (!trimmed) return { nextRoot: root, error: "empty" };
+  if (trimmed === oldKey) return { nextRoot: root };
+
+  const parent = getJsonValueAtPath(root, parentSegments);
+  if (!isPlainObject(parent)) return { nextRoot: root, error: "invalid" };
+  if (Object.prototype.hasOwnProperty.call(parent, trimmed)) {
+    return { nextRoot: root, error: "duplicate" };
+  }
+
+  const nextObj: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(parent)) {
+    nextObj[k === oldKey ? trimmed : k] = v;
+  }
+  return { nextRoot: setJsonValueAtPath(root, parentSegments, nextObj) };
+}
+
+export function addJsonObjectField(
+  root: unknown,
+  parentSegments: readonly (string | number)[],
+  key: string,
+  value: unknown,
+): { nextRoot: unknown; error?: string } {
+  const trimmed = key.trim();
+  if (!trimmed) return { nextRoot: root, error: "empty" };
+  const parent = getJsonValueAtPath(root, parentSegments);
+  if (!isPlainObject(parent)) return { nextRoot: root, error: "invalid" };
+  if (Object.prototype.hasOwnProperty.call(parent, trimmed)) {
+    return { nextRoot: root, error: "duplicate" };
+  }
+  const nextObj = { ...parent, [trimmed]: value };
+  return { nextRoot: setJsonValueAtPath(root, parentSegments, nextObj) };
+}
+
+function buildSkeletonFromSample(sample: unknown, siblings: Record<string, unknown>[]): unknown {
+  if (sample === null) return null;
+  if (typeof sample === "string") return "";
+  if (typeof sample === "number") return 0;
+  if (typeof sample === "boolean") return false;
+  if (Array.isArray(sample)) return [];
+  if (isPlainObject(sample)) {
+    const skel: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(sample)) {
+      if (SMART_INCREMENT_ID_KEYS.has(k.toLowerCase()) && (typeof v === "number" || typeof v === "string")) {
+        skel[k] = v;
+      } else if (typeof v === "string") {
+        skel[k] = "";
+      } else if (typeof v === "number") {
+        skel[k] = 0;
+      } else if (typeof v === "boolean") {
+        skel[k] = false;
+      } else if (Array.isArray(v)) {
+        skel[k] = [];
+      } else if (isPlainObject(v)) {
+        skel[k] = buildSkeletonFromSample(v, []);
+      } else {
+        skel[k] = null;
+      }
+    }
+    smartIncrementObjectIds(skel, siblings);
+    return skel;
+  }
+  return "";
+}
+
+export function appendJsonArrayItem(
+  root: unknown,
+  arraySegments: readonly (string | number)[],
+): { nextRoot: unknown; newIndex: number } {
+  const parent = getJsonValueAtPath(root, arraySegments);
+  if (!Array.isArray(parent)) return { nextRoot: root, newIndex: -1 };
+
+  const last = parent.at(-1);
+  const siblingObjects = parent.filter(isPlainObject);
+  const newItem = last !== undefined ? buildSkeletonFromSample(last, siblingObjects) : "";
+  const nextArr = [...parent, newItem];
+  return {
+    nextRoot: setJsonValueAtPath(root, arraySegments, nextArr),
+    newIndex: nextArr.length - 1,
+  };
+}
+
+export function duplicateJsonNodeAtPath(
+  root: unknown,
+  parentSegments: readonly (string | number)[],
+  keyOrIndex: string | number,
+): { nextRoot: unknown; newKeyOrIndex: string | number } {
+  const parent = getJsonValueAtPath(root, parentSegments);
+
+  if (Array.isArray(parent) && typeof keyOrIndex === "number") {
+    const item = parent[keyOrIndex];
+    const cloned = deepCloneJson(item);
+    if (isPlainObject(cloned)) {
+      smartIncrementObjectIds(cloned, parent.filter(isPlainObject));
+    }
+    const insertAt = keyOrIndex + 1;
+    const nextArr = [...parent.slice(0, insertAt), cloned, ...parent.slice(insertAt)];
+    return {
+      nextRoot: setJsonValueAtPath(root, parentSegments, nextArr),
+      newKeyOrIndex: insertAt,
+    };
+  }
+
+  if (isPlainObject(parent)) {
+    const oldKey = String(keyOrIndex);
+    const existingKeys = new Set(Object.keys(parent));
+    const newKey = incrementSmartToken(oldKey, existingKeys);
+    const cloned = deepCloneJson(parent[oldKey]);
+    if (isPlainObject(cloned)) {
+      const siblingObjs = Object.values(parent).filter(isPlainObject);
+      smartIncrementObjectIds(cloned, siblingObjs);
+    }
+    // Insert right after the original key to preserve intuitive order
+    const nextObj: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(parent)) {
+      nextObj[k] = v;
+      if (k === oldKey) {
+        nextObj[newKey] = cloned;
+      }
+    }
+    return {
+      nextRoot: setJsonValueAtPath(root, parentSegments, nextObj),
+      newKeyOrIndex: newKey,
+    };
+  }
+
+  return { nextRoot: root, newKeyOrIndex: keyOrIndex };
+}
+
+/* ============================================================================
+   Module 7: Zero-Config Homogeneity Anomaly Detector (Type Drift & Typo Keys)
+   ============================================================================ */
+
+export interface JsonStructuralAnomaly {
+  kind: "type-drift" | "typo-key";
+  path: string;
+  parentSegments: (string | number)[];
+  key: string;
+  expectedType?: string;
+  actualType?: string;
+  suggestedKey?: string;
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 2) return 3;
+  const prev = Array.from({ length: n + 1 }, (_, j) => j);
+  const curr = new Array<number>(n + 1).fill(0);
+  for (let i = 1; i <= m; i += 1) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= n; j += 1) prev[j] = curr[j];
+  }
+  return prev[n];
+}
+
+function anomalyTypeLabel(val: unknown): string {
+  if (val === null) return "null";
+  if (Array.isArray(val)) return "array";
+  return typeof val;
+}
+
+export function detectJsonStructuralAnomalies(root: unknown): JsonStructuralAnomaly[] {
+  const anomalies: JsonStructuralAnomaly[] = [];
+
+  const analyzeSiblings = (
+    items: { obj: Record<string, unknown>; path: string; segments: (string | number)[] }[],
+  ) => {
+    const total = items.length;
+    if (total < 3) return;
+
+    const keyCounts = new Map<string, number>();
+    const keyTypeCounts = new Map<string, Map<string, number>>();
+
+    for (const { obj } of items) {
+      for (const [k, v] of Object.entries(obj)) {
+        if (k === "$schema") continue;
+        keyCounts.set(k, (keyCounts.get(k) ?? 0) + 1);
+        if (v !== null && v !== undefined) {
+          const t = anomalyTypeLabel(v);
+          let typeMap = keyTypeCounts.get(k);
+          if (!typeMap) {
+            typeMap = new Map();
+            keyTypeCounts.set(k, typeMap);
+          }
+          typeMap.set(t, (typeMap.get(t) ?? 0) + 1);
+        }
+      }
+    }
+
+    // 1. Dominant keys (appearing in >= 60% of siblings)
+    const dominantKeys = [...keyCounts.entries()]
+      .filter(([, count]) => count >= Math.max(2, Math.ceil(total * 0.6)))
+      .map(([k]) => k);
+
+    // 2. Dominant type per key (>= 75% non-null consistency & >= 3 occurrences)
+    const dominantTypeByKey = new Map<string, string>();
+    for (const [k, typeMap] of keyTypeCounts.entries()) {
+      let sum = 0;
+      let topType = "";
+      let topCount = 0;
+      for (const [t, c] of typeMap.entries()) {
+        sum += c;
+        if (c > topCount) {
+          topCount = c;
+          topType = t;
+        }
+      }
+      if (sum >= 3 && topCount / sum >= 0.75 && typeMap.size > 1) {
+        dominantTypeByKey.set(k, topType);
+      }
+    }
+
+    for (const { obj, path, segments } of items) {
+      for (const [k, v] of Object.entries(obj)) {
+        if (k === "$schema") continue;
+        const fieldPath = formatSegmentPath(path, k, false);
+
+        // Check type drift
+        const expectedType = dominantTypeByKey.get(k);
+        if (expectedType && v !== null && v !== undefined) {
+          const actualType = anomalyTypeLabel(v);
+          if (actualType !== expectedType) {
+            anomalies.push({
+              kind: "type-drift",
+              path: fieldPath,
+              parentSegments: segments,
+              key: k,
+              expectedType,
+              actualType,
+            });
+          }
+        }
+
+        // Check typo key: rare key (count === 1 or <= 15%) close to a dominant key absent from this object
+        const freq = keyCounts.get(k) ?? 0;
+        if (freq <= Math.max(1, Math.floor(total * 0.15)) && k.length >= 3) {
+          const lowerK = k.toLowerCase();
+          let bestMatch: string | undefined;
+          let bestDist = 99;
+          for (const dom of dominantKeys) {
+            if (dom === k || Object.prototype.hasOwnProperty.call(obj, dom)) continue;
+            const maxDist = Math.max(k.length, dom.length) >= 6 ? 2 : 1;
+            const d = levenshteinDistance(lowerK, dom.toLowerCase());
+            if (d <= maxDist && d < bestDist) {
+              bestDist = d;
+              bestMatch = dom;
+            }
+          }
+          if (bestMatch) {
+            anomalies.push({
+              kind: "typo-key",
+              path: fieldPath,
+              parentSegments: segments,
+              key: k,
+              suggestedKey: bestMatch,
+            });
+          }
+        }
+      }
+    }
+  };
+
+  const walk = (val: unknown, path: string, segments: (string | number)[], depth: number) => {
+    if (depth > 8) return;
+
+    if (Array.isArray(val)) {
+      const objItems: { obj: Record<string, unknown>; path: string; segments: (string | number)[] }[] = [];
+      val.forEach((item, idx) => {
+        const childPath = formatSegmentPath(path, idx, true);
+        const childSegs = [...segments, idx];
+        if (isPlainObject(item)) {
+          objItems.push({ obj: item, path: childPath, segments: childSegs });
+        }
+        walk(item, childPath, childSegs, depth + 1);
+      });
+      if (objItems.length >= 3) {
+        analyzeSiblings(objItems);
+      }
+      return;
+    }
+
+    if (isPlainObject(val)) {
+      const entries = Object.entries(val);
+      const childObjs: { obj: Record<string, unknown>; path: string; segments: (string | number)[] }[] = [];
+      for (const [k, child] of entries) {
+        const childPath = formatSegmentPath(path, k, false);
+        const childSegs = [...segments, k];
+        if (isPlainObject(child)) {
+          childObjs.push({ obj: child, path: childPath, segments: childSegs });
+        }
+        walk(child, childPath, childSegs, depth + 1);
+      }
+      if (childObjs.length >= 3 && childObjs.length / entries.length >= 0.7) {
+        analyzeSiblings(childObjs);
+      }
+    }
+  };
+
+  walk(root, "$", [], 0);
+  return anomalies;
+}

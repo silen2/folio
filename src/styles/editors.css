@@ -816,6 +816,222 @@
 .cm-rainbow-bracket-4 { color: var(--bracket-4); font-weight: 600; }
 .cm-rainbow-bracket-5 { color: var(--bracket-5); font-weight: 600; }
 
+/* CodeMirror Indent Guides & Live Syntax Diagnostics */
+.cm-indent-guide-char {
+  box-shadow: inset 1px 0 0 var(--border-subtle);
+}
+
+.cm-json-error-line {
+  background: color-mix(in srgb, var(--danger) 8%, transparent) !important;
+}
+
+.cm-json-error-mark {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  text-decoration: underline wavy var(--danger);
+  text-underline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* JSON Code Toolbar Enhancements */
+.json-code-toolbar {
+  overflow: visible;
+  position: relative;
+  z-index: 6;
+}
+
+.json-tools-dropdown-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.json-tools-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  min-width: 248px;
+  padding: 5px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-popover);
+  transform-origin: top left;
+  animation: popoverDrop 150ms var(--ease-out) both;
+}
+
+.json-fold-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.json-fold-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 0 4px 0 3px;
+  user-select: none;
+}
+
+.json-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.json-fold-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+/* Sticky JSONPath Breadcrumb Bar */
+.json-breadcrumb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 28px;
+  padding: 3px 14px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+}
+
+.json-breadcrumb-trail {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.json-breadcrumb-trail::-webkit-scrollbar {
+  display: none;
+}
+
+.json-crumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.json-crumb-sep {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+.json-crumb-btn {
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.json-crumb-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.json-crumb-btn.is-current {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.json-crumb-btn.is-index {
+  color: var(--kind-json);
+}
+
+.json-crumb-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.json-crumb-copy:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.json-crumb-copy.is-copied {
+  color: var(--success);
+}
+
+/* Live Syntax Error & Escaped Payload Banner */
+.json-diagnostic-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.json-diagnostic-bar.is-error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.json-diagnostic-bar.is-info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.json-diagnostic-jump,
+.json-diagnostic-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  color: inherit;
+  font-size: 12px;
+}
+
+.json-diagnostic-jump:hover {
+  text-decoration: underline;
+}
+
+.json-diagnostic-loc {
+  font-family: var(--font-mono);
+  font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.json-diagnostic-msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.92;
+}
+
 /* ============================================================================
    CSV AG Grid Surface + Inline Quick Filter Strip
    ============================================================================ */
@@ -976,6 +1192,1182 @@
   background: var(--bg-surface-subtle);
   color: var(--text-muted);
   font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.json-summary-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  margin-left: 2px;
+}
+
+.json-summary-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  max-width: 240px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid transparent;
+}
+
+.json-summary-chip.is-id {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent-text);
+  font-weight: 550;
+}
+
+.json-summary-chip.is-text {
+  background: color-mix(in srgb, var(--bg-surface-subtle) 85%, var(--bg-elevated));
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.json-summary-chip.is-meta {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.json-summary-chip-key {
+  color: var(--text-muted);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.json-summary-chip-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Semantic Value Chips (Timestamps, Color Swatches, Embedded JSON) */
+.json-color-swatch-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  overflow: hidden;
+  flex-shrink: 0;
+  align-self: center;
+  cursor: pointer;
+  border: 1px solid var(--border-default);
+  background-image:
+    linear-gradient(45deg, var(--border-subtle) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--border-subtle) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--border-subtle) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--border-subtle) 75%);
+  background-size: 6px 6px;
+  background-position: 0 0, 0 3px, 3px -3px, -3px 0;
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.json-color-swatch-wrap:hover {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.json-color-swatch {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.json-color-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  border: 0;
+  padding: 0;
+}
+
+.json-semantic-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  margin-left: 4px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  align-self: center;
+  cursor: pointer;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.json-semantic-chip.is-timestamp {
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.8px;
+}
+
+.json-semantic-chip.is-timestamp:hover {
+  border-color: var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.json-semantic-chip.is-embedded {
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 10.8px;
+  font-weight: 600;
+}
+
+.json-semantic-chip.is-embedded:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: var(--accent);
+}
+
+/* Embedded Escaped JSON Inspector Modal */
+.json-embedded-dialog {
+  width: min(740px, 92vw);
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.json-embedded-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+}
+
+.json-embedded-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.json-embedded-path {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  padding: 2px 7px;
+  border-radius: 5px;
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.json-embedded-layers {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-muted);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.json-embedded-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.json-embedded-textarea {
+  width: 100%;
+  min-height: 300px;
+  max-height: 48vh;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--editor-font), var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.json-embedded-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.json-embedded-error {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.json-embedded-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.json-embedded-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.json-embedded-readonly-note {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* ============================================================================
+   Module 3: Godot Dialogue Tree ↔ Localization CSV & BBCode Rendering
+   ============================================================================ */
+.godot-context-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 14px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.godot-ctx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.godot-ctx-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+.godot-ctx-pill.is-bound,
+.godot-ctx-pill.is-active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--accent-text);
+}
+
+.godot-ctx-pill.is-play {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  border-color: color-mix(in srgb, var(--success) 32%, transparent);
+  color: var(--success);
+  font-weight: 600;
+}
+
+.godot-ctx-pill.is-play:hover {
+  background: color-mix(in srgb, var(--success) 20%, transparent);
+}
+
+.godot-ctx-pill.is-warn {
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+  border-color: color-mix(in srgb, #f59e0b 36%, transparent);
+  color: #b45309;
+}
+
+[data-theme="dark"] .godot-ctx-pill.is-warn {
+  color: #fbbf24;
+}
+
+.godot-ctx-pill.is-danger {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--danger);
+}
+
+.godot-ctx-pill.is-back {
+  margin-left: auto;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.godot-select {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+
+.godot-select.is-compact {
+  height: 23px;
+  font-size: 11.5px;
+  padding: 0 6px;
+  border-radius: 999px;
+}
+
+/* Jump Target Flash Animation */
+.json-tree-row.is-jump-target {
+  background: color-mix(in srgb, var(--accent) 18%, transparent) !important;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* Node Jump & Dead Link & Orphan Chips */
+.json-semantic-chip.is-node-jump {
+  background: color-mix(in srgb, var(--success) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--success) 30%, transparent);
+  color: var(--success);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.json-semantic-chip.is-node-jump:hover {
+  background: color-mix(in srgb, var(--success) 20%, transparent);
+}
+
+.json-semantic-chip.is-dead-link,
+.json-semantic-chip.is-dead-code {
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--danger);
+}
+
+.json-semantic-chip.is-missing-tr,
+.json-semantic-chip.is-orphan {
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+  border: 1px solid color-mix(in srgb, #f59e0b 32%, transparent);
+  color: #b45309;
+}
+
+[data-theme="dark"] .json-semantic-chip.is-missing-tr,
+[data-theme="dark"] .json-semantic-chip.is-orphan {
+  color: #fbbf24;
+}
+
+/* Inline Godot Localization Dialogue Bubble */
+.godot-loc-bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(520px, 52vw);
+  min-height: 22px;
+  padding: 2px 9px 2px 5px;
+  margin-left: 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-elevated));
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.godot-loc-bubble:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 85%, var(--bg-elevated));
+}
+
+.godot-loc-lang-pill {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+/* Godot BBCode Rendered & Raw Typography */
+.godot-bb-rendered,
+.godot-bb-raw {
+  display: inline;
+  min-width: 0;
+}
+
+.godot-bb-rendered.is-compact,
+.godot-bb-raw.is-compact {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.godot-bb-raw code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.godot-bb-code {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-surface-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.godot-bb-bgcolor {
+  padding: 0 3px;
+  border-radius: 3px;
+}
+
+.godot-bb-br {
+  display: inline-block;
+  margin: 0 2px;
+  color: var(--text-muted);
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.godot-bb-var {
+  display: inline-block;
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  font-weight: 600;
+}
+
+.godot-bb-fx {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 0 5px 0 3px;
+  margin: 0 1px;
+  border-radius: 5px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.godot-bb-fx-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--accent-text);
+  opacity: 0.88;
+}
+
+.godot-bb-err-dot {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  color: var(--danger);
+  vertical-align: middle;
+}
+
+/* Godot Modals (CSV Binding, Translation Editor, Dialogue Playtest) */
+.godot-csv-dialog,
+.godot-edit-dialog,
+.godot-playtest-dialog {
+  width: min(640px, 92vw);
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.godot-csv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  max-height: 54vh;
+  padding-right: 2px;
+}
+
+.godot-csv-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 16px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.godot-csv-section-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.godot-csv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.godot-csv-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.godot-csv-item:hover {
+  background: var(--bg-hover);
+}
+
+.godot-csv-item.is-checked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.godot-csv-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.godot-csv-item-badge {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface-subtle);
+}
+
+.godot-csv-key-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.godot-csv-key-label {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.godot-csv-conflicts {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, #f59e0b 10%, transparent);
+  border: 1px solid color-mix(in srgb, #f59e0b 32%, transparent);
+  font-size: 12px;
+}
+
+.godot-csv-conflicts-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: #b45309;
+  margin-bottom: 6px;
+}
+
+[data-theme="dark"] .godot-csv-conflicts-head {
+  color: #fbbf24;
+}
+
+.godot-csv-conflicts-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.godot-csv-conflicts-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.godot-target-csv-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.godot-lang-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  max-height: 50vh;
+}
+
+.godot-lang-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.godot-lang-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.godot-lang-tag {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.godot-lang-bb-err {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--danger);
+}
+
+.godot-lang-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.godot-lang-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.godot-lang-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+/* Dialogue Playthrough Box */
+.godot-playtest-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.godot-playtest-speaker {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.godot-playtest-box {
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.godot-playtest-box p {
+  margin: 0;
+}
+
+.godot-playtest-box p.is-missing {
+  color: #b45309;
+  font-style: italic;
+}
+
+.godot-playtest-empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.godot-playtest-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.godot-playtest-choice-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.godot-playtest-choice-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.godot-playtest-choice-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.godot-playtest-choice-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--success);
+  flex-shrink: 0;
+}
+
+.godot-playtest-choice-target.is-broken {
+  color: var(--danger);
+}
+
+.godot-playtest-next-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.godot-playtest-end {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 6px;
+}
+
+/* ============================================================================
+   Module 4: In-Place Visual JSON Tree Editor Controls
+   ============================================================================ */
+.json-key.is-editable,
+.json-val.is-editable {
+  cursor: text;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.json-key.is-editable:hover,
+.json-val.is-editable:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.json-bool-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  align-self: center;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.json-bool-toggle.is-true {
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+  border-color: color-mix(in srgb, var(--success) 32%, transparent);
+  color: var(--success);
+}
+
+.json-bool-toggle.is-false {
+  background: var(--bg-surface-subtle);
+  border-color: var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.json-bool-toggle:hover {
+  border-color: var(--accent);
+}
+
+.json-bool-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.json-inline-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: center;
+}
+
+.json-inline-type-select {
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.json-inline-input {
+  height: 22px;
+  min-width: 140px;
+  max-width: 320px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--accent);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.json-inline-input.is-key-input {
+  min-width: 110px;
+}
+
+.json-inline-const-preview {
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.json-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.json-inline-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+.json-inline-btn.is-confirm {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.json-action-pill.is-icon-only {
+  width: 22px;
+  padding: 0;
+  justify-content: center;
+}
+
+.json-action-pill.is-danger:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.json-tree-row.is-adding-row {
+  background: var(--accent-soft);
+}
+
+/* ============================================================================
+   Module 5: JSON Table View (AG Grid Nested Cell Pills)
+   ============================================================================ */
+.json-table-toolbar {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.json-table-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.json-table-nested-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.json-table-nested-pill:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* ============================================================================
+   Module 6: Java Entity Generator Modal & Structured JSON Diff View
+   ============================================================================ */
+.java-codegen-dialog {
+  width: min(760px, 92vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.java-codegen-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.java-control-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.java-control-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.java-codegen-output {
+  margin: 0;
+  padding: 14px 16px;
+  min-height: 260px;
+  max-height: 50vh;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--editor-font), var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* Structured JSON Diff inside SplitCompareView */
+.compare-stage.is-json-diff {
+  flex-direction: column;
+}
+
+.json-diff-header {
+  height: auto;
+  min-height: 38px;
+  padding: 6px 14px;
+  flex-wrap: wrap;
+}
+
+.json-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 8px;
+  flex-wrap: wrap;
+}
+
+.json-diff-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px 36px;
+}
+
+.json-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.json-diff-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 12.5px;
+}
+
+.json-diff-row.is-added {
+  border-left: 3px solid var(--success);
+}
+
+.json-diff-row.is-removed {
+  border-left: 3px solid var(--danger);
+}
+
+.json-diff-row.is-changed,
+.json-diff-row.is-type-changed {
+  border-left: 3px solid #f59e0b;
+}
+
+.json-diff-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.json-diff-badge.is-added {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+
+.json-diff-badge.is-removed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.json-diff-badge.is-changed,
+.json-diff-badge.is-type-changed {
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  color: #b45309;
+}
+
+[data-theme="dark"] .json-diff-badge.is-changed,
+[data-theme="dark"] .json-diff-badge.is-type-changed {
+  color: #fbbf24;
+}
+
+.json-diff-path {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 180px;
+  max-width: 320px;
+  word-break: break-all;
+}
+
+.json-diff-values {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.json-diff-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+
+.json-diff-val.is-old {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.json-diff-val.is-new {
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+  color: var(--success);
 }
 
 .json-val {

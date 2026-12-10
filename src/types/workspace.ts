@@ -2,13 +2,22 @@ export type FileKind = "md" | "json" | "text" | "csv";
 export type EntryKind = FileKind | "folder";
 export type ViewMode = "text" | "split" | "preview";
 export type ComparePair = [string, string];
-export type JsonViewMode = "code" | "tree";
+export type JsonViewMode = "code" | "tree" | "table";
 export type CsvViewMode = "table" | "text";
 export type Locale = "zh-CN" | "en-US" | "ja-JP" | "ko-KR";
 export type ThemePreference = "light" | "paper" | "dark" | "system";
 export type ResolvedTheme = "light" | "paper" | "dark";
 export type PageWidth = "default" | "wide" | "full";
-export type JsonTransform = "format" | "minify" | "escape" | "unescape" | "validate";
+export type JsonTransform =
+  | "format"
+  | "minify"
+  | "escape"
+  | "unescape"
+  | "validate"
+  | "sortKeys"
+  | "smartUnescape"
+  | "minifyEscape"
+  | "repair";
 export type SaveState = "idle" | "saving" | "saved";
 export type UpdateStatus =
   | "idle"

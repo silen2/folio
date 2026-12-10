@@ -63,7 +63,7 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 | 形式 | 主な機能 | 詳細ガイド |
 | --- | --- | --- |
 | **Markdown (`.md`)** | 閲覧 / 分割 / ソースの 3 モードと双方向同期スクロール。Mermaid 図、KaTeX 数式、構文ハイライト＆コピー、YAML Frontmatter カード、閲覧モードでのチェックボックス直接操作、`Ctrl+V` スクリーンショット自動保存（`./assets/`）、全画面拡大ライトボックス、自動スペース調整、Scroll Spy 目次＆プログレスバー | [Markdown ガイド](https://silen2.github.io/folio/ja/formats/markdown) |
-| **JSON (`.json`)** | CodeMirror 6 ソース（レインボー括弧・整形 / 圧縮 / エスケープ / アンエスケープ / 検証）とツリー表示（フィルタ、**リアルタイム JSONPath 抽出**、パス＆値コピー）、ワンクリック **CSV 書き出し** | [JSON ガイド](https://silen2.github.io/folio/ja/formats/json) |
+| **JSON (`.json`)** | **ソース / ツリー / テーブル 3 ビューワークベンチ**：リアルタイム構文診断・Sticky JSONPath・Redis 多重エスケープ解除・汚れた JSON 修復・**Java クラス生成（Fastjson / Jackson / Lombok）**・**構造化 JSON Diff**；ツリー要約・タイムスタンプ/色/埋め込み JSON チップ・直接ビジュアル編集・ゼロ設定異常検出・**Godot 会話ツリー ↔ 翻訳 CSV 連携（BBCode 双態表示＆ノードジャンプ試読）**；ES `_source` 自動展開対応テーブルビュー＆ CSV 書き出し | [JSON ガイド](https://silen2.github.io/folio/ja/formats/json) |
 | **CSV (`.csv`)** | 高速 AG Grid テーブル（ソート、列フィルタ、全列即時検索、インライン編集、ヘッダー切替、正規化）、下部の**列統計バー**（行数・非空・一意・合計・平均・最小/最大）と絞り込み結果のみの CSV 書き出し | [CSV ガイド](https://silen2.github.io/folio/ja/formats/csv) |
 | **プレーンテキスト (`.txt`)** | 集中できる等幅組版。フォント・文字サイズ・行間調整、3 段階ページ幅、本文単独ズーム、自動スペース調整、正規表現置換 | [テキストガイド](https://silen2.github.io/folio/ja/formats/plaintext) |
 

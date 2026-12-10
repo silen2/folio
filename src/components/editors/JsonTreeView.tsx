@@ -1,23 +1,92 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  ArrowUpRight,
+  Braces,
+  Check,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Clock,
   Copy,
+  CopyPlus,
   Download,
   Hash,
+  Languages,
+  Pencil,
+  Play,
+  Plus,
+  Redo2,
   Search,
+  Sparkles,
+  Trash2,
+  Undo2,
   X,
 } from "lucide-react";
+import type { FileNode, OpenTab } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import { readTextFile } from "../../lib/desktop";
 import { evaluateJsonPath } from "../../lib/json";
+import { normalizePathKey } from "../../lib/paths";
+import {
+  addJsonObjectField,
+  appendJsonArrayItem,
+  applyHexColorPick,
+  convertJsonValueType,
+  deleteJsonNodeAtPath,
+  detectEmbeddedJsonString,
+  detectHexColor,
+  detectJsonStructuralAnomalies,
+  detectUnixTimestamp,
+  diagnoseJsonSyntax,
+  duplicateJsonNodeAtPath,
+  formatJsonWithDetectedIndent,
+  getJsonValueKind,
+  reEscapeEmbeddedJson,
+  renameJsonKeyAtPath,
+  setJsonValueAtPath,
+  summarizeJsonContainer,
+  type EmbeddedJsonMeta,
+  type HexColorMeta,
+  type JsonStructuralAnomaly,
+  type JsonValueKind,
+} from "../../lib/jsonTools";
+import {
+  buildDialogueNodeGraph,
+  buildLocalizationIndex,
+  listWorkspaceCsvTargets,
+  loadWorkspaceCsvBinding,
+  looksLikeLocalizationCode,
+  resolveBoundCsvPaths,
+  saveWorkspaceCsvBinding,
+  updateCsvLocalizationCell,
+  type CsvBindingConfig,
+  type DialogueGraphAnalysis,
+  type LocalizationEntry,
+  type LocalizationIndex,
+} from "../../lib/godotLocalization";
+import { Modal } from "../overlays/Modal";
+import {
+  CsvBindingModal,
+  CsvTranslationEditModal,
+  DialoguePlaythroughModal,
+  GodotBbcodeView,
+} from "./GodotDialogueOverlays";
 
 export interface JsonTreeViewProps {
   value: string;
+  onChange?: (nextValue: string) => void;
   onSwitchToCode: () => void;
   onExportCsv?: () => void;
   onNotify: (message: string) => void;
+  workspaceRoot?: string;
+  workspaceTree?: FileNode[];
+  openTabs?: OpenTab[];
+  workspaceChangeTick?: number;
+  onSyncExternalFile?: (path: string, nextContent: string) => Promise<void>;
+  onOpenFileAtLine?: (path: string, line: number, query?: string) => void;
   t: Translator;
 }
 
@@ -65,6 +134,16 @@ function collectContainerPaths(
   return out;
 }
 
+function ancestorPathsForSegments(segments: readonly (string | number)[]): string[] {
+  const paths: string[] = ["$"];
+  let curr = "$";
+  for (const seg of segments) {
+    curr = formatJsonPath(curr, seg, typeof seg === "number");
+    paths.push(curr);
+  }
+  return paths;
+}
+
 function subtreeMatchesQuery(key: string | number | undefined, val: unknown, needle: string): boolean {
   if (!needle) return true;
   if (key !== undefined && String(key).toLocaleLowerCase().includes(needle)) {
@@ -87,17 +166,456 @@ function copyText(text: string): void {
   }
 }
 
+interface EmbeddedInspectionTarget {
+  path: string;
+  pathSegments: (string | number)[];
+  meta: EmbeddedJsonMeta;
+}
+
+interface EmbeddedJsonModalProps {
+  target: EmbeddedInspectionTarget;
+  canEdit: boolean;
+  onClose: () => void;
+  onSaveReEscaped: (editedText: string) => void;
+  onUnwrapNative: (editedText: string) => void;
+  onNotify: (message: string) => void;
+  t: Translator;
+}
+
+function EmbeddedJsonInspectorModal({
+  target,
+  canEdit,
+  onClose,
+  onSaveReEscaped,
+  onUnwrapNative,
+  onNotify,
+  t,
+}: EmbeddedJsonModalProps) {
+  const [draft, setDraft] = useState(target.meta.formatted);
+  const diag = useMemo(() => diagnoseJsonSyntax(draft), [draft]);
+  const isValid = diag === null && draft.trim().length > 0;
+
+  const handleFormat = () => {
+    try {
+      setDraft(JSON.stringify(JSON.parse(draft), null, 2));
+    } catch {
+      // Diagnostic banner already shows syntax error
+    }
+  };
+
+  const handleMinify = () => {
+    try {
+      setDraft(JSON.stringify(JSON.parse(draft)));
+    } catch {
+      // Diagnostic banner already shows syntax error
+    }
+  };
+
+  const handleCopyPlain = () => {
+    copyText(draft);
+    onNotify(t("已复制"));
+  };
+
+  return (
+    <Modal onClose={onClose}>
+      <div
+        className="dialog-card json-embedded-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("内嵌转义 JSON 检查器")}
+      >
+        <div className="dialog-header">
+          <div className="json-embedded-title">
+            <Braces size={16} strokeWidth={2} />
+            <h2>{t("内嵌转义 JSON 检查器")}</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t("关闭")}
+            onClick={onClose}
+          >
+            <X size={16} strokeWidth={1.9} />
+          </button>
+        </div>
+
+        <div className="json-embedded-meta">
+          <code className="json-embedded-path" title={target.path}>
+            {target.path}
+          </code>
+          <span className="json-embedded-layers">
+            {t("{layers} 层转义", { layers: target.meta.layers })}
+          </span>
+          <div className="json-embedded-tools">
+            <button
+              type="button"
+              className="tool-btn"
+              disabled={!isValid}
+              onClick={handleFormat}
+            >
+              {t("格式化")}
+            </button>
+            <button
+              type="button"
+              className="tool-btn"
+              disabled={!isValid}
+              onClick={handleMinify}
+            >
+              {t("压缩")}
+            </button>
+            <button
+              type="button"
+              className="tool-btn"
+              onClick={handleCopyPlain}
+            >
+              <Copy size={12} strokeWidth={1.9} />
+              <span>{t("复制明文 JSON")}</span>
+            </button>
+          </div>
+        </div>
+
+        <textarea
+          className="json-embedded-textarea"
+          value={draft}
+          readOnly={!canEdit}
+          spellCheck={false}
+          aria-label={t("内嵌转义 JSON 检查器")}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && canEdit && isValid) {
+              event.preventDefault();
+              onSaveReEscaped(draft);
+            }
+          }}
+        />
+
+        {diag && (
+          <div className="json-embedded-error" role="alert">
+            <AlertCircle size={13.5} strokeWidth={2} />
+            <span>
+              {t("第 {line} 行，第 {col} 列", { line: diag.line, col: diag.column })} — {diag.message}
+            </span>
+          </div>
+        )}
+
+        <div className="json-embedded-footer">
+          {!canEdit ? (
+            <>
+              <span className="json-embedded-readonly-note">
+                {t("只读预览模式：无法直接回写修改")}
+              </span>
+              <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
+                {t("关闭")}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={!isValid}
+                onClick={() => onUnwrapNative(draft)}
+              >
+                {t("展开为原生对象")}
+              </button>
+              <div className="json-embedded-footer-right">
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+                  {t("取消")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!isValid}
+                  onClick={() => onSaveReEscaped(draft)}
+                >
+                  {t("保存并转义回写")}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ============================================================================
+   Inline Value & Key Editors (Module 4)
+   ============================================================================ */
+
+function InlineValueEditor({
+  initialValue,
+  onSave,
+  onCancel,
+  onNotify,
+  t,
+}: {
+  initialValue: unknown;
+  onSave: (nextValue: unknown) => void;
+  onCancel: () => void;
+  onNotify: (message: string) => void;
+  t: Translator;
+}) {
+  const [kind, setKind] = useState<JsonValueKind>(() => getJsonValueKind(initialValue));
+  const [draft, setDraft] = useState<string>(() => {
+    if (initialValue === null || initialValue === undefined) return "";
+    if (typeof initialValue === "string") return initialValue;
+    if (typeof initialValue === "number" || typeof initialValue === "boolean") {
+      return String(initialValue);
+    }
+    return JSON.stringify(initialValue);
+  });
+  const [boolVal, setBoolVal] = useState<boolean>(() => Boolean(initialValue));
+
+  const commit = () => {
+    if (kind === "null") {
+      onSave(null);
+      return;
+    }
+    if (kind === "object") {
+      onSave(convertJsonValueType(initialValue, "object"));
+      return;
+    }
+    if (kind === "array") {
+      onSave(convertJsonValueType(initialValue, "array"));
+      return;
+    }
+    if (kind === "boolean") {
+      onSave(boolVal);
+      return;
+    }
+    if (kind === "number") {
+      const trimmed = draft.trim();
+      const num = Number(trimmed);
+      if (!trimmed || !Number.isFinite(num)) {
+        onNotify(t("请输入有效数字"));
+        return;
+      }
+      onSave(num);
+      return;
+    }
+    onSave(draft);
+  };
+
+  return (
+    <span
+      className="json-inline-editor"
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <select
+        className="json-inline-type-select"
+        aria-label={t("值类型")}
+        value={kind}
+        onChange={(e) => {
+          const nextKind = e.target.value as JsonValueKind;
+          setKind(nextKind);
+          if (nextKind === "boolean") {
+            setBoolVal(draft.trim().toLowerCase() === "true");
+          }
+        }}
+      >
+        <option value="string">str</option>
+        <option value="number">num</option>
+        <option value="boolean">bool</option>
+        <option value="null">null</option>
+        <option value="object">{"{ }"}</option>
+        <option value="array">{"[ ]"}</option>
+      </select>
+
+      {(kind === "string" || kind === "number") && (
+        <input
+          autoFocus
+          type={kind === "number" ? "text" : "text"}
+          inputMode={kind === "number" ? "decimal" : "text"}
+          className="json-inline-input"
+          aria-label={t("编辑值")}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              onCancel();
+            }
+          }}
+        />
+      )}
+
+      {kind === "boolean" && (
+        <button
+          type="button"
+          className={`json-bool-toggle ${boolVal ? "is-true" : "is-false"}`}
+          onClick={() => setBoolVal((v) => !v)}
+        >
+          {String(boolVal)}
+        </button>
+      )}
+
+      {(kind === "null" || kind === "object" || kind === "array") && (
+        <span className="json-inline-const-preview">
+          {kind === "null" ? "null" : kind === "object" ? "{}" : "[]"}
+        </span>
+      )}
+
+      <button
+        type="button"
+        className="json-inline-btn is-confirm"
+        aria-label={t("保存编辑")}
+        title={t("保存编辑")}
+        onClick={commit}
+      >
+        <Check size={12} strokeWidth={2.4} />
+      </button>
+      <button
+        type="button"
+        className="json-inline-btn"
+        aria-label={t("取消")}
+        title={t("取消")}
+        onClick={onCancel}
+      >
+        <X size={12} strokeWidth={2.2} />
+      </button>
+    </span>
+  );
+}
+
+function InlineAddFieldRow({
+  depth,
+  onAdd,
+  onCancel,
+  t,
+}: {
+  depth: number;
+  onAdd: (key: string, value: unknown) => void;
+  onCancel: () => void;
+  t: Translator;
+}) {
+  const [keyName, setKeyName] = useState("");
+  const [kind, setKind] = useState<JsonValueKind>("string");
+
+  const defaultForKind = (k: JsonValueKind): unknown => {
+    if (k === "number") return 0;
+    if (k === "boolean") return false;
+    if (k === "null") return null;
+    if (k === "object") return {};
+    if (k === "array") return [];
+    return "";
+  };
+
+  const submit = () => {
+    onAdd(keyName, defaultForKind(kind));
+  };
+
+  return (
+    <div className="json-tree-row is-adding-row" style={{ paddingLeft: 12 + depth * 18 }}>
+      <span className="json-tree-spacer" aria-hidden="true" />
+      <span className="json-inline-editor">
+        <input
+          autoFocus
+          type="text"
+          className="json-inline-input"
+          placeholder={t("输入新键名…")}
+          aria-label={t("输入新键名…")}
+          value={keyName}
+          onChange={(e) => setKeyName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              submit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              onCancel();
+            }
+          }}
+        />
+        <select
+          className="json-inline-type-select"
+          aria-label={t("值类型")}
+          value={kind}
+          onChange={(e) => setKind(e.target.value as JsonValueKind)}
+        >
+          <option value="string">str</option>
+          <option value="number">num</option>
+          <option value="boolean">bool</option>
+          <option value="null">null</option>
+          <option value="object">{"{ }"}</option>
+          <option value="array">{"[ ]"}</option>
+        </select>
+        <button
+          type="button"
+          className="json-inline-btn is-confirm"
+          aria-label={t("添加字段")}
+          title={t("添加字段")}
+          onClick={submit}
+        >
+          <Check size={12} strokeWidth={2.4} />
+        </button>
+        <button
+          type="button"
+          className="json-inline-btn"
+          aria-label={t("取消")}
+          title={t("取消")}
+          onClick={onCancel}
+        >
+          <X size={12} strokeWidth={2.2} />
+        </button>
+      </span>
+    </div>
+  );
+}
+
 interface TreeNodeProps {
   label?: string | number;
   isArrayItem?: boolean;
   val: unknown;
   path: string;
+  pathSegments: (string | number)[];
   depth: number;
   expanded: Set<string>;
   needle: string;
+  showSemantics: boolean;
+  canEdit: boolean;
+  highlightedPath?: string;
+  editingValuePath: string | null;
+  editingKeyPath: string | null;
+  addingFieldPath: string | null;
+  locIndex: LocalizationIndex | null;
+  activeLang: string;
+  bbcodeMode: "rendered" | "raw";
+  dialogueGraph: DialogueGraphAnalysis;
+  anomaliesByPath: Map<string, JsonStructuralAnomaly>;
   onToggle: (path: string) => void;
   onCopyPath: (path: string) => void;
   onCopyValue: (val: unknown) => void;
+  onPickColor: (segments: (string | number)[], meta: HexColorMeta, pickedHex6: string) => void;
+  onInspectEmbedded: (target: EmbeddedInspectionTarget) => void;
+  onEditTranslation: (code: string, entry?: LocalizationEntry) => void;
+  onJumpToNode: (targetId: string, fromPath: string) => void;
+  onStartEditValue: (path: string) => void;
+  onCancelEditValue: () => void;
+  onCommitEditValue: (segments: (string | number)[], nextVal: unknown) => void;
+  onStartEditKey: (path: string) => void;
+  onCancelEditKey: () => void;
+  onCommitRenameKey: (
+    parentSegments: (string | number)[],
+    oldKey: string,
+    newKey: string,
+  ) => void;
+  onStartAddField: (path: string) => void;
+  onCancelAddField: () => void;
+  onCommitAddField: (
+    parentSegments: (string | number)[],
+    parentPath: string,
+    key: string,
+    value: unknown,
+  ) => void;
+  onAppendArrayItem: (arraySegments: (string | number)[], arrayPath: string) => void;
+  onDuplicateNode: (parentSegments: (string | number)[], keyOrIndex: string | number, parentPath: string) => void;
+  onDeleteNode: (segments: (string | number)[]) => void;
+  onNotify: (message: string) => void;
   t: Translator;
 }
 
@@ -106,12 +624,41 @@ function JsonTreeNode({
   isArrayItem = false,
   val,
   path,
+  pathSegments,
   depth,
   expanded,
   needle,
+  showSemantics,
+  canEdit,
+  highlightedPath,
+  editingValuePath,
+  editingKeyPath,
+  addingFieldPath,
+  locIndex,
+  activeLang,
+  bbcodeMode,
+  dialogueGraph,
+  anomaliesByPath,
   onToggle,
   onCopyPath,
   onCopyValue,
+  onPickColor,
+  onInspectEmbedded,
+  onEditTranslation,
+  onJumpToNode,
+  onStartEditValue,
+  onCancelEditValue,
+  onCommitEditValue,
+  onStartEditKey,
+  onCancelEditKey,
+  onCommitRenameKey,
+  onStartAddField,
+  onCancelAddField,
+  onCommitAddField,
+  onAppendArrayItem,
+  onDuplicateNode,
+  onDeleteNode,
+  onNotify,
   t,
 }: TreeNodeProps) {
   const container = isContainer(val);
@@ -122,7 +669,17 @@ function JsonTreeNode({
       : Object.entries(val)
     : [];
 
-  const isExpanded = Boolean(needle) || expanded.has(path);
+  const isExpanded = Boolean(needle) || expanded.has(path) || addingFieldPath === path;
+  const isHighlighted = highlightedPath === path;
+  const isEditingValue = canEdit && editingValuePath === path;
+  const isEditingKey = canEdit && editingKeyPath === path && !isArrayItem && typeof label === "string";
+  const [keyDraft, setKeyDraft] = useState(typeof label === "string" ? label : "");
+
+  useEffect(() => {
+    if (isEditingKey && typeof label === "string") {
+      setKeyDraft(label);
+    }
+  }, [isEditingKey, label]);
 
   const labelMatches =
     Boolean(needle) &&
@@ -133,23 +690,292 @@ function JsonTreeNode({
     !container &&
     String(val).toLocaleLowerCase().includes(needle);
 
+  const summaryChips =
+    container && !isExpanded && showSemantics ? summarizeJsonContainer(val) : [];
+  const colorMeta = !container && showSemantics ? detectHexColor(val) : null;
+  const timestampMeta =
+    !container && showSemantics && !colorMeta ? detectUnixTimestamp(val, label) : null;
+  const embeddedMeta =
+    !container && showSemantics && !colorMeta && !timestampMeta
+      ? detectEmbeddedJsonString(val)
+      : null;
+
+  // Godot dialogue node metadata & cross-reference
+  const registeredNodeId = container ? dialogueGraph.pathToNodeId.get(path) : undefined;
+  const isOrphanNode = Boolean(
+    registeredNodeId && showSemantics && dialogueGraph.orphanNodeIds.has(registeredNodeId),
+  );
+  const refInfo = !container && showSemantics ? dialogueGraph.refsByFieldPath.get(path) : undefined;
+  const anomaly = showSemantics ? anomaliesByPath.get(path) : undefined;
+
+  // Godot CSV localization lookup for string values
+  const locEntry =
+    !container && typeof val === "string" && locIndex && showSemantics
+      ? locIndex.entries.get(val.trim())
+      : undefined;
+  const activeTranslation = locEntry ? locEntry.translations[activeLang] ?? "" : "";
+  const isDeadCode = Boolean(
+    !container &&
+      typeof val === "string" &&
+      locIndex &&
+      locIndex.fileCount > 0 &&
+      showSemantics &&
+      !locEntry &&
+      !refInfo &&
+      !colorMeta &&
+      !embeddedMeta &&
+      looksLikeLocalizationCode(val, label),
+  );
+
+  const parentSegments = pathSegments.slice(0, -1);
+  const parentPath =
+    pathSegments.length > 0
+      ? ancestorPathsForSegments(parentSegments).at(-1) ?? "$"
+      : "$";
+
+  const renderRefChip = () => {
+    if (!refInfo) return null;
+    if (refInfo.valid) {
+      return (
+        <button
+          type="button"
+          className="json-semantic-chip is-node-jump"
+          title={t("跳转到节点 {id}", { id: refInfo.targetId })}
+          onClick={(event) => {
+            event.stopPropagation();
+            onJumpToNode(refInfo.targetId, path);
+          }}
+        >
+          <ArrowUpRight size={11.5} strokeWidth={2.2} />
+          <span>{refInfo.targetId}</span>
+        </button>
+      );
+    }
+    return (
+      <span
+        className="json-semantic-chip is-dead-link"
+        title={t("无效引用：未找到节点「{id}」", { id: refInfo.targetId })}
+      >
+        <AlertTriangle size={11} strokeWidth={2.1} />
+        <span>{refInfo.targetId}</span>
+      </span>
+    );
+  };
+
   const renderPrimitive = () => {
-    if (val === null) return <span className="json-val is-null">null</span>;
+    if (isEditingValue) {
+      return (
+        <InlineValueEditor
+          initialValue={val}
+          onSave={(nextVal) => onCommitEditValue(pathSegments, nextVal)}
+          onCancel={onCancelEditValue}
+          onNotify={onNotify}
+          t={t}
+        />
+      );
+    }
+
+    if (val === null) {
+      return (
+        <span
+          className={`json-val is-null ${canEdit ? "is-editable" : ""}`}
+          title={canEdit ? t("双击编辑值") : undefined}
+          onDoubleClick={canEdit ? () => onStartEditValue(path) : undefined}
+        >
+          null
+        </span>
+      );
+    }
     if (typeof val === "string") {
       return (
-        <span className={`json-val is-string ${primitiveMatches ? "is-hit" : ""}`}>
-          {JSON.stringify(val)}
-        </span>
+        <>
+          {colorMeta && (
+            canEdit ? (
+              <label
+                className="json-color-swatch-wrap"
+                title={t("点击取色并回写 JSON（原值：{color}）", { color: colorMeta.raw })}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <span
+                  className="json-color-swatch"
+                  style={{ backgroundColor: colorMeta.cssColor }}
+                />
+                <input
+                  type="color"
+                  className="json-color-input"
+                  aria-label={t("点击取色并回写 JSON（原值：{color}）", { color: colorMeta.raw })}
+                  value={colorMeta.hex6}
+                  onChange={(event) => onPickColor(pathSegments, colorMeta, event.target.value)}
+                />
+              </label>
+            ) : (
+              <button
+                type="button"
+                className="json-color-swatch-wrap is-readonly"
+                title={t("点击复制颜色：{color}", { color: colorMeta.raw })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  copyText(colorMeta.raw);
+                  onNotify(t("已复制值"));
+                }}
+              >
+                <span
+                  className="json-color-swatch"
+                  style={{ backgroundColor: colorMeta.cssColor }}
+                />
+              </button>
+            )
+          )}
+          <span
+            className={`json-val is-string ${primitiveMatches ? "is-hit" : ""} ${canEdit ? "is-editable" : ""}`}
+            title={canEdit ? t("双击编辑值") : undefined}
+            onDoubleClick={canEdit ? () => onStartEditValue(path) : undefined}
+          >
+            {JSON.stringify(val)}
+          </span>
+          {renderRefChip()}
+          {locEntry && (
+            activeTranslation.trim() ? (
+              <button
+                type="button"
+                className="godot-loc-bubble"
+                title={t("点击就地编辑多语种译文（来源：{file} 第 {line} 行）", {
+                  file: locEntry.fileName,
+                  line: locEntry.rowIndex + 2,
+                })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onEditTranslation(locEntry.code, locEntry);
+                }}
+              >
+                <span className="godot-loc-lang-pill">{activeLang}</span>
+                <GodotBbcodeView text={activeTranslation} mode={bbcodeMode} compact t={t} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="json-semantic-chip is-missing-tr"
+                title={t("缺少「{lang}」译文 · 点击补充", { lang: activeLang })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onEditTranslation(locEntry.code, locEntry);
+                }}
+              >
+                <AlertTriangle size={11} strokeWidth={2.1} />
+                <span>{t("缺少「{lang}」译文 · 点击补充", { lang: activeLang })}</span>
+              </button>
+            )
+          )}
+          {isDeadCode && (
+            <button
+              type="button"
+              className="json-semantic-chip is-dead-code"
+              title={t("未在绑定 CSV 中找到 code「{code}」· 点击新增", { code: val.trim() })}
+              onClick={(event) => {
+                event.stopPropagation();
+                onEditTranslation(val.trim(), undefined);
+              }}
+            >
+              <AlertTriangle size={11} strokeWidth={2.1} />
+              <span>{t("未在绑定 CSV 中找到 code「{code}」· 点击新增", { code: val.trim() })}</span>
+            </button>
+          )}
+          {timestampMeta && (
+            <button
+              type="button"
+              className="json-semantic-chip is-timestamp"
+              title={t("本地时间：{local}\nUTC：{iso}\n点击复制本地时间，Shift+点击复制 ISO", {
+                local: timestampMeta.localText,
+                iso: timestampMeta.isoText,
+              })}
+              onClick={(event) => {
+                event.stopPropagation();
+                const text = event.shiftKey ? timestampMeta.isoText : timestampMeta.localText;
+                copyText(text);
+                onNotify(t("已复制时间：{value}", { value: text }));
+              }}
+            >
+              <Clock size={11} strokeWidth={2} />
+              <span>{timestampMeta.localText}</span>
+            </button>
+          )}
+          {embeddedMeta && (
+            <button
+              type="button"
+              className="json-semantic-chip is-embedded"
+              title={t("内嵌 JSON（{count} 项）· 点击展开查看或编辑", {
+                count: embeddedMeta.count,
+              })}
+              onClick={(event) => {
+                event.stopPropagation();
+                onInspectEmbedded({
+                  path,
+                  pathSegments,
+                  meta: embeddedMeta,
+                });
+              }}
+            >
+              <Braces size={11} strokeWidth={2} />
+              <span>
+                {embeddedMeta.kind === "array"
+                  ? `[ ${embeddedMeta.count} ]`
+                  : `{ ${embeddedMeta.count} }`}
+              </span>
+            </button>
+          )}
+        </>
       );
     }
     if (typeof val === "number") {
       return (
-        <span className={`json-val is-number ${primitiveMatches ? "is-hit" : ""}`}>
-          {String(val)}
-        </span>
+        <>
+          <span
+            className={`json-val is-number ${primitiveMatches ? "is-hit" : ""} ${canEdit ? "is-editable" : ""}`}
+            title={canEdit ? t("双击编辑值") : undefined}
+            onDoubleClick={canEdit ? () => onStartEditValue(path) : undefined}
+          >
+            {String(val)}
+          </span>
+          {renderRefChip()}
+          {timestampMeta && (
+            <button
+              type="button"
+              className="json-semantic-chip is-timestamp"
+              title={t("本地时间：{local}\nUTC：{iso}\n点击复制本地时间，Shift+点击复制 ISO", {
+                local: timestampMeta.localText,
+                iso: timestampMeta.isoText,
+              })}
+              onClick={(event) => {
+                event.stopPropagation();
+                const text = event.shiftKey ? timestampMeta.isoText : timestampMeta.localText;
+                copyText(text);
+                onNotify(t("已复制时间：{value}", { value: text }));
+              }}
+            >
+              <Clock size={11} strokeWidth={2} />
+              <span>{timestampMeta.localText}</span>
+            </button>
+          )}
+        </>
       );
     }
     if (typeof val === "boolean") {
+      if (canEdit) {
+        return (
+          <button
+            type="button"
+            className={`json-bool-toggle ${val ? "is-true" : "is-false"} ${primitiveMatches ? "is-hit" : ""}`}
+            title={t("点击切换布尔值")}
+            onClick={(event) => {
+              event.stopPropagation();
+              onCommitEditValue(pathSegments, !val);
+            }}
+          >
+            <span className="json-bool-dot" aria-hidden="true" />
+            <span>{String(val)}</span>
+          </button>
+        );
+      }
       return (
         <span className={`json-val is-bool ${primitiveMatches ? "is-hit" : ""}`}>
           {String(val)}
@@ -162,7 +988,8 @@ function JsonTreeNode({
   return (
     <div className="json-tree-branch">
       <div
-        className={`json-tree-row ${labelMatches || primitiveMatches ? "is-match" : ""}`}
+        data-json-path={path}
+        className={`json-tree-row ${labelMatches || primitiveMatches ? "is-match" : ""} ${isHighlighted ? "is-jump-target" : ""}`}
         style={{ paddingLeft: 12 + depth * 18 }}
       >
         {container ? (
@@ -182,29 +1009,182 @@ function JsonTreeNode({
 
         <div
           className="json-tree-main"
-          onClick={container ? () => onToggle(path) : undefined}
+          onClick={container && !isEditingKey ? () => onToggle(path) : undefined}
         >
           {label !== undefined && (
             <>
-              <span
-                className={`json-key ${isArrayItem ? "is-index" : ""} ${labelMatches ? "is-hit" : ""}`}
-              >
-                {isArrayItem ? `[${label}]` : label}
-              </span>
+              {isEditingKey && typeof label === "string" ? (
+                <span
+                  className="json-inline-editor"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    autoFocus
+                    type="text"
+                    className="json-inline-input is-key-input"
+                    aria-label={t("双击重命名键")}
+                    value={keyDraft}
+                    onChange={(e) => setKeyDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        onCommitRenameKey(parentSegments, label, keyDraft);
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        onCancelEditKey();
+                      }
+                    }}
+                    onBlur={() => onCommitRenameKey(parentSegments, label, keyDraft)}
+                  />
+                </span>
+              ) : (
+                <span
+                  className={`json-key ${isArrayItem ? "is-index" : ""} ${labelMatches ? "is-hit" : ""} ${canEdit && !isArrayItem ? "is-editable" : ""}`}
+                  title={canEdit && !isArrayItem ? t("双击重命名键") : undefined}
+                  onDoubleClick={
+                    canEdit && !isArrayItem
+                      ? (e) => {
+                          e.stopPropagation();
+                          onStartEditKey(path);
+                        }
+                      : undefined
+                  }
+                >
+                  {isArrayItem ? `[${label}]` : label}
+                </span>
+              )}
               <span className="json-colon">:</span>
             </>
           )}
 
           {container ? (
-            <span className="json-summary">
-              {isArr ? `[ ${entries.length} ]` : `{ ${entries.length} }`}
-            </span>
+            <>
+              <span className="json-summary">
+                {isArr ? `[ ${entries.length} ]` : `{ ${entries.length} }`}
+              </span>
+              {isOrphanNode && (
+                <span
+                  className="json-semantic-chip is-orphan"
+                  title={t("孤立节点（无其他节点引用）")}
+                >
+                  <AlertTriangle size={10.5} strokeWidth={2} />
+                  <span>{t("孤立节点（无其他节点引用）")}</span>
+                </span>
+              )}
+              {summaryChips.length > 0 && (
+                <span className="json-summary-chips">
+                  {summaryChips.map((chip, idx) => (
+                    <span
+                      key={`${chip.key ?? "v"}-${idx}`}
+                      className={`json-summary-chip is-${chip.kind}`}
+                    >
+                      {chip.key && <span className="json-summary-chip-key">{chip.key}:</span>}
+                      <span className="json-summary-chip-val">{chip.value}</span>
+                    </span>
+                  ))}
+                </span>
+              )}
+            </>
           ) : (
             renderPrimitive()
+          )}
+
+          {anomaly && anomaly.kind === "type-drift" && (
+            <span
+              className="json-semantic-chip is-missing-tr"
+              title={t("期望 {expected}（当前 {actual}）", {
+                expected: anomaly.expectedType ?? "",
+                actual: anomaly.actualType ?? "",
+              })}
+            >
+              <AlertTriangle size={10.5} strokeWidth={2.1} />
+              <span>
+                {t("期望 {expected}（当前 {actual}）", {
+                  expected: anomaly.expectedType ?? "",
+                  actual: anomaly.actualType ?? "",
+                })}
+              </span>
+            </span>
+          )}
+          {anomaly && anomaly.kind === "typo-key" && anomaly.suggestedKey && (
+            canEdit ? (
+              <button
+                type="button"
+                className="json-semantic-chip is-missing-tr"
+                title={t("点击一键更正键名为「{suggested}」", { suggested: anomaly.suggestedKey })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCommitRenameKey(anomaly.parentSegments, anomaly.key, anomaly.suggestedKey!);
+                }}
+              >
+                <AlertTriangle size={10.5} strokeWidth={2.1} />
+                <span>{t("疑似拼写错误 → {suggested}", { suggested: anomaly.suggestedKey })}</span>
+              </button>
+            ) : (
+              <span className="json-semantic-chip is-missing-tr">
+                <AlertTriangle size={10.5} strokeWidth={2.1} />
+                <span>{t("疑似拼写错误 → {suggested}", { suggested: anomaly.suggestedKey })}</span>
+              </span>
+            )
           )}
         </div>
 
         <div className="json-tree-actions">
+          {canEdit && !container && (
+            <button
+              type="button"
+              className="json-action-pill is-icon-only"
+              title={t("编辑值")}
+              aria-label={`${t("编辑值")} ${path}`}
+              onClick={() => onStartEditValue(path)}
+            >
+              <Pencil size={11} strokeWidth={2} />
+            </button>
+          )}
+          {canEdit && container && !isArr && (
+            <button
+              type="button"
+              className="json-action-pill is-icon-only"
+              title={t("添加字段")}
+              aria-label={`${t("添加字段")} ${path}`}
+              onClick={() => onStartAddField(path)}
+            >
+              <Plus size={11.5} strokeWidth={2.2} />
+            </button>
+          )}
+          {canEdit && container && isArr && (
+            <button
+              type="button"
+              className="json-action-pill is-icon-only"
+              title={t("按骨架追加元素")}
+              aria-label={`${t("按骨架追加元素")} ${path}`}
+              onClick={() => onAppendArrayItem(pathSegments, path)}
+            >
+              <Plus size={11.5} strokeWidth={2.2} />
+            </button>
+          )}
+          {canEdit && pathSegments.length > 0 && label !== undefined && (
+            <>
+              <button
+                type="button"
+                className="json-action-pill is-icon-only"
+                title={t("克隆节点（智能递增编号）")}
+                aria-label={`${t("克隆")} ${path}`}
+                onClick={() => onDuplicateNode(parentSegments, label, parentPath)}
+              >
+                <CopyPlus size={11.5} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="json-action-pill is-icon-only is-danger"
+                title={t("删除节点")}
+                aria-label={`${t("删除节点")} ${path}`}
+                onClick={() => onDeleteNode(pathSegments)}
+              >
+                <Trash2 size={11} strokeWidth={2} />
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="json-action-pill"
@@ -226,8 +1206,16 @@ function JsonTreeNode({
         </div>
       </div>
 
-      {container && isExpanded && entries.length > 0 && (
+      {container && isExpanded && (entries.length > 0 || addingFieldPath === path) && (
         <div className="json-tree-children">
+          {addingFieldPath === path && !isArr && (
+            <InlineAddFieldRow
+              depth={depth + 1}
+              onAdd={(newKey, newVal) => onCommitAddField(pathSegments, path, newKey, newVal)}
+              onCancel={onCancelAddField}
+              t={t}
+            />
+          )}
           {entries.map(([childKey, childVal]) => {
             const childPath = formatJsonPath(path, childKey, isArr);
             if (needle && !subtreeMatchesQuery(childKey, childVal, needle)) {
@@ -240,12 +1228,41 @@ function JsonTreeNode({
                 isArrayItem={isArr}
                 val={childVal}
                 path={childPath}
+                pathSegments={[...pathSegments, childKey]}
                 depth={depth + 1}
                 expanded={expanded}
                 needle={needle}
+                showSemantics={showSemantics}
+                canEdit={canEdit}
+                highlightedPath={highlightedPath}
+                editingValuePath={editingValuePath}
+                editingKeyPath={editingKeyPath}
+                addingFieldPath={addingFieldPath}
+                locIndex={locIndex}
+                activeLang={activeLang}
+                bbcodeMode={bbcodeMode}
+                dialogueGraph={dialogueGraph}
+                anomaliesByPath={anomaliesByPath}
                 onToggle={onToggle}
                 onCopyPath={onCopyPath}
                 onCopyValue={onCopyValue}
+                onPickColor={onPickColor}
+                onInspectEmbedded={onInspectEmbedded}
+                onEditTranslation={onEditTranslation}
+                onJumpToNode={onJumpToNode}
+                onStartEditValue={onStartEditValue}
+                onCancelEditValue={onCancelEditValue}
+                onCommitEditValue={onCommitEditValue}
+                onStartEditKey={onStartEditKey}
+                onCancelEditKey={onCancelEditKey}
+                onCommitRenameKey={onCommitRenameKey}
+                onStartAddField={onStartAddField}
+                onCancelAddField={onCancelAddField}
+                onCommitAddField={onCommitAddField}
+                onAppendArrayItem={onAppendArrayItem}
+                onDuplicateNode={onDuplicateNode}
+                onDeleteNode={onDeleteNode}
+                onNotify={onNotify}
                 t={t}
               />
             );
@@ -258,12 +1275,136 @@ function JsonTreeNode({
 
 export function JsonTreeView({
   value,
+  onChange,
   onSwitchToCode,
   onExportCsv,
   onNotify,
+  workspaceRoot,
+  workspaceTree,
+  openTabs,
+  workspaceChangeTick = 0,
+  onSyncExternalFile,
+  onOpenFileAtLine,
   t,
 }: JsonTreeViewProps) {
   const [filter, setFilter] = useState("");
+  const [showSemantics, setShowSemantics] = useState(true);
+  const [embeddedTarget, setEmbeddedTarget] = useState<EmbeddedInspectionTarget | null>(null);
+  const [csvBindModalOpen, setCsvBindModalOpen] = useState(false);
+  const [editingLoc, setEditingLoc] = useState<{ code: string; entry?: LocalizationEntry } | null>(
+    null,
+  );
+  const [playtestOpen, setPlaytestOpen] = useState(false);
+  const [highlightedPath, setHighlightedPath] = useState<string | undefined>(undefined);
+  const [jumpHistory, setJumpHistory] = useState<{ path: string; label: string }[]>([]);
+
+  // Module 4 in-place editor states + undo/redo stack
+  const [editingValuePath, setEditingValuePath] = useState<string | null>(null);
+  const [editingKeyPath, setEditingKeyPath] = useState<string | null>(null);
+  const [addingFieldPath, setAddingFieldPath] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<string[]>([]);
+  const [redoStack, setRedoStack] = useState<string[]>([]);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const highlightTimerRef = useRef<number>();
+
+  // Per-workspace CSV localization binding config
+  const [csvConfig, setCsvConfig] = useState<CsvBindingConfig>(() =>
+    loadWorkspaceCsvBinding(workspaceRoot),
+  );
+  useEffect(() => {
+    setCsvConfig(loadWorkspaceCsvBinding(workspaceRoot));
+  }, [workspaceRoot]);
+
+  const updateCsvConfig = useCallback(
+    (next: CsvBindingConfig) => {
+      setCsvConfig(next);
+      saveWorkspaceCsvBinding(workspaceRoot, next);
+    },
+    [workspaceRoot],
+  );
+
+  // Discover all CSV files & folders in workspace
+  const { csvFiles, csvFolders } = useMemo(
+    () => listWorkspaceCsvTargets(workspaceTree ?? []),
+    [workspaceTree],
+  );
+
+  const boundCsvFiles = useMemo(
+    () => resolveBoundCsvPaths(csvConfig, csvFiles),
+    [csvConfig, csvFiles],
+  );
+
+  // Live CSV contents loaded from open tabs (if open) or disk via readTextFile
+  const [loadedCsvData, setLoadedCsvData] = useState<
+    { path: string; name: string; content: string }[]
+  >([]);
+  const [localReloadTick, setLocalReloadTick] = useState(0);
+
+  const openCsvFingerprint = useMemo(() => {
+    if (!openTabs || boundCsvFiles.length === 0) return "";
+    const boundKeys = new Set(boundCsvFiles.map((f) => normalizePathKey(f.path)));
+    return openTabs
+      .filter((tab) => boundKeys.has(normalizePathKey(tab.node.path)))
+      .map(
+        (tab) =>
+          `${tab.node.path}:${tab.content.length}:${tab.content.slice(0, 64)}:${tab.content.slice(-64)}`,
+      )
+      .join("|");
+  }, [boundCsvFiles, openTabs]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (boundCsvFiles.length === 0) {
+      setLoadedCsvData([]);
+      return;
+    }
+
+    const openMap = new Map<string, string>();
+    for (const tab of openTabs ?? []) {
+      openMap.set(normalizePathKey(tab.node.path), tab.content);
+    }
+
+    const loadAll = async () => {
+      const results = await Promise.all(
+        boundCsvFiles.map(async (file) => {
+          const openContent = openMap.get(normalizePathKey(file.path));
+          if (openContent !== undefined) {
+            return { path: file.path, name: file.name, content: openContent };
+          }
+          try {
+            const disk = await readTextFile(file.path);
+            return { path: file.path, name: file.name, content: disk };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      if (!cancelled) {
+        setLoadedCsvData(
+          results.filter((r): r is { path: string; name: string; content: string } => r !== null),
+        );
+      }
+    };
+
+    void loadAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [boundCsvFiles, localReloadTick, openCsvFingerprint, openTabs, workspaceChangeTick]);
+
+  const locIndex = useMemo(() => {
+    if (loadedCsvData.length === 0) return null;
+    return buildLocalizationIndex(loadedCsvData, csvConfig.keyColumn);
+  }, [csvConfig.keyColumn, loadedCsvData]);
+
+  const activeLang = useMemo(() => {
+    if (!locIndex || locIndex.langColumns.length === 0) return "";
+    if (csvConfig.activeLang && locIndex.langColumns.includes(csvConfig.activeLang)) {
+      return csvConfig.activeLang;
+    }
+    return locIndex.langColumns[0];
+  }, [csvConfig.activeLang, locIndex]);
 
   const parsed = useMemo(() => {
     try {
@@ -274,9 +1415,36 @@ export function JsonTreeView({
     }
   }, [value]);
 
+  const dialogueGraph = useMemo(
+    () => (parsed.ok ? buildDialogueNodeGraph(parsed.data) : buildDialogueNodeGraph(null)),
+    [parsed],
+  );
+
+  const anomalies = useMemo(
+    () => (parsed.ok ? detectJsonStructuralAnomalies(parsed.data) : []),
+    [parsed],
+  );
+  const anomaliesByPath = useMemo(() => {
+    const map = new Map<string, JsonStructuralAnomaly>();
+    for (const item of anomalies) {
+      if (!map.has(item.path)) map.set(item.path, item);
+    }
+    return map;
+  }, [anomalies]);
+  const [anomalyCursor, setAnomalyCursor] = useState(0);
+
   const [expanded, setExpanded] = useState<Set<string>>(() =>
     parsed.ok ? collectContainerPaths(parsed.data, "$", 2) : new Set(["$"]),
   );
+
+  const jsonPathEval = useMemo(
+    () => (parsed.ok ? evaluateJsonPath(parsed.data, filter) : { active: false, found: false }),
+    [filter, parsed],
+  );
+
+  useEffect(() => {
+    return () => window.clearTimeout(highlightTimerRef.current);
+  }, []);
 
   if (!parsed.ok) {
     return (
@@ -295,11 +1463,8 @@ export function JsonTreeView({
     );
   }
 
-  const jsonPathEval = useMemo(
-    () => (parsed.ok ? evaluateJsonPath(parsed.data, filter) : { active: false, found: false }),
-    [filter, parsed],
-  );
   const needle = jsonPathEval.active ? "" : filter.trim().toLocaleLowerCase();
+  const canEdit = Boolean(onChange);
 
   const toggleNode = (path: string) => {
     setExpanded((prev) => {
@@ -328,8 +1493,283 @@ export function JsonTreeView({
     onNotify(t("已复制值"));
   };
 
+  const commitNextRoot = (nextRoot: unknown) => {
+    if (!onChange) return;
+    const nextText = formatJsonWithDetectedIndent(value, nextRoot);
+    if (nextText === value) return;
+    setUndoStack((prev) => [...prev.slice(-49), value]);
+    setRedoStack([]);
+    onChange(nextText);
+  };
+
+  const handleUndo = () => {
+    if (!onChange || undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-49), value]);
+    setEditingValuePath(null);
+    setEditingKeyPath(null);
+    setAddingFieldPath(null);
+    onChange(previous);
+    onNotify(t("已撤销"));
+  };
+
+  const handleRedo = () => {
+    if (!onChange || redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-49), value]);
+    setEditingValuePath(null);
+    setEditingKeyPath(null);
+    setAddingFieldPath(null);
+    onChange(next);
+    onNotify(t("已重做"));
+  };
+
+  const commitPathUpdate = (segments: readonly (string | number)[], nextVal: unknown) => {
+    commitNextRoot(setJsonValueAtPath(parsed.data, segments, nextVal));
+  };
+
+  const handlePickColor = (
+    segments: (string | number)[],
+    meta: HexColorMeta,
+    pickedHex6: string,
+  ) => {
+    const nextColor = applyHexColorPick(meta, pickedHex6);
+    commitPathUpdate(segments, nextColor);
+    onNotify(t("已更新颜色：{color}", { color: nextColor }));
+  };
+
+  const handleSaveEmbeddedReEscaped = (editedText: string) => {
+    if (!embeddedTarget) return;
+    const reEscaped = reEscapeEmbeddedJson(editedText, embeddedTarget.meta.layers);
+    commitPathUpdate(embeddedTarget.pathSegments, reEscaped);
+    setEmbeddedTarget(null);
+    onNotify(t("已将内嵌 JSON 重新转义并写回"));
+  };
+
+  const handleUnwrapEmbeddedNative = (editedText: string) => {
+    if (!embeddedTarget) return;
+    const nextParsed: unknown = JSON.parse(editedText);
+    commitPathUpdate(embeddedTarget.pathSegments, nextParsed);
+    setEmbeddedTarget(null);
+    onNotify(t("已将内嵌字符串展开为原生 JSON 节点"));
+  };
+
+  const scrollAndHighlightPath = (
+    targetPath: string,
+    segmentsToExpand?: readonly (string | number)[],
+  ) => {
+    if (segmentsToExpand) {
+      const ancestors = ancestorPathsForSegments(segmentsToExpand);
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        for (const anc of ancestors) next.add(anc);
+        return next;
+      });
+    }
+    setHighlightedPath(targetPath);
+    window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedPath(undefined);
+    }, 2200);
+
+    window.requestAnimationFrame(() => {
+      const container = scrollRef.current;
+      if (!container) return;
+      const rows = container.querySelectorAll<HTMLElement>("[data-json-path]");
+      for (const row of rows) {
+        if (row.dataset.jsonPath === targetPath) {
+          row.scrollIntoView?.({ block: "center", behavior: "smooth" });
+          break;
+        }
+      }
+    });
+  };
+
+  const handleCommitEditValue = (segments: (string | number)[], nextVal: unknown) => {
+    commitPathUpdate(segments, nextVal);
+    setEditingValuePath(null);
+  };
+
+  const handleCommitRenameKey = (
+    parentSegments: (string | number)[],
+    oldKey: string,
+    newKey: string,
+  ) => {
+    setEditingKeyPath(null);
+    if (newKey.trim() === oldKey) return;
+    const res = renameJsonKeyAtPath(parsed.data, parentSegments, oldKey, newKey);
+    if (res.error) {
+      onNotify(t("键名已存在或不能为空"));
+      return;
+    }
+    commitNextRoot(res.nextRoot);
+  };
+
+  const handleCommitAddField = (
+    parentSegments: (string | number)[],
+    parentPath: string,
+    newKey: string,
+    newVal: unknown,
+  ) => {
+    const res = addJsonObjectField(parsed.data, parentSegments, newKey, newVal);
+    if (res.error) {
+      onNotify(t("键名已存在或不能为空"));
+      return;
+    }
+    setAddingFieldPath(null);
+    setExpanded((prev) => new Set(prev).add(parentPath));
+    commitNextRoot(res.nextRoot);
+    const createdPath = formatJsonPath(parentPath, newKey.trim(), false);
+    scrollAndHighlightPath(createdPath);
+    onNotify(t("已添加字段：{key}", { key: newKey.trim() }));
+  };
+
+  const handleAppendArrayItem = (arraySegments: (string | number)[], arrayPath: string) => {
+    const { nextRoot, newIndex } = appendJsonArrayItem(parsed.data, arraySegments);
+    if (newIndex < 0) return;
+    const newPath = formatJsonPath(arrayPath, newIndex, true);
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      next.add(arrayPath);
+      next.add(newPath);
+      return next;
+    });
+    commitNextRoot(nextRoot);
+    scrollAndHighlightPath(newPath);
+    onNotify(t("已追加数组元素 [{index}]", { index: newIndex }));
+  };
+
+  const handleDuplicateNode = (
+    parentSegments: (string | number)[],
+    keyOrIndex: string | number,
+    parentPath: string,
+  ) => {
+    const { nextRoot, newKeyOrIndex } = duplicateJsonNodeAtPath(
+      parsed.data,
+      parentSegments,
+      keyOrIndex,
+    );
+    const isArrItem = typeof newKeyOrIndex === "number";
+    const newPath = formatJsonPath(parentPath, newKeyOrIndex, isArrItem);
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      next.add(parentPath);
+      next.add(newPath);
+      return next;
+    });
+    commitNextRoot(nextRoot);
+    scrollAndHighlightPath(newPath);
+    onNotify(
+      t("已克隆节点：{target}", {
+        target: isArrItem ? `[${newKeyOrIndex}]` : String(newKeyOrIndex),
+      }),
+    );
+  };
+
+  const handleDeleteNode = (segments: (string | number)[]) => {
+    setEditingValuePath(null);
+    setEditingKeyPath(null);
+    commitNextRoot(deleteJsonNodeAtPath(parsed.data, segments));
+    onNotify(t("已删除节点"));
+  };
+
+  const handleJumpToNode = (targetId: string, fromPath?: string) => {
+    const target = dialogueGraph.nodesById.get(targetId);
+    if (!target) return;
+    if (fromPath) {
+      setJumpHistory((prev) => [...prev.slice(-14), { path: fromPath, label: fromPath }]);
+    }
+    scrollAndHighlightPath(target.path, target.pathSegments);
+    onNotify(t("已跳转到节点：{id}", { id: targetId }));
+  };
+
+  const handleJumpBack = () => {
+    const last = jumpHistory.at(-1);
+    if (!last) return;
+    setJumpHistory((prev) => prev.slice(0, -1));
+    scrollAndHighlightPath(last.path);
+  };
+
+  const handleSaveCsvTranslation = async (
+    targetFilePath: string,
+    updates: Record<string, string>,
+    createIfMissing: boolean,
+  ) => {
+    if (!editingLoc || !locIndex) return;
+    try {
+      const openTab = openTabs?.find(
+        (tab) => normalizePathKey(tab.node.path) === normalizePathKey(targetFilePath),
+      );
+      const existingContent =
+        openTab?.content ??
+        loadedCsvData.find((f) => normalizePathKey(f.path) === normalizePathKey(targetFilePath))
+          ?.content ??
+        (await readTextFile(targetFilePath));
+
+      const res = updateCsvLocalizationCell(existingContent, {
+        keyColumn: locIndex.keyColumn,
+        code: editingLoc.code,
+        updates,
+        createIfMissing,
+      });
+
+      if (onSyncExternalFile) {
+        await onSyncExternalFile(targetFilePath, res.content);
+      }
+      setLocalReloadTick((v) => v + 1);
+      onNotify(
+        res.created
+          ? t("已向 CSV 新增译文：{code}", { code: editingLoc.code })
+          : t("已更新 CSV 译文：{code}", { code: editingLoc.code }),
+      );
+    } catch (reason) {
+      onNotify(t("写回 CSV 失败：{reason}", { reason: String(reason) }));
+    }
+  };
+
+  const hasDialogueGraph =
+    dialogueGraph.nodesById.size >= 2 &&
+    (dialogueGraph.refsByFieldPath.size > 0 || dialogueGraph.deadLinks.length > 0);
+  const showGodotBar =
+    Boolean(locIndex && locIndex.fileCount > 0) ||
+    hasDialogueGraph ||
+    jumpHistory.length > 0 ||
+    (showSemantics && anomalies.length > 0);
+  const canBindCsv = csvFiles.length > 0 || Boolean(workspaceRoot);
+
   return (
-    <div className="json-tree-wrapper">
+    <div
+      className="json-tree-wrapper"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (!canEdit) return;
+        const targetEl = event.target as HTMLElement | null;
+        if (
+          targetEl &&
+          (targetEl.tagName === "INPUT" ||
+            targetEl.tagName === "TEXTAREA" ||
+            targetEl.tagName === "SELECT")
+        ) {
+          return;
+        }
+        const mod = event.ctrlKey || event.metaKey;
+        if (!mod) return;
+        const keyLower = event.key.toLowerCase();
+        if (keyLower === "z" && !event.shiftKey) {
+          if (undoStack.length > 0) {
+            event.preventDefault();
+            handleUndo();
+          }
+        } else if (keyLower === "y" || (keyLower === "z" && event.shiftKey)) {
+          if (redoStack.length > 0) {
+            event.preventDefault();
+            handleRedo();
+          }
+        }
+      }}
+    >
       <div className="csv-filter-bar">
         <Search size={13.5} strokeWidth={2} className="csv-filter-icon" />
         <input
@@ -354,6 +1794,56 @@ export function JsonTreeView({
         <span className="json-node-count">{t("共 {count} 个节点", { count: parsed.count })}</span>
         <span className="topbar-divider" aria-hidden="true" />
         <div className="tool-group">
+          {canEdit && (
+            <>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title={`${t("撤销")} (Ctrl+Z)`}
+                aria-label={t("撤销")}
+                disabled={undoStack.length === 0}
+                onClick={handleUndo}
+              >
+                <Undo2 size={13} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title={`${t("重做")} (Ctrl+Y)`}
+                aria-label={t("重做")}
+                disabled={redoStack.length === 0}
+                onClick={handleRedo}
+              >
+                <Redo2 size={13} strokeWidth={2} />
+              </button>
+              <span className="topbar-divider" aria-hidden="true" />
+            </>
+          )}
+          {canBindCsv && (
+            <button
+              type="button"
+              className={`tool-btn ${boundCsvFiles.length > 0 ? "is-active" : ""}`}
+              title={t("管理或绑定 Godot 翻译 CSV 文件/目录")}
+              onClick={() => setCsvBindModalOpen(true)}
+            >
+              <Languages size={12.5} strokeWidth={1.9} />
+              <span>
+                {boundCsvFiles.length > 0
+                  ? `${t("绑定翻译 CSV")} (${boundCsvFiles.length})`
+                  : t("绑定翻译 CSV")}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={`tool-btn ${showSemantics ? "is-active" : ""}`}
+            aria-pressed={showSemantics}
+            title={t("显示折叠摘要、时间戳、颜色块与内嵌 JSON 提示")}
+            onClick={() => setShowSemantics((prev) => !prev)}
+          >
+            <Sparkles size={12.5} strokeWidth={1.9} />
+            <span>{t("语义芯片")}</span>
+          </button>
           <button type="button" className="tool-btn" onClick={expandAll}>
             <ChevronsUpDown size={13} strokeWidth={1.9} />
             <span>{t("全部展开")}</span>
@@ -375,6 +1865,135 @@ export function JsonTreeView({
           )}
         </div>
       </div>
+
+      {/* Godot Dialogue & Localization Context Bar */}
+      {showGodotBar && (
+        <div className="godot-context-bar" role="region" aria-label={t("绑定 Godot 翻译 CSV")}>
+          {locIndex && locIndex.fileCount > 0 && (
+            <>
+              <button
+                type="button"
+                className="godot-ctx-pill is-bound"
+                onClick={() => setCsvBindModalOpen(true)}
+              >
+                <Languages size={12} strokeWidth={2} />
+                <span>
+                  {t("已绑定 {files} 个 CSV（{rows} 条译文）", {
+                    files: locIndex.fileCount,
+                    rows: locIndex.rowCount,
+                  })}
+                </span>
+              </button>
+
+              {locIndex.langColumns.length > 0 && (
+                <select
+                  className="godot-select is-compact"
+                  aria-label={t("语言列")}
+                  value={activeLang}
+                  onChange={(e) => updateCsvConfig({ ...csvConfig, activeLang: e.target.value })}
+                >
+                  {locIndex.langColumns.map((lang) => (
+                    <option key={lang} value={lang}>
+                      {lang}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                className={`godot-ctx-pill ${csvConfig.bbcodeMode === "rendered" ? "is-active" : ""}`}
+                title={t("切换 Godot BBCode 渲染预览与源码查看")}
+                onClick={() =>
+                  updateCsvConfig({
+                    ...csvConfig,
+                    bbcodeMode: csvConfig.bbcodeMode === "rendered" ? "raw" : "rendered",
+                  })
+                }
+              >
+                <Sparkles size={11.5} strokeWidth={2} />
+                <span>
+                  {csvConfig.bbcodeMode === "rendered" ? t("BBCode 渲染") : t("BBCode 源码")}
+                </span>
+              </button>
+
+              {locIndex.conflicts.length > 0 && (
+                <button
+                  type="button"
+                  className="godot-ctx-pill is-warn"
+                  onClick={() => setCsvBindModalOpen(true)}
+                >
+                  <AlertTriangle size={11.5} strokeWidth={2} />
+                  <span>{t("跨表重复 code：{count} 处", { count: locIndex.conflicts.length })}</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {hasDialogueGraph && (
+            <>
+              {dialogueGraph.startNodeId && (
+                <button
+                  type="button"
+                  className="godot-ctx-pill is-play"
+                  title={t("在对话框中试读并走查当前 Godot 对话树")}
+                  onClick={() => setPlaytestOpen(true)}
+                >
+                  <Play size={11.5} strokeWidth={2.2} />
+                  <span>{t("试读对话")}</span>
+                </button>
+              )}
+              {dialogueGraph.deadLinks.length > 0 && (
+                <button
+                  type="button"
+                  className="godot-ctx-pill is-danger"
+                  onClick={() => scrollAndHighlightPath(dialogueGraph.deadLinks[0].fromPath)}
+                >
+                  <AlertTriangle size={11.5} strokeWidth={2} />
+                  <span>{t("死链引用：{count} 处", { count: dialogueGraph.deadLinks.length })}</span>
+                </button>
+              )}
+              {dialogueGraph.orphanNodeIds.size > 0 && (
+                <button
+                  type="button"
+                  className="godot-ctx-pill is-warn"
+                  onClick={() => {
+                    const firstOrphan = [...dialogueGraph.orphanNodeIds][0];
+                    if (firstOrphan) handleJumpToNode(firstOrphan);
+                  }}
+                >
+                  <AlertTriangle size={11.5} strokeWidth={2} />
+                  <span>{t("孤立节点：{count} 个", { count: dialogueGraph.orphanNodeIds.size })}</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {showSemantics && anomalies.length > 0 && (
+            <button
+              type="button"
+              className="godot-ctx-pill is-warn"
+              title={t("点击依次定位零配置检测到的类型偏离或疑似拼写错误字段")}
+              onClick={() => {
+                const idx = anomalyCursor % anomalies.length;
+                const target = anomalies[idx];
+                setAnomalyCursor((idx + 1) % anomalies.length);
+                scrollAndHighlightPath(target.path, [...target.parentSegments, target.key]);
+              }}
+            >
+              <AlertTriangle size={11.5} strokeWidth={2} />
+              <span>{t("结构异常：{count} 处", { count: anomalies.length })}</span>
+            </button>
+          )}
+
+          {jumpHistory.length > 0 && (
+            <button type="button" className="godot-ctx-pill is-back" onClick={handleJumpBack}>
+              <ArrowLeft size={11.5} strokeWidth={2} />
+              <span>{t("返回上级跳转：{id}", { id: jumpHistory.at(-1)?.label ?? "" })}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {jsonPathEval.active && (
         <div className="json-path-result-bar" role="status">
@@ -403,19 +2022,116 @@ export function JsonTreeView({
         </div>
       )}
 
-      <div className="json-tree-scroll" role="tree" aria-label={t("树形")}>
+      <div ref={scrollRef} className="json-tree-scroll" role="tree" aria-label={t("树形")}>
         <JsonTreeNode
           val={parsed.data}
           path="$"
+          pathSegments={[]}
           depth={0}
           expanded={expanded}
           needle={needle}
+          showSemantics={showSemantics}
+          canEdit={canEdit}
+          highlightedPath={highlightedPath}
+          editingValuePath={editingValuePath}
+          editingKeyPath={editingKeyPath}
+          addingFieldPath={addingFieldPath}
+          locIndex={locIndex}
+          activeLang={activeLang}
+          bbcodeMode={csvConfig.bbcodeMode}
+          dialogueGraph={dialogueGraph}
+          anomaliesByPath={anomaliesByPath}
           onToggle={toggleNode}
           onCopyPath={handleCopyPath}
           onCopyValue={handleCopyValue}
+          onPickColor={handlePickColor}
+          onInspectEmbedded={setEmbeddedTarget}
+          onEditTranslation={(code, entry) => setEditingLoc({ code, entry })}
+          onJumpToNode={handleJumpToNode}
+          onStartEditValue={(p) => {
+            setEditingKeyPath(null);
+            setAddingFieldPath(null);
+            setEditingValuePath(p);
+          }}
+          onCancelEditValue={() => setEditingValuePath(null)}
+          onCommitEditValue={handleCommitEditValue}
+          onStartEditKey={(p) => {
+            setEditingValuePath(null);
+            setAddingFieldPath(null);
+            setEditingKeyPath(p);
+          }}
+          onCancelEditKey={() => setEditingKeyPath(null)}
+          onCommitRenameKey={handleCommitRenameKey}
+          onStartAddField={(p) => {
+            setEditingValuePath(null);
+            setEditingKeyPath(null);
+            setExpanded((prev) => new Set(prev).add(p));
+            setAddingFieldPath(p);
+          }}
+          onCancelAddField={() => setAddingFieldPath(null)}
+          onCommitAddField={handleCommitAddField}
+          onAppendArrayItem={handleAppendArrayItem}
+          onDuplicateNode={handleDuplicateNode}
+          onDeleteNode={handleDeleteNode}
+          onNotify={onNotify}
           t={t}
         />
       </div>
+
+      {embeddedTarget && (
+        <EmbeddedJsonInspectorModal
+          target={embeddedTarget}
+          canEdit={canEdit}
+          onClose={() => setEmbeddedTarget(null)}
+          onSaveReEscaped={handleSaveEmbeddedReEscaped}
+          onUnwrapNative={handleUnwrapEmbeddedNative}
+          onNotify={onNotify}
+          t={t}
+        />
+      )}
+
+      {csvBindModalOpen && (
+        <CsvBindingModal
+          workspaceRoot={workspaceRoot}
+          csvFiles={csvFiles}
+          csvFolders={csvFolders}
+          config={csvConfig}
+          locIndex={locIndex}
+          onChangeConfig={updateCsvConfig}
+          onClose={() => setCsvBindModalOpen(false)}
+          t={t}
+        />
+      )}
+
+      {editingLoc && locIndex && (
+        <CsvTranslationEditModal
+          code={editingLoc.code}
+          entry={editingLoc.entry}
+          langColumns={locIndex.langColumns}
+          boundFiles={boundCsvFiles}
+          onSave={handleSaveCsvTranslation}
+          onOpenInCsv={
+            onOpenFileAtLine
+              ? (filePath, line) => onOpenFileAtLine(filePath, line, editingLoc.code)
+              : undefined
+          }
+          onClose={() => setEditingLoc(null)}
+          t={t}
+        />
+      )}
+
+      {playtestOpen && dialogueGraph.startNodeId && (
+        <DialoguePlaythroughModal
+          graph={dialogueGraph}
+          initialNodeId={dialogueGraph.startNodeId}
+          locIndex={locIndex}
+          activeLang={activeLang}
+          onChangeLang={(lang) => updateCsvConfig({ ...csvConfig, activeLang: lang })}
+          onLocateNode={(nodeId) => handleJumpToNode(nodeId)}
+          onClose={() => setPlaytestOpen(false)}
+          t={t}
+        />
+      )}
     </div>
   );
 }

@@ -326,6 +326,16 @@ export function EditorHeader({
               <FolderTree size={13} strokeWidth={1.9} />
               <span>{t("树形")}</span>
             </button>
+            <button
+              type="button"
+              className={`segmented-item ${!compareMode && jsonViewMode === "table" ? "is-selected" : ""}`}
+              disabled={compareMode}
+              title={compareMode ? t("分页对比模式下不可切换") : undefined}
+              onClick={() => onJsonViewMode("table")}
+            >
+              <Table size={13} strokeWidth={1.9} />
+              <span>{t("表格")}</span>
+            </button>
           </SegmentedTrack>
         )}
 

@@ -2,6 +2,23 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.8.0 (2026-12-10)
+
+### ✨ New Features
+- **Java & Godot Dual-Purpose JSON Workbench (Code / Tree / Table 3-View Suite)**:
+  - **Pro Source View**: Live syntax diagnostics with wavy underlines and clickable `Line X, Col Y` banners, sticky JSONPath breadcrumbs with jump & copy, viewport-fast 2-space indent guides, `1 / 2 / 3 / Expand` depth folding, and a **Smart Tools** menu (Recursive Key Sort, Redis 1–5 Layer Smart Unescape & Format, Minify & Escape for Redis, Dirty JSON5/Log Repair).
+  - **Tree Smart Summaries & Semantic Chips**: Collapsed objects/arrays surface `id / code / speaker / name / title / type` and Elasticsearch `{ _id, _source }` summaries; 10/13-digit Unix timestamp translation chips (click for local time, `Shift+Click` for ISO-8601); `#hex` color swatches with alpha-preserving picker; and an Embedded Escaped JSON Inspector modal supporting Save & Re-escape or Unwrap as Native JSON.
+  - **Godot Dialogue Tree ↔ Localization CSV Mapping & Node Jump**: Workspace-persisted single/multi-CSV & folder aggregation with cross-file duplicate `code` conflict warnings; inline **Godot BBCode dual-mode dialogue bubbles** (rendered styles, effect badges, variable chips, unclosed tag validation); missing translation & dead-code alerts with inline multi-language write-back to the exact source CSV (syncing open CSV tabs); plus automatic dialogue node ID **`↗ Jump`**, back-navigation history, broken-ref/orphan detection, and an interactive **Playtest** modal.
+  - **In-Place Visual Tree Editor**: One-click boolean toggles, inline typed editing (`str / num / bool / null / {} / []`), inline key rename, add field, smart skeleton array append, smart node duplication (`1001 → 1002`, `DLG_010 → DLG_020`), delete node, and dedicated `Ctrl+Z / Ctrl+Y` undo/redo history.
+  - **New JSON Table View (AG Grid)**: Lazy-loaded spreadsheet mode automatically unwrapping Elasticsearch `hits.hits[*]._source`, object arrays, and homogeneous keyed dictionaries (pinned editable `Key` first column) with nested sub-table selector, strict type-preserving edits, nested JSON cell modal, row add/duplicate/delete, and column statistics.
+  - **Java Entity Generator & Structured JSON Diff**: One-click Lombok `@Data` / Java 17 `record` / Plain POJO generation supporting Fastjson2/Fastjson `@JSONField`, Jackson `@JsonProperty`, camelCase conversion, `Long`/`BigDecimal`, and nested static classes; Split Compare gains a **JSON Diff** mode ignoring key order & whitespace.
+  - **Zero-Config Structural Anomaly Detection**: Automatically flags minority type drift and likely typo keys across arrays and homogeneous dictionaries with one-click key auto-rename.
+
+### 🎨 Experience & Polish
+- Synchronized all 142 new JSON Workbench strings across Chinese, English, Japanese, and Korean with 100% automated parity verification, and updated all 4 language JSON Workbench guides.
+
+---
+
 ## v0.7.1 (2026-12-10)
 
 ### ✨ New Features

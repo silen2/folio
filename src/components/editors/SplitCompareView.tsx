@@ -3,6 +3,9 @@ import {
   AlignLeft,
   ArrowLeftRight,
   Braces,
+  CheckCircle2,
+  Copy,
+  FileDiff,
   FileText,
   Link2,
   Table,
@@ -12,6 +15,11 @@ import type { FileKind, Locale, OpenTab, ResolvedTheme } from "../../types/works
 import type { Translator } from "../../lib/i18n";
 import { parseCsvTable } from "../../lib/csv";
 import { isValidJson } from "../../lib/json";
+import {
+  computeStructuredJsonDiff,
+  formatDiffValuePreview,
+  type JsonDiffKind,
+} from "../../lib/javaJsonTools";
 import { relativePath } from "../../lib/paths";
 import { MarkdownPreviewArticle, type MarkdownSearchHighlight } from "./MarkdownEditor";
 import { JsonTreeView } from "./JsonTreeView";
@@ -175,6 +183,44 @@ export function SplitCompareView({
   const [splitRatio, setSplitRatio] = useState(50);
   const [dragging, setDragging] = useState(false);
   const [syncScroll, setSyncScroll] = useState(false);
+  const [jsonDiffMode, setJsonDiffMode] = useState(false);
+  const [diffFilter, setDiffFilter] = useState<"all" | "added" | "removed" | "changed">("all");
+
+  const bothValidJson = useMemo(
+    () =>
+      leftTab.node.extension === "json" &&
+      rightTab.node.extension === "json" &&
+      isValidJson(leftTab.content) &&
+      isValidJson(rightTab.content),
+    [leftTab.content, leftTab.node.extension, rightTab.content, rightTab.node.extension],
+  );
+
+  const structuredDiff = useMemo(() => {
+    if (!bothValidJson || !jsonDiffMode) return null;
+    try {
+      return computeStructuredJsonDiff(JSON.parse(leftTab.content), JSON.parse(rightTab.content));
+    } catch {
+      return null;
+    }
+  }, [bothValidJson, jsonDiffMode, leftTab.content, rightTab.content]);
+
+  const filteredDiffEntries = useMemo(() => {
+    if (!structuredDiff) return [];
+    if (diffFilter === "all") return structuredDiff.entries;
+    if (diffFilter === "changed") {
+      return structuredDiff.entries.filter(
+        (e) => e.kind === "changed" || e.kind === "type-changed",
+      );
+    }
+    return structuredDiff.entries.filter((e) => e.kind === diffFilter);
+  }, [diffFilter, structuredDiff]);
+
+  const diffKindLabel = (kind: JsonDiffKind): string => {
+    if (kind === "added") return t("已新增");
+    if (kind === "removed") return t("已删除");
+    if (kind === "type-changed") return t("类型变更");
+    return t("已变更");
+  };
 
   const scheduleUnlock = () => {
     window.clearTimeout(syncTimerRef.current);
@@ -221,6 +267,133 @@ export function SplitCompareView({
   const rightFocused = activePath === rightTab.node.path;
   const leftRel = relativePath(workspaceRoot, leftTab.node.path);
   const rightRel = relativePath(workspaceRoot, rightTab.node.path);
+
+  if (bothValidJson && jsonDiffMode && structuredDiff) {
+    return (
+      <div
+        ref={containerRef}
+        className="compare-stage is-json-diff"
+        data-testid="split-compare-view"
+        aria-label={t("分页对比")}
+      >
+        <div className="compare-pane-header json-diff-header">
+          <div className="compare-pane-title">
+            <span className="tree-icon kind-json">
+              <FileDiff size={13.5} strokeWidth={2} />
+            </span>
+            <strong>{leftTab.node.name}</strong>
+            <span className="compare-pane-path">↔</span>
+            <strong>{rightTab.node.name}</strong>
+            <div className="json-diff-stats">
+              <button
+                type="button"
+                className={`godot-ctx-pill ${diffFilter === "all" ? "is-active" : ""}`}
+                onClick={() => setDiffFilter("all")}
+              >
+                {t("全部类型")} ({structuredDiff.entries.length})
+              </button>
+              <button
+                type="button"
+                className={`godot-ctx-pill is-play ${diffFilter === "added" ? "is-active" : ""}`}
+                onClick={() => setDiffFilter("added")}
+              >
+                {t("新增 {count}", { count: structuredDiff.added })}
+              </button>
+              <button
+                type="button"
+                className={`godot-ctx-pill is-danger ${diffFilter === "removed" ? "is-active" : ""}`}
+                onClick={() => setDiffFilter("removed")}
+              >
+                {t("删除 {count}", { count: structuredDiff.removed })}
+              </button>
+              <button
+                type="button"
+                className={`godot-ctx-pill is-warn ${diffFilter === "changed" ? "is-active" : ""}`}
+                onClick={() => setDiffFilter("changed")}
+              >
+                {t("变更 {count}", { count: structuredDiff.changed })}
+              </button>
+            </div>
+          </div>
+          <div className="compare-pane-actions">
+            <button
+              type="button"
+              className="compare-action-btn is-active"
+              title={t("忽略键顺序与缩进，对比两份 JSON 的结构化字段差异")}
+              aria-pressed="true"
+              onClick={() => setJsonDiffMode(false)}
+            >
+              <FileDiff size={12.5} strokeWidth={1.9} />
+              <span>{t("结构 Diff")}</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title={t("交换左右栏")}
+              aria-label={t("交换左右栏")}
+              onClick={onSwapPanes}
+            >
+              <ArrowLeftRight size={13} strokeWidth={1.9} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title={t("退出对比")}
+              aria-label={t("退出对比")}
+              onClick={onExitCompare}
+            >
+              <X size={13.5} strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+
+        <div className="json-diff-body">
+          {structuredDiff.identical ? (
+            <div className="editor-empty">
+              <div className="editor-empty-icon">
+                <CheckCircle2 size={24} strokeWidth={1.8} />
+              </div>
+              <p>{t("两份 JSON 数据完全一致（已忽略键顺序与空白格式）")}</p>
+            </div>
+          ) : (
+            <div className="json-diff-list">
+              {filteredDiffEntries.map((entry) => (
+                <div key={`${entry.kind}-${entry.path}`} className={`json-diff-row is-${entry.kind}`}>
+                  <span className={`json-diff-badge is-${entry.kind}`}>
+                    {diffKindLabel(entry.kind)}
+                  </span>
+                  <code className="json-diff-path">{entry.path}</code>
+                  <div className="json-diff-values">
+                    {entry.leftValue !== undefined && (
+                      <code className="json-diff-val is-old">
+                        - {formatDiffValuePreview(entry.leftValue)}
+                      </code>
+                    )}
+                    {entry.rightValue !== undefined && (
+                      <code className="json-diff-val is-new">
+                        + {formatDiffValuePreview(entry.rightValue)}
+                      </code>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="json-action-pill is-icon-only"
+                    title={`${t("复制路径")}: ${entry.path}`}
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(entry.path);
+                      onNotify(t("已复制路径"));
+                    }}
+                  >
+                    <Copy size={11} strokeWidth={2} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -292,6 +465,21 @@ export function SplitCompareView({
             )}
           </div>
           <div className="compare-pane-actions">
+            {bothValidJson && (
+              <button
+                type="button"
+                className={`compare-action-btn ${jsonDiffMode ? "is-active" : ""}`}
+                title={t("忽略键顺序与缩进，对比两份 JSON 的结构化字段差异")}
+                aria-pressed={jsonDiffMode}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setJsonDiffMode((v) => !v);
+                }}
+              >
+                <FileDiff size={12.5} strokeWidth={1.9} />
+                <span>{t("结构 Diff")}</span>
+              </button>
+            )}
             <button
               type="button"
               className={`compare-action-btn ${syncScroll ? "is-active" : ""}`}
