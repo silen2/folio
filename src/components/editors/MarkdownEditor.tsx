@@ -16,15 +16,46 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
-import { Check, ChevronDown, ChevronRight, Copy, ImageOff, Tag, X } from "lucide-react";
+import { CURATED_HLJS_LANGUAGES } from "../../lib/highlightLanguages";
+import {
+  AlertCircle,
+  AlertTriangle,
+  Bold,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code,
+  Copy,
+  FileCode2,
+  Hash,
+  Heading2,
+  ImageOff,
+  Info,
+  Italic,
+  Lightbulb,
+  Link2,
+  List,
+  ListChecks,
+  Quote,
+  ShieldAlert,
+  Strikethrough,
+  Table2,
+  Tag,
+  WrapText,
+  X,
+} from "lucide-react";
 import type { ResolvedTheme, ViewMode } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { openExternalUrl, readWorkspaceImage } from "../../lib/desktop";
 import {
+  computeMinimalTextDiff,
   continueMarkdownListOnEnter,
   extractFrontmatter,
   indentMarkdownLines,
+  insertMarkdownCodeBlock,
   insertMarkdownLink,
+  insertMarkdownTable,
+  toggleMarkdownLinePrefix,
   toggleTaskListCheckbox,
   wrapMarkdownSelection,
   type FrontmatterEntry,
@@ -48,6 +79,68 @@ interface HastNode {
   tagName?: string;
   properties?: Record<string, unknown>;
   children?: HastNode[];
+}
+
+type GithubAlertKind = "note" | "tip" | "important" | "warning" | "caution";
+
+const GITHUB_ALERT_PATTERN = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\r?\n|[ \t]+|$)/i;
+
+const GITHUB_ALERT_META: Record<
+  GithubAlertKind,
+  { label: string; Icon: typeof Info }
+> = {
+  note: { label: "说明", Icon: Info },
+  tip: { label: "技巧", Icon: Lightbulb },
+  important: { label: "重要", Icon: AlertCircle },
+  warning: { label: "警告", Icon: AlertTriangle },
+  caution: { label: "注意", Icon: ShieldAlert },
+};
+
+function rehypeGithubAlerts() {
+  return (tree: HastNode) => {
+    const visit = (node: HastNode) => {
+      if (!node.children || node.children.length === 0) return;
+
+      if (node.type === "element" && node.tagName === "blockquote") {
+        const firstParagraphIdx = node.children.findIndex(
+          (child) => child.type === "element" && child.tagName === "p",
+        );
+        if (firstParagraphIdx >= 0) {
+          const paragraph = node.children[firstParagraphIdx];
+          const pChildren = paragraph.children ?? [];
+          const firstChild = pChildren[0];
+          if (firstChild && firstChild.type === "text" && typeof firstChild.value === "string") {
+            const match = GITHUB_ALERT_PATTERN.exec(firstChild.value);
+            if (match) {
+              const kind = match[1].toLowerCase() as GithubAlertKind;
+              const remainder = firstChild.value.slice(match[0].length);
+              if (remainder.length > 0) {
+                firstChild.value = remainder;
+              } else {
+                pChildren.shift();
+                if (pChildren[0]?.type === "element" && pChildren[0].tagName === "br") {
+                  pChildren.shift();
+                }
+              }
+              if (pChildren.length === 0) {
+                node.children.splice(firstParagraphIdx, 1);
+              }
+              node.properties = {
+                ...(node.properties ?? {}),
+                "data-alert": kind,
+              };
+            }
+          }
+        }
+      }
+
+      for (const child of node.children) {
+        visit(child);
+      }
+    };
+
+    visit(tree);
+  };
 }
 
 function hasSkippedClass(properties?: Record<string, unknown>): boolean {
@@ -429,6 +522,16 @@ export function MarkdownPreviewArticle({
           .toLowerCase()
           .replace(/[^\p{L}\p{N}\s-]/gu, "")
           .replace(/\s+/g, "-");
+      const allIdentified = Array.from(
+        articleRef.current?.querySelectorAll<HTMLElement>("[id]") ?? [],
+      );
+      const exactTarget = allIdentified.find(
+        (el) => el.id === decoded || el.id === rawAnchor,
+      );
+      if (exactTarget && typeof exactTarget.scrollIntoView === "function") {
+        exactTarget.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
       const targetSlug = slugify(decoded);
       const headings = Array.from(
         articleRef.current?.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6") ?? [],
@@ -451,6 +554,28 @@ export function MarkdownPreviewArticle({
 
   const components = useMemo(
     () => ({
+      blockquote: ({
+        children,
+        ...props
+      }: {
+        children?: ReactNode;
+        "data-alert"?: GithubAlertKind;
+      }) => {
+        const alertKind = props["data-alert"];
+        if (alertKind && alertKind in GITHUB_ALERT_META) {
+          const { label, Icon } = GITHUB_ALERT_META[alertKind];
+          return (
+            <div className={`md-alert is-${alertKind}`} data-alert-type={alertKind} role="note">
+              <div className="md-alert-title">
+                <Icon size={15} strokeWidth={2.1} aria-hidden="true" />
+                <span>{t(label)}</span>
+              </div>
+              <div className="md-alert-body">{children}</div>
+            </div>
+          );
+        }
+        return <blockquote>{children}</blockquote>;
+      },
       pre: ({ children }: { children?: ReactNode }) => (
         <CodeBlockCard resolvedTheme={resolvedTheme} t={t}>
           {children}
@@ -512,10 +637,27 @@ export function MarkdownPreviewArticle({
 
   const remarkPlugins = useMemo(() => [remarkGfm, remarkMath], []);
 
+  const remarkRehypeOptions = useMemo(
+    () => ({
+      footnoteLabel: t("脚注"),
+      footnoteBackLabel: t("返回正文"),
+    }),
+    [t],
+  );
+
   const rehypePlugins = useMemo(() => {
     const plugins: unknown[] = [
+      rehypeGithubAlerts,
       [rehypeKatex, { throwOnError: false, strict: false }],
-      [rehypeHighlight, { detect: false, ignoreMissing: true, plainText: ["mermaid"] }],
+      [
+        rehypeHighlight,
+        {
+          detect: false,
+          ignoreMissing: true,
+          plainText: ["mermaid"],
+          languages: CURATED_HLJS_LANGUAGES,
+        },
+      ],
     ];
     if (activeQuery) {
       plugins.push(createRehypeSearchHighlight(activeQuery, activeCase, activeRegex));
@@ -561,6 +703,7 @@ export function MarkdownPreviewArticle({
       )}
       <ReactMarkdown
         remarkPlugins={remarkPlugins as never}
+        remarkRehypeOptions={remarkRehypeOptions}
         rehypePlugins={rehypePlugins as never}
         components={components as never}
       >
@@ -701,8 +844,11 @@ export function MarkdownEditor({
   };
 
   const handleEditorScroll = () => {
-    if (!syncScroll || viewMode !== "split" || syncLockRef.current === "preview") return;
     const editor = textareaRef.current;
+    if (editor && gutterRef.current) {
+      gutterRef.current.scrollTop = editor.scrollTop;
+    }
+    if (!syncScroll || viewMode !== "split" || syncLockRef.current === "preview") return;
     const preview = previewRef.current;
     if (!editor || !preview) return;
     const maxEditor = editor.scrollHeight - editor.clientHeight;
@@ -760,17 +906,77 @@ export function MarkdownEditor({
     }
   };
 
-  const applyTextEdit = useCallback(
-    (result: TextEditResult) => {
-      onChange(result.value);
+  const gutterRef = useRef<HTMLDivElement>(null);
+  const [wordWrap, setWordWrap] = useState(true);
+  const [showLineNumbers, setShowLineNumbers] = useState(false);
+  const undoStackRef = useRef<TextEditResult[]>([]);
+  const redoStackRef = useRef<TextEditResult[]>([]);
+  const lineCount = useMemo(() => value.split("\n").length, [value]);
+
+  useEffect(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+  }, [filePath]);
+
+  const restoreHistorySnapshot = useCallback(
+    (snapshot: TextEditResult) => {
+      onChange(snapshot.value);
       window.requestAnimationFrame(() => {
         const textarea = textareaRef.current;
         if (!textarea) return;
         textarea.focus();
-        textarea.setSelectionRange(result.selectionStart, result.selectionEnd);
+        textarea.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd);
       });
     },
     [onChange, textareaRef],
+  );
+
+  const applyTextEdit = useCallback(
+    (result: TextEditResult) => {
+      const textarea = textareaRef.current;
+      const prevSnapshot: TextEditResult = {
+        value,
+        selectionStart: textarea?.selectionStart ?? 0,
+        selectionEnd: textarea?.selectionEnd ?? 0,
+      };
+
+      // Try browser-native execCommand("insertText") on minimal diff so native Ctrl+Z stack stays intact
+      let usedNative = false;
+      if (textarea && typeof document.execCommand === "function") {
+        try {
+          const diff = computeMinimalTextDiff(value, result.value);
+          textarea.focus();
+          textarea.setSelectionRange(diff.start, diff.end);
+          usedNative = document.execCommand("insertText", false, diff.inserted);
+        } catch {
+          usedNative = false;
+        }
+      }
+
+      if (!usedNative) {
+        undoStackRef.current = [...undoStackRef.current.slice(-49), prevSnapshot];
+        redoStackRef.current = [];
+        onChange(result.value);
+      }
+
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(result.selectionStart, result.selectionEnd);
+      });
+    },
+    [onChange, textareaRef, value],
+  );
+
+  const runToolbarEdit = useCallback(
+    (builder: (text: string, start: number, end: number) => TextEditResult) => {
+      const textarea = textareaRef.current;
+      const start = textarea?.selectionStart ?? value.length;
+      const end = textarea?.selectionEnd ?? value.length;
+      applyTextEdit(builder(value, start, end));
+    },
+    [applyTextEdit, textareaRef, value],
   );
 
   const handleTextareaKeyDown = useCallback(
@@ -780,6 +986,29 @@ export function MarkdownEditor({
       const start = textarea.selectionStart ?? 0;
       const end = textarea.selectionEnd ?? 0;
       const mod = event.ctrlKey || event.metaKey;
+
+      if (mod && !event.altKey) {
+        const lower = event.key.toLowerCase();
+        if (lower === "z" && !event.shiftKey && undoStackRef.current.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          const prev = undoStackRef.current.pop()!;
+          redoStackRef.current.push({ value, selectionStart: start, selectionEnd: end });
+          restoreHistorySnapshot(prev);
+          return;
+        }
+        if (
+          (lower === "y" || (lower === "z" && event.shiftKey)) &&
+          redoStackRef.current.length > 0
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          const next = redoStackRef.current.pop()!;
+          undoStackRef.current.push({ value, selectionStart: start, selectionEnd: end });
+          restoreHistorySnapshot(next);
+          return;
+        }
+      }
 
       if (mod && !event.altKey && !event.shiftKey) {
         const lower = event.key.toLowerCase();
@@ -832,7 +1061,7 @@ export function MarkdownEditor({
         }
       }
     },
-    [applyTextEdit, t, value],
+    [applyTextEdit, restoreHistorySnapshot, t, value],
   );
 
   const handleTextareaPaste = useCallback(
@@ -889,18 +1118,159 @@ export function MarkdownEditor({
           className="source-pane"
           style={viewMode === "split" ? { width: `${splitRatio}%` } : undefined}
         >
-          <textarea
-            ref={textareaRef}
-            className="source-textarea"
-            aria-label={t("文件编辑器")}
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
-            onKeyDown={handleTextareaKeyDown}
-            onPaste={handleTextareaPaste}
-            onScroll={handleEditorScroll}
-            placeholder={t("开始输入内容…")}
-            spellCheck={false}
-          />
+          <div className="md-source-toolbar" role="toolbar" aria-label={t("Markdown 格式工具栏")}>
+            <div className="md-toolbar-group">
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={t("标题")}
+                aria-label={t("标题")}
+                onClick={() => runToolbarEdit((txt, s, e) => toggleMarkdownLinePrefix(txt, s, e, "## "))}
+              >
+                <Heading2 size={13.5} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={`${t("粗体")} (Ctrl+B)`}
+                aria-label={t("粗体")}
+                onClick={() => runToolbarEdit((txt, s, e) => wrapMarkdownSelection(txt, s, e, "**", "**", t("粗体")))}
+              >
+                <Bold size={13} strokeWidth={2.2} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={`${t("斜体")} (Ctrl+I)`}
+                aria-label={t("斜体")}
+                onClick={() => runToolbarEdit((txt, s, e) => wrapMarkdownSelection(txt, s, e, "*", "*", t("斜体")))}
+              >
+                <Italic size={13} strokeWidth={2.1} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={`${t("删除线")} (Ctrl+Shift+X)`}
+                aria-label={t("删除线")}
+                onClick={() => runToolbarEdit((txt, s, e) => wrapMarkdownSelection(txt, s, e, "~~", "~~", t("删除线")))}
+              >
+                <Strikethrough size={13} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={`${t("行内代码")} (Ctrl+\`)`}
+                aria-label={t("行内代码")}
+                onClick={() => runToolbarEdit((txt, s, e) => wrapMarkdownSelection(txt, s, e, "`", "`", "code"))}
+              >
+                <Code size={13.5} strokeWidth={2} />
+              </button>
+              <span className="topbar-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={t("引用")}
+                aria-label={t("引用")}
+                onClick={() => runToolbarEdit((txt, s, e) => toggleMarkdownLinePrefix(txt, s, e, "> "))}
+              >
+                <Quote size={13} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={t("无序列表")}
+                aria-label={t("无序列表")}
+                onClick={() => runToolbarEdit((txt, s, e) => toggleMarkdownLinePrefix(txt, s, e, "- "))}
+              >
+                <List size={13.5} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={t("任务列表")}
+                aria-label={t("任务列表")}
+                onClick={() => runToolbarEdit((txt, s, e) => toggleMarkdownLinePrefix(txt, s, e, "- [ ] "))}
+              >
+                <ListChecks size={13.5} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={`${t("链接")} (Ctrl+K)`}
+                aria-label={t("链接")}
+                onClick={() => runToolbarEdit((txt, s, e) => insertMarkdownLink(txt, s, e))}
+              >
+                <Link2 size={13.5} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={t("代码块")}
+                aria-label={t("代码块")}
+                onClick={() => runToolbarEdit((txt, s, e) => insertMarkdownCodeBlock(txt, s, e))}
+              >
+                <FileCode2 size={13.5} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={t("插入表格")}
+                aria-label={t("插入表格")}
+                onClick={() => runToolbarEdit((txt, s, e) => insertMarkdownTable(txt, s, e))}
+              >
+                <Table2 size={13.5} strokeWidth={2} />
+              </button>
+            </div>
+            <div className="md-toolbar-group is-right">
+              <button
+                type="button"
+                className={`md-fmt-btn ${showLineNumbers ? "is-active" : ""}`}
+                title={t("行号")}
+                aria-label={t("行号")}
+                aria-pressed={showLineNumbers}
+                onClick={() => setShowLineNumbers((v) => !v)}
+              >
+                <Hash size={12.5} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className={`md-fmt-btn ${wordWrap ? "is-active" : ""}`}
+                title={t("自动换行")}
+                aria-label={t("自动换行")}
+                aria-pressed={wordWrap}
+                onClick={() => setWordWrap((v) => !v)}
+              >
+                <WrapText size={13} strokeWidth={2} />
+              </button>
+            </div>
+          </div>
+
+          <div className="source-editor-body">
+            {showLineNumbers && (
+              <div ref={gutterRef} className="source-line-gutter" aria-hidden="true">
+                {Array.from({ length: lineCount }, (_, idx) => (
+                  <div key={idx} className="source-line-num">
+                    {idx + 1}
+                  </div>
+                ))}
+              </div>
+            )}
+            <textarea
+              ref={textareaRef}
+              className={`source-textarea ${wordWrap ? "" : "is-nowrap"} ${showLineNumbers ? "has-gutter" : ""}`}
+              aria-label={t("文件编辑器")}
+              value={value}
+              onChange={(event) => {
+                redoStackRef.current = [];
+                onChange(event.target.value);
+              }}
+              onKeyDown={handleTextareaKeyDown}
+              onPaste={handleTextareaPaste}
+              onScroll={handleEditorScroll}
+              placeholder={t("开始输入内容…")}
+              spellCheck={false}
+            />
+          </div>
         </div>
       )}
 

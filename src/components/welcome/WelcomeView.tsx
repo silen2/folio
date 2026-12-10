@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import { useState, type MouseEvent } from "react";
 import {
   AlignLeft,
   ArrowUpCircle,
@@ -6,6 +6,7 @@ import {
   Braces,
   ChevronDown,
   ExternalLink,
+  File,
   FileText,
   Folder,
   FolderOpen,
@@ -17,15 +18,16 @@ import {
   X,
 } from "lucide-react";
 import appIcon from "../../assets/folio-icon.png";
-import type { ThemePreference } from "../../types/workspace";
+import type { FileKind, ThemePreference } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
-import { baseName } from "../../lib/paths";
+import { baseName, parentDir, supportedFileKind } from "../../lib/paths";
 import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
 import { WindowControls } from "../chrome/WindowControls";
 import { SegmentedTrack } from "../chrome/SegmentedTrack";
 
 export interface WelcomeViewProps {
   recentFolders: string[];
+  recentFiles?: string[];
   themePreference: ThemePreference;
   menuOpen: boolean;
   maximized: boolean;
@@ -33,14 +35,25 @@ export interface WelcomeViewProps {
   onOpenUpdateSettings?: () => void;
   onToggleMenu: () => void;
   onChooseFolder: () => void;
+  onChooseFile?: () => void;
   onOpenRecent: (folder: string) => void;
   onOpenRecentNewWindow: (folder: string) => void;
   onRemoveRecent: (folder: string) => void;
   onClearRecent: () => void;
+  onOpenRecentFile?: (filePath: string) => void;
+  onRemoveRecentFile?: (filePath: string) => void;
+  onClearRecentFiles?: () => void;
   onSelectTheme: (theme: ThemePreference) => void;
   onOpenSettings: () => void;
   onCloseWindow: () => void;
   t: Translator;
+}
+
+function RecentFileIcon({ kind }: { kind?: FileKind }) {
+  if (kind === "md") return <FileText size={15} strokeWidth={1.85} />;
+  if (kind === "json") return <Braces size={15} strokeWidth={1.85} />;
+  if (kind === "csv") return <Table size={15} strokeWidth={1.85} />;
+  return <AlignLeft size={15} strokeWidth={1.85} />;
 }
 
 const THEME_OPTIONS: { id: ThemePreference; label: string; icon: typeof Sun }[] = [
@@ -52,6 +65,7 @@ const THEME_OPTIONS: { id: ThemePreference; label: string; icon: typeof Sun }[] 
 
 export function WelcomeView({
   recentFolders,
+  recentFiles = [],
   themePreference,
   menuOpen,
   maximized,
@@ -59,15 +73,20 @@ export function WelcomeView({
   onOpenUpdateSettings,
   onToggleMenu,
   onChooseFolder,
+  onChooseFile,
   onOpenRecent,
   onOpenRecentNewWindow,
   onRemoveRecent,
   onClearRecent,
+  onOpenRecentFile,
+  onRemoveRecentFile,
+  onClearRecentFiles,
   onSelectTheme,
   onOpenSettings,
   onCloseWindow,
   t,
 }: WelcomeViewProps) {
+  const [recentTab, setRecentTab] = useState<"folders" | "files">("folders");
   const handleDragMouseDown = (event: MouseEvent<HTMLDivElement>) => {
     if (event.button === 0 && event.detail === 1 && isDesktopRuntime()) {
       void currentDesktopWindow().startDragging();
@@ -183,6 +202,12 @@ export function WelcomeView({
                 <FolderOpen size={16} strokeWidth={2} />
                 <span>{t("打开文件夹")}</span>
               </button>
+              {onChooseFile && (
+                <button type="button" className="btn" onClick={onChooseFile}>
+                  <File size={15} strokeWidth={1.9} />
+                  <span>{t("打开文件")}</span>
+                </button>
+              )}
               <button type="button" className="btn" onClick={onOpenSettings}>
                 <Settings size={15} strokeWidth={1.85} />
                 <span>{t("偏好设置")}</span>
@@ -231,8 +256,32 @@ export function WelcomeView({
 
           <section className="welcome-recent-card">
             <div className="welcome-recent-header">
-              <h2>{t("最近打开")}</h2>
-              {recentFolders.length > 0 && (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                <h2>{t("最近打开")}</h2>
+                {onOpenRecentFile && (
+                  <SegmentedTrack activeKey={recentTab} className="segmented" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={recentTab === "folders"}
+                      className={`segmented-item ${recentTab === "folders" ? "is-selected" : ""}`}
+                      onClick={() => setRecentTab("folders")}
+                    >
+                      <span>{t("文件夹")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={recentTab === "files"}
+                      className={`segmented-item ${recentTab === "files" ? "is-selected" : ""}`}
+                      onClick={() => setRecentTab("files")}
+                    >
+                      <span>{t("文档")}</span>
+                    </button>
+                  </SegmentedTrack>
+                )}
+              </div>
+              {recentTab === "folders" && recentFolders.length > 0 && (
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
@@ -241,53 +290,105 @@ export function WelcomeView({
                   {t("清除记录")}
                 </button>
               )}
+              {recentTab === "files" && recentFiles.length > 0 && onClearRecentFiles && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={onClearRecentFiles}
+                >
+                  {t("清除记录")}
+                </button>
+              )}
             </div>
 
             <div className="welcome-recent-body">
-              {recentFolders.length > 0 ? (
-                recentFolders.map((folder) => (
-                  <div key={folder} className="recent-row">
-                    <button
-                      type="button"
-                      className="recent-row-main"
-                      onClick={() => onOpenRecent(folder)}
-                    >
-                      <span className="recent-folder-badge">
-                        <Folder size={16} strokeWidth={1.85} />
-                      </span>
-                      <span className="recent-folder-meta">
-                        <strong>{baseName(folder)}</strong>
-                        <span>{folder}</span>
-                      </span>
-                    </button>
-                    <div className="recent-row-actions">
+              {recentTab === "folders" ? (
+                recentFolders.length > 0 ? (
+                  recentFolders.map((folder) => (
+                    <div key={folder} className="recent-row">
                       <button
                         type="button"
-                        className="icon-btn"
-                        title={t("在新窗口中打开")}
-                        aria-label={t("在新窗口中打开")}
-                        onClick={() => onOpenRecentNewWindow(folder)}
+                        className="recent-row-main"
+                        onClick={() => onOpenRecent(folder)}
                       >
-                        <ExternalLink size={14} strokeWidth={1.85} />
+                        <span className="recent-folder-badge">
+                          <Folder size={16} strokeWidth={1.85} />
+                        </span>
+                        <span className="recent-folder-meta">
+                          <strong>{baseName(folder)}</strong>
+                          <span>{folder}</span>
+                        </span>
                       </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t("从列表中移除")}
-                        aria-label={t("从列表中移除")}
-                        onClick={() => onRemoveRecent(folder)}
-                      >
-                        <X size={14} strokeWidth={1.85} />
-                      </button>
+                      <div className="recent-row-actions">
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={t("在新窗口中打开")}
+                          aria-label={t("在新窗口中打开")}
+                          onClick={() => onOpenRecentNewWindow(folder)}
+                        >
+                          <ExternalLink size={14} strokeWidth={1.85} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={t("从列表中移除")}
+                          aria-label={t("从列表中移除")}
+                          onClick={() => onRemoveRecent(folder)}
+                        >
+                          <X size={14} strokeWidth={1.85} />
+                        </button>
+                      </div>
                     </div>
+                  ))
+                ) : (
+                  <div className="welcome-empty-recent">
+                    <span className="welcome-empty-badge">
+                      <FolderOpen size={20} strokeWidth={1.7} />
+                    </span>
+                    <span>{t("尚未打开过文件夹。历史记录仅保存在本机。")}</span>
                   </div>
-                ))
+                )
+              ) : recentFiles.length > 0 ? (
+                recentFiles.map((filePath) => {
+                  const kind = supportedFileKind(filePath);
+                  return (
+                    <div key={filePath} className="recent-row">
+                      <button
+                        type="button"
+                        className="recent-row-main"
+                        onClick={() => onOpenRecentFile?.(filePath)}
+                      >
+                        <span className={`recent-folder-badge kind-${kind ?? "text"}`}>
+                          <RecentFileIcon kind={kind} />
+                        </span>
+                        <span className="recent-folder-meta">
+                          <strong>{baseName(filePath)}</strong>
+                          <span>{parentDir(filePath)}</span>
+                        </span>
+                      </button>
+                      {onRemoveRecentFile && (
+                        <div className="recent-row-actions">
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title={t("从列表中移除")}
+                            aria-label={t("从列表中移除")}
+                            onClick={() => onRemoveRecentFile(filePath)}
+                          >
+                            <X size={14} strokeWidth={1.85} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               ) : (
                 <div className="welcome-empty-recent">
                   <span className="welcome-empty-badge">
-                    <FolderOpen size={20} strokeWidth={1.7} />
+                    <File size={20} strokeWidth={1.7} />
                   </span>
-                  <span>{t("尚未打开过文件夹。历史记录仅保存在本机。")}</span>
+                  <span>{t("尚未打开过文档。历史记录仅保存在本机。")}</span>
                 </div>
               )}
             </div>

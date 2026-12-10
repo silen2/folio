@@ -10,14 +10,14 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import type { ReactCodeMirrorRef } from "@uiw/react-codemirror";
-import { EditorView } from "@codemirror/view";
 import type { AgGridReact } from "ag-grid-react";
-import { FolderInput } from "lucide-react";
+import { FolderInput, Minimize2 } from "lucide-react";
 import type {
   ComparePair,
   CsvGridRow,
   CsvTable,
   CsvViewMode,
+  DropTarget,
   EntryKind,
   FileKind,
   FileNode,
@@ -63,9 +63,13 @@ import {
 } from "./lib/search";
 import {
   canStartCompare,
+  getClosableAllTabPaths,
+  getClosableOtherTabPaths,
   getValidCompareTabs,
   isPathInComparePair,
+  reorderTabs,
   resolveComparePair,
+  toggleTabPinned,
 } from "./lib/tabs";
 import { normaliseShortcut } from "./lib/shortcuts";
 import { getUserManualUrl, nextLocale } from "./lib/i18n";
@@ -85,6 +89,7 @@ import {
 } from "./lib/preferences";
 import { DEMO_WORKSPACE_ROOT, isDemoMode } from "./lib/demoWorkspace";
 import {
+  chooseDocumentFile,
   chooseWorkspaceDirectory,
   clearWorkspaceImageCache,
   createWorkspaceEntry,
@@ -95,6 +100,7 @@ import {
   filterExistingDirectories,
   getStartupFile,
   isDesktopRuntime,
+  onSingleInstanceOpen,
   onWorkspaceChanged,
   openExternalUrl,
   readTextFile,
@@ -106,6 +112,7 @@ import {
   scanWorkspace,
   searchWorkspace,
   setDesktopAlwaysOnTop,
+  setDesktopFullscreen,
   setDesktopWindowTitle,
   unwatchWorkspace,
   watchWorkspace,
@@ -128,20 +135,28 @@ import { FindReplaceBar } from "./components/workspace/FindReplaceBar";
 import { ContextMenu, type ContextMenuState } from "./components/workspace/ContextMenu";
 import { EditorHeader } from "./components/workspace/EditorHeader";
 import { EmptyEditorState } from "./components/editors/EmptyEditorState";
-import { MarkdownEditor } from "./components/editors/MarkdownEditor";
-import { SplitCompareView } from "./components/editors/SplitCompareView";
-import { JsonTreeView } from "./components/editors/JsonTreeView";
 import { PlainTextEditor } from "./components/editors/PlainTextEditor";
 import { SettingsModal, type SettingsTab } from "./components/overlays/SettingsModal";
 import { ShortcutsModal } from "./components/overlays/ShortcutsModal";
 import { WhatsNewModal } from "./components/overlays/WhatsNewModal";
 import { ImageLightbox } from "./components/overlays/ImageLightbox";
-import { QuickOpenModal } from "./components/overlays/QuickOpenModal";
 import { SearchModal } from "./components/overlays/SearchModal";
 import { EntryModal } from "./components/overlays/EntryModal";
 import { ConfirmDialog } from "./components/overlays/ConfirmDialog";
 import { ErrorDialog } from "./components/overlays/ErrorDialog";
 
+const LazyMarkdownEditor = lazy(() =>
+  import("./components/editors/MarkdownEditor").then((mod) => ({ default: mod.MarkdownEditor })),
+);
+const LazySplitCompareView = lazy(() =>
+  import("./components/editors/SplitCompareView").then((mod) => ({ default: mod.SplitCompareView })),
+);
+const LazyQuickOpenModal = lazy(() =>
+  import("./components/overlays/QuickOpenModal").then((mod) => ({ default: mod.QuickOpenModal })),
+);
+const LazyJsonTreeView = lazy(() =>
+  import("./components/editors/JsonTreeView").then((mod) => ({ default: mod.JsonTreeView })),
+);
 const LazyJsonEditor = lazy(() =>
   import("./components/editors/JsonEditor").then((mod) => ({ default: mod.JsonEditor })),
 );
@@ -244,6 +259,9 @@ export function App() {
   const [fileHistoryIndex, setFileHistoryIndex] = useState(-1);
 
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const zenModeRef = useRef(false);
+  zenModeRef.current = zenMode;
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastsRef = useRef<ToastItem[]>([]);
   const [csvSearchCell, setCsvSearchCell] = useState<{ rowId: string; key: string }>();
@@ -820,6 +838,7 @@ export function App() {
 
       const existing = tabsRef.current.find((tab) => tab.node.path === node.path);
       if (existing) {
+        prefs.recordRecentFile(existing.node.path);
         setActiveTabPath(existing.node.path);
         setCsvSearchCell(undefined);
         pushHistory(node);
@@ -830,6 +849,7 @@ export function App() {
       try {
         const raw = await readTextFile(node.path);
         if (targetRoot !== rootRef.current) return;
+        prefs.recordRecentFile(node.path);
         const normalized = node.extension === "json" ? prettyJsonOrRaw(raw) : raw;
         const newTab: OpenTab = {
           node,
@@ -945,18 +965,26 @@ export function App() {
 
   const requestCloseOtherTabs = useCallback(
     (keepPath: string) => {
-      const others = tabsRef.current
-        .filter((tab) => tab.node.path !== keepPath)
-        .map((tab) => tab.node.path);
-      requestCloseTabs(others);
+      const others = getClosableOtherTabPaths(tabsRef.current, keepPath);
+      if (others.length > 0) {
+        requestCloseTabs(others);
+      }
     },
     [requestCloseTabs],
   );
 
   const requestCloseAllTabs = useCallback(() => {
-    const all = tabsRef.current.map((tab) => tab.node.path);
-    requestCloseTabs(all);
+    const closable = getClosableAllTabPaths(tabsRef.current);
+    requestCloseTabs(closable);
   }, [requestCloseTabs]);
+
+  const handleReorderTabs = useCallback((fromPath: string, toPath: string) => {
+    setTabs((prev) => reorderTabs(prev, fromPath, toPath));
+  }, []);
+
+  const handleTogglePinTab = useCallback((targetPath: string) => {
+    setTabs((prev) => toggleTabPinned(prev, targetPath));
+  }, []);
 
   const handleToggleCompareTab = useCallback(
     (targetPath: string) => {
@@ -1184,6 +1212,72 @@ export function App() {
       });
   };
 
+  // Handle Windows Single-Instance second-launch file/folder arguments directly in existing window
+  const handleSingleInstanceRef = useRef<(targets: DropTarget[]) => void>(() => {});
+  handleSingleInstanceRef.current = (targets: DropTarget[]) => {
+    if (targets.length === 0) return;
+    const currentRoot = rootRef.current;
+
+    if (!currentRoot) {
+      const first = targets[0];
+      enterWorkspace(first.workspace, first.file ?? undefined);
+      if (targets.length > 1) {
+        targets.slice(1).forEach((item) => {
+          if (!item.file) return;
+          const ext = supportedFileKind(item.file);
+          if (!ext) return;
+          void openFileInTab({
+            name: baseName(item.file),
+            path: item.file,
+            is_dir: false,
+            extension: ext,
+          });
+        });
+      }
+      return;
+    }
+
+    let openedAnyFile = false;
+    for (const target of targets) {
+      if (target.file) {
+        const ext = supportedFileKind(target.file);
+        if (!ext) continue;
+        openedAnyFile = true;
+        if (isPathInsideWorkspace(currentRoot, target.file)) {
+          setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(target.file!)]));
+        }
+        void openFileInTab({
+          name: baseName(target.file),
+          path: target.file,
+          is_dir: false,
+          extension: ext,
+        });
+      }
+    }
+
+    if (!openedAnyFile && targets[0]?.workspace) {
+      void requestSwitchWorkspace(targets[0].workspace);
+    }
+  };
+
+  useEffect(() => {
+    if (!isDesktopRuntime() || !isPrimaryWindow) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void onSingleInstanceOpen((targets) => {
+      if (active) handleSingleInstanceRef.current(targets);
+    }).then((stop) => {
+      if (!active) stop();
+      else unlisten = stop;
+    });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [isPrimaryWindow]);
+
   // Native OS Drag-and-Drop (folders or supported files) — registered once per window lifecycle
   useEffect(() => {
     if (!isDesktopRuntime()) return;
@@ -1276,6 +1370,58 @@ export function App() {
     [demoEnabled, openWorkspaceInNewWindow, requestSwitchWorkspace, t],
   );
 
+  const openStandaloneFile = useCallback(
+    async (filePath: string) => {
+      const ext = supportedFileKind(filePath);
+      if (!ext) return;
+      try {
+        // Verify file exists and is readable before navigating
+        await readTextFile(filePath);
+      } catch {
+        prefs.removeRecentFile(filePath);
+        setErrorMessage(t("文件不存在或已被删除，已从历史记录中移除：{path}", { path: filePath }));
+        return;
+      }
+      prefs.recordRecentFile(filePath);
+      const currentRoot = rootRef.current;
+      if (!currentRoot) {
+        enterWorkspace(parentDir(filePath), filePath);
+        return;
+      }
+      if (isPathInsideWorkspace(currentRoot, filePath)) {
+        setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(filePath)]));
+      }
+      void openFileInTab({
+        name: baseName(filePath),
+        path: filePath,
+        is_dir: false,
+        extension: ext,
+      });
+    },
+    [enterWorkspace, openFileInTab, prefs, t],
+  );
+
+  const chooseSingleFile = useCallback(async () => {
+    if (!isDesktopRuntime()) {
+      if (demoEnabled) {
+        await openStandaloneFile(`${DEMO_WORKSPACE_ROOT}\\README.md`);
+        return;
+      }
+      setErrorMessage(
+        t("“打开文件”需要在 Tauri 桌面应用中运行。请在项目目录执行 npm run tauri dev。"),
+      );
+      return;
+    }
+    try {
+      const picked = await chooseDocumentFile(t("打开文件"), t("支持的文档"));
+      if (typeof picked === "string") {
+        await openStandaloneFile(picked);
+      }
+    } catch (reason) {
+      setErrorMessage(t("无法打开文件：{reason}", { reason: String(reason) }));
+    }
+  }, [demoEnabled, openStandaloneFile, t]);
+
   const openUserManual = useCallback(() => {
     void openExternalUrl(getUserManualUrl(prefs.locale)).catch((reason) => {
       setErrorMessage(t("无法打开操作手册：{reason}", { reason: String(reason) }));
@@ -1316,6 +1462,10 @@ export function App() {
     setFindBarOpen(false);
     setShortcutsOpen(false);
     setQuickOpenVisible(false);
+    if (zenModeRef.current) {
+      setZenMode(false);
+      void setDesktopFullscreen(false);
+    }
     if (isPrimaryWindow) saveStoredSession(null);
   }, [isPrimaryWindow]);
 
@@ -1333,7 +1483,8 @@ export function App() {
       recentSelfSavesRef.current.set(pathKey, Date.now());
       setSaveState("saving");
       try {
-        await writeWorkspaceTextFile(currentRoot, path, snapshot);
+        const saveRoot = isPathInsideWorkspace(currentRoot, path) ? currentRoot : parentDir(path);
+        await writeWorkspaceTextFile(saveRoot, path, snapshot);
         recentSelfSavesRef.current.set(pathKey, Date.now());
         updateTabByPath(path, (tab) => ({
           ...tab,
@@ -1429,6 +1580,10 @@ export function App() {
       setFindBarOpen(false);
       setShortcutsOpen(false);
       setQuickOpenVisible(false);
+      if (zenModeRef.current) {
+        setZenMode(false);
+        void setDesktopFullscreen(false);
+      }
       if (isPrimaryWindow) saveStoredSession(null);
     } else if (action.type === "close-window") {
       finishCloseWindow();
@@ -1450,6 +1605,22 @@ export function App() {
     }
   }, [executePendingAction, pendingAction, saveAllDirtyTabs, saveTabByPath, saveTabsByPaths]);
 
+  const toggleZenMode = useCallback(
+    (next?: boolean) => {
+      const target = typeof next === "boolean" ? next : !zenModeRef.current;
+      if (target === zenModeRef.current) return;
+      zenModeRef.current = target;
+      setZenMode(target);
+      void setDesktopFullscreen(target);
+      showToolFeedback(
+        t(target ? "已进入专注模式（按 F11 或 Esc 退出）" : "已退出专注模式"),
+        "info",
+        "zen",
+      );
+    },
+    [showToolFeedback, t],
+  );
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -1463,6 +1634,30 @@ export function App() {
       ) {
         return;
       }
+
+      if (root && event.key === "F11" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        toggleZenMode();
+        return;
+      }
+
+      if (
+        root &&
+        zenMode &&
+        event.key === "Escape" &&
+        !menuOpen &&
+        !shortcutsOpen &&
+        !quickOpenVisible &&
+        !projectSearchOpen &&
+        !findBarOpen &&
+        !contextMenu &&
+        !tabMenu
+      ) {
+        event.preventDefault();
+        toggleZenMode(false);
+        return;
+      }
+
       const key = normaliseShortcut(event);
 
       if (activeTabPath && key === "Ctrl+S") {
@@ -1638,24 +1833,33 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     activeTabPath,
+    contextMenu,
     current,
     deleteTarget,
     entryModal,
     errorMessage,
+    findBarOpen,
+    menuOpen,
     pendingAction,
     prefs.contentZoom,
     prefs.setContentZoom,
     prefs.shortcuts.find,
     prefs.shortcuts.projectFind,
+    projectSearchOpen,
+    quickOpenVisible,
     reopenLastClosedTab,
     requestCloseTab,
     root,
     saveCurrent,
     settingsOpen,
+    shortcutsOpen,
+    tabMenu,
+    toggleZenMode,
     whatsNewNotice,
     lightboxImage,
     showToolFeedback,
     t,
+    zenMode,
   ]);
 
   const contentZoomRef = useRef(prefs.contentZoom);
@@ -2061,7 +2265,7 @@ export function App() {
           if (!view) return;
           view.dispatch({
             selection: { anchor: match.start, head: match.end },
-            effects: EditorView.scrollIntoView(match.start, { y: "center" }),
+            scrollIntoView: true,
           });
           if (moveFocusToEditor) view.focus();
         });
@@ -2267,7 +2471,7 @@ export function App() {
           const view = jsonEditorRef.current?.view;
           view?.dispatch({
             selection: { anchor: from, head: to },
-            effects: EditorView.scrollIntoView(from, { y: "center" }),
+            scrollIntoView: true,
           });
           view?.focus();
         } else {
@@ -2631,7 +2835,7 @@ export function App() {
 
   return (
     <div
-      className="app-shell"
+      className={`app-shell ${zenMode && root ? "is-zen-mode" : ""}`}
       data-theme={prefs.resolvedTheme}
       data-page-width={prefs.appearance.pageWidth}
       style={shellStyle}
@@ -2639,6 +2843,7 @@ export function App() {
       {!root ? (
         <WelcomeView
           recentFolders={prefs.recentFolders}
+          recentFiles={prefs.recentFiles}
           themePreference={prefs.appearance.theme}
           menuOpen={menuOpen}
           maximized={maximized}
@@ -2652,10 +2857,14 @@ export function App() {
           }}
           onToggleMenu={() => setMenuOpen((open) => !open)}
           onChooseFolder={() => void chooseFolder(false)}
+          onChooseFile={() => void chooseSingleFile()}
           onOpenRecent={(folder) => void requestSwitchWorkspace(folder)}
           onOpenRecentNewWindow={(folder) => void openWorkspaceInNewWindow(folder)}
           onRemoveRecent={prefs.removeRecentFolder}
           onClearRecent={prefs.clearRecentFolders}
+          onOpenRecentFile={(filePath) => void openStandaloneFile(filePath)}
+          onRemoveRecentFile={prefs.removeRecentFile}
+          onClearRecentFiles={prefs.clearRecentFiles}
           onSelectTheme={prefs.setTheme}
           onOpenSettings={() => {
             setMenuOpen(false);
@@ -2766,6 +2975,7 @@ export function App() {
                 pageWidth={prefs.appearance.pageWidth}
                 contentZoom={prefs.contentZoom}
                 alwaysOnTop={alwaysOnTop}
+                zenMode={zenMode}
                 availableUpdateVersion={
                   updater.status === "available" ? updater.version : undefined
                 }
@@ -2786,6 +2996,7 @@ export function App() {
                 }}
                 onResetZoom={() => prefs.setContentZoom(DEFAULT_CONTENT_ZOOM)}
                 onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
+                onToggleZenMode={() => toggleZenMode()}
                 onFormatPangu={handleFormatPangu}
                 onExportPdf={handleExportPdf}
                 onExportHtml={() => void handleExportHtml()}
@@ -2827,6 +3038,8 @@ export function App() {
                   setCsvSearchCell(undefined);
                 }}
                 onCloseTab={requestCloseTab}
+                onReorderTabs={handleReorderTabs}
+                onTogglePinTab={handleTogglePinTab}
                 onOpenTabMenu={(path, x, y) => {
                   setContextMenu(undefined);
                   setMenuOpen(false);
@@ -2912,66 +3125,70 @@ export function App() {
                       t={t}
                     />
                   ) : isComparingActive && compareTabs ? (
-                  <SplitCompareView
-                    leftTab={compareTabs[0]}
-                    rightTab={compareTabs[1]}
-                    activePath={activeTabPath}
-                    workspaceRoot={root}
-                    locale={prefs.locale}
-                    resolvedTheme={prefs.resolvedTheme}
-                    searchHighlight={
-                      findBarOpen && findQuery.trim() && !fileFindResult.error
-                        ? {
-                            query: findQuery,
-                            caseSensitive: findCaseSensitive,
-                            regex: findRegex,
-                            activeIndex: findActiveIndex,
-                            focusNonce: findFocusNonce,
-                          }
-                        : undefined
-                    }
-                    onPreviewMatchCount={setPreviewMatchCount}
-                    onFocusPane={(path) => {
-                      if (activeTabPath !== path) {
-                        setActiveTabPath(path);
+                  <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
+                    <LazySplitCompareView
+                      leftTab={compareTabs[0]}
+                      rightTab={compareTabs[1]}
+                      activePath={activeTabPath}
+                      workspaceRoot={root}
+                      locale={prefs.locale}
+                      resolvedTheme={prefs.resolvedTheme}
+                      searchHighlight={
+                        findBarOpen && findQuery.trim() && !fileFindResult.error
+                          ? {
+                              query: findQuery,
+                              caseSensitive: findCaseSensitive,
+                              regex: findRegex,
+                              activeIndex: findActiveIndex,
+                              focusNonce: findFocusNonce,
+                            }
+                          : undefined
                       }
-                    }}
-                    onOpenLink={handleOpenMarkdownLinkFrom}
-                    onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
-                    onSwapPanes={handleSwapComparePanes}
-                    onExitCompare={() => setComparePair(null)}
-                    onNotify={showToolFeedback}
-                    t={t}
-                  />
+                      onPreviewMatchCount={setPreviewMatchCount}
+                      onFocusPane={(path) => {
+                        if (activeTabPath !== path) {
+                          setActiveTabPath(path);
+                        }
+                      }}
+                      onOpenLink={handleOpenMarkdownLinkFrom}
+                      onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
+                      onSwapPanes={handleSwapComparePanes}
+                      onExitCompare={() => setComparePair(null)}
+                      onNotify={showToolFeedback}
+                      t={t}
+                    />
+                  </Suspense>
                 ) : current.extension === "md" ? (
-                  <MarkdownEditor
-                    value={content}
-                    viewMode={viewMode}
-                    resolvedTheme={prefs.resolvedTheme}
-                    workspaceRoot={root}
-                    filePath={current.path}
-                    outlineOpen={outlineOpen}
-                    syncScroll={prefs.textTypes.markdownSyncScroll}
-                    searchHighlight={
-                      findBarOpen && findQuery.trim() && !fileFindResult.error
-                        ? {
-                            query: findQuery,
-                            caseSensitive: findCaseSensitive,
-                            regex: findRegex,
-                            activeIndex: findActiveIndex,
-                            focusNonce: findFocusNonce,
-                          }
-                        : undefined
-                    }
-                    onPreviewMatchCount={isMarkdownPreviewOnly ? setPreviewMatchCount : undefined}
-                    onCloseOutline={() => setOutlineOpen(false)}
-                    onChange={setActiveContent}
-                    onOpenLink={handleOpenMarkdownLink}
-                    onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
-                    onPasteImage={handlePasteMarkdownImage}
-                    textareaRef={textareaRef}
-                    t={t}
-                  />
+                  <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
+                    <LazyMarkdownEditor
+                      value={content}
+                      viewMode={viewMode}
+                      resolvedTheme={prefs.resolvedTheme}
+                      workspaceRoot={root}
+                      filePath={current.path}
+                      outlineOpen={outlineOpen}
+                      syncScroll={prefs.textTypes.markdownSyncScroll}
+                      searchHighlight={
+                        findBarOpen && findQuery.trim() && !fileFindResult.error
+                          ? {
+                              query: findQuery,
+                              caseSensitive: findCaseSensitive,
+                              regex: findRegex,
+                              activeIndex: findActiveIndex,
+                              focusNonce: findFocusNonce,
+                            }
+                          : undefined
+                      }
+                      onPreviewMatchCount={isMarkdownPreviewOnly ? setPreviewMatchCount : undefined}
+                      onCloseOutline={() => setOutlineOpen(false)}
+                      onChange={setActiveContent}
+                      onOpenLink={handleOpenMarkdownLink}
+                      onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
+                      onPasteImage={handlePasteMarkdownImage}
+                      textareaRef={textareaRef}
+                      t={t}
+                    />
+                  </Suspense>
                 ) : current.extension === "json" ? (
                   jsonViewMode === "table" ? (
                     <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
@@ -2990,22 +3207,24 @@ export function App() {
                       />
                     </Suspense>
                   ) : jsonViewMode === "tree" ? (
-                    <JsonTreeView
-                      value={content}
-                      onChange={setActiveContent}
-                      onSwitchToCode={() =>
-                        updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }))
-                      }
-                      onExportCsv={() => void handleExportJsonToCsv()}
-                      onNotify={showToolFeedback}
-                      workspaceRoot={root}
-                      workspaceTree={tree}
-                      openTabs={tabs}
-                      workspaceChangeTick={workspaceChangeTick}
-                      onSyncExternalFile={handleSyncExternalFile}
-                      onOpenFileAtLine={handleOpenFileAtLine}
-                      t={t}
-                    />
+                    <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
+                      <LazyJsonTreeView
+                        value={content}
+                        onChange={setActiveContent}
+                        onSwitchToCode={() =>
+                          updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }))
+                        }
+                        onExportCsv={() => void handleExportJsonToCsv()}
+                        onNotify={showToolFeedback}
+                        workspaceRoot={root}
+                        workspaceTree={tree}
+                        openTabs={tabs}
+                        workspaceChangeTick={workspaceChangeTick}
+                        onSyncExternalFile={handleSyncExternalFile}
+                        onOpenFileAtLine={handleOpenFileAtLine}
+                        t={t}
+                      />
+                    </Suspense>
                   ) : (
                     <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
                       <LazyJsonEditor
@@ -3082,6 +3301,20 @@ export function App() {
         </div>
       )}
 
+      {zenMode && root && (
+        <button
+          type="button"
+          className="zen-exit-pill"
+          onClick={() => toggleZenMode(false)}
+          title={t("退出专注模式")}
+          aria-label={t("退出专注模式")}
+        >
+          <Minimize2 size={13} strokeWidth={2} />
+          <span>{t("退出专注模式")}</span>
+          <kbd className="zen-exit-kbd">F11</kbd>
+        </button>
+      )}
+
       {dragHovering && (
         <div className="drop-overlay" role="status" aria-live="polite">
           <div className="drop-overlay-card">
@@ -3109,6 +3342,10 @@ export function App() {
           onOpenFolder={() => {
             setMenuOpen(false);
             void chooseFolder(false);
+          }}
+          onOpenFile={() => {
+            setMenuOpen(false);
+            void chooseSingleFile();
           }}
           onOpenFolderNewWindow={() => {
             setMenuOpen(false);
@@ -3157,14 +3394,16 @@ export function App() {
         <TabContextMenu
           menu={tabMenu}
           isCompared={Boolean(compareTabs && isPathInComparePair(comparePair, tabMenu.path))}
+          isPinned={Boolean(tabs.find((tab) => tab.node.path === tabMenu.path)?.pinned)}
           isFavorite={isFavoritePath(tabMenu.path)}
           canCompare={canStartCompare(tabs, tabMenu.path)}
           compareDisabledReason={t(
             tabs.length < 2 ? "至少打开两个标签页才可对比" : "仅在阅读模式下可用",
           )}
-          canCloseOthers={tabs.length > 1}
+          canCloseOthers={getClosableOtherTabPaths(tabs, tabMenu.path).length > 0}
           canReopenClosed={closedTabsCount > 0}
           onToggleCompare={handleToggleCompareTab}
+          onTogglePin={handleTogglePinTab}
           onToggleFavorite={handleToggleFavoritePath}
           onRevealInExplorer={(path) => void handleRevealPath(path)}
           onCopyPath={(path) => void handleCopyFullPath(path)}
@@ -3269,19 +3508,21 @@ export function App() {
       )}
 
       {quickOpenVisible && root && (
-        <QuickOpenModal
-          tree={tree}
-          workspaceRoot={root}
-          activePath={activeTabPath}
-          openPaths={tabs.map((tab) => tab.node.path)}
-          recentPaths={[...fileHistory].reverse().map((node) => node.path)}
-          onSelectFile={(node) => {
-            setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(node.path)]));
-            void openFileInTab(node);
-          }}
-          onClose={() => setQuickOpenVisible(false)}
-          t={t}
-        />
+        <Suspense fallback={null}>
+          <LazyQuickOpenModal
+            tree={tree}
+            workspaceRoot={root}
+            activePath={activeTabPath}
+            openPaths={tabs.map((tab) => tab.node.path)}
+            recentPaths={[...fileHistory].reverse().map((node) => node.path)}
+            onSelectFile={(node) => {
+              setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(node.path)]));
+              void openFileInTab(node);
+            }}
+            onClose={() => setQuickOpenVisible(false)}
+            t={t}
+          />
+        </Suspense>
       )}
 
       {projectSearchOpen && (

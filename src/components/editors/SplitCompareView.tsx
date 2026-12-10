@@ -4,9 +4,12 @@ import {
   ArrowLeftRight,
   Braces,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   FileDiff,
   FileText,
+  GitCompareArrows,
   Link2,
   Table,
   X,
@@ -20,6 +23,7 @@ import {
   formatDiffValuePreview,
   type JsonDiffKind,
 } from "../../lib/javaJsonTools";
+import { computeSideBySideDiff } from "../../lib/textDiff";
 import { relativePath } from "../../lib/paths";
 import { MarkdownPreviewArticle, type MarkdownSearchHighlight } from "./MarkdownEditor";
 import { JsonTreeView } from "./JsonTreeView";
@@ -184,7 +188,29 @@ export function SplitCompareView({
   const [dragging, setDragging] = useState(false);
   const [syncScroll, setSyncScroll] = useState(false);
   const [jsonDiffMode, setJsonDiffMode] = useState(false);
+  const [textDiffMode, setTextDiffMode] = useState(false);
+  const [onlyDiffChanges, setOnlyDiffChanges] = useState(false);
+  const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [diffFilter, setDiffFilter] = useState<"all" | "added" | "removed" | "changed">("all");
+  const diffScrollRef = useRef<HTMLDivElement>(null);
+
+  const lineDiff = useMemo(() => {
+    if (!textDiffMode) return null;
+    return computeSideBySideDiff(leftTab.content, rightTab.content);
+  }, [leftTab.content, rightTab.content, textDiffMode]);
+
+  const jumpToHunk = (nextIdx: number) => {
+    if (!lineDiff || lineDiff.hunkStartRows.length === 0) return;
+    const total = lineDiff.hunkStartRows.length;
+    const wrapped = ((nextIdx % total) + total) % total;
+    setActiveHunkIndex(wrapped);
+    window.requestAnimationFrame(() => {
+      const container = diffScrollRef.current;
+      if (!container) return;
+      const target = container.querySelector<HTMLElement>(`[data-hunk-start="${wrapped}"]`);
+      target?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    });
+  };
 
   const bothValidJson = useMemo(
     () =>
@@ -267,6 +293,160 @@ export function SplitCompareView({
   const rightFocused = activePath === rightTab.node.path;
   const leftRel = relativePath(workspaceRoot, leftTab.node.path);
   const rightRel = relativePath(workspaceRoot, rightTab.node.path);
+
+  if (textDiffMode && lineDiff) {
+    const visibleRows = onlyDiffChanges
+      ? lineDiff.rows.filter((row) => row.kind !== "equal")
+      : lineDiff.rows;
+    const hunkCount = lineDiff.hunkStartRows.length;
+    const safeHunk = hunkCount > 0 ? activeHunkIndex % hunkCount : 0;
+
+    return (
+      <div
+        ref={containerRef}
+        className="compare-stage is-json-diff"
+        data-testid="split-compare-view"
+        aria-label={t("分页对比")}
+      >
+        <div className="compare-pane-header json-diff-header">
+          <div className="compare-pane-title">
+            <span className="tree-icon kind-text">
+              <GitCompareArrows size={13.5} strokeWidth={2} />
+            </span>
+            <strong>{leftTab.node.name}</strong>
+            <span className="compare-pane-path">↔</span>
+            <strong>{rightTab.node.name}</strong>
+            <div className="json-diff-stats">
+              <span className="godot-ctx-pill is-play">
+                {t("新增 {count}", { count: lineDiff.added })}
+              </span>
+              <span className="godot-ctx-pill is-danger">
+                {t("删除 {count}", { count: lineDiff.removed })}
+              </span>
+              <span className="godot-ctx-pill is-warn">
+                {t("修改 {count}", { count: lineDiff.modified })}
+              </span>
+            </div>
+          </div>
+
+          <div className="compare-pane-actions">
+            {hunkCount > 0 && (
+              <div className="diff-hunk-nav" role="group" aria-label={t("文本 Diff")}>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  title={t("上一处差异")}
+                  aria-label={t("上一处差异")}
+                  onClick={() => jumpToHunk(safeHunk - 1)}
+                >
+                  <ChevronUp size={13} strokeWidth={2} />
+                </button>
+                <span className="diff-hunk-counter">
+                  {safeHunk + 1} / {hunkCount}
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  title={t("下一处差异")}
+                  aria-label={t("下一处差异")}
+                  onClick={() => jumpToHunk(safeHunk + 1)}
+                >
+                  <ChevronDown size={13} strokeWidth={2} />
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              className={`compare-action-btn ${onlyDiffChanges ? "is-active" : ""}`}
+              aria-pressed={onlyDiffChanges}
+              onClick={() => setOnlyDiffChanges((v) => !v)}
+            >
+              <span>{t("仅看差异")}</span>
+            </button>
+            {bothValidJson && (
+              <button
+                type="button"
+                className="compare-action-btn"
+                onClick={() => {
+                  setTextDiffMode(false);
+                  setJsonDiffMode(true);
+                }}
+              >
+                <FileDiff size={12.5} strokeWidth={1.9} />
+                <span>{t("结构 Diff")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="compare-action-btn is-active"
+              aria-pressed="true"
+              onClick={() => setTextDiffMode(false)}
+            >
+              <GitCompareArrows size={12.5} strokeWidth={1.9} />
+              <span>{t("文本 Diff")}</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title={t("交换左右栏")}
+              aria-label={t("交换左右栏")}
+              onClick={onSwapPanes}
+            >
+              <ArrowLeftRight size={13} strokeWidth={1.9} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title={t("退出对比")}
+              aria-label={t("退出对比")}
+              onClick={onExitCompare}
+            >
+              <X size={13.5} strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+
+        <div ref={diffScrollRef} className="text-diff-body">
+          {lineDiff.identical ? (
+            <div className="editor-empty">
+              <div className="editor-empty-icon">
+                <CheckCircle2 size={24} strokeWidth={1.8} />
+              </div>
+              <p>{t("两份文件内容完全一致")}</p>
+            </div>
+          ) : (
+            <table className="text-diff-table" role="table">
+              <tbody>
+                {visibleRows.map((row, idx) => {
+                  const isHunkStart =
+                    row.hunkIndex !== undefined &&
+                    (idx === 0 || visibleRows[idx - 1].hunkIndex !== row.hunkIndex);
+                  const isActiveHunk =
+                    row.hunkIndex !== undefined && row.hunkIndex === safeHunk;
+                  return (
+                    <tr
+                      key={idx}
+                      data-hunk-start={isHunkStart ? row.hunkIndex : undefined}
+                      className={`text-diff-row is-${row.kind} ${isActiveHunk ? "is-active-hunk" : ""}`}
+                    >
+                      <td className="text-diff-ln is-left">{row.leftLine ?? ""}</td>
+                      <td className={`text-diff-code is-left is-${row.kind}`}>
+                        {row.leftText !== undefined ? row.leftText || " " : ""}
+                      </td>
+                      <td className="text-diff-ln is-right">{row.rightLine ?? ""}</td>
+                      <td className={`text-diff-code is-right is-${row.kind}`}>
+                        {row.rightText !== undefined ? row.rightText || " " : ""}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (bothValidJson && jsonDiffMode && structuredDiff) {
     return (
@@ -465,6 +645,20 @@ export function SplitCompareView({
             )}
           </div>
           <div className="compare-pane-actions">
+            <button
+              type="button"
+              className={`compare-action-btn ${textDiffMode ? "is-active" : ""}`}
+              title={t("开启双栏行级差异高亮与差异跳转")}
+              aria-pressed={textDiffMode}
+              onClick={(event) => {
+                event.stopPropagation();
+                setJsonDiffMode(false);
+                setTextDiffMode((v) => !v);
+              }}
+            >
+              <GitCompareArrows size={12.5} strokeWidth={1.9} />
+              <span>{t("文本 Diff")}</span>
+            </button>
             {bothValidJson && (
               <button
                 type="button"
@@ -473,6 +667,7 @@ export function SplitCompareView({
                 aria-pressed={jsonDiffMode}
                 onClick={(event) => {
                   event.stopPropagation();
+                  setTextDiffMode(false);
                   setJsonDiffMode((v) => !v);
                 }}
               >

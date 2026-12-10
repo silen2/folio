@@ -220,8 +220,37 @@ export async function onWorkspaceChanged(
   });
 }
 
+export async function onSingleInstanceOpen(
+  handler: (targets: DropTarget[]) => void,
+): Promise<() => void> {
+  if (!isDesktopRuntime()) return () => {};
+  try {
+    return await listen<DropTarget[]>("single-instance-open", (event) => {
+      if (Array.isArray(event.payload)) {
+        handler(event.payload);
+      }
+    });
+  } catch {
+    return () => {};
+  }
+}
+
 export function chooseWorkspaceDirectory(title: string) {
   return open({ directory: true, multiple: false, title });
+}
+
+export function chooseDocumentFile(title: string, filterName: string) {
+  return open({
+    directory: false,
+    multiple: false,
+    title,
+    filters: [
+      {
+        name: filterName,
+        extensions: ["md", "markdown", "json", "csv", "txt", "text", "log"],
+      },
+    ],
+  });
 }
 
 export async function saveExportedTextFile(options: {
@@ -276,6 +305,16 @@ export async function setDesktopWindowTitle(title: string): Promise<void> {
 export async function setDesktopAlwaysOnTop(enabled: boolean): Promise<boolean> {
   if (!isDesktopRuntime()) return enabled;
   await currentDesktopWindow().setAlwaysOnTop(enabled);
+  return enabled;
+}
+
+export async function setDesktopFullscreen(enabled: boolean): Promise<boolean> {
+  if (!isDesktopRuntime()) return enabled;
+  try {
+    await currentDesktopWindow().setFullscreen(enabled);
+  } catch {
+    // Fallback gracefully if fullscreen capability is unavailable.
+  }
   return enabled;
 }
 

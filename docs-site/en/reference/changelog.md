@@ -2,6 +2,31 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.9.0 (2026-12-10)
+
+### ✨ New Features
+- **Windows Single Instance & Associated Files Open in New Tabs**: Integrated `tauri-plugin-single-instance` so double-clicking associated `.md / .json / .csv / .txt` files from Explorer wakes and focuses your existing Folio window and opens the file straight into a new tab (with safe saving even for files outside the current workspace).
+- **Upgraded Markdown Source Editor**:
+  - Added a sleek source formatting toolbar (Heading, Bold, Italic, Strikethrough, Inline Code, Blockquote, Bullet List, Task List, Link, Code Block, Table) plus toggleable synchronized line-number gutter and Word Wrap switch.
+  - Rebuilt formatting edits using minimal-diff `execCommand("insertText")` backed by a per-file undo/redo history stack (`Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z`) so formatting never breaks undo history.
+- **Side-by-Side Line Diff Mode in Split Compare**:
+  - Added a **Line Diff** toggle for all file formats (`.md / .json / .csv / .txt`) highlighting added, removed, and modified lines side by side.
+  - Added **Previous / Next Change** hunk navigation (`1 / N`), a **Diff Only** filter, and enabled Split Compare directly from `.json / .csv / .txt` tab context menus.
+- **Tab Drag-to-Reorder & Pin Tab**: Drag tabs horizontally to reorder with a crisp accent drop indicator, and pin important tabs via the tab context menu or pin icon so they stay grouped on the left and are protected from middle-click close and **Close Others**.
+- **Welcome "Open File" & Recent Files View**: Added **Open File…** to the Welcome view and Main Menu to open standalone documents without loading an entire workspace, and upgraded the Recent card into a **Folders / Documents** segmented view.
+- **Zen Focus Mode (`F11`) & Live Selection Word/Line Count**:
+  - Press `F11` (or toggle in the `⋯` Document Menu) to hide all chrome and enter fullscreen distraction-free reading/writing, exiting anytime via `F11`, `Esc`, or the subtle top-right floating pill.
+  - Selecting text in any editor or reader view now displays a live selection stats pill in the status bar showing selected lines, characters, and CJK + Latin word counts.
+- **Automatic OS Language Detection & Markdown GitHub Alerts / Footnotes**:
+  - Automatically matches the user's operating system language (`zh-CN / en-US / ja-JP / ko-KR`) on first launch.
+  - Added theme-aware GitHub Alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) and styled GFM Footnotes (`[^1]`) with smooth bidirectional anchor jumping.
+
+### ⚡ Performance & Polish
+- **69% Smaller Main Entry Bundle (< 500 KB)**: Lazy-loaded `MarkdownEditor`, `SplitCompareView`, `JsonTreeView`, and `QuickOpenModal`, removed eager CodeMirror imports from the entry bundle, and narrowed `highlight.js` to a curated 22-language set—shrinking the main entry chunk from `1,561 KB` down to `484 KB` (`175 KB` gzip).
+- Synchronized all new UI strings across Chinese, English, Japanese, and Korean with 100% automated key/placeholder parity.
+
+---
+
 ## v0.8.0 (2026-12-10)
 
 ### ✨ New Features

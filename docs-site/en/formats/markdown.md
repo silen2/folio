@@ -65,6 +65,10 @@ tags: [markdown, desktop, tauri]
 
 Folio renders it as a **collapsible Document Properties card** at the top of the page—cleanly formatting key-value pairs and tag pills while keeping frontmatter out of the Outline table of contents.
 
+### GitHub Alerts & GFM Footnotes (New in v0.9.0)
+- **GitHub Alerts**: Renders `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, and `> [!CAUTION]` callout cards with localized labels across all 3 themes.
+- **GFM Footnotes (`[^1]`)**: Renders styled superscript badges, a dedicated footnotes section, and smooth bidirectional anchor jumps via `↩`.
+
 ### Clickable Task Lists
 In **Preview** or **Split** mode, every GFM task checkbox (`- [ ]` / `- [x]`) is **directly clickable**:
 - Folio locates the exact matching line in source (automatically skipping YAML frontmatter and fenced code blocks) and toggles `[ ]` ↔ `[x]`.
@@ -101,6 +105,12 @@ Click **any image** in Markdown Preview or Split View Compare to open the fullsc
 ---
 
 ## 4. Writing Shortcuts & CJK Spacing
+
+### Source Toolbar, Line Numbers & Undo-Safe Formatting (New in v0.9.0)
+Source and Split views include a lightweight formatting toolbar above the editor:
+- One-click insertion for Heading, Bold, Italic, Strikethrough, Inline Code, Blockquote, Bullet List, Task List, Link, Code Block, and Table.
+- Toggleable synchronized **line-number gutter** and **Word Wrap** switch.
+- Formatting actions preserve full `Ctrl+Z / Ctrl+Y` undo/redo history.
 
 ### Built-in Writing Shortcuts
 Active whenever your cursor is inside the Markdown source editor:

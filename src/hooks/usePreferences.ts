@@ -41,7 +41,7 @@ function readSystemDark(): boolean {
 const THEME_CYCLE: ThemePreference[] = ["light", "paper", "dark", "system"];
 
 export function usePreferences() {
-  const [locale, setLocale] = useState<Locale>(loadStoredLocale);
+  const [locale, setLocale] = useState<Locale>(() => loadStoredLocale());
   const [appearance, setAppearance] = useState<AppearanceSettings>(loadStoredAppearance);
   const [shortcuts, setShortcuts] = useState<ShortcutSettings>(() =>
     loadStoredRecord(preferenceKeys.shortcuts, defaultShortcuts),
@@ -54,6 +54,9 @@ export function usePreferences() {
   );
   const [recentFolders, setRecentFolders] = useState<string[]>(() =>
     loadStoredList(preferenceKeys.recentFolders),
+  );
+  const [recentFiles, setRecentFiles] = useState<string[]>(() =>
+    loadStoredList(preferenceKeys.recentFiles),
   );
   const [favoriteFiles, setFavoriteFiles] = useState<string[]>(() =>
     loadStoredList(preferenceKeys.favoriteFiles),
@@ -126,6 +129,10 @@ export function usePreferences() {
   useEffect(() => {
     savePreference(preferenceKeys.recentFolders, recentFolders);
   }, [recentFolders]);
+
+  useEffect(() => {
+    savePreference(preferenceKeys.recentFiles, recentFiles);
+  }, [recentFiles]);
 
   useEffect(() => {
     savePreference(preferenceKeys.favoriteFiles, favoriteFiles);
@@ -224,6 +231,20 @@ export function usePreferences() {
     setRecentFolders([]);
   }, []);
 
+  const recordRecentFile = useCallback((filePath: string) => {
+    setRecentFiles((prev) =>
+      [filePath, ...prev.filter((item) => !samePath(item, filePath))].slice(0, 12),
+    );
+  }, []);
+
+  const removeRecentFile = useCallback((filePath: string) => {
+    setRecentFiles((prev) => prev.filter((item) => !samePath(item, filePath)));
+  }, []);
+
+  const clearRecentFiles = useCallback(() => {
+    setRecentFiles([]);
+  }, []);
+
   const toggleFavoriteFile = useCallback((path: string): boolean => {
     const exists = favoriteFilesRef.current.some((item) => samePath(item, path));
     const next = exists
@@ -260,6 +281,10 @@ export function usePreferences() {
     removeRecentFolder,
     keepExistingRecentFolders,
     clearRecentFolders,
+    recentFiles,
+    recordRecentFile,
+    removeRecentFile,
+    clearRecentFiles,
     favoriteFiles,
     toggleFavoriteFile,
     updateFavoritePaths,

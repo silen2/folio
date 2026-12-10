@@ -35,7 +35,14 @@ import {
   replaceSingleOccurrence,
   splitHighlightSegments,
 } from "./search";
-import { canStartCompare, getValidCompareTabs, resolveComparePair } from "./tabs";
+import {
+  canStartCompare,
+  getClosableOtherTabPaths,
+  getValidCompareTabs,
+  reorderTabs,
+  resolveComparePair,
+  toggleTabPinned,
+} from "./tabs";
 import {
   flattenWorkspaceFiles,
   rankQuickOpenFiles,
@@ -48,8 +55,10 @@ import {
   clampContentZoom,
   clampSidebarWidth,
   defaultAppearance,
+  detectSystemLocale,
   loadStoredAppearance,
   loadStoredContentZoom,
+  loadStoredLocale,
   normalizeLocale,
   normalizePageWidth,
   normalizeTheme,
@@ -273,6 +282,19 @@ describe("shortcuts & preferences & i18n", () => {
     expect(normalizeLocale("ko-KR")).toBe("ko-KR");
     expect(normalizeLocale("other")).toBe("zh-CN");
 
+    expect(detectSystemLocale(["en-GB"])).toBe("en-US");
+    expect(detectSystemLocale(["ja"])).toBe("ja-JP");
+    expect(detectSystemLocale(["ko-KR"])).toBe("ko-KR");
+    expect(detectSystemLocale(["zh-TW"])).toBe("zh-CN");
+    expect(detectSystemLocale(["fr-FR"])).toBe("en-US");
+    expect(detectSystemLocale([])).toBe("zh-CN");
+
+    localStorage.removeItem(preferenceKeys.locale);
+    expect(loadStoredLocale(localStorage, ["ja-JP"])).toBe("ja-JP");
+    localStorage.setItem(preferenceKeys.locale, "ko-KR");
+    expect(loadStoredLocale(localStorage, ["en-US"])).toBe("ko-KR");
+    localStorage.removeItem(preferenceKeys.locale);
+
     expect(normalizePageWidth("default")).toBe("default");
     expect(normalizePageWidth("wide")).toBe("wide");
     expect(normalizePageWidth("full")).toBe("full");
@@ -384,15 +406,33 @@ describe("tab split compare helpers", () => {
     csvHasHeader: true,
   });
 
-  it("enables compare only for reading-mode markdown tabs when at least 2 tabs are open", () => {
+  it("enables compare for reading-mode markdown and structured non-markdown tabs when at least 2 tabs are open", () => {
     const a = makeTab("D:/ws/a.md", "md", "preview");
     const b = makeTab("D:/ws/b.md", "md", "split");
     const c = makeTab("D:/ws/c.txt", "text", "preview");
+    const d = makeTab("D:/ws/d.json", "json", "split");
 
     expect(canStartCompare([a], a.node.path)).toBe(false);
     expect(canStartCompare([a, b], a.node.path)).toBe(true);
     expect(canStartCompare([a, b], b.node.path)).toBe(false);
-    expect(canStartCompare([a, c], c.node.path)).toBe(false);
+    expect(canStartCompare([a, c], c.node.path)).toBe(true);
+    expect(canStartCompare([a, d], d.node.path)).toBe(true);
+  });
+
+  it("supports drag-to-reorder tabs and pinning protection on Close Others", () => {
+    const a = makeTab("D:/ws/a.md", "md", "preview");
+    const b = makeTab("D:/ws/b.json", "json", "split");
+    const c = makeTab("D:/ws/c.txt", "text", "text");
+
+    const reordered = reorderTabs([a, b, c], c.node.path, a.node.path);
+    expect(reordered.map((tab) => tab.node.name)).toEqual(["c.txt", "a.md", "b.json"]);
+
+    const pinnedB = toggleTabPinned(reordered, b.node.path);
+    expect(pinnedB.map((tab) => tab.node.name)).toEqual(["b.json", "c.txt", "a.md"]);
+    expect(pinnedB[0].pinned).toBe(true);
+
+    // Close Others from c.txt keeps pinned b.json safe!
+    expect(getClosableOtherTabPaths(pinnedB, c.node.path)).toEqual([a.node.path]);
   });
 
   it("pairs with the right adjacent tab, or left adjacent tab when already last", () => {

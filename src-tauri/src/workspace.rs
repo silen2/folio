@@ -746,6 +746,37 @@ pub fn resolve_drop_target(path: String) -> Result<DropTarget, String> {
     resolve_drop_path(Path::new(&path))
 }
 
+pub fn resolve_cli_targets(args: &[String], cwd: Option<&str>) -> Vec<DropTarget> {
+    let mut targets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for raw in args.iter().skip(1) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            continue;
+        }
+        let candidate = PathBuf::from(trimmed);
+        let resolved_input = if candidate.is_absolute() {
+            candidate
+        } else if let Some(base) = cwd {
+            Path::new(base).join(candidate)
+        } else {
+            candidate
+        };
+        if let Ok(target) = resolve_drop_path(&resolved_input) {
+            let dedup_key = format!(
+                "{}|{}",
+                target.workspace.to_lowercase(),
+                target.file.as_deref().unwrap_or("").to_lowercase()
+            );
+            if seen.insert(dedup_key) {
+                targets.push(target);
+            }
+        }
+    }
+    targets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -957,6 +988,23 @@ mod tests {
         );
 
         assert!(resolve_drop_path(&root.join("image.png")).is_err());
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+    #[test]
+    fn resolves_single_instance_cli_args_with_cwd_and_dedup() {
+        let root = fixture();
+        let args = vec![
+            "folio.exe".to_string(),
+            "--flag".to_string(),
+            "README.md".to_string(),
+            root.join("docs/config.json").to_string_lossy().into_owned(),
+            "README.md".to_string(),
+            "image.png".to_string(),
+        ];
+        let targets = resolve_cli_targets(&args, Some(&root.to_string_lossy()));
+        assert_eq!(targets.len(), 2);
+        assert!(targets[0].file.as_deref().unwrap_or("").ends_with("README.md"));
+        assert!(targets[1].file.as_deref().unwrap_or("").ends_with("config.json"));
         fs::remove_dir_all(root).expect("cleanup");
     }
     #[test]

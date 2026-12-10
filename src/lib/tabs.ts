@@ -10,9 +10,11 @@ export function isPathInComparePair(
 export function canStartCompare(tabs: OpenTab[], targetPath: string): boolean {
   if (tabs.length < 2) return false;
   const target = tabs.find((tab) => tab.node.path === targetPath);
-  return Boolean(
-    target && target.node.extension === "md" && target.viewMode === "preview",
-  );
+  if (!target) return false;
+  if (target.node.extension === "md") {
+    return target.viewMode === "preview";
+  }
+  return Boolean(target.node.extension);
 }
 
 export function resolveComparePair(
@@ -37,4 +39,71 @@ export function getValidCompareTabs(
   const right = tabs.find((tab) => tab.node.path === pair[1]);
   if (!left || !right) return null;
   return [left, right];
+}
+
+/**
+ * Reorders tabs via drag-and-drop while keeping pinned tabs grouped on the left
+ * and unpinned tabs on the right.
+ */
+export function reorderTabs(
+  tabs: OpenTab[],
+  fromPath: string,
+  toPath: string,
+): OpenTab[] {
+  if (fromPath === toPath) return tabs;
+  const fromIdx = tabs.findIndex((tab) => tab.node.path === fromPath);
+  const toIdx = tabs.findIndex((tab) => tab.node.path === toPath);
+  if (fromIdx < 0 || toIdx < 0) return tabs;
+
+  const moving = tabs[fromIdx];
+  const isPinned = Boolean(moving.pinned);
+  const next = tabs.slice();
+  next.splice(fromIdx, 1);
+
+  const pinnedCount = next.filter((tab) => tab.pinned).length;
+  let insertAt = next.findIndex((tab) => tab.node.path === toPath);
+  if (insertAt < 0) return tabs;
+  if (fromIdx < toIdx) {
+    insertAt += 1;
+  }
+
+  // Clamp within pinned or unpinned section
+  if (isPinned) {
+    insertAt = Math.max(0, Math.min(insertAt, pinnedCount));
+  } else {
+    insertAt = Math.max(pinnedCount, Math.min(insertAt, next.length));
+  }
+
+  next.splice(insertAt, 0, moving);
+  return next;
+}
+
+/**
+ * Toggles a tab's pinned state and moves it cleanly to the boundary of the pinned group.
+ */
+export function toggleTabPinned(tabs: OpenTab[], targetPath: string): OpenTab[] {
+  const idx = tabs.findIndex((tab) => tab.node.path === targetPath);
+  if (idx < 0) return tabs;
+  const target = tabs[idx];
+  const nextPinned = !target.pinned;
+  const updated: OpenTab = { ...target, pinned: nextPinned };
+
+  const rest = tabs.filter((tab) => tab.node.path !== targetPath);
+  const pinnedTabs = rest.filter((tab) => tab.pinned);
+  const unpinnedTabs = rest.filter((tab) => !tab.pinned);
+
+  return nextPinned
+    ? [...pinnedTabs, updated, ...unpinnedTabs]
+    : [...pinnedTabs, updated, ...unpinnedTabs];
+}
+
+export function getClosableOtherTabPaths(tabs: OpenTab[], keepPath: string): string[] {
+  return tabs
+    .filter((tab) => tab.node.path !== keepPath && !tab.pinned)
+    .map((tab) => tab.node.path);
+}
+
+export function getClosableAllTabPaths(tabs: OpenTab[]): string[] {
+  const unpinned = tabs.filter((tab) => !tab.pinned).map((tab) => tab.node.path);
+  return unpinned.length > 0 ? unpinned : tabs.map((tab) => tab.node.path);
 }

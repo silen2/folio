@@ -82,18 +82,22 @@ Folio runs a Rust `notify` watcher in the background with debouncing and atomic 
 ## Tabs & Split View Compare
 
 ### Essential Tab Controls
-- **Middle Click**: Click any tab with the mouse wheel button to close it immediately.
+- **Drag-to-Reorder & Pin Tab (v0.9.0)**: Drag tabs horizontally to rearrange them, and right-click → **Pin Tab** to keep essential tabs grouped on the left and protected from middle-click close and **Close Others**.
+- **Single Instance & Welcome "Open File" (v0.9.0)**: Double-clicking associated files in Windows Explorer wakes your existing Folio window and opens them in a new tab; open standalone documents directly from the Welcome view or Main Menu and browse **Folders / Documents** history.
+- **Zen Focus Mode (<kbd>F11</kbd>) & Live Selection Stats (v0.9.0)**: Press <kbd>F11</kbd> (or toggle in the `⋯` menu) to enter distraction-free fullscreen; selecting text shows live selected line, character, and word counts in the status bar.
+- **Middle Click**: Click any unpinned tab with the mouse wheel button to close it immediately.
 - **<kbd>Ctrl+W</kbd>**: Close the active tab (triggers an unsaved-changes guard if modified).
 - **<kbd>Ctrl+Shift+T</kbd>**: Reopen recently closed tabs in reverse order (also available from the tab context menu).
 - **<kbd>Ctrl+1</kbd> – <kbd>Ctrl+9</kbd>**: Jump directly to a tab by position.
 - **<kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd>**: Cycle forward or backward through open tabs.
-- **Tab context menu**: Includes **Split View Compare**, **Reveal in File Explorer**, **Copy Full Path**, **Copy Relative Path**, **Star Document**, **Close Tab**, **Close Other Tabs**, **Close All Tabs**, and **Reopen Closed Tab**.
+- **Tab context menu**: Includes **Split View Compare**, **Pin / Unpin Tab**, **Reveal in File Explorer**, **Copy Full Path**, **Copy Relative Path**, **Star Document**, **Close Tab**, **Close Other Tabs**, **Close All Tabs**, and **Reopen Closed Tab**.
 
-### Chrome-Style Split View Compare
+### Chrome-Style Split View Compare & Line Diff
 Want to compare two versions of a Markdown spec, two JSON configs, or two data files side by side?
 
-1. Right-click a second open tab and choose **Split View Compare**.
+1. Right-click a second open tab and choose **Split View Compare** (supported from Markdown reading mode as well as `.json / .csv / .txt` tabs).
 2. The canvas splits into side-by-side reading panes with:
+   - **Line Diff Mode (v0.9.0)**: Highlights added, removed, and changed lines side by side across all formats with **Previous / Next Change** hunk jumps and a **Diff Only** filter (plus key-order-insensitive **JSON Diff** for JSON pairs)
    - **Swap Left & Right** in one click
    - **Sync Scroll** toggle for aligned comparison of long documents
    - Full local image rendering and zoom lightbox support inside both panes

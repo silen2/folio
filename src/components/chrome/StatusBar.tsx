@@ -59,6 +59,36 @@ function ThemeMiniIcon({ theme }: { theme: ThemePreference }) {
   return <Monitor size={12} strokeWidth={2} />;
 }
 
+export interface SelectionStats {
+  chars: number;
+  words: number;
+  lines: number;
+}
+
+export function computeSelectionStats(text: string): SelectionStats | null {
+  if (!text) return null;
+  const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? []).length;
+  const latin = (
+    text.replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, " ").match(/[A-Za-z0-9_]+/g) ?? []
+  ).length;
+  return {
+    chars: text.length,
+    words: cjk + latin,
+    lines: text.split(/\r?\n/).length,
+  };
+}
+
+function readCurrentDocumentSelection(): string {
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement) return "";
+  if (active instanceof HTMLTextAreaElement) {
+    const start = active.selectionStart ?? 0;
+    const end = active.selectionEnd ?? 0;
+    return end > start ? active.value.slice(start, end) : "";
+  }
+  return window.getSelection?.()?.toString() ?? "";
+}
+
 function estimateReadingMinutes(text: string): number {
   const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? []).length;
   const words = (
@@ -85,7 +115,27 @@ export function StatusBar({
   t,
 }: StatusBarProps) {
   const [zoomPopoverOpen, setZoomPopoverOpen] = useState(false);
+  const [selectionStats, setSelectionStats] = useState<SelectionStats | null>(null);
   const zoomWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let rafId = 0;
+    const updateSelection = () => {
+      window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        setSelectionStats(computeSelectionStats(readCurrentDocumentSelection()));
+      });
+    };
+    document.addEventListener("selectionchange", updateSelection);
+    document.addEventListener("mouseup", updateSelection);
+    document.addEventListener("keyup", updateSelection);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      document.removeEventListener("selectionchange", updateSelection);
+      document.removeEventListener("mouseup", updateSelection);
+      document.removeEventListener("keyup", updateSelection);
+    };
+  }, []);
 
   useEffect(() => {
     if (!zoomPopoverOpen) return;
@@ -154,6 +204,21 @@ export function StatusBar({
             {fileKind === "json" && (
               <span className="statusbar-item">
                 {t(jsonValid ? "JSON 格式有效" : "JSON 语法有误")}
+              </span>
+            )}
+
+            {selectionStats && (
+              <span className="statusbar-selection-pill" data-testid="selection-stats">
+                {selectionStats.lines > 1
+                  ? t("已选 {lines} 行 · {chars} 字符 · {words} 词", {
+                      lines: selectionStats.lines,
+                      chars: selectionStats.chars,
+                      words: selectionStats.words,
+                    })
+                  : t("已选 {chars} 字符 · {words} 词", {
+                      chars: selectionStats.chars,
+                      words: selectionStats.words,
+                    })}
               </span>
             )}
           </>

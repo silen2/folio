@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { createRef, useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -868,5 +868,55 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "不保存" }));
     expect(onSecondary).toHaveBeenCalledOnce();
+  });
+
+  it("renders GitHub Alerts ([!NOTE]/[!TIP]/[!WARNING]/[!CAUTION]) and GFM Footnotes in MarkdownEditor", () => {
+    const md = [
+      "> [!NOTE]",
+      "> Folio supports GitHub alerts.",
+      "",
+      "> [!WARNING]",
+      "> Back up before bulk replace.",
+      "",
+      "> Regular blockquote stays intact.",
+      "",
+      "Body sentence with footnote[^1].",
+      "",
+      "[^1]: Footnote detail text.",
+    ].join("\n");
+
+    const { container } = render(
+      <MarkdownEditor
+        value={md}
+        viewMode="preview"
+        outlineOpen={false}
+        onCloseOutline={vi.fn()}
+        onChange={vi.fn()}
+        onOpenLink={vi.fn()}
+        textareaRef={createRef<HTMLTextAreaElement>()}
+        t={t}
+      />,
+    );
+
+    const noteAlert = container.querySelector('.md-alert.is-note[data-alert-type="note"]');
+    expect(noteAlert).toBeInTheDocument();
+    expect(noteAlert).toHaveTextContent("说明");
+    expect(noteAlert).toHaveTextContent("Folio supports GitHub alerts.");
+    expect(noteAlert).not.toHaveTextContent("[!NOTE]");
+
+    const warnAlert = container.querySelector('.md-alert.is-warning[data-alert-type="warning"]');
+    expect(warnAlert).toBeInTheDocument();
+    expect(warnAlert).toHaveTextContent("警告");
+    expect(warnAlert).toHaveTextContent("Back up before bulk replace.");
+
+    const plainQuote = container.querySelector("blockquote");
+    expect(plainQuote).toBeInTheDocument();
+    expect(plainQuote).toHaveTextContent("Regular blockquote stays intact.");
+
+    const footnoteSection = container.querySelector("section.footnotes");
+    expect(footnoteSection).toBeInTheDocument();
+    expect(footnoteSection).toHaveTextContent("脚注");
+    expect(footnoteSection).toHaveTextContent("Footnote detail text.");
+    expect(container.querySelector("sup a[data-footnote-ref]")).toBeInTheDocument();
   });
 });

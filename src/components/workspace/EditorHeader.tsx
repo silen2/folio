@@ -10,6 +10,7 @@ import {
   FolderTree,
   Keyboard,
   ListTree,
+  Maximize2,
   Menu,
   Minus,
   MoreHorizontal,
@@ -65,6 +66,7 @@ export interface EditorHeaderProps {
   pageWidth?: PageWidth;
   contentZoom?: number;
   alwaysOnTop?: boolean;
+  zenMode?: boolean;
   availableUpdateVersion?: string;
   onOpenUpdateSettings?: () => void;
   onChangePageWidth?: (width: PageWidth) => void;
@@ -73,6 +75,7 @@ export interface EditorHeaderProps {
   onZoomOut?: () => void;
   onResetZoom?: () => void;
   onToggleAlwaysOnTop?: () => void;
+  onToggleZenMode?: () => void;
   onFormatPangu?: () => void;
   onExportPdf?: () => void;
   onExportHtml?: () => void;
@@ -111,6 +114,7 @@ export function EditorHeader({
   pageWidth = "default",
   contentZoom = 100,
   alwaysOnTop = false,
+  zenMode = false,
   availableUpdateVersion,
   onOpenUpdateSettings,
   onChangePageWidth,
@@ -119,6 +123,7 @@ export function EditorHeader({
   onZoomOut,
   onResetZoom,
   onToggleAlwaysOnTop,
+  onToggleZenMode,
   onFormatPangu,
   onExportPdf,
   onExportHtml,
@@ -518,6 +523,29 @@ export function EditorHeader({
                     aria-label={t("窗口置顶")}
                     className={`toggle-switch is-compact ${alwaysOnTop ? "is-on" : ""}`}
                     onClick={onToggleAlwaysOnTop}
+                  >
+                    <span className="toggle-thumb" />
+                  </button>
+                </div>
+              )}
+
+              {onToggleZenMode && (
+                <div className="doc-menu-row">
+                  <span className="doc-menu-row-label">
+                    <Maximize2 size={13.5} strokeWidth={1.9} className="doc-menu-row-icon" />
+                    <span>{t("专注模式")}</span>
+                    <kbd className="keycap">F11</kbd>
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={zenMode}
+                    aria-label={t("专注模式")}
+                    className={`toggle-switch is-compact ${zenMode ? "is-on" : ""}`}
+                    onClick={() => {
+                      setDocMenuOpen(false);
+                      onToggleZenMode();
+                    }}
                   >
                     <span className="toggle-thumb" />
                   </button>

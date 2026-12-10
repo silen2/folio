@@ -4,17 +4,43 @@ mod ignore_rules;
 mod watcher;
 mod workspace;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use watcher::{unwatch_workspace, watch_workspace, WorkspaceWatcher};
 use workspace::{
     create_workspace_entry, delete_workspace_entry, export_text_file, filter_existing_directories,
     open_external_url, read_text_file, read_workspace_image, rename_workspace_entry,
-    resolve_drop_target, reveal_in_explorer, save_workspace_image, scan_workspace,
-    search_workspace, startup_file, write_text_file,
+    resolve_cli_targets, resolve_drop_target, reveal_in_explorer, save_workspace_image,
+    scan_workspace, search_workspace, startup_file, write_text_file,
 };
 
 fn main() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if let Some(window) = app
+                .get_webview_window("navigator")
+                .or_else(|| app.webview_windows().values().next().cloned())
+            {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+
+            let cwd_opt = if cwd.trim().is_empty() {
+                None
+            } else {
+                Some(cwd.as_str())
+            };
+            let targets = resolve_cli_targets(&args, cwd_opt);
+            if !targets.is_empty() {
+                let _ = app.emit("single-instance-open", &targets);
+            }
+        }));
+    }
+
+    builder
         .manage(WorkspaceWatcher::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())

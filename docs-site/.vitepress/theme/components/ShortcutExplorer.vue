@@ -252,6 +252,19 @@ const ITEMS: ShortcutDef[] = [
     tags: ["复位", "reset", "zoom", "リセット", "초기화"],
   },
   {
+    id: "zen-mode",
+    category: "view",
+    label: { zh: "切换沉浸专注模式（Zen）", en: "Toggle Zen Focus Mode", ja: "集中モード（Zen）切替", ko: "집중 모드(Zen) 전환" },
+    keys: ["F11"],
+    note: {
+      zh: "一键隐藏侧边栏、顶栏、标签栏与状态栏并进入全屏专注视野；按 F11 或 Esc 随时退出。",
+      en: "Hides sidebar, top bar, tab bar, and status bar in fullscreen; press F11 or Esc to exit.",
+      ja: "サイドバー・上部バー・タブ・ステータスバーを隠して全画面集中表示。F11 または Esc で解除。",
+      ko: "사이드바·상단 바·탭·상태 표시줄을 숨기고 전체 화면 집중 모드로 전환합니다(F11 또는 Esc로 종료).",
+    },
+    tags: ["专注", "全屏", "zen", "focus", "fullscreen", "集中", "フルスクリーン", "집중", "전체화면"],
+  },
+  {
     id: "toggle-sidebar",
     category: "view",
     label: { zh: "展开 / 收起左侧边栏", en: "Toggle left sidebar", ja: "サイドバーを開閉", ko: "사이드바 열기 / 닫기" },

@@ -1,5 +1,5 @@
-import type { MouseEvent, ReactNode } from "react";
-import { AlignLeft, Braces, Columns2, FileText, Table, X } from "lucide-react";
+import { useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
+import { AlignLeft, Braces, Columns2, FileText, Pin, Table, X } from "lucide-react";
 import type { ComparePair, FileKind, OpenTab } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 
@@ -9,6 +9,8 @@ export interface TabBarProps {
   comparePair?: ComparePair | null;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
+  onReorderTabs?: (fromPath: string, toPath: string) => void;
+  onTogglePinTab?: (path: string) => void;
   onOpenTabMenu?: (path: string, x: number, y: number) => void;
   t: Translator;
 }
@@ -26,9 +28,14 @@ export function TabBar({
   comparePair = null,
   onSelectTab,
   onCloseTab,
+  onReorderTabs,
+  onTogglePinTab,
   onOpenTabMenu,
   t,
 }: TabBarProps) {
+  const [draggingPath, setDraggingPath] = useState<string | null>(null);
+  const [dragOverPath, setDragOverPath] = useState<string | null>(null);
+
   if (tabs.length === 0) return null;
 
   const handleMouseDown = (event: MouseEvent<HTMLDivElement>) => {
@@ -38,11 +45,13 @@ export function TabBar({
     }
   };
 
-  const handleAuxClick = (event: MouseEvent<HTMLDivElement>, path: string) => {
+  const handleAuxClick = (event: MouseEvent<HTMLDivElement>, tab: OpenTab) => {
     if (event.button === 1) {
       event.preventDefault();
       event.stopPropagation();
-      onCloseTab(path);
+      if (!tab.pinned) {
+        onCloseTab(tab.node.path);
+      }
     }
   };
 
@@ -53,16 +62,63 @@ export function TabBar({
     onOpenTabMenu(path, event.clientX, event.clientY);
   };
 
+  const handleDragStart = (event: DragEvent<HTMLDivElement>, path: string) => {
+    if (!onReorderTabs) return;
+    setDraggingPath(path);
+    event.dataTransfer.effectAllowed = "move";
+    try {
+      event.dataTransfer.setData("text/plain", path);
+    } catch {
+      // Ignore synthetic drag event dataTransfer limitations
+    }
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>, path: string) => {
+    if (!onReorderTabs || !draggingPath || draggingPath === path) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (dragOverPath !== path) {
+      setDragOverPath(path);
+    }
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>, targetPath: string) => {
+    if (!onReorderTabs) return;
+    event.preventDefault();
+    const sourcePath = draggingPath || event.dataTransfer.getData("text/plain");
+    setDraggingPath(null);
+    setDragOverPath(null);
+    if (sourcePath && sourcePath !== targetPath) {
+      onReorderTabs(sourcePath, targetPath);
+    }
+  };
+
+  const handleDragEnd = () => {
+    setDraggingPath(null);
+    setDragOverPath(null);
+  };
+
   const renderTabInner = (tab: OpenTab, isActive: boolean, inSplitGroup = false) => {
     const isDirty = tab.content !== tab.savedContent;
+    const isPinned = Boolean(tab.pinned);
+    const isDragging = draggingPath === tab.node.path;
+    const isDragOver = dragOverPath === tab.node.path && draggingPath !== tab.node.path;
 
     return (
       <div
         key={tab.node.path}
-        className={`${inSplitGroup ? "tab-split-half" : "tab-item"} ${isActive ? "is-active" : ""} ${isDirty ? "is-dirty" : ""}`}
+        draggable={Boolean(onReorderTabs)}
+        className={`${inSplitGroup ? "tab-split-half" : "tab-item"} ${isActive ? "is-active" : ""} ${isDirty ? "is-dirty" : ""} ${isPinned ? "is-pinned" : ""} ${isDragging ? "is-dragging" : ""} ${isDragOver ? "is-drag-over" : ""}`}
         onMouseDown={handleMouseDown}
-        onAuxClick={(event) => handleAuxClick(event, tab.node.path)}
+        onAuxClick={(event) => handleAuxClick(event, tab)}
         onContextMenu={(event) => handleContextMenu(event, tab.node.path)}
+        onDragStart={(event) => handleDragStart(event, tab.node.path)}
+        onDragOver={(event) => handleDragOver(event, tab.node.path)}
+        onDragLeave={() => {
+          if (dragOverPath === tab.node.path) setDragOverPath(null);
+        }}
+        onDrop={(event) => handleDrop(event, tab.node.path)}
+        onDragEnd={handleDragEnd}
       >
         <button
           type="button"
@@ -78,25 +134,41 @@ export function TabBar({
           <span className="tab-label">{tab.node.name}</span>
         </button>
 
-        <button
-          type="button"
-          className="tab-close"
-          title={t("关闭标签页")}
-          aria-label={`${t("关闭标签页")} ${tab.node.name}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            onCloseTab(tab.node.path);
-          }}
-        >
-          {isDirty ? (
-            <>
-              <span className="tab-dirty-dot" aria-hidden="true" />
-              <X size={12} strokeWidth={2.1} className="tab-close-icon" />
-            </>
-          ) : (
-            <X size={12} strokeWidth={2.1} />
-          )}
-        </button>
+        {isPinned ? (
+          <button
+            type="button"
+            className="tab-pin-btn"
+            title={t("取消固定标签页")}
+            aria-label={`${t("取消固定标签页")} ${tab.node.name}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onTogglePinTab?.(tab.node.path);
+            }}
+          >
+            {isDirty ? <span className="tab-dirty-dot" aria-hidden="true" /> : null}
+            <Pin size={11.5} strokeWidth={2.1} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="tab-close"
+            title={t("关闭标签页")}
+            aria-label={`${t("关闭标签页")} ${tab.node.name}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onCloseTab(tab.node.path);
+            }}
+          >
+            {isDirty ? (
+              <>
+                <span className="tab-dirty-dot" aria-hidden="true" />
+                <X size={12} strokeWidth={2.1} className="tab-close-icon" />
+              </>
+            ) : (
+              <X size={12} strokeWidth={2.1} />
+            )}
+          </button>
+        )}
       </div>
     );
   };

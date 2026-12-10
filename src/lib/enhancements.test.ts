@@ -3,15 +3,20 @@ import { computeCsvColumnStats, formatStatNumber } from "./csv";
 import { buildStandaloneHtmlDocument, cleanArticleForExport } from "./exportDoc";
 import { evaluateJsonPath, jsonToCsv } from "./json";
 import {
+  computeMinimalTextDiff,
   continueMarkdownListOnEnter,
   extractFrontmatter,
   indentMarkdownLines,
+  insertMarkdownCodeBlock,
   insertMarkdownLink,
+  insertMarkdownTable,
+  toggleMarkdownLinePrefix,
   toggleTaskListCheckbox,
   wrapMarkdownSelection,
 } from "./markdownHelpers";
 import { resolveWorkspaceAssetPath } from "./paths";
 import { loadStoredSession, saveStoredSession } from "./preferences";
+import { computeSelectionStats } from "../components/chrome/StatusBar";
 
 describe("new Folio productivity enhancements", () => {
   it("persists and safely restores workspace session snapshots", () => {
@@ -174,5 +179,35 @@ describe("new Folio productivity enhancements", () => {
     });
     expect(evaluateJsonPath(sampleData, "$.bad..syntax").error).toBe("JSONPath 语法无效");
     expect(evaluateJsonPath(sampleData, "plain keyword").active).toBe(false);
+  });
+
+  it("computes minimal undo-safe text diffs and supports Markdown toolbar prefix/block helpers", () => {
+    const diff = computeMinimalTextDiff("hello world", "hello **world**");
+    expect(diff).toEqual({ start: 6, end: 11, inserted: "**world**" });
+
+    const prefixed = toggleMarkdownLinePrefix("first\nsecond", 0, 12, "- ");
+    expect(prefixed.value).toBe("- first\n- second");
+    const unprefixed = toggleMarkdownLinePrefix(prefixed.value, 0, prefixed.value.length, "- ");
+    expect(unprefixed.value).toBe("first\nsecond");
+
+    const codeBlock = insertMarkdownCodeBlock("intro", 5, 5);
+    expect(codeBlock.value).toBe("intro\n```\ncode\n```\n");
+
+    const table = insertMarkdownTable("", 0, 0);
+    expect(table.value).toContain("| Col 1 | Col 2 | Col 3 |");
+  });
+
+  it("computes selected text word, character, and line statistics across CJK and English", () => {
+    expect(computeSelectionStats("")).toBeNull();
+    expect(computeSelectionStats("Hello Folio 世界")).toEqual({
+      chars: 14,
+      words: 4,
+      lines: 1,
+    });
+    expect(computeSelectionStats("Line one\n第二行 text")).toEqual({
+      chars: 17,
+      words: 6,
+      lines: 2,
+    });
   });
 });

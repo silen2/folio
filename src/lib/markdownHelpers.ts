@@ -310,3 +310,110 @@ export function continueMarkdownListOnEnter(
 
   return null;
 }
+
+export interface MinimalTextDiff {
+  start: number;
+  end: number;
+  inserted: string;
+}
+
+/**
+ * Computes the smallest contiguous slice replacement turning `before` into `after`,
+ * allowing native `execCommand("insertText")` to preserve browser undo history cleanly.
+ */
+export function computeMinimalTextDiff(before: string, after: string): MinimalTextDiff {
+  let start = 0;
+  const minLen = Math.min(before.length, after.length);
+  while (start < minLen && before.charCodeAt(start) === after.charCodeAt(start)) {
+    start += 1;
+  }
+
+  let endBefore = before.length;
+  let endAfter = after.length;
+  while (
+    endBefore > start &&
+    endAfter > start &&
+    before.charCodeAt(endBefore - 1) === after.charCodeAt(endAfter - 1)
+  ) {
+    endBefore -= 1;
+    endAfter -= 1;
+  }
+
+  return {
+    start,
+    end: endBefore,
+    inserted: after.slice(start, endAfter),
+  };
+}
+
+export function toggleMarkdownLinePrefix(
+  value: string,
+  selectionStart: number,
+  selectionEnd: number,
+  prefix: string,
+): TextEditResult {
+  const lineStart = value.lastIndexOf("\n", selectionStart - 1) + 1;
+  const lineEndRaw = value.indexOf("\n", selectionEnd);
+  const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
+
+  const block = value.slice(lineStart, lineEnd);
+  const lines = block.split("\n");
+  const allHavePrefix = lines.every((line) => line.startsWith(prefix));
+
+  let firstDelta = 0;
+  let totalDelta = 0;
+  const nextLines = lines.map((line, idx) => {
+    if (allHavePrefix) {
+      const stripped = line.slice(prefix.length);
+      if (idx === 0) firstDelta = -prefix.length;
+      totalDelta -= prefix.length;
+      return stripped;
+    }
+    if (idx === 0) firstDelta = prefix.length;
+    totalDelta += prefix.length;
+    return `${prefix}${line}`;
+  });
+
+  const nextValue = value.slice(0, lineStart) + nextLines.join("\n") + value.slice(lineEnd);
+  return {
+    value: nextValue,
+    selectionStart: Math.max(lineStart, selectionStart + firstDelta),
+    selectionEnd: Math.max(lineStart, selectionEnd + totalDelta),
+  };
+}
+
+export function insertMarkdownCodeBlock(
+  value: string,
+  selectionStart: number,
+  selectionEnd: number,
+): TextEditResult {
+  const selected = value.slice(selectionStart, selectionEnd);
+  const needsLeadingNewline = selectionStart > 0 && value[selectionStart - 1] !== "\n";
+  const lead = needsLeadingNewline ? "\n" : "";
+  const body = selected || "code";
+  const block = `${lead}\`\`\`\n${body}\n\`\`\`\n`;
+  const nextValue = value.slice(0, selectionStart) + block + value.slice(selectionEnd);
+  const bodyStart = selectionStart + lead.length + 4;
+  return {
+    value: nextValue,
+    selectionStart: bodyStart,
+    selectionEnd: bodyStart + body.length,
+  };
+}
+
+export function insertMarkdownTable(
+  value: string,
+  selectionStart: number,
+  selectionEnd: number,
+): TextEditResult {
+  const needsLeadingNewline = selectionStart > 0 && value[selectionStart - 1] !== "\n";
+  const lead = needsLeadingNewline ? "\n" : "";
+  const snippet = `${lead}| Col 1 | Col 2 | Col 3 |\n| --- | --- | --- |\n|  |  |  |\n`;
+  const nextValue = value.slice(0, selectionStart) + snippet + value.slice(selectionEnd);
+  const cursor = selectionStart + lead.length + 2;
+  return {
+    value: nextValue,
+    selectionStart: cursor,
+    selectionEnd: cursor + 5,
+  };
+}

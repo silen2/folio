@@ -5,6 +5,8 @@ import {
   CopyX,
   FolderOpen,
   Link2,
+  Pin,
+  PinOff,
   RotateCcw,
   SquareX,
   Star,
@@ -22,12 +24,14 @@ export interface TabContextMenuState {
 export interface TabContextMenuProps {
   menu: TabContextMenuState;
   isCompared: boolean;
+  isPinned?: boolean;
   isFavorite?: boolean;
   canCompare: boolean;
   compareDisabledReason?: string;
   canCloseOthers: boolean;
   canReopenClosed?: boolean;
   onToggleCompare: (path: string) => void;
+  onTogglePin?: (path: string) => void;
   onToggleFavorite?: (path: string) => void;
   onRevealInExplorer?: (path: string) => void;
   onCopyPath?: (path: string) => void;
@@ -43,12 +47,14 @@ export interface TabContextMenuProps {
 export function TabContextMenu({
   menu,
   isCompared,
+  isPinned = false,
   isFavorite = false,
   canCompare,
   compareDisabledReason,
   canCloseOthers,
   canReopenClosed = false,
   onToggleCompare,
+  onTogglePin,
   onToggleFavorite,
   onRevealInExplorer,
   onCopyPath,
@@ -94,6 +100,25 @@ export function TabContextMenu({
       aria-label={t("文件")}
       style={{ left, top }}
     >
+      {onTogglePin && (
+        <button
+          type="button"
+          className="menu-item"
+          role="menuitem"
+          onClick={() => {
+            onTogglePin(menu.path);
+            onClose();
+          }}
+        >
+          <span className="menu-item-icon">
+            {isPinned ? <PinOff size={14} strokeWidth={1.85} /> : <Pin size={14} strokeWidth={1.85} />}
+          </span>
+          <span className="menu-item-label">
+            {t(isPinned ? "取消固定标签页" : "固定标签页")}
+          </span>
+        </button>
+      )}
+
       <button
         type="button"
         className="menu-item"

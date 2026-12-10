@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  File,
   FilePlus2,
   FolderOpen,
   Home,
@@ -17,6 +18,7 @@ export interface MainMenuProps {
   recentFolders: string[];
   onNewEntry: () => void;
   onOpenFolder: () => void;
+  onOpenFile?: () => void;
   onOpenFolderNewWindow: () => void;
   onOpenRecent: (folder: string) => void;
   onReturnWelcome: () => void;
@@ -30,6 +32,7 @@ export function MainMenu({
   recentFolders,
   onNewEntry,
   onOpenFolder,
+  onOpenFile,
   onOpenFolderNewWindow,
   onOpenRecent,
   onReturnWelcome,
@@ -56,6 +59,13 @@ export function MainMenu({
         <span className="menu-item-icon"><FolderOpen size={15} strokeWidth={1.85} /></span>
         <span className="menu-item-label">{t("打开文件夹…")}</span>
       </button>
+
+      {onOpenFile && (
+        <button type="button" className="menu-item" role="menuitem" onClick={onOpenFile}>
+          <span className="menu-item-icon"><File size={15} strokeWidth={1.85} /></span>
+          <span className="menu-item-label">{t("打开文件…")}</span>
+        </button>
+      )}
 
       <button type="button" className="menu-item" role="menuitem" onClick={onOpenFolderNewWindow}>
         <span className="menu-item-icon"><ExternalLink size={15} strokeWidth={1.85} /></span>

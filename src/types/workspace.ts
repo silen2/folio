@@ -62,6 +62,7 @@ export interface OpenTab {
   jsonViewMode: JsonViewMode;
   csvViewMode: CsvViewMode;
   csvHasHeader: boolean;
+  pinned?: boolean;
   externalChange?: ExternalChangeState;
 }
 
@@ -122,4 +123,5 @@ export interface WorkspaceSessionSnapshot {
   root: string;
   tabPaths: string[];
   activeTabPath?: string;
+  pinnedPaths?: string[];
 }

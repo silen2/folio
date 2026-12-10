@@ -14,6 +14,7 @@ import type {
 export const preferenceKeys = {
   shortcuts: "better-md.shortcuts",
   recentFolders: "better-md.recent-folders",
+  recentFiles: "better-md.recent-files",
   appearance: "better-md.appearance",
   textTypes: "better-md.text-type-settings",
   locale: "better-md.locale",
@@ -156,6 +157,24 @@ export function normalizeLocale(value: string | null): Locale {
   return "zh-CN";
 }
 
+export function detectSystemLocale(languages?: readonly string[]): Locale {
+  const candidates =
+    languages ??
+    (typeof navigator !== "undefined"
+      ? [...(navigator.languages ?? []), navigator.language].filter(Boolean)
+      : []);
+  if (candidates.length === 0) return "zh-CN";
+  for (const entry of candidates) {
+    const tag = entry.trim().toLowerCase().replace(/_/g, "-");
+    if (!tag) continue;
+    if (tag === "zh" || tag.startsWith("zh-")) return "zh-CN";
+    if (tag === "ja" || tag.startsWith("ja-")) return "ja-JP";
+    if (tag === "ko" || tag.startsWith("ko-")) return "ko-KR";
+    if (tag === "en" || tag.startsWith("en-")) return "en-US";
+  }
+  return "en-US";
+}
+
 export function loadStoredAppearance(): AppearanceSettings {
   const raw = readStoredRecord(
     window.localStorage.getItem(preferenceKeys.appearance),
@@ -178,8 +197,15 @@ export function loadStoredList(key: string): string[] {
   return readStoredList(window.localStorage.getItem(key));
 }
 
-export function loadStoredLocale(): Locale {
-  return normalizeLocale(window.localStorage.getItem(preferenceKeys.locale));
+export function loadStoredLocale(
+  storage: Storage = window.localStorage,
+  languages?: readonly string[],
+): Locale {
+  const stored = storage.getItem(preferenceKeys.locale);
+  if (stored) {
+    return normalizeLocale(stored);
+  }
+  return detectSystemLocale(languages);
 }
 
 export function loadStoredSidebarWidth(): number {
@@ -205,9 +231,13 @@ export function loadStoredSession(
     const tabPaths = Array.isArray(candidate.tabPaths)
       ? candidate.tabPaths.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
       : [];
+    const pinnedPaths = Array.isArray(candidate.pinnedPaths)
+      ? candidate.pinnedPaths.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : undefined;
     return {
       root: candidate.root,
       tabPaths: tabPaths.slice(0, 24),
+      ...(pinnedPaths && pinnedPaths.length > 0 ? { pinnedPaths: pinnedPaths.slice(0, 24) } : {}),
       activeTabPath:
         typeof candidate.activeTabPath === "string" && candidate.activeTabPath.trim()
           ? candidate.activeTabPath

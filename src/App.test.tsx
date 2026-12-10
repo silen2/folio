@@ -37,7 +37,7 @@ describe("App end-to-end workspace flows", () => {
 
     // Switch JSON to Tree Explorer view and verify parsed keys appear
     fireEvent.click(screen.getByRole("button", { name: "树形" }));
-    expect(screen.getByRole("tree", { name: "树形" })).toBeInTheDocument();
+    expect(await screen.findByRole("tree", { name: "树形" })).toBeInTheDocument();
     expect(screen.getByText("singleWindowFlow")).toBeInTheDocument();
 
     // Switch back to README.md tab and test reading mode + outline TOC
@@ -226,7 +226,7 @@ describe("App end-to-end workspace flows", () => {
 
     // Chrome-style merged split tab group + two-pane compare view active
     expect(screen.getByTestId("tab-split-group")).toBeInTheDocument();
-    expect(screen.getByTestId("split-compare-view")).toBeInTheDocument();
+    expect(await screen.findByTestId("split-compare-view")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "源码模式" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "分栏" })).toBeDisabled();
 
@@ -567,7 +567,7 @@ describe("App end-to-end workspace flows", () => {
     });
 
     fireEvent.keyDown(window, { key: "p", ctrlKey: true });
-    const dialog = screen.getByRole("dialog", { name: "快速切换文件" });
+    const dialog = await screen.findByRole("dialog", { name: "快速切换文件" });
     const input = within(dialog).getByPlaceholderText("输入文件名、路径或拼音首字母…");
 
     fireEvent.change(input, { target: { value: "rnt" } });
@@ -669,7 +669,7 @@ describe("App end-to-end workspace flows", () => {
 
       // Mutual modal exclusion: opening Ctrl+P then pressing Ctrl+/ closes Ctrl+P cleanly
       fireEvent.keyDown(window, { key: "p", ctrlKey: true });
-      expect(screen.getByRole("dialog", { name: "快速切换文件" })).toBeInTheDocument();
+      expect(await screen.findByRole("dialog", { name: "快速切换文件" })).toBeInTheDocument();
       fireEvent.keyDown(window, { key: "/", ctrlKey: true });
       expect(screen.queryByRole("dialog", { name: "快速切换文件" })).not.toBeInTheDocument();
       expect(screen.getByRole("dialog", { name: "快捷键速查" })).toBeInTheDocument();
