@@ -2,6 +2,24 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.10.0 (2026-12-11)
+
+### ✨ New Features
+- **CodeMirror 6 Markdown Source Editor**:
+  - Upgraded the Markdown source editor to **CodeMirror 6** with full **GFM syntax highlighting** tuned for Pure White, Warm Paper, and Deep Dark themes.
+  - Added interactive **section folding for Markdown headings, fenced code blocks, blockquotes, and GFM tables** alongside Fold All / Unfold All toolbar buttons, toggleable line numbers, and Word Wrap.
+  - All formatting toolbar buttons, writing shortcuts (`Ctrl+B / I / K / Shift+X / Tab / Enter`), and clipboard image pastes dispatch minimal-diff CodeMirror transactions with native `Ctrl+Z / Ctrl+Y` history—lazy-loaded with zero impact on the `< 500 KB` main entry bundle.
+- **Full External JSON `$schema` Validation, Hover Docs & Autocomplete**:
+  - Automatically resolves local `"$schema"` declarations and adds a **`Schema`** status button & picker in the JSON toolbar for 1-click workspace `.schema.json` or local file binding (remembered per file).
+  - Built-in JSON Schema Draft-07 / 2020-12 engine (`$ref` / `$defs` / `definitions`, `type`, `required`, `properties`, `patternProperties`, `additionalProperties`, `enum`, `const`, numeric/string/array/object constraints, `allOf / anyOf / oneOf / not`) with exact source wavy underlines and a clickable **Previous / Next Issue** diagnostics bar.
+  - Added schema-driven **property key & value autocomplete** (required priority, smart default snippets, `enum / const / boolean / null`) and **hover documentation tooltips** showing field `title`, type, required badge, enum options, default value, and `description`.
+
+### 🎨 Experience & Fixes
+- **Persistent Pinned Tabs Across Restarts**: Workspace session snapshots now save and restore `pinnedPaths`, keeping pinned tabs grouped on the left across launches; fixed a startup `rootRef` race condition during fast session restoration.
+- **Synced All 4 Repository READMEs**: Updated `README.md`, `README.en.md`, `README.ja.md`, and `README.ko.md` with v0.8.0–v0.10.0 capabilities and installer links; added 34 new Schema strings with 100% 4-language parity.
+
+---
+
 ## v0.9.0 (2026-12-10)
 
 ### ✨ New Features

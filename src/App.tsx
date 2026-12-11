@@ -179,7 +179,9 @@ type EntryModalState =
   | { mode: "create"; parentPath: string }
   | { mode: "rename"; node: FileNode };
 
-function getActiveSelectionText(): string {
+function getActiveSelectionText(
+  fallbackViews?: Array<ReactCodeMirrorRef["view"] | undefined>,
+): string {
   const activeEl = document.activeElement;
   if (
     activeEl instanceof HTMLTextAreaElement ||
@@ -193,7 +195,18 @@ function getActiveSelectionText(): string {
       return activeEl.value.slice(start, end);
     }
   }
-  return window.getSelection()?.toString() ?? "";
+  const domSelection = window.getSelection()?.toString() ?? "";
+  if (domSelection) return domSelection;
+  if (fallbackViews) {
+    for (const view of fallbackViews) {
+      if (!view) continue;
+      const { from, to } = view.state.selection.main;
+      if (to > from && (view.hasFocus || (activeEl && view.dom.contains(activeEl)))) {
+        return view.state.sliceDoc(from, to);
+      }
+    }
+  }
+  return "";
 }
 
 function isSameOrDescendantPath(
@@ -312,6 +325,7 @@ export function App() {
   const [errorMessage, setErrorMessage] = useState<string>();
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const markdownEditorRef = useRef<ReactCodeMirrorRef>(null);
   const jsonEditorRef = useRef<ReactCodeMirrorRef>(null);
   const csvGridRef = useRef<AgGridReact<CsvGridRow>>(null);
   const editorViewportRef = useRef<HTMLDivElement>(null);
@@ -1020,6 +1034,7 @@ export function App() {
   const enterWorkspace = useCallback(
     (folder: string, fileToOpen?: string) => {
       recordRecentFolder(folder);
+      rootRef.current = folder;
       setRoot(folder);
       setTabs([]);
       setActiveTabPath(undefined);
@@ -1042,7 +1057,12 @@ export function App() {
   );
 
   const restoreWorkspaceSession = useCallback(
-    async (sessionRoot: string, tabPaths: string[], activePath?: string) => {
+    async (
+      sessionRoot: string,
+      tabPaths: string[],
+      activePath?: string,
+      pinnedPaths?: string[],
+    ) => {
       const exists = await directoryExists(sessionRoot).catch(() => false);
       if (rootRef.current) return;
       if (!exists) {
@@ -1058,6 +1078,7 @@ export function App() {
         return;
       }
 
+      const pinnedCandidates = pinnedPaths ?? [];
       const restoredTabs: OpenTab[] = [];
       const expandedDirs = new Set<string>();
       for (const filePath of validPaths) {
@@ -1067,6 +1088,7 @@ export function App() {
           const raw = await readTextFile(filePath);
           if (rootRef.current !== sessionRoot) return;
           const normalized = ext === "json" ? prettyJsonOrRaw(raw) : raw;
+          const isPinned = pinnedCandidates.some((item) => samePath(item, filePath));
           restoredTabs.push({
             node: {
               name: baseName(filePath),
@@ -1080,6 +1102,7 @@ export function App() {
             jsonViewMode: "code",
             csvViewMode: "table",
             csvHasHeader: true,
+            ...(isPinned ? { pinned: true } : {}),
           });
           expandedPathsForFile(filePath).forEach((dir) => expandedDirs.add(dir));
         } catch {
@@ -1092,23 +1115,31 @@ export function App() {
         saveStoredSession({ root: sessionRoot, tabPaths: [], activeTabPath: undefined });
         return;
       }
-      tabsRef.current = restoredTabs;
-      setTabs(restoredTabs);
+      const orderedTabs = [
+        ...restoredTabs.filter((tab) => tab.pinned),
+        ...restoredTabs.filter((tab) => !tab.pinned),
+      ];
+      tabsRef.current = orderedTabs;
+      setTabs(orderedTabs);
       setExpanded((prev) => new Set([...prev, ...expandedDirs]));
       const resolvedActive =
-        (activePath && restoredTabs.find((tab) => samePath(tab.node.path, activePath))?.node.path) ||
-        restoredTabs[restoredTabs.length - 1].node.path;
+        (activePath && orderedTabs.find((tab) => samePath(tab.node.path, activePath))?.node.path) ||
+        orderedTabs[orderedTabs.length - 1].node.path;
       setActiveTabPath(resolvedActive);
-      const activeNode = restoredTabs.find((tab) => tab.node.path === resolvedActive)?.node;
+      const activeNode = orderedTabs.find((tab) => tab.node.path === resolvedActive)?.node;
       if (activeNode) {
         fileHistoryRef.current = [activeNode];
         fileHistoryIndexRef.current = 0;
         setFileHistory([activeNode]);
         setFileHistoryIndex(0);
       }
+      const restoredPinned = orderedTabs
+        .filter((tab) => tab.pinned)
+        .map((tab) => tab.node.path);
       saveStoredSession({
         root: sessionRoot,
-        tabPaths: restoredTabs.map((tab) => tab.node.path),
+        tabPaths: orderedTabs.map((tab) => tab.node.path),
+        ...(restoredPinned.length > 0 ? { pinnedPaths: restoredPinned } : {}),
         activeTabPath: resolvedActive,
       });
     },
@@ -1136,7 +1167,12 @@ export function App() {
       if (!rootRef.current && isPrimaryWindow && prefs.general.restoreSession && !demoEnabled) {
         const saved = loadStoredSession();
         if (saved) {
-          await restoreWorkspaceSession(saved.root, saved.tabPaths, saved.activeTabPath);
+          await restoreWorkspaceSession(
+            saved.root,
+            saved.tabPaths,
+            saved.activeTabPath,
+            saved.pinnedPaths,
+          );
         }
       }
       sessionHydratedRef.current = true;
@@ -1148,9 +1184,11 @@ export function App() {
   useEffect(() => {
     if (!isPrimaryWindow || !sessionHydratedRef.current || demoEnabled) return;
     if (!root) return;
+    const pinnedPaths = tabs.filter((tab) => tab.pinned).map((tab) => tab.node.path);
     saveStoredSession({
       root,
       tabPaths: tabs.map((tab) => tab.node.path),
+      ...(pinnedPaths.length > 0 ? { pinnedPaths } : {}),
       activeTabPath,
     });
   }, [activeTabPath, demoEnabled, isPrimaryWindow, root, tabs]);
@@ -1448,6 +1486,7 @@ export function App() {
       setPendingAction({ type: "return-welcome" });
       return;
     }
+    rootRef.current = undefined;
     setRoot(undefined);
     setTree([]);
     setTabs([]);
@@ -1566,6 +1605,7 @@ export function App() {
     } else if (action.type === "switch-workspace") {
       enterWorkspace(action.folder, action.fileToOpen);
     } else if (action.type === "return-welcome") {
+      rootRef.current = undefined;
       setRoot(undefined);
       setTree([]);
       setTabs([]);
@@ -1745,7 +1785,12 @@ export function App() {
 
       if (root && key === "Ctrl+B") {
         const targetEl = event.target as HTMLElement | null;
-        if (targetEl?.classList.contains("source-textarea")) return;
+        if (
+          targetEl?.classList.contains("source-textarea") ||
+          targetEl?.closest(".markdown-cm-editor")
+        ) {
+          return;
+        }
         event.preventDefault();
         setSidebarVisible((v) => !v);
         return;
@@ -1790,7 +1835,10 @@ export function App() {
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
         if (current) {
-          const selectedText = getActiveSelectionText();
+          const selectedText = getActiveSelectionText([
+            markdownEditorRef.current?.view,
+            jsonEditorRef.current?.view,
+          ]);
           if (selectedText && !selectedText.includes("\n") && selectedText.length <= 120) {
             setFindQuery(selectedText);
           }
@@ -1805,7 +1853,10 @@ export function App() {
 
       if (root && current && key === "Ctrl+H") {
         event.preventDefault();
-        const selectedText = getActiveSelectionText();
+        const selectedText = getActiveSelectionText([
+          markdownEditorRef.current?.view,
+          jsonEditorRef.current?.view,
+        ]);
         if (selectedText && !selectedText.includes("\n") && selectedText.length <= 120) {
           setFindQuery(selectedText);
         }
@@ -2272,6 +2323,19 @@ export function App() {
         return;
       }
 
+      if (current.extension === "md") {
+        requestAnimationFrame(() => {
+          const view = markdownEditorRef.current?.view;
+          if (!view) return;
+          view.dispatch({
+            selection: { anchor: match.start, head: match.end },
+            scrollIntoView: true,
+          });
+          if (moveFocusToEditor) view.focus();
+        });
+        return;
+      }
+
       const editor = textareaRef.current;
       if (!editor) return;
       requestAnimationFrame(() => {
@@ -2469,6 +2533,13 @@ export function App() {
       requestAnimationFrame(() => {
         if (current?.extension === "json") {
           const view = jsonEditorRef.current?.view;
+          view?.dispatch({
+            selection: { anchor: from, head: to },
+            scrollIntoView: true,
+          });
+          view?.focus();
+        } else if (current?.extension === "md") {
+          const view = markdownEditorRef.current?.view;
           view?.dispatch({
             selection: { anchor: from, head: to },
             scrollIntoView: true,
@@ -3185,7 +3256,7 @@ export function App() {
                       onOpenLink={handleOpenMarkdownLink}
                       onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
                       onPasteImage={handlePasteMarkdownImage}
-                      textareaRef={textareaRef}
+                      editorRef={markdownEditorRef}
                       t={t}
                     />
                   </Suspense>
@@ -3230,6 +3301,10 @@ export function App() {
                       <LazyJsonEditor
                         value={content}
                         fileName={current.name}
+                        filePath={current.path}
+                        workspaceRoot={root}
+                        workspaceTree={tree}
+                        workspaceChangeTick={workspaceChangeTick}
                         resolvedTheme={prefs.resolvedTheme}
                         onChange={(value) => {
                           setActiveContent(value);

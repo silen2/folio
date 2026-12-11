@@ -45,15 +45,15 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 
 **簡体字中国語 / English / 日本語 / 한국어** の 4 言語対応インタラクティブマニュアルを公開中：**https://silen2.github.io/folio/ja/**
 
-サイト内には **デスクトップ体験シミュレーター**・**32 個のショートカット検索センター**・**JSONPath オンライン試算ツール** を備えており、初めての方でも全機能をすぐ把握できます。
+サイト内には **デスクトップ体験シミュレーター**・**33 個のショートカット検索センター**・**JSONPath オンライン試算ツール** を備えており、初めての方でも全機能をすぐ把握できます。
 
 | 章 | 主な内容 | リンク |
 | --- | --- | --- |
-| **クイックスタート＆便利技 10 選** | インストール、Windows ファイル関連付け、画面構成と隠れた時短テクニック | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/getting-started) |
-| **ワークスペース・サイドバー・タブ** | お気に入り、ごみ箱削除、外部変更自動リロード、`.gitignore` 解析、並べて比較 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/workspace-tabs) |
+| **クイックスタート＆便利技 10 選** | インストール、Windows 単一インスタンス＆関連付け、ようこそ単体ファイル起動と時短技 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/getting-started) |
+| **ワークスペース・サイドバー・タブ** | タブドラッグ並び替え＆永続ピン留め、お気に入り、ごみ箱削除、自動リロード、並べて比較＆テキスト Diff、集中モード（`F11`） | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/workspace-tabs) |
 | **検索・置換・クイック切替** | `Ctrl+P` あいまい切替、`Ctrl+F` 閲覧モード本文ハイライト・正規表現、`Ctrl+Shift+F` 2 ペイン検索 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/search-navigation) |
-| **書き出し・共有・外観設定** | PDF 印刷、単体 HTML、リッチテキストコピー、3 テーマ・3 段階ページ幅・本文ズーム・最前面表示 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/export-appearance) |
-| **ショートカット検索一覧** | カテゴリ絞り込み・キーワード検索対応の全 32 ショートカット | [一覧を開く →](https://silen2.github.io/folio/ja/reference/shortcuts) |
+| **書き出し・共有・外観設定** | PDF 印刷、単体 HTML、リッチテキストコピー、3 テーマ・3 段階ページ幅・本文ズーム・選択文字数統計・最前面表示 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/export-appearance) |
+| **ショートカット検索一覧** | カテゴリ絞り込み・キーワード検索対応の全 33 ショートカット | [一覧を開く →](https://silen2.github.io/folio/ja/reference/shortcuts) |
 | **自動更新・プロキシ・FAQ** | バックグラウンド確認、サイレント更新、更新プロキシ設定、よくある質問 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/updates-proxy) |
 
 ---
@@ -62,8 +62,8 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 
 | 形式 | 主な機能 | 詳細ガイド |
 | --- | --- | --- |
-| **Markdown (`.md`)** | 閲覧 / 分割 / ソースの 3 モードと双方向同期スクロール。Mermaid 図、KaTeX 数式、構文ハイライト＆コピー、YAML Frontmatter カード、閲覧モードでのチェックボックス直接操作、`Ctrl+V` スクリーンショット自動保存（`./assets/`）、全画面拡大ライトボックス、自動スペース調整、Scroll Spy 目次＆プログレスバー | [Markdown ガイド](https://silen2.github.io/folio/ja/formats/markdown) |
-| **JSON (`.json`)** | **ソース / ツリー / テーブル 3 ビューワークベンチ**：リアルタイム構文診断・Sticky JSONPath・Redis 多重エスケープ解除・汚れた JSON 修復・**Java クラス生成（Fastjson / Jackson / Lombok）**・**構造化 JSON Diff**；ツリー要約・タイムスタンプ/色/埋め込み JSON チップ・直接ビジュアル編集・ゼロ設定異常検出・**Godot 会話ツリー ↔ 翻訳 CSV 連携（BBCode 双態表示＆ノードジャンプ試読）**；ES `_source` 自動展開対応テーブルビュー＆ CSV 書き出し | [JSON ガイド](https://silen2.github.io/folio/ja/formats/json) |
+| **Markdown (`.md`)** | 閲覧 / 分割 / **CodeMirror 6 ソース編集**（構文ハイライト・見出し/ブロック折りたたみ・行番号＆折り返し・書式ツールバー・アンドゥ保護・同期スクロール）。Mermaid 図、KaTeX 数式、**GitHub アラート＆ GFM 脚注**、YAML Frontmatter カード、直接チェック可能なタスクリスト、`Ctrl+V` スクショ自動保存、全画面ライトボックス、自動スペース調整、目次＆プログレスバー | [Markdown ガイド](https://silen2.github.io/folio/ja/formats/markdown) |
+| **JSON (`.json`)** | **ソース / ツリー / テーブル 3 ビューワークベンチ**：リアルタイム構文診断・**外部 `$schema` 検証 / ホバー解説 / 自動補完**・Sticky JSONPath・Redis 多重エスケープ解除・汚れた JSON 修復・**Java クラス生成（Fastjson / Jackson / Lombok）**・**構造化 JSON Diff**；ツリー要約・タイムスタンプ/色/埋め込み JSON チップ・直接ビジュアル編集・ゼロ設定異常検出・**Godot 会話ツリー ↔ 翻訳 CSV 連携（BBCode 双態表示＆ノードジャンプ試読）**；ES `_source` 自動展開対応テーブルビュー＆ CSV 書き出し | [JSON ガイド](https://silen2.github.io/folio/ja/formats/json) |
 | **CSV (`.csv`)** | 高速 AG Grid テーブル（ソート、列フィルタ、全列即時検索、インライン編集、ヘッダー切替、正規化）、下部の**列統計バー**（行数・非空・一意・合計・平均・最小/最大）と絞り込み結果のみの CSV 書き出し | [CSV ガイド](https://silen2.github.io/folio/ja/formats/csv) |
 | **プレーンテキスト (`.txt`)** | 集中できる等幅組版。フォント・文字サイズ・行間調整、3 段階ページ幅、本文単独ズーム、自動スペース調整、正規表現置換 | [テキストガイド](https://silen2.github.io/folio/ja/formats/plaintext) |
 
@@ -71,7 +71,7 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 
 ## 設計の特徴
 
-- **4 言語フルローカライズ**：アプリ本体と操作マニュアルの両方が **简体中文・English・日本語・한국어** に完全対応し、設定から即座に切り替えられます。
+- **4 言語フルローカライズ**：初回起動時に OS 言語を自動判定し、アプリ本体と操作マニュアルの両方が **简体中文・English・日本語・한국어** に完全対応、設定から即座に切り替えられます。
 - **完全ローカル＆安全なサンドボックス**：すべての読み書き・画像表示・検索・書き出しはローカル端末内で完結し、クラウド送信やテレメトリは一切ありません。削除はごみ箱へ移動し、外部変更も未保存編集を保護しながら自動反映します。
 - **3 つの洗練テーマと滑らかなモーション**：ピュアホワイト・ウォームペーパー・ディープダーク・システム連動をスムーズに切り替え。引き出し式サイドバー/目次、流体セグメント切替、ホバー表示スクロールバーを備えます。
 - **邪魔しないサイレント自動更新**：起動 3 秒後にバックグラウンド確認、署名検証・プロキシ対応・ウィザードなしのサイレント更新・更新後の変更点ポップアップに対応。
@@ -81,8 +81,8 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 ## ダウンロードとインストール
 
 - **最新リリースページ（推奨）**：https://github.com/silen2/folio/releases/latest
-- **Windows x64 インストーラー（v0.7.1）**：[`Folio_0.7.1_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.7.1/Folio_0.7.1_x64-setup.exe)
-- 管理者権限不要の `currentUser` インストール方式を採用し、`.md`・`.json`・`.csv`・`.txt` のファイル関連付けを自動登録します。
+- **Windows x64 インストーラー（v0.10.0）**：[`Folio_0.10.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.10.0/Folio_0.10.0_x64-setup.exe)
+- 管理者権限不要の `currentUser` インストール方式を採用し、`.md`・`.json`・`.csv`・`.txt` のファイル関連付けと単一インスタンス新タブ起動に対応します。
 
 > GitHub Releases への接続にプロキシが必要な場合は、アプリ内の **環境設定（`Ctrl+,`）→ 一般 → アプリのアップデート** で「更新プロキシ（任意）」（例：`http://127.0.0.1:7890`）を設定してください。
 

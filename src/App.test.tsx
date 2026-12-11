@@ -1,10 +1,46 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { APP_VERSION } from "./lib/changelog";
 import { DEMO_WORKSPACE_ROOT } from "./lib/demoWorkspace";
 import * as desktop from "./lib/desktop";
 import { preferenceKeys } from "./lib/preferences";
+
+function getEditorValue(el: HTMLElement): string {
+  if (el instanceof HTMLTextAreaElement) return el.value;
+  const view = EditorView.findFromDOM(el);
+  if (view) return view.state.doc.toString();
+  return el.textContent ?? "";
+}
+
+function setEditorValue(el: HTMLElement, nextValue: string): void {
+  if (el instanceof HTMLTextAreaElement) {
+    fireEvent.change(el, { target: { value: nextValue } });
+    return;
+  }
+  const view = EditorView.findFromDOM(el);
+  if (!view) throw new Error("Expected CodeMirror EditorView");
+  act(() => {
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: nextValue },
+    });
+  });
+}
+
+function setEditorSelection(el: HTMLElement, start: number, end: number): void {
+  if (el instanceof HTMLTextAreaElement) {
+    el.focus();
+    el.setSelectionRange(start, end);
+    return;
+  }
+  const view = EditorView.findFromDOM(el);
+  if (!view) throw new Error("Expected CodeMirror EditorView");
+  act(() => {
+    view.focus();
+    view.dispatch({ selection: { anchor: start, head: end } });
+  });
+}
 
 describe("App end-to-end workspace flows", () => {
   beforeEach(() => {
@@ -77,9 +113,7 @@ describe("App end-to-end workspace flows", () => {
     fireEvent.keyDown(window, { key: "Escape" });
 
     // Edit README.md, attempt to return to Welcome, verify dirty guard dialog
-    fireEvent.change(screen.getByLabelText("文件编辑器"), {
-      target: { value: "# Modified draft" },
-    });
+    setEditorValue(screen.getByLabelText("文件编辑器"), "# Modified draft");
     fireEvent.click(screen.getByLabelText("主菜单"));
     fireEvent.click(screen.getByRole("menuitem", { name: "返回欢迎页" }));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
@@ -175,9 +209,7 @@ describe("App end-to-end workspace flows", () => {
       expect(destroy).toHaveBeenCalledTimes(1);
 
       // Dirty state: clicking close opens unsaved confirmation dialog first
-      fireEvent.change(screen.getByLabelText("文件编辑器"), {
-        target: { value: "# Unsaved edit" },
-      });
+      setEditorValue(screen.getByLabelText("文件编辑器"), "# Unsaved edit");
       fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
       expect(destroy).toHaveBeenCalledTimes(1);
@@ -299,7 +331,7 @@ describe("App end-to-end workspace flows", () => {
       render(<App />);
 
       await waitFor(() => {
-        expect(screen.getByLabelText("文件编辑器")).toHaveValue("# Version 1");
+        expect(getEditorValue(screen.getByLabelText("文件编辑器"))).toBe("# Version 1");
       });
       expect(watchSpy).toHaveBeenCalledWith("D:\\ws");
 
@@ -307,24 +339,24 @@ describe("App end-to-end workspace flows", () => {
       diskText = "# Version 2 from AI";
       emitWatch?.({ root: "D:\\ws", paths: ["D:\\ws\\note.md"] });
       await waitFor(() => {
-        expect(screen.getByLabelText("文件编辑器")).toHaveValue("# Version 2 from AI");
+        expect(getEditorValue(screen.getByLabelText("文件编辑器"))).toBe("# Version 2 from AI");
       });
 
       // 2. Dirty tab preserves user's local edits and displays the conflict banner
-      fireEvent.change(screen.getByLabelText("文件编辑器"), {
-        target: { value: "# My unsaved draft" },
-      });
+      setEditorValue(screen.getByLabelText("文件编辑器"), "# My unsaved draft");
       diskText = "# Version 3 external";
       emitWatch?.({ root: "D:\\ws", paths: ["D:\\ws\\note.md"] });
 
       await waitFor(() => {
         expect(screen.getByText(/此文件已在外部被修改/)).toBeInTheDocument();
       });
-      expect(screen.getByLabelText("文件编辑器")).toHaveValue("# My unsaved draft");
+      expect(getEditorValue(screen.getByLabelText("文件编辑器"))).toBe("# My unsaved draft");
 
       // Clicking "重新加载" replaces content with disk version and dismisses the banner
       fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
-      expect(screen.getByLabelText("文件编辑器")).toHaveValue("# Version 3 external");
+      await waitFor(() => {
+        expect(getEditorValue(screen.getByLabelText("文件编辑器"))).toBe("# Version 3 external");
+      });
       expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
 
       // 3. External deletion shows deletion banner instead of crashing
@@ -590,16 +622,16 @@ describe("App end-to-end workspace flows", () => {
       expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
     });
 
-    fireEvent.change(screen.getByLabelText("文件编辑器"), {
-      target: { value: "使用Folio阅读Markdown文档和JSON配置" },
-    });
+    setEditorValue(screen.getByLabelText("文件编辑器"), "使用Folio阅读Markdown文档和JSON配置");
 
     fireEvent.click(screen.getByRole("button", { name: "文档菜单" }));
     fireEvent.click(screen.getByRole("button", { name: "盘古之白（中英文加空格）" }));
 
-    expect(screen.getByLabelText("文件编辑器")).toHaveValue(
-      "使用 Folio 阅读 Markdown 文档和 JSON 配置",
-    );
+    await waitFor(() => {
+      expect(getEditorValue(screen.getByLabelText("文件编辑器"))).toBe(
+        "使用 Folio 阅读 Markdown 文档和 JSON 配置",
+      );
+    });
     const toastRegion = screen.getByRole("region", { name: "通知" });
     expect(within(toastRegion).getByText(/已优化 \d+ 处中英文间距/)).toBeInTheDocument();
 
@@ -647,23 +679,25 @@ describe("App end-to-end workspace flows", () => {
       window.history.pushState({}, "", "/?workspace=D%3A%5Cws&file=D%3A%5Cws%5Ca.md");
       render(<App />);
 
-      const textarea = (await screen.findByLabelText("文件编辑器")) as HTMLTextAreaElement;
-      await waitFor(() => expect(textarea.value).toBe("Hello Folio World"));
+      const editorEl = await screen.findByLabelText("文件编辑器");
+      await waitFor(() => expect(getEditorValue(editorEl)).toBe("Hello Folio World"));
 
       // Open another file and confirm onDragDropEvent was only registered ONCE (zero listener leak!)
       fireEvent.click(screen.getByRole("button", { name: "b.md" }));
-      await waitFor(() => expect(textarea.value).toBe("Second File Content"));
+      await waitFor(() =>
+        expect(getEditorValue(screen.getByLabelText("文件编辑器"))).toBe("Second File Content"),
+      );
       expect(onDragDropEvent).toHaveBeenCalledTimes(1);
 
-      // Select "File" inside textarea, press Ctrl+F -> pre-fills find query with textarea selection
-      textarea.focus();
-      textarea.setSelectionRange(7, 11);
+      // Select "File" inside CodeMirror editor, press Ctrl+F -> pre-fills find query with selection
+      const secondEditor = screen.getByLabelText("文件编辑器");
+      setEditorSelection(secondEditor, 7, 11);
       fireEvent.keyDown(window, { key: "f", ctrlKey: true });
       const findBar = screen.getByRole("search", { name: "文件内搜索" });
       expect(within(findBar).getByPlaceholderText("查找…")).toHaveValue("File");
 
-      // Move focus back to textarea, press Escape -> global Escape still closes FindReplaceBar
-      textarea.focus();
+      // Move focus back to editor, press Escape -> global Escape still closes FindReplaceBar
+      secondEditor.focus();
       fireEvent.keyDown(window, { key: "Escape" });
       expect(screen.queryByRole("search", { name: "文件内搜索" })).not.toBeInTheDocument();
 
@@ -724,28 +758,26 @@ describe("App end-to-end workspace flows", () => {
 
   it("supports Frontmatter cards, interactive task toggles, Markdown shortcuts, favorites, and JSONPath", async () => {
     render(<App />);
-    const textarea = (await screen.findByLabelText("文件编辑器")) as HTMLTextAreaElement;
+    const editorEl = await screen.findByLabelText("文件编辑器");
 
     // 1. YAML Frontmatter card & interactive task list toggle in Markdown preview
-    fireEvent.change(textarea, {
-      target: {
-        value: "---\ntitle: Demo\ntags: [folio, docs]\n---\n\n- [ ] Check task\n",
-      },
-    });
+    setEditorValue(editorEl, "---\ntitle: Demo\ntags: [folio, docs]\n---\n\n- [ ] Check task\n");
     expect(screen.getByLabelText("文档属性")).toBeInTheDocument();
     expect(screen.getByText("folio")).toBeInTheDocument();
 
     const checkbox = document.querySelector<HTMLInputElement>("input.md-task-checkbox");
     expect(checkbox).not.toBeNull();
     fireEvent.click(checkbox!);
-    expect(textarea.value).toContain("- [x] Check task");
+    await waitFor(() => {
+      expect(getEditorValue(screen.getByLabelText("文件编辑器"))).toContain("- [x] Check task");
+    });
 
-    // 2. Ctrl+B inside Markdown textarea bolds text without collapsing the sidebar
-    fireEvent.change(textarea, { target: { value: "hello world" } });
-    textarea.focus();
-    textarea.setSelectionRange(6, 11);
-    fireEvent.keyDown(textarea, { key: "b", ctrlKey: true });
-    expect(textarea.value).toBe("hello **world**");
+    // 2. Ctrl+B inside Markdown CodeMirror bolds text without collapsing the sidebar
+    const liveEditor = screen.getByLabelText("文件编辑器");
+    setEditorValue(liveEditor, "hello world");
+    setEditorSelection(liveEditor, 6, 11);
+    fireEvent.keyDown(liveEditor, { key: "b", ctrlKey: true });
+    expect(getEditorValue(liveEditor)).toBe("hello **world**");
     expect(document.querySelector(".sidebar-drawer")).toHaveClass("is-open");
 
     // 3. Star a document via context menu -> appears in Favorites section above file tree
@@ -775,16 +807,53 @@ describe("App end-to-end workspace flows", () => {
     const extSpy = vi.spyOn(desktop, "openExternalUrl").mockResolvedValue(undefined);
     try {
       render(<App />);
-      const textarea = (await screen.findByLabelText("文件编辑器")) as HTMLTextAreaElement;
-      fireEvent.change(textarea, {
-        target: { value: "Visit [Folio Repo](https://github.com/silen2/folio)" },
-      });
+      const editorEl = await screen.findByLabelText("文件编辑器");
+      setEditorValue(editorEl, "Visit [Folio Repo](https://github.com/silen2/folio)");
 
       const link = screen.getByRole("link", { name: "Folio Repo" });
       fireEvent.click(link);
       expect(extSpy).toHaveBeenCalledWith("https://github.com/silen2/folio");
     } finally {
       extSpy.mockRestore();
+    }
+  });
+
+  it("persists and restores pinned tab state across workspace sessions", async () => {
+    const dirSpy = vi.spyOn(desktop, "directoryExists").mockResolvedValue(true);
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockResolvedValue([
+      { name: "a.md", path: "D:\\ws\\a.md", is_dir: false, extension: "md" },
+      { name: "b.md", path: "D:\\ws\\b.md", is_dir: false, extension: "md" },
+    ]);
+    const readSpy = vi.spyOn(desktop, "readTextFile").mockImplementation(async (p) =>
+      p.endsWith("a.md") ? "# A" : "# B",
+    );
+    window.localStorage.setItem(
+      preferenceKeys.lastSession,
+      JSON.stringify({
+        root: "D:\\ws",
+        tabPaths: ["D:\\ws\\a.md", "D:\\ws\\b.md"],
+        pinnedPaths: ["D:\\ws\\b.md"],
+        activeTabPath: "D:\\ws\\a.md",
+      }),
+    );
+    window.history.pushState({}, "", "/");
+
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByRole("tab", { name: "b.md" })).toBeInTheDocument();
+        expect(screen.getByRole("tab", { name: "a.md" })).toBeInTheDocument();
+      });
+      // Pinned tab b.md is restored grouped first with pin indicator
+      const allTabs = screen.getAllByRole("tab");
+      expect(allTabs[0]).toHaveAccessibleName("b.md");
+      expect(allTabs[0].closest(".tab-item")).toHaveClass("is-pinned");
+      expect(allTabs[1]).toHaveAccessibleName("a.md");
+      expect(allTabs[1].closest(".tab-item")).not.toHaveClass("is-pinned");
+    } finally {
+      dirSpy.mockRestore();
+      scanSpy.mockRestore();
+      readSpy.mockRestore();
     }
   });
 });

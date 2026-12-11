@@ -45,15 +45,15 @@
 
 Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式文档站：**https://silen2.github.io/folio/**
 
-手册内置**桌面级实时交互窗口模拟器**、**32 项快捷键检索器**与 **JSONPath 在线试算演练场**，帮助第一次使用时快速掌握全部效率功能：
+手册内置**桌面级实时交互窗口模拟器**、**33 项快捷键检索器**与 **JSONPath 在线试算演练场**，帮助第一次使用时快速掌握全部效率功能：
 
 | 专题 | 核心内容 | 直达链接 |
 | --- | --- | --- |
-| **快速上手与 Top 10 技巧** | 下载安装、Windows 文件关联、界面区域总览与新手必知效率技巧 | [进入章节 →](https://silen2.github.io/folio/guide/getting-started) |
-| **工作区、侧边栏与标签页** | 收藏文档、安全回收站、实时热重载、`.gitignore` 忽略、分页对比双栏阅读 | [进入章节 →](https://silen2.github.io/folio/guide/workspace-tabs) |
+| **快速上手与 Top 10 技巧** | 下载安装、Windows 单实例与文件关联、欢迎页单文件打开与新手必知技巧 | [进入章节 →](https://silen2.github.io/folio/guide/getting-started) |
+| **工作区、侧边栏与标签页** | 标签拖拽排序与持久化固定、收藏文档、安全回收站、实时热重载、分页对比与全格式行级 Diff、Zen 专注模式（`F11`） | [进入章节 →](https://silen2.github.io/folio/guide/workspace-tabs) |
 | **搜索、替换与快速跳转** | `Ctrl+P` 中文拼音快搜、`Ctrl+F` 阅读模式高亮替换、`Ctrl+Shift+F` 双栏全局搜索 | [进入章节 →](https://silen2.github.io/folio/guide/search-navigation) |
-| **导出分享与外观个性化** | 导出 PDF / 离线 HTML / 富文本、三套主题、三档页宽、正文独立缩放、窗口置顶 | [进入章节 →](https://silen2.github.io/folio/guide/export-appearance) |
-| **交互式快捷键大全** | 支持按场景筛选与关键词搜索的 32 项全量快捷键速查中心 | [进入章节 →](https://silen2.github.io/folio/reference/shortcuts) |
+| **导出分享与外观个性化** | 导出 PDF / 离线 HTML / 富文本、三套主题、三档页宽、正文独立缩放、选中字数统计、窗口置顶 | [进入章节 →](https://silen2.github.io/folio/guide/export-appearance) |
+| **交互式快捷键大全** | 支持按场景筛选与关键词搜索的 33 项全量快捷键速查中心 | [进入章节 →](https://silen2.github.io/folio/reference/shortcuts) |
 | **自动更新、代理与 FAQ** | 后台静默检查、`quiet` 静默更新、自定义代理与常见问题解答 | [进入章节 →](https://silen2.github.io/folio/guide/updates-proxy) |
 
 ---
@@ -62,8 +62,8 @@ Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式�
 
 | 格式 | 核心体验 | 详细指南 |
 | --- | --- | --- |
-| **Markdown (`.md`)** | 阅读 / 分栏 / 源码三模式与双向同步滚动；Mermaid 图表、KaTeX 公式、语法高亮复制；YAML Frontmatter 卡片、阅读模式可点击任务复选框；`Ctrl+V` 粘贴截图自动保存至 `./assets/`、本地图片全屏缩放灯箱、一键「盘古之白」、目录大纲与阅读进度条 | [Markdown 指南](https://silen2.github.io/folio/formats/markdown) |
-| **JSON (`.json`)** | **源码 / 树形 / 表格三视图工作台**：实时红线诊断、Sticky JSONPath、Redis 去转义、脏串修复、**Java 实体类生成（Fastjson / Jackson / Lombok）**、**结构化 JSON Diff**；树形智能摘要、时间戳/色块/内嵌 JSON 芯片、原地可视化编辑、零配置异常检测、**Godot 对话树 ↔ 翻译 CSV 实时映射（BBCode 双态渲染 & 节点跳转试读）**；表格视图自动解壳 ES `_source` 并支持同构字典表与导出 CSV | [JSON 指南](https://silen2.github.io/folio/formats/json) |
+| **Markdown (`.md`)** | 阅读 / 分栏 / **CodeMirror 6 源码三模式**（语法着色、按标题/代码块折叠、行号与自动换行、格式工具栏、无损撤销栈与双向同步滚动）；Mermaid 图表、KaTeX 公式、**GitHub 警示块与 GFM 脚注**、YAML Frontmatter 卡片、可点击任务复选框；`Ctrl+V` 粘贴截图自动存至 `./assets/`、本地图片全屏缩放灯箱、一键「盘古之白」、目录大纲与阅读进度条 | [Markdown 指南](https://silen2.github.io/folio/formats/markdown) |
+| **JSON (`.json`)** | **源码 / 树形 / 表格三视图工作台**：实时语法红线诊断、**外部 `$schema` 校验 / 悬停文档 / 智能自动补全**、Sticky JSONPath、Redis 去转义、脏串修复、**Java 实体类生成（Fastjson / Jackson / Lombok）**、**结构化 JSON Diff**；树形智能摘要、时间戳/色块/内嵌 JSON 芯片、原地可视化编辑、零配置异常检测、**Godot 对话树 ↔ 翻译 CSV 实时映射（BBCode 双态渲染 & 节点跳转试读）**；表格视图自动解壳 ES `_source` 并支持同构字典表与导出 CSV | [JSON 指南](https://silen2.github.io/folio/formats/json) |
 | **CSV (`.csv`)** | 高性能 AG Grid 电子表格（排序、列筛选、全列即时搜索、行内编辑、首行表头切换、规范化），底部实时**列统计条**（行数 / 非空 / 唯一值 / 求和 / 均值 / 最值）与仅导出筛选结果 | [CSV 指南](https://silen2.github.io/folio/formats/csv) |
 | **纯文本 (`.txt`)** | 专注无干扰等宽排版，支持自定义字体字号行高、三档页宽、正文独立缩放、盘古之白与正则替换 | [纯文本指南](https://silen2.github.io/folio/formats/plaintext) |
 
@@ -71,7 +71,7 @@ Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式�
 
 ## 核心设计理念
 
-- **多语种原汁原味支持**：客户端界面与在线操作手册均完整支持 **简体中文、English、日本語、한국어** 四国语言，在设置中一键即刻切换。
+- **多语种原汁原味支持**：首次启动自动识别系统语言，客户端界面与在线操作手册均完整支持 **简体中文、English、日本語、한국어** 四国语言，在设置中一键即刻切换。
 - **本地优先与安全沙箱**：所有文档读取、本地图片加载、检索与导出均在本地完成，无账号无上传；删除文件默认移入系统回收站，外部修改自动安全热重载并保护未保存草稿。
 - **三套阅读美学与流畅动效**：内置 **纯净白**、**暖纸白**、**深邃暗** 与 **跟随系统**，全界面平滑过渡；配备抽屉式侧边栏/目录大纲、液态分段滑块与静默淡出滚动条。
 - **无打扰静默自动更新**：桌面端启动 3 秒后台静默检查更新，支持签名校验、代理配置、无向导静默安装与升级后「新版本变化」卡片提示。
@@ -81,8 +81,8 @@ Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式�
 ## 下载与安装
 
 - **最新版本发布页（推荐）**：https://github.com/silen2/folio/releases/latest
-- **Windows x64 安装包（v0.7.1）**：[`Folio_0.7.1_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.7.1/Folio_0.7.1_x64-setup.exe)
-- 安装包采用 `currentUser` 用户级安装，无需管理员弹窗，并自动注册 `.md`、`.json`、`.csv`、`.txt` 文件关联。
+- **Windows x64 安装包（v0.10.0）**：[`Folio_0.10.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.10.0/Folio_0.10.0_x64-setup.exe)
+- 安装包采用 `currentUser` 用户级安装，无需管理员弹窗，自动注册 `.md`、`.json`、`.csv`、`.txt` 文件关联，且支持 Windows 单实例唤醒并在现有窗口的新标签页打开关联文件。
 
 > 若所在网络访问 GitHub 受限，可在客户端 **偏好设置（`Ctrl+,`）→ 通用 → 应用更新** 中填写「更新代理（可选）」（例如 `http://127.0.0.1:7890`）。
 

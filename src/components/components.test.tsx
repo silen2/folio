@@ -2,9 +2,13 @@ import { createRef, useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+const readTextFileMock = vi.fn(async (_path: string) => "{}");
+
 vi.mock("../lib/desktop", () => ({
   isDesktopRuntime: () => false,
   currentDesktopWindow: vi.fn(),
+  readTextFile: (path: string) => readTextFileMock(path),
+  chooseDocumentFile: vi.fn(),
 }));
 
 const mermaidRenderMock = vi.fn(async (_id: string, code: string) => {
@@ -34,6 +38,8 @@ import {
   MarkdownEditor,
 } from "./editors/MarkdownEditor";
 import { formatJsonPath, JsonTreeView } from "./editors/JsonTreeView";
+import { JsonEditor } from "./editors/JsonEditor";
+import type { ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import { SettingsModal } from "./overlays/SettingsModal";
 import { SearchModal } from "./overlays/SearchModal";
 import { EntryModal } from "./overlays/EntryModal";
@@ -918,5 +924,71 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     expect(footnoteSection).toHaveTextContent("脚注");
     expect(footnoteSection).toHaveTextContent("Footnote detail text.");
     expect(container.querySelector("sup a[data-footnote-ref]")).toBeInTheDocument();
+  });
+
+  it("auto-loads local $schema in JsonEditor, shows live Schema diagnostics, and supports workspace Schema binding", async () => {
+    const schemaJson = JSON.stringify({
+      type: "object",
+      required: ["id", "level"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string" },
+        level: { type: "integer", minimum: 1, maximum: 10 },
+      },
+    });
+    readTextFileMock.mockResolvedValue(schemaJson);
+
+    const invalidDoc = JSON.stringify(
+      {
+        $schema: "./item.schema.json",
+        id: "ITEM_1",
+        level: 99,
+        extra: true,
+      },
+      null,
+      2,
+    );
+
+    render(
+      <JsonEditor
+        value={invalidDoc}
+        fileName="item.json"
+        filePath="D:/ws/data/item.json"
+        workspaceRoot="D:/ws"
+        workspaceTree={[
+          {
+            name: "data",
+            path: "D:/ws/data",
+            is_dir: true,
+            children: [
+              {
+                name: "item.schema.json",
+                path: "D:/ws/data/item.schema.json",
+                is_dir: false,
+                extension: "json",
+              },
+            ],
+          },
+        ]}
+        resolvedTheme="light"
+        onChange={vi.fn()}
+        onAction={vi.fn()}
+        editorRef={createRef<ReactCodeMirrorRef>()}
+        t={t}
+      />,
+    );
+
+    const banner = await screen.findByTestId("json-schema-banner");
+    expect(banner).toBeInTheDocument();
+    expect(banner).toHaveTextContent("1 / 2");
+    expect(screen.getByRole("button", { name: /Schema：2 项问题/ })).toBeInTheDocument();
+
+    // Clicking Next cycles to issue 2 / 2
+    fireEvent.click(screen.getByRole("button", { name: "下一个问题" }));
+    expect(banner).toHaveTextContent("2 / 2");
+
+    // Opening Schema popover lists workspace schema files
+    fireEvent.click(screen.getByRole("button", { name: /Schema：2 项问题/ }));
+    expect(screen.getByRole("menuitem", { name: "data/item.schema.json" })).toBeInTheDocument();
   });
 });

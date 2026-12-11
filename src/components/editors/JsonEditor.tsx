@@ -3,19 +3,30 @@ import {
   AlertTriangle,
   ArrowDownAZ,
   Check,
+  CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
   Code2,
   Copy,
   Download,
+  FileCheck2,
+  FolderOpen,
   Sparkles,
+  Unlink2,
   Wand2,
 } from "lucide-react";
 import CodeMirror, {
   oneDarkHighlightStyle,
   type ReactCodeMirrorRef,
 } from "@uiw/react-codemirror";
+import {
+  autocompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+} from "@codemirror/autocomplete";
 import { json } from "@codemirror/lang-json";
 import {
   bracketMatching,
@@ -30,22 +41,43 @@ import {
   Decoration,
   EditorView,
   ViewPlugin,
+  hoverTooltip,
   type DecorationSet,
+  type Tooltip,
   type ViewUpdate,
 } from "@codemirror/view";
-import type { JsonTransform, ResolvedTheme } from "../../types/workspace";
+import type { FileNode, JsonTransform, ResolvedTheme } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import { chooseDocumentFile, isDesktopRuntime, readTextFile } from "../../lib/desktop";
+import { baseName, relativePath } from "../../lib/paths";
 import {
   diagnoseJsonSyntax,
   isEscapedJsonStringPayload,
   jsonPathAtOffset,
   type JsonDiagnostic,
 } from "../../lib/jsonTools";
+import {
+  extractDeclaredSchemaRef,
+  getJsonSchemaCompletions,
+  getJsonSchemaHover,
+  isRemoteSchemaRef,
+  listWorkspaceSchemaFiles,
+  loadStoredSchemaBinding,
+  resolveLocalSchemaPath,
+  saveStoredSchemaBinding,
+  validateJsonAgainstSchema,
+  type JsonSchemaIssue,
+  type JsonSchemaObject,
+} from "../../lib/jsonSchema";
 import { JavaCodegenModal } from "./JavaCodegenModal";
 
 export interface JsonEditorProps {
   value: string;
   fileName?: string;
+  filePath?: string;
+  workspaceRoot?: string;
+  workspaceTree?: FileNode[];
+  workspaceChangeTick?: number;
   resolvedTheme: ResolvedTheme;
   onChange: (value: string) => void;
   onAction: (action: JsonTransform) => void;
@@ -177,6 +209,48 @@ const indentGuidesPlugin = ViewPlugin.fromClass(
 );
 
 const setJsonDiagnosticEffect = StateEffect.define<JsonDiagnostic | null>();
+const setSchemaIssuesEffect = StateEffect.define<JsonSchemaIssue[]>();
+
+const jsonSchemaDiagnosticField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(decorations, tr) {
+    let next = decorations.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (effect.is(setSchemaIssuesEffect)) {
+        const list = effect.value;
+        if (!list.length || tr.state.doc.length === 0) {
+          next = Decoration.none;
+        } else {
+          const docLen = tr.state.doc.length;
+          const ranges = list
+            .map((issue) => ({
+              from: Math.max(0, Math.min(issue.from, docLen - 1)),
+              to: Math.max(1, Math.min(issue.to, docLen)),
+              cls:
+                issue.severity === "warning"
+                  ? "cm-json-schema-warning"
+                  : "cm-json-schema-error",
+            }))
+            .filter((r) => r.to > r.from)
+            .sort((a, b) => a.from - b.from || a.to - b.to);
+
+          const builder = new RangeSetBuilder<Decoration>();
+          let lastFrom = -1;
+          for (const r of ranges) {
+            if (r.from < lastFrom) continue;
+            lastFrom = r.from;
+            builder.add(r.from, r.to, Decoration.mark({ class: r.cls }));
+          }
+          next = builder.finish();
+        }
+      }
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 
 const jsonDiagnosticField = StateField.define<DecorationSet>({
   create() {
@@ -254,6 +328,10 @@ const lightChromeTheme = EditorView.theme({}, { dark: false });
 export function JsonEditor({
   value,
   fileName,
+  filePath,
+  workspaceRoot,
+  workspaceTree,
+  workspaceChangeTick = 0,
   resolvedTheme,
   onChange,
   onAction,
@@ -264,39 +342,129 @@ export function JsonEditor({
 }: JsonEditorProps) {
   const [cursorOffset, setCursorOffset] = useState(0);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [schemaMenuOpen, setSchemaMenuOpen] = useState(false);
   const [javaModalOpen, setJavaModalOpen] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
   const [diagnostic, setDiagnostic] = useState<JsonDiagnostic | null>(() =>
     diagnoseJsonSyntax(value),
   );
+  const [manualSchemaPath, setManualSchemaPath] = useState<string | null>(() =>
+    loadStoredSchemaBinding(filePath),
+  );
+  const [loadedSchema, setLoadedSchema] = useState<{
+    schema: JsonSchemaObject;
+    label: string;
+    source: "declared" | "bound";
+  } | null>(null);
+  const [schemaLoadError, setSchemaLoadError] = useState<string | null>(null);
+  const [schemaIssues, setSchemaIssues] = useState<JsonSchemaIssue[]>([]);
+  const [activeIssueIdx, setActiveIssueIdx] = useState(0);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
+  const schemaMenuRef = useRef<HTMLDivElement>(null);
+  const loadedSchemaRef = useRef<JsonSchemaObject | null>(null);
+  loadedSchemaRef.current = loadedSchema?.schema ?? null;
+  const tRef = useRef(t);
+  tRef.current = t;
 
-  // Debounced live syntax diagnostic
+  useEffect(() => {
+    setManualSchemaPath(loadStoredSchemaBinding(filePath));
+  }, [filePath]);
+
+  const declaredSchemaRef = useMemo(() => extractDeclaredSchemaRef(value), [value]);
+  const declaredIsRemote = Boolean(declaredSchemaRef && isRemoteSchemaRef(declaredSchemaRef));
+  const workspaceSchemaFiles = useMemo(
+    () => (workspaceTree ? listWorkspaceSchemaFiles(workspaceTree) : []),
+    [workspaceTree],
+  );
+
+  // Resolve & load external JSON Schema (manual binding overrides $schema declaration)
+  useEffect(() => {
+    let cancelled = false;
+    const declaredPath = declaredSchemaRef
+      ? resolveLocalSchemaPath(declaredSchemaRef, workspaceRoot, filePath)
+      : null;
+    const targetPath = manualSchemaPath || declaredPath;
+    const source: "declared" | "bound" = manualSchemaPath ? "bound" : "declared";
+
+    if (!targetPath) {
+      setLoadedSchema(null);
+      setSchemaLoadError(null);
+      return;
+    }
+
+    void readTextFile(targetPath)
+      .then((rawSchema) => {
+        if (cancelled) return;
+        const parsed: unknown = JSON.parse(rawSchema);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Root schema must be a JSON object");
+        }
+        setLoadedSchema({
+          schema: parsed as JsonSchemaObject,
+          label: baseName(targetPath),
+          source,
+        });
+        setSchemaLoadError(null);
+      })
+      .catch((reason) => {
+        if (cancelled) return;
+        setLoadedSchema(null);
+        setSchemaLoadError(String(reason));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [declaredSchemaRef, filePath, manualSchemaPath, workspaceChangeTick, workspaceRoot]);
+
+  // Debounced live syntax & JSON Schema diagnostic
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setDiagnostic(diagnoseJsonSyntax(value));
+      const syntaxDiag = diagnoseJsonSyntax(value);
+      setDiagnostic(syntaxDiag);
+      if (!syntaxDiag && loadedSchema?.schema) {
+        try {
+          const parsed: unknown = JSON.parse(value);
+          const issues = validateJsonAgainstSchema(value, parsed, loadedSchema.schema);
+          setSchemaIssues(issues);
+          setActiveIssueIdx((prev) => (issues.length === 0 ? 0 : Math.min(prev, issues.length - 1)));
+        } catch {
+          setSchemaIssues([]);
+        }
+      } else {
+        setSchemaIssues([]);
+      }
     }, 140);
     return () => window.clearTimeout(timer);
-  }, [value]);
+  }, [loadedSchema, value]);
 
-  // Push diagnostic decoration into CodeMirror state whenever diagnostic changes
+  // Push diagnostic decorations into CodeMirror state whenever diagnostics change
   useEffect(() => {
     const view = editorRef.current?.view;
     if (!view) return;
-    view.dispatch({ effects: setJsonDiagnosticEffect.of(diagnostic) });
-  }, [diagnostic, editorRef, value]);
+    view.dispatch({
+      effects: [
+        setJsonDiagnosticEffect.of(diagnostic),
+        setSchemaIssuesEffect.of(diagnostic ? [] : schemaIssues),
+      ],
+    });
+  }, [diagnostic, editorRef, schemaIssues, value]);
 
-  // Close Smart Tools dropdown on outside click or Escape
+  // Close Smart Tools / Schema dropdowns on outside click or Escape
   useEffect(() => {
-    if (!toolsMenuOpen) return;
+    if (!toolsMenuOpen && !schemaMenuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (toolsMenuRef.current && !toolsMenuRef.current.contains(event.target as Node)) {
         setToolsMenuOpen(false);
+      }
+      if (schemaMenuRef.current && !schemaMenuRef.current.contains(event.target as Node)) {
+        setSchemaMenuOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setToolsMenuOpen(false);
+        setSchemaMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -305,7 +473,7 @@ export function JsonEditor({
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [toolsMenuOpen]);
+  }, [schemaMenuOpen, toolsMenuOpen]);
 
   const escapedPayloadDetected = useMemo(
     () => !diagnostic && isEscapedJsonStringPayload(value),
@@ -328,6 +496,103 @@ export function JsonEditor({
     [],
   );
 
+  const schemaCompletionExtension = useMemo(
+    () =>
+      autocompletion({
+        activateOnTyping: true,
+        override: [
+          (context: CompletionContext): CompletionResult | null => {
+            const schema = loadedSchemaRef.current;
+            if (!schema) return null;
+            const doc = context.state.doc.toString();
+            const res = getJsonSchemaCompletions(doc, context.pos, schema);
+            if (!res) return null;
+            const translateFn = tRef.current;
+            const options: Completion[] = res.items.map((item) => ({
+              label: item.label,
+              apply: item.insertText,
+              type: item.kind === "property" ? "property" : "enum",
+              detail: [item.required ? translateFn("必填") : undefined, item.detail]
+                .filter(Boolean)
+                .join(" · "),
+              info: item.info,
+              boost: item.boost,
+            }));
+            return {
+              from: res.from,
+              to: res.to,
+              options,
+              validFor: /^[A-Za-z0-9_$-]*$/,
+            };
+          },
+        ],
+      }),
+    [],
+  );
+
+  const schemaHoverExtension = useMemo(
+    () =>
+      hoverTooltip((view, pos): Tooltip | null => {
+        const schema = loadedSchemaRef.current;
+        if (!schema) return null;
+        const info = getJsonSchemaHover(view.state.doc.toString(), pos, schema);
+        if (!info) return null;
+        const translateFn = tRef.current;
+        return {
+          pos: info.from,
+          end: info.to,
+          above: true,
+          create() {
+            const dom = document.createElement("div");
+            dom.className = "cm-json-schema-tooltip";
+
+            const header = document.createElement("div");
+            header.className = "cm-schema-tip-header";
+            const pathEl = document.createElement("span");
+            pathEl.className = "cm-schema-tip-path";
+            pathEl.textContent = info.title ? `${info.title} (${info.path})` : info.path;
+            header.appendChild(pathEl);
+
+            if (info.typeLabel) {
+              const typeEl = document.createElement("span");
+              typeEl.className = "cm-schema-tip-type";
+              typeEl.textContent = info.typeLabel;
+              header.appendChild(typeEl);
+            }
+            if (info.required) {
+              const reqEl = document.createElement("span");
+              reqEl.className = "cm-schema-tip-req";
+              reqEl.textContent = translateFn("必填");
+              header.appendChild(reqEl);
+            }
+            dom.appendChild(header);
+
+            if (info.description) {
+              const desc = document.createElement("div");
+              desc.className = "cm-schema-tip-desc";
+              desc.textContent = info.description;
+              dom.appendChild(desc);
+            }
+            if (info.enumValues && info.enumValues.length > 0) {
+              const enumEl = document.createElement("div");
+              enumEl.className = "cm-schema-tip-meta";
+              enumEl.textContent = `enum: ${info.enumValues.join(" | ")}`;
+              dom.appendChild(enumEl);
+            }
+            if (info.defaultValue !== undefined) {
+              const defEl = document.createElement("div");
+              defEl.className = "cm-schema-tip-meta";
+              defEl.textContent = `default: ${info.defaultValue}`;
+              dom.appendChild(defEl);
+            }
+
+            return { dom };
+          },
+        };
+      }),
+    [],
+  );
+
   const extensions = useMemo(() => {
     const isDark = resolvedTheme === "dark";
     return [
@@ -336,11 +601,14 @@ export function JsonEditor({
       rainbowBracketsPlugin,
       indentGuidesPlugin,
       jsonDiagnosticField,
+      jsonSchemaDiagnosticField,
+      schemaCompletionExtension,
+      schemaHoverExtension,
       selectionListener,
       isDark ? darkChromeTheme : lightChromeTheme,
       syntaxHighlighting(isDark ? oneDarkHighlightStyle : defaultHighlightStyle),
     ];
-  }, [resolvedTheme, selectionListener]);
+  }, [resolvedTheme, schemaCompletionExtension, schemaHoverExtension, selectionListener]);
 
   const jumpToOffset = useCallback(
     (offset: number, selectEnd?: number) => {
@@ -374,6 +642,37 @@ export function JsonEditor({
   const runSmartAction = (action: JsonTransform) => {
     setToolsMenuOpen(false);
     onAction(action);
+  };
+
+  const handleBindSchemaPath = (path: string | null) => {
+    setManualSchemaPath(path);
+    if (filePath) {
+      saveStoredSchemaBinding(filePath, path);
+    }
+    setSchemaMenuOpen(false);
+  };
+
+  const handleChooseLocalSchemaFile = async () => {
+    setSchemaMenuOpen(false);
+    if (!isDesktopRuntime()) return;
+    try {
+      const picked = await chooseDocumentFile(t("绑定 JSON Schema"), "JSON Schema");
+      if (typeof picked === "string") {
+        handleBindSchemaPath(picked);
+      }
+    } catch (reason) {
+      setSchemaLoadError(String(reason));
+    }
+  };
+
+  const jumpToSchemaIssue = (index: number) => {
+    if (schemaIssues.length === 0) return;
+    const normalized = (index + schemaIssues.length) % schemaIssues.length;
+    setActiveIssueIdx(normalized);
+    const issue = schemaIssues[normalized];
+    if (issue) {
+      jumpToOffset(issue.from, issue.to);
+    }
   };
 
   const handleFoldDepth = (depth: number) => {
@@ -539,6 +838,138 @@ export function JsonEditor({
             </button>
           </div>
 
+          <div className="json-tools-dropdown-wrap" ref={schemaMenuRef}>
+            <button
+              type="button"
+              className={`tool-btn json-schema-btn ${
+                loadedSchema
+                  ? schemaIssues.length > 0
+                    ? "is-error"
+                    : "is-valid"
+                  : schemaLoadError || declaredIsRemote
+                    ? "is-warn"
+                    : ""
+              } ${schemaMenuOpen ? "is-active" : ""}`}
+              aria-expanded={schemaMenuOpen}
+              aria-haspopup="menu"
+              title={
+                loadedSchema
+                  ? `${loadedSchema.label} · ${
+                      schemaIssues.length === 0
+                        ? t("Schema 校验通过")
+                        : t("Schema：{count} 项问题", { count: schemaIssues.length })
+                    }`
+                  : t("绑定 JSON Schema")
+              }
+              onClick={() => setSchemaMenuOpen((open) => !open)}
+            >
+              {loadedSchema && schemaIssues.length === 0 ? (
+                <CheckCircle2 size={12.5} strokeWidth={2} />
+              ) : (
+                <FileCheck2 size={12.5} strokeWidth={1.9} />
+              )}
+              <span>
+                {loadedSchema
+                  ? schemaIssues.length > 0
+                    ? t("Schema：{count} 项问题", { count: schemaIssues.length })
+                    : `Schema ✓`
+                  : "Schema"}
+              </span>
+              <ChevronDown size={11.5} strokeWidth={2} />
+            </button>
+
+            {schemaMenuOpen && (
+              <div className="json-tools-popover json-schema-popover" role="menu">
+                {loadedSchema && (
+                  <div className="json-schema-active-banner">
+                    <div className="json-schema-active-name">{loadedSchema.label}</div>
+                    <div className="json-schema-active-meta">
+                      {loadedSchema.source === "declared"
+                        ? t("自动检测（$schema）")
+                        : t("绑定 JSON Schema")}
+                      {" · "}
+                      {schemaIssues.length === 0
+                        ? t("Schema 校验通过")
+                        : t("Schema：{count} 项问题", { count: schemaIssues.length })}
+                    </div>
+                  </div>
+                )}
+
+                {declaredIsRemote && !manualSchemaPath && (
+                  <div className="json-schema-hint-box">
+                    {t("远程 $schema 地址不支持离线拉取，请在下方绑定本地 Schema 文件")}
+                  </div>
+                )}
+
+                {schemaLoadError && (
+                  <div className="json-schema-error-box">
+                    {t("加载 Schema 失败：{reason}", { reason: schemaLoadError })}
+                  </div>
+                )}
+
+                <div className="json-schema-section-label">{t("工作区内的 Schema 文件")}</div>
+                {workspaceSchemaFiles.length > 0 ? (
+                  workspaceSchemaFiles.slice(0, 12).map((node) => {
+                    const rel = workspaceRoot ? relativePath(workspaceRoot, node.path) : node.name;
+                    const isBound = manualSchemaPath === node.path;
+                    return (
+                      <button
+                        key={node.path}
+                        type="button"
+                        className={`menu-item ${isBound ? "is-selected" : ""}`}
+                        role="menuitem"
+                        onClick={() => handleBindSchemaPath(node.path)}
+                      >
+                        <span className="menu-item-icon">
+                          {isBound ? <Check size={13} strokeWidth={2.2} /> : <FileCheck2 size={13} strokeWidth={1.85} />}
+                        </span>
+                        <span className="menu-item-label" title={rel}>
+                          {rel}
+                        </span>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div className="json-schema-empty">{t("未发现工作区 Schema 文件")}</div>
+                )}
+
+                {isDesktopRuntime() && (
+                  <>
+                    <div className="menu-separator" role="separator" />
+                    <button
+                      type="button"
+                      className="menu-item"
+                      role="menuitem"
+                      onClick={() => void handleChooseLocalSchemaFile()}
+                    >
+                      <span className="menu-item-icon">
+                        <FolderOpen size={13.5} strokeWidth={1.85} />
+                      </span>
+                      <span className="menu-item-label">{t("选择本地 Schema 文件…")}</span>
+                    </button>
+                  </>
+                )}
+
+                {manualSchemaPath && (
+                  <>
+                    <div className="menu-separator" role="separator" />
+                    <button
+                      type="button"
+                      className="menu-item is-danger"
+                      role="menuitem"
+                      onClick={() => handleBindSchemaPath(null)}
+                    >
+                      <span className="menu-item-icon">
+                        <Unlink2 size={13.5} strokeWidth={1.85} />
+                      </span>
+                      <span className="menu-item-label">{t("解除 Schema 绑定")}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
           {onExportCsv && (
             <>
               <span className="topbar-divider" aria-hidden="true" />
@@ -620,6 +1051,55 @@ export function JsonEditor({
           )}
         </div>
       )}
+
+      {/* Live JSON Schema Diagnostics Banner */}
+      {!diagnostic && schemaIssues.length > 0 && (() => {
+        const currentIssue = schemaIssues[Math.min(activeIssueIdx, schemaIssues.length - 1)];
+        return (
+          <div className="json-diagnostic-bar is-schema" role="status" data-testid="json-schema-banner">
+            <button
+              type="button"
+              className="json-diagnostic-jump"
+              onClick={() => jumpToOffset(currentIssue.from, currentIssue.to)}
+            >
+              <AlertTriangle size={13.5} strokeWidth={2} />
+              <span className="json-diagnostic-loc">
+                {t("第 {line} 行，第 {col} 列", {
+                  line: currentIssue.line,
+                  col: currentIssue.column,
+                })}
+              </span>
+              <span className="json-schema-issue-path">{currentIssue.jsonPath}</span>
+              <span className="json-diagnostic-msg">
+                {t(currentIssue.messageKey, currentIssue.messageParams)}
+              </span>
+            </button>
+            <div className="json-schema-nav">
+              <span className="json-schema-counter">
+                {Math.min(activeIssueIdx + 1, schemaIssues.length)} / {schemaIssues.length}
+              </span>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title={t("上一个问题")}
+                aria-label={t("上一个问题")}
+                onClick={() => jumpToSchemaIssue(activeIssueIdx - 1)}
+              >
+                <ChevronLeft size={13} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                title={t("下一个问题")}
+                aria-label={t("下一个问题")}
+                onClick={() => jumpToSchemaIssue(activeIssueIdx + 1)}
+              >
+                <ChevronRight size={13} strokeWidth={2} />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Escaped JSON String Hint Banner (Common for Redis / Java Log Payloads) */}
       {escapedPayloadDetected && (

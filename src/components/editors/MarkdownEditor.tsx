@@ -5,12 +5,20 @@ import {
   useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
+import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import {
+  HighlightStyle,
+  foldAll,
+  syntaxHighlighting,
+  unfoldAll,
+} from "@codemirror/language";
+import { EditorView } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -24,6 +32,8 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Code,
   Copy,
   FileCode2,
@@ -728,9 +738,27 @@ export interface MarkdownEditorProps {
   onOpenLink: (href: string) => void;
   onOpenImage?: (src: string, alt?: string) => void;
   onPasteImage?: (payload: { base64Data: string; ext: string }) => Promise<string | null>;
-  textareaRef: RefObject<HTMLTextAreaElement>;
+  editorRef?: RefObject<ReactCodeMirrorRef>;
+  textareaRef?: RefObject<HTMLTextAreaElement>;
   t: Translator;
 }
+
+const markdownHighlightStyle = HighlightStyle.define([
+  { tag: tags.heading1, color: "var(--accent)", fontWeight: "700", fontSize: "1.18em" },
+  { tag: tags.heading2, color: "var(--accent)", fontWeight: "700", fontSize: "1.1em" },
+  { tag: tags.heading3, color: "var(--accent)", fontWeight: "680", fontSize: "1.04em" },
+  { tag: [tags.heading4, tags.heading5, tags.heading6, tags.heading], color: "var(--accent)", fontWeight: "650" },
+  { tag: tags.strong, fontWeight: "700", color: "var(--text-primary)" },
+  { tag: tags.emphasis, fontStyle: "italic", color: "var(--text-primary)" },
+  { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--text-muted)" },
+  { tag: [tags.link, tags.url], color: "var(--accent)", textDecoration: "underline" },
+  { tag: tags.monospace, color: "var(--hl-string)", backgroundColor: "var(--bg-code)", borderRadius: "3px" },
+  { tag: tags.quote, color: "var(--text-secondary)", fontStyle: "italic" },
+  { tag: [tags.list, tags.keyword], color: "var(--hl-keyword)", fontWeight: "600" },
+  { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator, tags.punctuation], color: "var(--text-muted)" },
+  { tag: tags.string, color: "var(--hl-string)" },
+  { tag: tags.comment, color: "var(--hl-comment)", fontStyle: "italic" },
+]);
 
 export function MarkdownEditor({
   value,
@@ -747,12 +775,14 @@ export function MarkdownEditor({
   onOpenLink,
   onOpenImage,
   onPasteImage,
-  textareaRef,
+  editorRef,
   t,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
+  const internalEditorRef = useRef<ReactCodeMirrorRef>(null);
+  const activeEditorRef = editorRef ?? internalEditorRef;
   const outlineRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const syncLockRef = useRef<"editor" | "preview" | null>(null);
   const syncTimerRef = useRef<number>();
@@ -760,9 +790,23 @@ export function MarkdownEditor({
   const clickLockUntilRef = useRef<number>(0);
   const filePathRef = useRef<string | undefined>(filePath);
   filePathRef.current = filePath;
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const lastLocalDocRef = useRef(value);
+  const syncScrollRef = useRef(syncScroll);
+  syncScrollRef.current = syncScroll;
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  const onPasteImageRef = useRef(onPasteImage);
+  onPasteImageRef.current = onPasteImage;
+  const tRef = useRef(t);
+  tRef.current = t;
   const [splitRatio, setSplitRatio] = useState(50);
   const [dragging, setDragging] = useState(false);
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
+  const [wordWrap, setWordWrap] = useState(true);
+  const [showLineNumbers, setShowLineNumbers] = useState(true);
+  const [cmReadyTick, setCmReadyTick] = useState(0);
 
   const headings = useMemo(() => extractMarkdownHeadings(value), [value]);
 
@@ -843,33 +887,39 @@ export function MarkdownEditor({
     }, 80);
   };
 
-  const handleEditorScroll = () => {
-    const editor = textareaRef.current;
-    if (editor && gutterRef.current) {
-      gutterRef.current.scrollTop = editor.scrollTop;
+  const handleEditorScroll = useCallback(() => {
+    if (!syncScrollRef.current || viewModeRef.current !== "split" || syncLockRef.current === "preview") {
+      return;
     }
-    if (!syncScroll || viewMode !== "split" || syncLockRef.current === "preview") return;
+    const scroller = activeEditorRef.current?.view?.scrollDOM;
     const preview = previewRef.current;
-    if (!editor || !preview) return;
-    const maxEditor = editor.scrollHeight - editor.clientHeight;
+    if (!scroller || !preview) return;
+    const maxEditor = scroller.scrollHeight - scroller.clientHeight;
     const maxPreview = preview.scrollHeight - preview.clientHeight;
     if (maxEditor <= 0 || maxPreview <= 0) return;
     syncLockRef.current = "editor";
-    preview.scrollTop = (editor.scrollTop / maxEditor) * maxPreview;
+    preview.scrollTop = (scroller.scrollTop / maxEditor) * maxPreview;
     scheduleUnlock();
-  };
+  }, [activeEditorRef]);
+
+  useEffect(() => {
+    const scroller = activeEditorRef.current?.view?.scrollDOM;
+    if (!scroller) return;
+    scroller.addEventListener("scroll", handleEditorScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", handleEditorScroll);
+  }, [activeEditorRef, cmReadyTick, filePath, handleEditorScroll, viewMode]);
 
   const handlePreviewScroll = () => {
     scheduleScrollSpy();
     if (!syncScroll || viewMode !== "split" || syncLockRef.current === "editor") return;
-    const editor = textareaRef.current;
+    const scroller = activeEditorRef.current?.view?.scrollDOM;
     const preview = previewRef.current;
-    if (!editor || !preview) return;
-    const maxEditor = editor.scrollHeight - editor.clientHeight;
+    if (!scroller || !preview) return;
+    const maxEditor = scroller.scrollHeight - scroller.clientHeight;
     const maxPreview = preview.scrollHeight - preview.clientHeight;
     if (maxEditor <= 0 || maxPreview <= 0) return;
     syncLockRef.current = "preview";
-    editor.scrollTop = (preview.scrollTop / maxPreview) * maxEditor;
+    scroller.scrollTop = (preview.scrollTop / maxPreview) * maxEditor;
     scheduleUnlock();
   };
 
@@ -906,210 +956,217 @@ export function MarkdownEditor({
     }
   };
 
-  const gutterRef = useRef<HTMLDivElement>(null);
-  const [wordWrap, setWordWrap] = useState(true);
-  const [showLineNumbers, setShowLineNumbers] = useState(false);
-  const undoStackRef = useRef<TextEditResult[]>([]);
-  const redoStackRef = useRef<TextEditResult[]>([]);
-  const lineCount = useMemo(() => value.split("\n").length, [value]);
-
   useEffect(() => {
-    undoStackRef.current = [];
-    redoStackRef.current = [];
-  }, [filePath]);
-
-  const restoreHistorySnapshot = useCallback(
-    (snapshot: TextEditResult) => {
-      onChange(snapshot.value);
-      window.requestAnimationFrame(() => {
-        const textarea = textareaRef.current;
-        if (!textarea) return;
-        textarea.focus();
-        textarea.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd);
+    const view = activeEditorRef.current?.view;
+    if (!view) {
+      lastLocalDocRef.current = value;
+      return;
+    }
+    const currentDoc = view.state.doc.toString();
+    if (value !== currentDoc && value !== lastLocalDocRef.current) {
+      lastLocalDocRef.current = value;
+      const diff = computeMinimalTextDiff(currentDoc, value);
+      view.dispatch({
+        changes: { from: diff.start, to: diff.end, insert: diff.inserted },
       });
-    },
-    [onChange, textareaRef],
-  );
+    }
+  }, [activeEditorRef, cmReadyTick, value]);
 
   const applyTextEdit = useCallback(
-    (result: TextEditResult) => {
-      const textarea = textareaRef.current;
-      const prevSnapshot: TextEditResult = {
-        value,
-        selectionStart: textarea?.selectionStart ?? 0,
-        selectionEnd: textarea?.selectionEnd ?? 0,
-      };
-
-      // Try browser-native execCommand("insertText") on minimal diff so native Ctrl+Z stack stays intact
-      let usedNative = false;
-      if (textarea && typeof document.execCommand === "function") {
-        try {
-          const diff = computeMinimalTextDiff(value, result.value);
-          textarea.focus();
-          textarea.setSelectionRange(diff.start, diff.end);
-          usedNative = document.execCommand("insertText", false, diff.inserted);
-        } catch {
-          usedNative = false;
-        }
+    (result: TextEditResult, targetView?: EditorView) => {
+      const view = targetView ?? activeEditorRef.current?.view;
+      if (view) {
+        const currentDoc = view.state.doc.toString();
+        const diff = computeMinimalTextDiff(currentDoc, result.value);
+        view.dispatch({
+          changes: { from: diff.start, to: diff.end, insert: diff.inserted },
+          selection: { anchor: result.selectionStart, head: result.selectionEnd },
+          scrollIntoView: true,
+        });
+        view.focus();
+        return;
       }
-
-      if (!usedNative) {
-        undoStackRef.current = [...undoStackRef.current.slice(-49), prevSnapshot];
-        redoStackRef.current = [];
-        onChange(result.value);
-      }
-
-      window.requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.focus();
-        el.setSelectionRange(result.selectionStart, result.selectionEnd);
-      });
+      onChange(result.value);
     },
-    [onChange, textareaRef, value],
+    [activeEditorRef, onChange],
   );
+
+  const applyTextEditRef = useRef(applyTextEdit);
+  applyTextEditRef.current = applyTextEdit;
 
   const runToolbarEdit = useCallback(
     (builder: (text: string, start: number, end: number) => TextEditResult) => {
-      const textarea = textareaRef.current;
-      const start = textarea?.selectionStart ?? value.length;
-      const end = textarea?.selectionEnd ?? value.length;
-      applyTextEdit(builder(value, start, end));
+      const view = activeEditorRef.current?.view;
+      const doc = view ? view.state.doc.toString() : valueRef.current;
+      const start = view ? view.state.selection.main.from : doc.length;
+      const end = view ? view.state.selection.main.to : doc.length;
+      applyTextEdit(builder(doc, start, end), view ?? undefined);
     },
-    [applyTextEdit, textareaRef, value],
+    [activeEditorRef, applyTextEdit],
   );
 
-  const handleTextareaKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-      const textarea = event.currentTarget;
-      const start = textarea.selectionStart ?? 0;
-      const end = textarea.selectionEnd ?? 0;
-      const mod = event.ctrlKey || event.metaKey;
+  const handleFoldAll = useCallback(() => {
+    const view = activeEditorRef.current?.view;
+    if (view) {
+      foldAll(view);
+      view.focus();
+    }
+  }, [activeEditorRef]);
 
-      if (mod && !event.altKey) {
-        const lower = event.key.toLowerCase();
-        if (lower === "z" && !event.shiftKey && undoStackRef.current.length > 0) {
-          event.preventDefault();
-          event.stopPropagation();
-          const prev = undoStackRef.current.pop()!;
-          redoStackRef.current.push({ value, selectionStart: start, selectionEnd: end });
-          restoreHistorySnapshot(prev);
-          return;
-        }
-        if (
-          (lower === "y" || (lower === "z" && event.shiftKey)) &&
-          redoStackRef.current.length > 0
-        ) {
-          event.preventDefault();
-          event.stopPropagation();
-          const next = redoStackRef.current.pop()!;
-          undoStackRef.current.push({ value, selectionStart: start, selectionEnd: end });
-          restoreHistorySnapshot(next);
-          return;
-        }
-      }
+  const handleUnfoldAll = useCallback(() => {
+    const view = activeEditorRef.current?.view;
+    if (view) {
+      unfoldAll(view);
+      view.focus();
+    }
+  }, [activeEditorRef]);
 
-      if (mod && !event.altKey && !event.shiftKey) {
-        const lower = event.key.toLowerCase();
-        if (lower === "b") {
-          event.preventDefault();
-          event.stopPropagation();
-          applyTextEdit(wrapMarkdownSelection(value, start, end, "**", "**", t("粗体")));
-          return;
-        }
-        if (lower === "i") {
-          event.preventDefault();
-          event.stopPropagation();
-          applyTextEdit(wrapMarkdownSelection(value, start, end, "*", "*", t("斜体")));
-          return;
-        }
-        if (lower === "k") {
-          event.preventDefault();
-          event.stopPropagation();
-          applyTextEdit(insertMarkdownLink(value, start, end));
-          return;
-        }
-        if (event.key === "`") {
-          event.preventDefault();
-          event.stopPropagation();
-          applyTextEdit(wrapMarkdownSelection(value, start, end, "`", "`", "code"));
-          return;
-        }
-      }
+  const cmExtensions = useMemo(() => {
+    const editorLabel = t("文件编辑器");
+    const domHandlers = EditorView.domEventHandlers({
+      keydown: (event, view) => {
+        if (event.isComposing || event.keyCode === 229) return false;
+        const doc = view.state.doc.toString();
+        const start = view.state.selection.main.from;
+        const end = view.state.selection.main.to;
+        const mod = event.ctrlKey || event.metaKey;
+        const translateFn = tRef.current;
 
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "x") {
+        if (mod && !event.altKey && !event.shiftKey) {
+          const lower = event.key.toLowerCase();
+          if (lower === "b") {
+            event.preventDefault();
+            event.stopPropagation();
+            applyTextEditRef.current(
+              wrapMarkdownSelection(doc, start, end, "**", "**", translateFn("粗体")),
+              view,
+            );
+            return true;
+          }
+          if (lower === "i") {
+            event.preventDefault();
+            event.stopPropagation();
+            applyTextEditRef.current(
+              wrapMarkdownSelection(doc, start, end, "*", "*", translateFn("斜体")),
+              view,
+            );
+            return true;
+          }
+          if (lower === "k") {
+            event.preventDefault();
+            event.stopPropagation();
+            applyTextEditRef.current(insertMarkdownLink(doc, start, end), view);
+            return true;
+          }
+          if (event.key === "`") {
+            event.preventDefault();
+            event.stopPropagation();
+            applyTextEditRef.current(
+              wrapMarkdownSelection(doc, start, end, "`", "`", "code"),
+              view,
+            );
+            return true;
+          }
+        }
+
+        if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "x") {
+          event.preventDefault();
+          event.stopPropagation();
+          applyTextEditRef.current(
+            wrapMarkdownSelection(doc, start, end, "~~", "~~", translateFn("删除线")),
+            view,
+          );
+          return true;
+        }
+
+        if (event.key === "Tab" && !mod && !event.altKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          applyTextEditRef.current(indentMarkdownLines(doc, start, end, event.shiftKey), view);
+          return true;
+        }
+
+        if (event.key === "Enter" && !mod && !event.altKey && !event.shiftKey) {
+          const continued = continueMarkdownListOnEnter(doc, start, end);
+          if (continued) {
+            event.preventDefault();
+            event.stopPropagation();
+            applyTextEditRef.current(continued, view);
+            return true;
+          }
+        }
+
+        return false;
+      },
+      paste: (event, view) => {
+        const pasteCb = onPasteImageRef.current;
+        if (!pasteCb) return false;
+        const items = Array.from(event.clipboardData?.items ?? []);
+        const imageItem = items.find((item) => item.type.startsWith("image/"));
+        if (!imageItem) return false;
+
+        const file = imageItem.getAsFile();
+        if (!file) return false;
+
         event.preventDefault();
-        event.stopPropagation();
-        applyTextEdit(wrapMarkdownSelection(value, start, end, "~~", "~~", t("删除线")));
-        return;
-      }
+        const originFilePath = filePathRef.current;
+        const start = view.state.selection.main.from;
+        const end = view.state.selection.main.to;
+        const rawExt = file.type.split("/")[1]?.toLowerCase() ?? "png";
+        const ext =
+          rawExt === "jpeg"
+            ? "jpg"
+            : ["png", "jpg", "gif", "webp"].includes(rawExt)
+              ? rawExt
+              : "png";
 
-      if (event.key === "Tab" && !mod && !event.altKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        applyTextEdit(indentMarkdownLines(value, start, end, event.shiftKey));
-        return;
-      }
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (filePathRef.current !== originFilePath) return;
+          const result = typeof reader.result === "string" ? reader.result : "";
+          const commaIdx = result.indexOf(",");
+          const base64Data = commaIdx >= 0 ? result.slice(commaIdx + 1) : "";
+          if (!base64Data) return;
 
-      if (event.key === "Enter" && !mod && !event.altKey && !event.shiftKey) {
-        const continued = continueMarkdownListOnEnter(value, start, end);
-        if (continued) {
-          event.preventDefault();
-          event.stopPropagation();
-          applyTextEdit(continued);
-        }
-      }
-    },
-    [applyTextEdit, restoreHistorySnapshot, t, value],
-  );
-
-  const handleTextareaPaste = useCallback(
-    (event: ClipboardEvent<HTMLTextAreaElement>) => {
-      if (!onPasteImage) return;
-      const items = Array.from(event.clipboardData?.items ?? []);
-      const imageItem = items.find((item) => item.type.startsWith("image/"));
-      if (!imageItem) return;
-
-      const file = imageItem.getAsFile();
-      if (!file) return;
-
-      event.preventDefault();
-      const originFilePath = filePathRef.current;
-      const textarea = event.currentTarget;
-      const start = textarea.selectionStart ?? value.length;
-      const end = textarea.selectionEnd ?? value.length;
-      const rawExt = file.type.split("/")[1]?.toLowerCase() ?? "png";
-      const ext = rawExt === "jpeg" ? "jpg" : ["png", "jpg", "gif", "webp"].includes(rawExt) ? rawExt : "png";
-
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (filePathRef.current !== originFilePath) return;
-        const result = typeof reader.result === "string" ? reader.result : "";
-        const commaIdx = result.indexOf(",");
-        const base64Data = commaIdx >= 0 ? result.slice(commaIdx + 1) : "";
-        if (!base64Data) return;
-
-        void onPasteImage({ base64Data, ext }).then((relSrc) => {
-          if (!relSrc || filePathRef.current !== originFilePath) return;
-          const markdownImg = `![${t("截图")}](${relSrc})`;
-          const currentVal = textareaRef.current?.value ?? value;
-          const safeStart = Math.min(start, currentVal.length);
-          const safeEnd = Math.min(end, currentVal.length);
-          const nextValue =
-            currentVal.slice(0, safeStart) + markdownImg + currentVal.slice(safeEnd);
-          const nextPos = safeStart + markdownImg.length;
-          applyTextEdit({
-            value: nextValue,
-            selectionStart: nextPos,
-            selectionEnd: nextPos,
+          void pasteCb({ base64Data, ext }).then((relSrc) => {
+            if (!relSrc || filePathRef.current !== originFilePath) return;
+            const liveView = activeEditorRef.current?.view;
+            const currentVal = liveView ? liveView.state.doc.toString() : valueRef.current;
+            const markdownImg = `![${tRef.current("截图")}](${relSrc})`;
+            const safeStart = Math.min(start, currentVal.length);
+            const safeEnd = Math.min(end, currentVal.length);
+            const nextValue =
+              currentVal.slice(0, safeStart) + markdownImg + currentVal.slice(safeEnd);
+            const nextPos = safeStart + markdownImg.length;
+            applyTextEditRef.current(
+              {
+                value: nextValue,
+                selectionStart: nextPos,
+                selectionEnd: nextPos,
+              },
+              liveView ?? undefined,
+            );
           });
-        });
-      };
-      reader.readAsDataURL(file);
-    },
-    [applyTextEdit, onPasteImage, t, textareaRef, value],
-  );
+        };
+        reader.readAsDataURL(file);
+        return true;
+      },
+    });
+
+    const exts = [
+      markdown({ base: markdownLanguage }),
+      syntaxHighlighting(markdownHighlightStyle),
+      EditorView.contentAttributes.of({
+        "aria-label": editorLabel,
+        "data-editor-kind": "markdown-cm",
+      }),
+      domHandlers,
+    ];
+    if (wordWrap) {
+      exts.push(EditorView.lineWrapping);
+    }
+    return exts;
+  }, [activeEditorRef, t, wordWrap]);
 
   return (
     <div ref={containerRef} className={`markdown-stage is-${viewMode}`}>
@@ -1224,6 +1281,25 @@ export function MarkdownEditor({
             <div className="md-toolbar-group is-right">
               <button
                 type="button"
+                className="md-fmt-btn"
+                title={t("全部折叠")}
+                aria-label={t("全部折叠")}
+                onClick={handleFoldAll}
+              >
+                <ChevronsDownUp size={13} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={t("全部展开")}
+                aria-label={t("全部展开")}
+                onClick={handleUnfoldAll}
+              >
+                <ChevronsUpDown size={13} strokeWidth={2} />
+              </button>
+              <span className="topbar-divider" aria-hidden="true" />
+              <button
+                type="button"
                 className={`md-fmt-btn ${showLineNumbers ? "is-active" : ""}`}
                 title={t("行号")}
                 aria-label={t("行号")}
@@ -1246,29 +1322,35 @@ export function MarkdownEditor({
           </div>
 
           <div className="source-editor-body">
-            {showLineNumbers && (
-              <div ref={gutterRef} className="source-line-gutter" aria-hidden="true">
-                {Array.from({ length: lineCount }, (_, idx) => (
-                  <div key={idx} className="source-line-num">
-                    {idx + 1}
-                  </div>
-                ))}
-              </div>
-            )}
-            <textarea
-              ref={textareaRef}
-              className={`source-textarea ${wordWrap ? "" : "is-nowrap"} ${showLineNumbers ? "has-gutter" : ""}`}
-              aria-label={t("文件编辑器")}
+            <CodeMirror
+              key={filePath ?? "markdown-doc"}
+              ref={activeEditorRef}
               value={value}
-              onChange={(event) => {
-                redoStackRef.current = [];
-                onChange(event.target.value);
-              }}
-              onKeyDown={handleTextareaKeyDown}
-              onPaste={handleTextareaPaste}
-              onScroll={handleEditorScroll}
+              height="100%"
+              className={`markdown-cm-editor ${showLineNumbers ? "has-line-numbers" : "no-line-numbers"}`}
+              theme="none"
               placeholder={t("开始输入内容…")}
-              spellCheck={false}
+              extensions={cmExtensions}
+              basicSetup={{
+                lineNumbers: showLineNumbers,
+                foldGutter: true,
+                highlightActiveLine: true,
+                highlightActiveLineGutter: showLineNumbers,
+                bracketMatching: true,
+                closeBrackets: true,
+                autocompletion: false,
+                searchKeymap: false,
+                indentOnInput: true,
+              }}
+              onCreateEditor={(view) => {
+                lastLocalDocRef.current = view.state.doc.toString();
+                setCmReadyTick((n) => n + 1);
+              }}
+              onChange={(nextVal) => {
+                if (nextVal === lastLocalDocRef.current && nextVal === valueRef.current) return;
+                lastLocalDocRef.current = nextVal;
+                onChange(nextVal);
+              }}
             />
           </div>
         </div>

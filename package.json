@@ -1,7 +1,7 @@
 {
   "name": "folio",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "轻量化的md、text、csv和json阅读器",
   "type": "module",
   "scripts": {
@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/language": "^6.12.4",
     "@codemirror/state": "^6.7.6",
     "@codemirror/theme-one-dark": "^6.1.3",

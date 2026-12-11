@@ -24,11 +24,13 @@ describe("new Folio productivity enhancements", () => {
     saveStoredSession({
       root: "D:\\Docs",
       tabPaths: ["D:\\Docs\\a.md", "D:\\Docs\\b.json"],
+      pinnedPaths: ["D:\\Docs\\a.md"],
       activeTabPath: "D:\\Docs\\b.json",
     });
     expect(loadStoredSession()).toEqual({
       root: "D:\\Docs",
       tabPaths: ["D:\\Docs\\a.md", "D:\\Docs\\b.json"],
+      pinnedPaths: ["D:\\Docs\\a.md"],
       activeTabPath: "D:\\Docs\\b.json",
     });
     saveStoredSession(null);
