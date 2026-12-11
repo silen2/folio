@@ -1140,6 +1140,29 @@ export function deleteJsonNodeAtPath(
   return root;
 }
 
+export function moveArrayItemInJson(
+  root: unknown,
+  parentSegments: readonly (string | number)[],
+  fromIndex: number,
+  toIndex: number,
+): unknown {
+  const parent = getJsonValueAtPath(root, parentSegments);
+  if (!Array.isArray(parent)) return root;
+  if (
+    fromIndex < 0 ||
+    fromIndex >= parent.length ||
+    toIndex < 0 ||
+    toIndex >= parent.length ||
+    fromIndex === toIndex
+  ) {
+    return root;
+  }
+  const nextArr = [...parent];
+  const [moved] = nextArr.splice(fromIndex, 1);
+  nextArr.splice(toIndex, 0, moved);
+  return setJsonValueAtPath(root, parentSegments, nextArr);
+}
+
 export function renameJsonKeyAtPath(
   root: unknown,
   parentSegments: readonly (string | number)[],

@@ -285,6 +285,7 @@
   font-weight: 550;
 }
 
+.statusbar-button.is-modified,
 .statusbar-button.is-zoom.is-modified,
 .statusbar-button.is-zoom.is-open {
   background: var(--accent-soft);

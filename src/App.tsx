@@ -11,7 +11,7 @@ import {
 } from "react";
 import type { ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import type { AgGridReact } from "ag-grid-react";
-import { FolderInput, Minimize2 } from "lucide-react";
+import { FolderInput, FolderOpen, Home, Minimize2, RotateCcw, Sparkles } from "lucide-react";
 import type {
   ComparePair,
   CsvGridRow,
@@ -54,6 +54,14 @@ import {
   estimateUtf8Bytes,
   evaluateLargeFileGuard,
 } from "./lib/largeFile";
+import {
+  convertEol,
+  lfOffsetToRawOffset,
+  rawOffsetToLfOffset,
+  type LineEnding,
+} from "./lib/plainTextTools";
+import { sanitizeImageSubdir } from "./lib/markdownCore";
+import type { CursorPosition } from "./lib/cmShared";
 import { recordLocalSnapshot } from "./lib/localHistory";
 import { serializeCsv } from "./lib/csv";
 import { formatPanguSpacing } from "./lib/pangu";
@@ -70,6 +78,7 @@ import {
   compileSearchRegex,
   findAllMatchesInText,
   lineRange,
+  replaceAllInRange,
   replaceAllInText,
   replaceSingleOccurrence,
   type TextMatch,
@@ -103,6 +112,13 @@ import {
   saveStoredSession,
 } from "./lib/preferences";
 import { DEMO_WORKSPACE_ROOT, isDemoMode } from "./lib/demoWorkspace";
+import {
+  SANDBOX_WORKSPACE_ROOT,
+  getSandboxSamplePath,
+  initSandboxWorkspace,
+  isVirtualSandboxPath,
+  sandboxReadFile,
+} from "./lib/sampleSandbox";
 import {
   chooseDocumentFile,
   chooseWorkspaceDirectory,
@@ -154,9 +170,9 @@ import { FindReplaceBar } from "./components/workspace/FindReplaceBar";
 import { ContextMenu, type ContextMenuState } from "./components/workspace/ContextMenu";
 import { EditorHeader } from "./components/workspace/EditorHeader";
 import { EmptyEditorState } from "./components/editors/EmptyEditorState";
-import { PlainTextEditor } from "./components/editors/PlainTextEditor";
 import type { SettingsTab } from "./components/overlays/SettingsModal";
 import { ShortcutsModal } from "./components/overlays/ShortcutsModal";
+import { GoToLineModal } from "./components/overlays/GoToLineModal";
 import { EntryModal } from "./components/overlays/EntryModal";
 import { ConfirmDialog } from "./components/overlays/ConfirmDialog";
 import { ErrorDialog } from "./components/overlays/ErrorDialog";
@@ -187,6 +203,9 @@ const LazyMarkdownHealthModal = lazy(() =>
 
 const LazyMarkdownEditor = lazy(() =>
   import("./components/editors/MarkdownEditor").then((mod) => ({ default: mod.MarkdownEditor })),
+);
+const LazyPlainTextEditor = lazy(() =>
+  import("./components/editors/PlainTextEditor").then((mod) => ({ default: mod.PlainTextEditor })),
 );
 const LazySplitCompareView = lazy(() =>
   import("./components/editors/SplitCompareView").then((mod) => ({ default: mod.SplitCompareView })),
@@ -295,6 +314,7 @@ export function App() {
     }
     return undefined;
   });
+  const isSandboxWorkspace = isVirtualSandboxPath(root);
 
   const [tree, setTree] = useState<FileNode[]>([]);
   const [kinds, setKinds] = useState<Set<FileKind>>(() => new Set(ALL_FILE_KINDS));
@@ -324,6 +344,16 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [localHistoryOpen, setLocalHistoryOpen] = useState(false);
   const [mdHealthOpen, setMdHealthOpen] = useState(false);
+  const [goToLineOpen, setGoToLineOpen] = useState(false);
+  const [cursorPosition, setCursorPosition] = useState<CursorPosition | null>(null);
+  const handleCursorChange = useCallback((pos: CursorPosition) => {
+    setCursorPosition((prev) =>
+      prev && prev.line === pos.line && prev.col === pos.col ? prev : pos,
+    );
+  }, []);
+  useEffect(() => {
+    setCursorPosition(null);
+  }, [activeTabPath]);
   const [whatsNewNotice, setWhatsNewNotice] = useState<PostUpdateNotice | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt?: string } | null>(null);
   const didCheckWhatsNewRef = useRef(false);
@@ -351,6 +381,11 @@ export function App() {
   const [replaceQuery, setReplaceQuery] = useState("");
   const [findCaseSensitive, setFindCaseSensitive] = useState(false);
   const [findRegex, setFindRegex] = useState(false);
+  const [findWholeWord, setFindWholeWord] = useState(false);
+  const [findInSelection, setFindInSelection] = useState(false);
+  const [findSelectionRange, setFindSelectionRange] = useState<{ from: number; to: number } | null>(
+    null,
+  );
   const [findActiveIndex, setFindActiveIndex] = useState(0);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
   const [previewMatchCount, setPreviewMatchCount] = useState<number | null>(null);
@@ -368,6 +403,7 @@ export function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const markdownEditorRef = useRef<ReactCodeMirrorRef>(null);
   const jsonEditorRef = useRef<ReactCodeMirrorRef>(null);
+  const plainTextEditorRef = useRef<ReactCodeMirrorRef>(null);
   const csvGridRef = useRef<AgGridReact<CsvGridRow>>(null);
   const editorViewportRef = useRef<HTMLDivElement>(null);
   const prevAnimTabRef = useRef<string | undefined>(undefined);
@@ -402,7 +438,7 @@ export function App() {
   const content = activeTab?.content ?? "";
   const isDirty = Boolean(activeTab && isTabDirty(activeTab));
   const dirtyTabs = useMemo(
-    () => tabs.filter((tab) => isTabDirty(tab)),
+    () => tabs.filter((tab) => isTabDirty(tab) && !isVirtualSandboxPath(tab.node.path)),
     [tabs],
   );
   const hasAnyDirty = dirtyTabs.length > 0;
@@ -633,10 +669,10 @@ export function App() {
   useEffect(() => {
     const parts: string[] = [];
     if (current?.name) parts.push(isDirty ? `• ${current.name}` : current.name);
-    if (root) parts.push(baseName(root));
+    if (root) parts.push(isVirtualSandboxPath(root) ? t("示例沙盒") : baseName(root));
     parts.push("Folio");
     void setDesktopWindowTitle(parts.join(" — "));
-  }, [current?.name, isDirty, root]);
+  }, [current?.name, isDirty, root, t]);
 
   useEffect(() => {
     if (!isDesktopRuntime()) return;
@@ -730,7 +766,9 @@ export function App() {
 
       const existing = tabsRef.current.find((tab) => tab.node.path === node.path);
       if (existing) {
-        prefs.recordRecentFile(existing.node.path);
+        if (!isVirtualSandboxPath(existing.node.path)) {
+          prefs.recordRecentFile(existing.node.path);
+        }
         setActiveTabPath(existing.node.path);
         setCsvSearchCell(undefined);
         pushHistory(node);
@@ -749,7 +787,9 @@ export function App() {
             sheets: parsedWb.sheets,
             activeSheet: firstSheet.name,
           };
-          prefs.recordRecentFile(node.path);
+          if (!isVirtualSandboxPath(node.path)) {
+            prefs.recordRecentFile(node.path);
+          }
           const newTab: OpenTab = {
             node,
             content: firstSheet.csv,
@@ -788,7 +828,9 @@ export function App() {
         const raw = decoded.content;
         const byteSize = decoded.byteSize ?? estimateUtf8Bytes(raw);
         if (targetRoot !== rootRef.current) return;
-        prefs.recordRecentFile(node.path);
+        if (!isVirtualSandboxPath(node.path)) {
+          prefs.recordRecentFile(node.path);
+        }
         const shouldAutoPretty =
           node.extension === "json" &&
           !isJsonlPath(node.path) &&
@@ -889,7 +931,7 @@ export function App() {
       if (paths.length === 0) return;
       const targetSet = new Set(paths);
       const dirtyTargets = tabsRef.current.filter(
-        (tab) => targetSet.has(tab.node.path) && isTabDirty(tab),
+        (tab) => targetSet.has(tab.node.path) && isTabDirty(tab) && !isVirtualSandboxPath(tab.node.path),
       );
       if (dirtyTargets.length === 0) {
         removeTabsNow(paths);
@@ -967,7 +1009,9 @@ export function App() {
 
   const enterWorkspace = useCallback(
     (folder: string, fileToOpen?: string) => {
-      recordRecentFolder(folder);
+      if (!isVirtualSandboxPath(folder)) {
+        recordRecentFolder(folder);
+      }
       rootRef.current = folder;
       setRoot(folder);
       setTabs([]);
@@ -1170,7 +1214,7 @@ export function App() {
 
   useEffect(() => {
     if (!isPrimaryWindow || !sessionHydratedRef.current || demoEnabled) return;
-    if (!root) return;
+    if (!root || isVirtualSandboxPath(root)) return;
     const pinnedPaths = tabs.filter((tab) => tab.pinned).map((tab) => tab.node.path);
     saveStoredSession({
       root,
@@ -1179,6 +1223,33 @@ export function App() {
       activeTabPath,
     });
   }, [activeTabPath, demoEnabled, isPrimaryWindow, root, tabs]);
+
+  // Keep unmodified built-in sandbox sample files in sync when the user switches UI language
+  useEffect(() => {
+    if (!isSandboxWorkspace) return;
+    const updatedPaths = initSandboxWorkspace(prefs.locale);
+    if (updatedPaths.length === 0) return;
+    const updatedKeys = new Set(updatedPaths.map((p) => normalizePathKey(p)));
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (!updatedKeys.has(normalizePathKey(tab.node.path)) || isTabDirty(tab)) {
+          return tab;
+        }
+        try {
+          const fresh = sandboxReadFile(tab.node.path);
+          return {
+            ...tab,
+            content: fresh,
+            savedContent: fresh,
+            byteSize: estimateUtf8Bytes(fresh),
+            externalChange: undefined,
+          };
+        } catch {
+          return tab;
+        }
+      }),
+    );
+  }, [isSandboxWorkspace, prefs.locale]);
 
   useEffect(() => {
     if (!root || !startupFilePath) return;
@@ -1201,7 +1272,7 @@ export function App() {
   const requestSwitchWorkspace = useCallback(
     async (folder: string, fileToOpen?: string) => {
       if (!(await ensureFolderExists(folder))) return;
-      if (hasAnyDirtyRef.current) {
+      if (hasAnyDirtyRef.current && !isVirtualSandboxPath(rootRef.current)) {
         setPendingAction({ type: "switch-workspace", folder, fileToOpen });
         return;
       }
@@ -1209,6 +1280,57 @@ export function App() {
     },
     [ensureFolderExists, enterWorkspace],
   );
+
+  const handleOpenSample = useCallback(
+    (kind: FileKind) => {
+      initSandboxWorkspace(prefs.locale);
+      enterWorkspace(SANDBOX_WORKSPACE_ROOT, getSandboxSamplePath(kind));
+    },
+    [enterWorkspace, prefs.locale],
+  );
+
+  const handleResetSandbox = useCallback(() => {
+    initSandboxWorkspace(prefs.locale, { forceReset: true });
+    void rescan(SANDBOX_WORKSPACE_ROOT);
+    const nextTabs: OpenTab[] = [];
+    for (const tab of tabsRef.current) {
+      try {
+        const fresh = sandboxReadFile(tab.node.path);
+        nextTabs.push({
+          ...tab,
+          content: fresh,
+          savedContent: fresh,
+          encoding: "utf-8",
+          savedEncoding: "utf-8",
+          byteSize: estimateUtf8Bytes(fresh),
+          externalChange: undefined,
+        });
+      } catch {
+        // Drop custom user-created sandbox tabs removed by reset
+      }
+    }
+    const validPaths = new Set(nextTabs.map((t) => normalizePathKey(t.node.path)));
+    setTabs(nextTabs);
+    setComparePair((prev) =>
+      prev && validPaths.has(normalizePathKey(prev[0])) && validPaths.has(normalizePathKey(prev[1]))
+        ? prev
+        : null,
+    );
+    setFileHistory((prev) => {
+      const filtered = prev.filter((n) => validPaths.has(normalizePathKey(n.path)));
+      fileHistoryIndexRef.current = filtered.length - 1;
+      setFileHistoryIndex(filtered.length - 1);
+      return filtered;
+    });
+    closedTabsRef.current = closedTabsRef.current.filter((n) =>
+      validPaths.has(normalizePathKey(n.path)),
+    );
+    setClosedTabsCount(closedTabsRef.current.length);
+    if (activeTabPath && !nextTabs.some((tab) => tab.node.path === activeTabPath)) {
+      setActiveTabPath(nextTabs[0]?.node.path);
+    }
+    showToolFeedback(t("示例沙盒已重置"), "success", "sandbox-reset");
+  }, [activeTabPath, prefs.locale, rescan, showToolFeedback, t]);
 
   const handleNativeDropRef = useRef<(paths: string[]) => void>(() => {});
   handleNativeDropRef.current = (paths: string[]) => {
@@ -1228,11 +1350,20 @@ export function App() {
       currentRoot &&
       paths.some((p) => isImageFilePath(p))
     ) {
+      if (isVirtualSandboxPath(currentRoot) || isVirtualSandboxPath(activeDoc.node.path)) {
+        showToolFeedback(
+          t("示例沙盒仅在内存中运行，本地硬盘没有对应文件"),
+          "info",
+          "sandbox-image",
+        );
+        return;
+      }
       const originPath = activeDoc.node.path;
       const imagePaths = paths.filter((p) => isImageFilePath(p));
       const separator = currentRoot.includes("\\") ? "\\" : "/";
       const docDir = parentDir(originPath);
-      const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}assets`;
+      const imgSubdir = sanitizeImageSubdir(prefs.textTypes.markdownImageDir);
+      const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}${imgSubdir.replace(/\//g, separator)}`;
       const targetRoot = isPathInsideWorkspace(currentRoot, originPath) ? currentRoot : docDir;
       void (async () => {
         const snippets: string[] = [];
@@ -1240,7 +1371,7 @@ export function App() {
           try {
             const copiedName = await copyImageToWorkspaceAssets(targetRoot, imgPath, assetsDir);
             const alt = copiedName.replace(/\.[^.]+$/, "").replace(/[[\]]/g, "\\$&");
-            const rawRel = `./assets/${copiedName}`;
+            const rawRel = `./${imgSubdir}/${copiedName}`;
             const safeDest = /[\s()#<>]/.test(rawRel)
               ? `<${rawRel.replace(/[<>]/g, (ch) => encodeURIComponent(ch))}>`
               : rawRel;
@@ -1271,7 +1402,7 @@ export function App() {
           }));
         }
         showToolFeedback(
-          t("已拖入并保存 {count} 张图片至 ./assets/", { count: snippets.length }),
+          t("已拖入并保存 {count} 张图片至 ./{dir}/", { count: snippets.length, dir: imgSubdir }),
           "success",
           "drop-image",
         );
@@ -1308,7 +1439,7 @@ export function App() {
     if (targets.length === 0) return;
     const currentRoot = rootRef.current;
 
-    if (!currentRoot) {
+    if (!currentRoot || isVirtualSandboxPath(currentRoot)) {
       const first = targets[0];
       enterWorkspace(first.workspace, first.file ?? undefined);
       if (targets.length > 1) {
@@ -1457,7 +1588,7 @@ export function App() {
         setErrorMessage(t("无法打开文件夹选择器：{reason}", { reason: String(reason) }));
       }
     },
-    [demoEnabled, openWorkspaceInNewWindow, requestSwitchWorkspace, t],
+    [demoEnabled, openWorkspaceInNewWindow, prefs.locale, requestSwitchWorkspace, t],
   );
 
   const openStandaloneFile = useCallback(
@@ -1476,9 +1607,11 @@ export function App() {
         setErrorMessage(t("文件不存在或已被删除，已从历史记录中移除：{path}", { path: filePath }));
         return;
       }
-      prefs.recordRecentFile(filePath);
+      if (!isVirtualSandboxPath(filePath)) {
+        prefs.recordRecentFile(filePath);
+      }
       const currentRoot = rootRef.current;
-      if (!currentRoot) {
+      if (!currentRoot || isVirtualSandboxPath(currentRoot)) {
         enterWorkspace(parentDir(filePath), filePath);
         return;
       }
@@ -1514,7 +1647,7 @@ export function App() {
     } catch (reason) {
       setErrorMessage(t("无法打开文件：{reason}", { reason: String(reason) }));
     }
-  }, [demoEnabled, openStandaloneFile, t]);
+  }, [demoEnabled, openStandaloneFile, prefs.locale, t]);
 
   const openUserManual = useCallback(() => {
     void openExternalUrl(getUserManualUrl(prefs.locale)).catch((reason) => {
@@ -1530,7 +1663,7 @@ export function App() {
   }, []);
 
   const requestCloseWindow = useCallback(() => {
-    if (hasAnyDirtyRef.current) {
+    if (hasAnyDirtyRef.current && !isVirtualSandboxPath(rootRef.current)) {
       setPendingAction({ type: "close-window" });
       return;
     }
@@ -1538,7 +1671,8 @@ export function App() {
   }, [finishCloseWindow]);
 
   const requestReturnWelcome = useCallback(() => {
-    if (hasAnyDirtyRef.current) {
+    const wasSandbox = isVirtualSandboxPath(rootRef.current);
+    if (hasAnyDirtyRef.current && !wasSandbox) {
       setPendingAction({ type: "return-welcome" });
       return;
     }
@@ -1561,7 +1695,7 @@ export function App() {
       setZenMode(false);
       void setDesktopFullscreen(false);
     }
-    if (isPrimaryWindow) saveStoredSession(null);
+    if (isPrimaryWindow && !wasSandbox) saveStoredSession(null);
   }, [isPrimaryWindow]);
 
   const saveTabByPath = useCallback(
@@ -1753,6 +1887,7 @@ export function App() {
         settingsOpen ||
         localHistoryOpen ||
         mdHealthOpen ||
+        goToLineOpen ||
         whatsNewNotice ||
         lightboxImage ||
         entryModal ||
@@ -1926,6 +2061,7 @@ export function App() {
           const selectedText = getActiveSelectionText([
             markdownEditorRef.current?.view,
             jsonEditorRef.current?.view,
+            plainTextEditorRef.current?.view,
           ]);
           if (selectedText && !selectedText.includes("\n") && selectedText.length <= 120) {
             setFindQuery(selectedText);
@@ -1944,8 +2080,15 @@ export function App() {
         const selectedText = getActiveSelectionText([
           markdownEditorRef.current?.view,
           jsonEditorRef.current?.view,
+          plainTextEditorRef.current?.view,
         ]);
-        if (selectedText && !selectedText.includes("\n") && selectedText.length <= 120) {
+        if (selectedText && selectedText.includes("\n")) {
+          const selRange = getCurrentEditorSelectionRange();
+          if (selRange) {
+            setFindSelectionRange(selRange);
+            setFindInSelection(true);
+          }
+        } else if (selectedText && selectedText.length <= 120) {
           setFindQuery(selectedText);
         }
         setMenuOpen(false);
@@ -1955,6 +2098,16 @@ export function App() {
         setFindBarOpen(true);
         setFindBarReplaceOpen(true);
         setFindBarOpenSignal((n) => n + 1);
+        return;
+      }
+
+      if (root && current && key === "Ctrl+G" && !isComparingActive) {
+        event.preventDefault();
+        setMenuOpen(false);
+        setQuickOpenVisible(false);
+        setShortcutsOpen(false);
+        setProjectSearchOpen(false);
+        setGoToLineOpen(true);
         return;
       }
 
@@ -1978,6 +2131,8 @@ export function App() {
     entryModal,
     errorMessage,
     findBarOpen,
+    goToLineOpen,
+    isComparingActive,
     localHistoryOpen,
     mdHealthOpen,
     menuOpen,
@@ -2017,6 +2172,7 @@ export function App() {
         shortcutsOpen ||
         localHistoryOpen ||
         mdHealthOpen ||
+        goToLineOpen ||
         quickOpenVisible ||
         projectSearchOpen ||
         Boolean(entryModal) ||
@@ -2060,6 +2216,7 @@ export function App() {
     deleteTarget,
     entryModal,
     errorMessage,
+    goToLineOpen,
     lightboxImage,
     localHistoryOpen,
     mdHealthOpen,
@@ -2358,6 +2515,115 @@ export function App() {
     return readTextFile(path);
   }, []);
 
+  const getCurrentEditorSelectionRange = useCallback((): { from: number; to: number } | null => {
+    const view =
+      current?.extension === "md"
+        ? markdownEditorRef.current?.view
+        : current?.extension === "json"
+          ? jsonEditorRef.current?.view
+          : plainTextEditorRef.current?.view;
+    if (view) {
+      const main = view.state.selection.main;
+      if (main.to > main.from) {
+        return {
+          from: lfOffsetToRawOffset(content, main.from),
+          to: lfOffsetToRawOffset(content, main.to),
+        };
+      }
+    }
+    const ta = textareaRef.current;
+    if (ta && ta.selectionEnd > ta.selectionStart) {
+      return {
+        from: lfOffsetToRawOffset(content, ta.selectionStart),
+        to: lfOffsetToRawOffset(content, ta.selectionEnd),
+      };
+    }
+    return null;
+  }, [content, current?.extension]);
+
+  const handleReplaceInFiles = useCallback(
+    async (
+      paths: string[],
+      replacement: string,
+    ): Promise<{ filesUpdated: number; totalReplacements: number }> => {
+      const effectiveQuery = projectSearchQuery.trim();
+      if (!root || !effectiveQuery || paths.length === 0) {
+        return { filesUpdated: 0, totalReplacements: 0 };
+      }
+      let filesUpdated = 0;
+      let totalReplacements = 0;
+      const opts = { caseSensitive: projectCaseSensitive, regex: projectRegex };
+
+      for (const filePath of paths) {
+        if (isXlsxPath(filePath)) continue;
+        const pathKey = normalizePathKey(filePath);
+        try {
+          const openTab = tabsRef.current.find((tab) => samePath(tab.node.path, filePath));
+          let sourceText: string;
+          let targetEncoding: FileEncoding = openTab?.encoding ?? "utf-8";
+          if (openTab) {
+            sourceText = openTab.content;
+          } else if (hasNativeTauriInvoke() && !isVirtualSandboxPath(filePath)) {
+            const decoded = await readTextFileWithEncoding(filePath);
+            sourceText = decoded.content;
+            targetEncoding = decoded.encoding;
+          } else {
+            sourceText = await readTextFile(filePath);
+          }
+
+          const replaced = replaceAllInText(sourceText, effectiveQuery, replacement, opts);
+          if (replaced.error || replaced.count === 0) continue;
+
+          void recordLocalSnapshot(filePath, sourceText, "save");
+          savingPathsRef.current.add(filePath);
+          recentSelfSavesRef.current.set(pathKey, Date.now());
+          try {
+            await writeWorkspaceTextFile(root, filePath, replaced.content, targetEncoding);
+            recentSelfSavesRef.current.set(pathKey, Date.now());
+          } finally {
+            savingPathsRef.current.delete(filePath);
+          }
+          if (openTab) {
+            updateTabByPath(openTab.node.path, (tab) => ({
+              ...tab,
+              content: replaced.content,
+              savedContent: replaced.content,
+              savedEncoding: tab.encoding ?? targetEncoding,
+              byteSize: estimateUtf8Bytes(replaced.content),
+              externalChange: undefined,
+            }));
+          }
+          filesUpdated += 1;
+          totalReplacements += replaced.count;
+        } catch {
+          // Skip unreadable or read-only files cleanly
+        }
+      }
+
+      if (filesUpdated > 0) {
+        showToolFeedback(
+          t("已在 {files} 个文件中替换 {count} 处", {
+            files: filesUpdated,
+            count: totalReplacements,
+          }),
+          "success",
+        );
+        void runProjectSearch();
+      }
+      return { filesUpdated, totalReplacements };
+    },
+    [
+      projectCaseSensitive,
+      projectRegex,
+      projectSearchQuery,
+      root,
+      runProjectSearch,
+      showToolFeedback,
+      t,
+      updateTabByPath,
+    ],
+  );
+
   // In-File Floating Find & Replace engine
   const isMarkdownPreviewOnly =
     current?.extension === "md" && (viewMode === "preview" || isComparingActive);
@@ -2366,11 +2632,31 @@ export function App() {
     if (!findBarOpen || !current || !findQuery.trim()) {
       return { matches: [] as TextMatch[], error: undefined as string | undefined };
     }
-    return findAllMatchesInText(content, findQuery, {
+    const base = findAllMatchesInText(content, findQuery, {
       caseSensitive: findCaseSensitive,
       regex: findRegex,
+      wholeWord: findWholeWord,
     });
-  }, [content, current, findBarOpen, findCaseSensitive, findQuery, findRegex]);
+    if (!base.error && findInSelection && findSelectionRange) {
+      return {
+        matches: base.matches.filter(
+          (m) => m.start >= findSelectionRange.from && m.end <= findSelectionRange.to,
+        ),
+        error: undefined,
+      };
+    }
+    return base;
+  }, [
+    content,
+    current,
+    findBarOpen,
+    findCaseSensitive,
+    findInSelection,
+    findQuery,
+    findRegex,
+    findSelectionRange,
+    findWholeWord,
+  ]);
 
   const activeFileMatchCount = isMarkdownPreviewOnly
     ? (previewMatchCount ?? fileFindResult.matches.length)
@@ -2382,6 +2668,8 @@ export function App() {
     }
     setFindActiveIndex(0);
     setPreviewMatchCount(null);
+    setFindInSelection(false);
+    setFindSelectionRange(null);
   }, [current?.path]);
 
   useEffect(() => {
@@ -2392,7 +2680,72 @@ export function App() {
 
   useEffect(() => {
     setFindActiveIndex(0);
-  }, [findQuery, findCaseSensitive, findRegex]);
+  }, [findQuery, findCaseSensitive, findRegex, findWholeWord, findInSelection]);
+
+  // Persistent CodeMirror All-Match Highlight across Markdown, JSON, and Plain Text
+  useEffect(() => {
+    let cancelled = false;
+    const applyHighlights = () => {
+      const activeView =
+        current?.extension === "md"
+          ? markdownEditorRef.current?.view
+          : current?.extension === "json" && jsonViewMode === "code"
+            ? jsonEditorRef.current?.view
+            : plainTextEditorRef.current?.view;
+
+      const views = [
+        markdownEditorRef.current?.view,
+        jsonEditorRef.current?.view,
+        plainTextEditorRef.current?.view,
+      ].filter((v): v is NonNullable<typeof v> => Boolean(v));
+      if (views.length === 0) return;
+
+      const shouldClear =
+        !findBarOpen ||
+        !findQuery.trim() ||
+        Boolean(fileFindResult.error) ||
+        fileFindResult.matches.length === 0;
+      const ranges = shouldClear
+        ? []
+        : fileFindResult.matches.map((m) => ({
+            from: rawOffsetToLfOffset(content, m.start),
+            to: rawOffsetToLfOffset(content, m.end),
+          }));
+      const clampedActive = shouldClear ? -1 : Math.max(0, Math.min(findActiveIndex, ranges.length - 1));
+
+      void import("./lib/cmShared").then(({ dispatchSearchHighlights }) => {
+        if (cancelled) return;
+        for (const view of views) {
+          if (!shouldClear && view === activeView) {
+            dispatchSearchHighlights(view, ranges, clampedActive);
+          } else {
+            dispatchSearchHighlights(view, [], -1);
+          }
+        }
+      });
+    };
+
+    applyHighlights();
+    const rafId = requestAnimationFrame(applyHighlights);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [
+    activeTab?.textViewMode,
+    content,
+    csvViewMode,
+    current?.extension,
+    current?.path,
+    fileFindResult.error,
+    fileFindResult.matches,
+    findActiveIndex,
+    findBarOpen,
+    findQuery,
+    isComparingActive,
+    jsonViewMode,
+    viewMode,
+  ]);
 
   useEffect(() => {
     if (activeFileMatchCount === 0) {
@@ -2411,6 +2764,7 @@ export function App() {
         const { regex: matcher } = compileSearchRegex(findQuery, {
           caseSensitive: findCaseSensitive,
           regex: findRegex,
+          wholeWord: findWholeWord,
         });
         const key = row
           ? csvTable?.keys.find((col) => {
@@ -2432,36 +2786,40 @@ export function App() {
         return;
       }
 
-      if (current.extension === "json" && jsonViewMode === "code") {
-        requestAnimationFrame(() => {
-          const view = jsonEditorRef.current?.view;
-          if (!view) return;
-          view.dispatch({
-            selection: { anchor: match.start, head: match.end },
-            scrollIntoView: true,
-          });
-          if (moveFocusToEditor) view.focus();
+      const lfFrom = rawOffsetToLfOffset(content, match.start);
+      const lfTo = rawOffsetToLfOffset(content, match.end);
+      const selectCmView = (view: NonNullable<ReactCodeMirrorRef["view"]> | undefined) => {
+        if (!view) return;
+        const maxLen = view.state.doc.length;
+        const safeFrom = Math.max(0, Math.min(lfFrom, maxLen));
+        const safeTo = Math.max(safeFrom, Math.min(lfTo, maxLen));
+        view.dispatch({
+          selection: { anchor: safeFrom, head: safeTo },
+          scrollIntoView: true,
         });
+        if (moveFocusToEditor) view.focus();
+      };
+
+      if (current.extension === "json" && jsonViewMode === "code") {
+        requestAnimationFrame(() => selectCmView(jsonEditorRef.current?.view));
         return;
       }
 
       if (current.extension === "md") {
-        requestAnimationFrame(() => {
-          const view = markdownEditorRef.current?.view;
-          if (!view) return;
-          view.dispatch({
-            selection: { anchor: match.start, head: match.end },
-            scrollIntoView: true,
-          });
-          if (moveFocusToEditor) view.focus();
-        });
+        requestAnimationFrame(() => selectCmView(markdownEditorRef.current?.view));
+        return;
+      }
+
+      const plainView = plainTextEditorRef.current?.view;
+      if (plainView) {
+        requestAnimationFrame(() => selectCmView(plainTextEditorRef.current?.view));
         return;
       }
 
       const editor = textareaRef.current;
       if (!editor) return;
       requestAnimationFrame(() => {
-        editor.setSelectionRange(match.start, match.end);
+        editor.setSelectionRange(lfFrom, lfTo);
         const linePx = prefs.appearance.fontSize * prefs.appearance.lineHeight;
         const targetScrollTop = Math.max(
           0,
@@ -2472,6 +2830,7 @@ export function App() {
       });
     },
     [
+      content,
       csvHasHeader,
       csvTable,
       csvViewMode,
@@ -2479,6 +2838,7 @@ export function App() {
       findCaseSensitive,
       findQuery,
       findRegex,
+      findWholeWord,
       jsonViewMode,
       prefs.appearance.fontSize,
       prefs.appearance.lineHeight,
@@ -2487,6 +2847,7 @@ export function App() {
 
   useEffect(() => {
     if (!findBarOpen || isMarkdownPreviewOnly || fileFindResult.matches.length === 0) return;
+    if (findInSelection) return;
     const clampedIdx = Math.max(0, Math.min(findActiveIndex, fileFindResult.matches.length - 1));
     const match = fileFindResult.matches[clampedIdx];
     if (match) {
@@ -2497,6 +2858,7 @@ export function App() {
     findActiveIndex,
     findBarOpen,
     findFocusNonce,
+    findInSelection,
     focusMatchInEditor,
     isMarkdownPreviewOnly,
   ]);
@@ -2521,9 +2883,16 @@ export function App() {
       findQuery,
       target,
       replaceQuery,
-      { caseSensitive: findCaseSensitive, regex: findRegex },
+      { caseSensitive: findCaseSensitive, regex: findRegex, wholeWord: findWholeWord },
     );
     if (nextContent !== content) {
+      const delta = nextContent.length - content.length;
+      if (findInSelection && findSelectionRange) {
+        setFindSelectionRange({
+          from: findSelectionRange.from,
+          to: Math.max(findSelectionRange.from, findSelectionRange.to + delta),
+        });
+      }
       setActiveContent(nextContent);
       setFindFocusNonce((n) => n + 1);
       showToolFeedback(t("已替换 1 处"), "success");
@@ -2535,8 +2904,11 @@ export function App() {
     fileFindResult.matches,
     findActiveIndex,
     findCaseSensitive,
+    findInSelection,
     findQuery,
     findRegex,
+    findSelectionRange,
+    findWholeWord,
     isComparingActive,
     replaceQuery,
     setActiveContent,
@@ -2546,23 +2918,34 @@ export function App() {
 
   const handleReplaceAll = useCallback(() => {
     if (isComparingActive || !current || fileFindResult.error) return;
-    const { content: nextContent, count, error } = replaceAllInText(
-      content,
-      findQuery,
-      replaceQuery,
-      { caseSensitive: findCaseSensitive, regex: findRegex },
-    );
-    if (error || count === 0) return;
-    setActiveContent(nextContent);
+    const opts = { caseSensitive: findCaseSensitive, regex: findRegex, wholeWord: findWholeWord };
+    const result =
+      findInSelection && findSelectionRange
+        ? replaceAllInRange(
+            content,
+            findSelectionRange.from,
+            findSelectionRange.to,
+            findQuery,
+            replaceQuery,
+            opts,
+          )
+        : replaceAllInText(content, findQuery, replaceQuery, opts);
+    if (result.error || result.count === 0) return;
+    setActiveContent(result.content);
     setFindActiveIndex(0);
-    showToolFeedback(t("已替换 {count} 处", { count }), "success");
+    setFindInSelection(false);
+    setFindSelectionRange(null);
+    showToolFeedback(t("已替换 {count} 处", { count: result.count }), "success");
   }, [
     content,
     current,
     fileFindResult.error,
     findCaseSensitive,
+    findInSelection,
     findQuery,
     findRegex,
+    findSelectionRange,
+    findWholeWord,
     isComparingActive,
     replaceQuery,
     setActiveContent,
@@ -2604,6 +2987,8 @@ export function App() {
     const matchLength = hit && hit[0].length > 0 ? hit[0].length : Math.max(1, pendingSearchFocus.query.length);
     const from = start + Math.max(0, matchOffset);
     const to = from + matchLength;
+    const lfFrom = rawOffsetToLfOffset(content, from);
+    const lfTo = rawOffsetToLfOffset(content, to);
 
     if (current?.extension === "csv" && csvViewMode === "table") {
       const rowIndex = pendingSearchFocus.line - (csvHasHeader ? 2 : 1);
@@ -2649,37 +3034,49 @@ export function App() {
       if (isComparingActive) {
         setComparePair(null);
       }
-      if (current?.extension === "json" && jsonViewMode === "tree") {
+      if (current?.extension === "json" && jsonViewMode !== "code") {
         updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }));
+      } else if (current?.extension === "text" && activeTab?.textViewMode === "analyze") {
+        updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
       }
-      requestAnimationFrame(() => {
-        if (current?.extension === "json") {
-          const view = jsonEditorRef.current?.view;
-          view?.dispatch({
-            selection: { anchor: from, head: to },
-            scrollIntoView: true,
-          });
-          view?.focus();
-        } else if (current?.extension === "md") {
-          const view = markdownEditorRef.current?.view;
-          view?.dispatch({
-            selection: { anchor: from, head: to },
-            scrollIntoView: true,
-          });
-          view?.focus();
-        } else {
+      const targetExt = current?.extension;
+      const targetLine = pendingSearchFocus.line;
+      const attemptFocus = (remainingFrames: number) => {
+        requestAnimationFrame(() => {
+          const cmView =
+            targetExt === "json"
+              ? jsonEditorRef.current?.view
+              : targetExt === "md"
+                ? markdownEditorRef.current?.view
+                : plainTextEditorRef.current?.view;
+          if (cmView) {
+            const maxLen = cmView.state.doc.length;
+            const safeFrom = Math.max(0, Math.min(lfFrom, maxLen));
+            const safeTo = Math.max(safeFrom, Math.min(lfTo, maxLen));
+            cmView.dispatch({
+              selection: { anchor: safeFrom, head: safeTo },
+              scrollIntoView: true,
+            });
+            cmView.focus();
+            return;
+          }
+          if (remainingFrames > 0) {
+            attemptFocus(remainingFrames - 1);
+            return;
+          }
           const editor = textareaRef.current;
           editor?.focus();
-          editor?.setSelectionRange(from, to);
+          editor?.setSelectionRange(lfFrom, lfTo);
           if (editor) {
             const linePx = prefs.appearance.fontSize * prefs.appearance.lineHeight;
             editor.scrollTop = Math.max(
               0,
-              (pendingSearchFocus.line - 1) * linePx - editor.clientHeight * 0.36,
+              (targetLine - 1) * linePx - editor.clientHeight * 0.36,
             );
           }
-        }
-      });
+        });
+      };
+      attemptFocus(12);
     }
     setPendingSearchFocus(undefined);
   }, [
@@ -2812,6 +3209,14 @@ export function App() {
 
   const handleRevealPath = useCallback(
     async (path: string) => {
+      if (isVirtualSandboxPath(path)) {
+        showToolFeedback(
+          t("示例沙盒仅在内存中运行，本地硬盘没有对应文件"),
+          "info",
+          "sandbox-reveal",
+        );
+        return;
+      }
       try {
         await revealInExplorer(path);
       } catch (reason) {
@@ -2913,6 +3318,14 @@ export function App() {
   const handlePasteMarkdownImage = useCallback(
     async ({ base64Data, ext }: { base64Data: string; ext: string }): Promise<string | null> => {
       if (!root || !current || current.extension !== "md") return null;
+      if (isVirtualSandboxPath(root) || isVirtualSandboxPath(current.path)) {
+        showToolFeedback(
+          t("示例沙盒仅在内存中运行，本地硬盘没有对应文件"),
+          "info",
+          "sandbox-image",
+        );
+        return null;
+      }
       const now = new Date();
       const pad = (n: number) => String(n).padStart(2, "0");
       const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
@@ -2920,10 +3333,11 @@ export function App() {
       const fileName = `image-${stamp}-${suffix}.${ext}`;
       const separator = root.includes("\\") ? "\\" : "/";
       const docDir = parentDir(current.path);
-      const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}assets`;
+      const imgSubdir = sanitizeImageSubdir(prefs.textTypes.markdownImageDir);
+      const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}${imgSubdir.replace(/\//g, separator)}`;
       try {
         await saveWorkspaceImage(root, assetsDir, fileName, base64Data);
-        const relSrc = `./assets/${fileName}`;
+        const relSrc = `./${imgSubdir}/${fileName}`;
         showToolFeedback(t("已保存图片至 {path}", { path: relSrc }), "success", "paste-image");
         return relSrc;
       } catch (reason) {
@@ -2934,7 +3348,7 @@ export function App() {
         return null;
       }
     },
-    [current, root, showToolFeedback, t],
+    [current, prefs.textTypes.markdownImageDir, root, showToolFeedback, t],
   );
 
   const handleCopyRichText = useCallback(
@@ -3117,6 +3531,7 @@ export function App() {
           onOpenRecentFile={(filePath) => void openStandaloneFile(filePath)}
           onRemoveRecentFile={prefs.removeRecentFile}
           onClearRecentFiles={prefs.clearRecentFiles}
+          onOpenSample={handleOpenSample}
           onSelectTheme={prefs.setTheme}
           onOpenSettings={() => {
             setMenuOpen(false);
@@ -3138,7 +3553,7 @@ export function App() {
             aria-hidden={!sidebarVisible}
           >
             <Sidebar
-              workspaceName={baseName(root)}
+              workspaceName={isSandboxWorkspace ? t("示例沙盒") : baseName(root)}
               width={prefs.sidebarWidth}
               nodes={tree}
               favoriteNodes={workspaceFavoriteNodes}
@@ -3222,6 +3637,7 @@ export function App() {
                 outlineOpen={outlineOpen}
                 jsonViewMode={jsonViewMode}
                 csvViewMode={csvViewMode}
+                textViewMode={activeTab?.textViewMode ?? "edit"}
                 isDirty={isDirty}
                 saveState={saveState}
                 pageWidth={prefs.appearance.pageWidth}
@@ -3280,6 +3696,10 @@ export function App() {
                   if (isComparingActive && mode !== "table") return;
                   updateActiveTab((tab) => ({ ...tab, csvViewMode: mode }));
                 }}
+                onTextViewMode={(mode) => {
+                  if (isComparingActive && mode !== "edit") return;
+                  updateActiveTab((tab) => ({ ...tab, textViewMode: mode }));
+                }}
                 onCloseWindow={requestCloseWindow}
                 t={t}
               />
@@ -3302,6 +3722,43 @@ export function App() {
                 }}
                 t={t}
               />
+
+              {isSandboxWorkspace && !zenMode && (
+                <div className="sandbox-banner" role="status">
+                  <div className="sandbox-banner-copy">
+                    <span className="sandbox-banner-icon" aria-hidden="true">
+                      <Sparkles size={13} strokeWidth={2} />
+                    </span>
+                    <span>{t("示例沙盒 · 仅内存运行，可放心编辑体验")}</span>
+                  </div>
+                  <div className="sandbox-banner-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={handleResetSandbox}
+                    >
+                      <RotateCcw size={12.5} strokeWidth={2} />
+                      <span>{t("重置示例")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void chooseFolder(false)}
+                    >
+                      <FolderOpen size={12.5} strokeWidth={2} />
+                      <span>{t("打开本地文件夹")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={requestReturnWelcome}
+                    >
+                      <Home size={12.5} strokeWidth={2} />
+                      <span>{t("返回开始页")}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {activeTab?.externalChange && (
                 <ExternalChangeBanner
@@ -3403,6 +3860,9 @@ export function App() {
                     showReplace={findBarReplaceOpen}
                     caseSensitive={findCaseSensitive}
                     regex={findRegex}
+                    wholeWord={findWholeWord}
+                    inSelection={findInSelection}
+                    hasSelection={Boolean(findSelectionRange || getCurrentEditorSelectionRange())}
                     regexError={fileFindResult.error}
                     matchCount={activeFileMatchCount}
                     activeIndex={findActiveIndex}
@@ -3413,6 +3873,19 @@ export function App() {
                     onToggleReplace={() => setFindBarReplaceOpen((v) => !v)}
                     onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
                     onToggleRegex={() => setFindRegex((v) => !v)}
+                    onToggleWholeWord={() => setFindWholeWord((v) => !v)}
+                    onToggleInSelection={() => {
+                      if (findInSelection) {
+                        setFindInSelection(false);
+                        setFindSelectionRange(null);
+                      } else {
+                        const range = getCurrentEditorSelectionRange();
+                        if (range) {
+                          setFindSelectionRange(range);
+                          setFindInSelection(true);
+                        }
+                      }
+                    }}
                     onPrev={() => navigateFileFind(-1)}
                     onNext={() => navigateFileFind(1)}
                     onReplaceCurrent={handleReplaceCurrent}
@@ -3426,6 +3899,8 @@ export function App() {
                     }}
                     onClose={() => {
                       setFindBarOpen(false);
+                      setFindInSelection(false);
+                      setFindSelectionRange(null);
                       if (!isMarkdownPreviewOnly && fileFindResult.matches.length > 0) {
                         const idx = Math.max(
                           0,
@@ -3461,6 +3936,7 @@ export function App() {
                               query: findQuery,
                               caseSensitive: findCaseSensitive,
                               regex: findRegex,
+                              wholeWord: findWholeWord,
                               activeIndex: findActiveIndex,
                               focusNonce: findFocusNonce,
                             }
@@ -3499,6 +3975,7 @@ export function App() {
                               query: findQuery,
                               caseSensitive: findCaseSensitive,
                               regex: findRegex,
+                              wholeWord: findWholeWord,
                               activeIndex: findActiveIndex,
                               focusNonce: findFocusNonce,
                             }
@@ -3511,9 +3988,16 @@ export function App() {
                       onOpenBacklink={(targetPath, line) => {
                         void handleOpenFileAtLine(targetPath, line);
                       }}
+                      onRequestSplitMode={() =>
+                        updateActiveTab((tab) => ({ ...tab, viewMode: "split" }))
+                      }
                       onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
                       onPasteImage={handlePasteMarkdownImage}
                       editorRef={markdownEditorRef}
+                      defaultWordWrap={prefs.textTypes.editorWordWrap !== false}
+                      showWhitespace={Boolean(prefs.textTypes.editorShowWhitespace)}
+                      tabSize={prefs.textTypes.editorTabSize ?? 2}
+                      onCursorChange={handleCursorChange}
                       t={t}
                     />
                   </Suspense>
@@ -3533,6 +4017,7 @@ export function App() {
                         }
                         onExportCsv={() => void handleExportJsonToCsv()}
                         onNotify={showToolFeedback}
+                        externalSearchQuery={findBarOpen ? findQuery : undefined}
                         t={t}
                       />
                     </Suspense>
@@ -3554,6 +4039,7 @@ export function App() {
                         workspaceChangeTick={workspaceChangeTick}
                         onSyncExternalFile={handleSyncExternalFile}
                         onOpenFileAtLine={handleOpenFileAtLine}
+                        externalSearchQuery={findBarOpen ? findQuery : undefined}
                         t={t}
                       />
                     </Suspense>
@@ -3576,6 +4062,10 @@ export function App() {
                         onAction={handleJsonAction}
                         onExportCsv={() => void handleExportJsonToCsv()}
                         onNotify={(msg) => showToolFeedback(msg, "success")}
+                        wordWrap={Boolean(prefs.textTypes.editorWordWrap)}
+                        showWhitespace={Boolean(prefs.textTypes.editorShowWhitespace)}
+                        tabSize={prefs.textTypes.editorTabSize ?? 2}
+                        onCursorChange={handleCursorChange}
                         editorRef={jsonEditorRef}
                         t={t}
                       />
@@ -3614,6 +4104,128 @@ export function App() {
                             },
                           };
                         });
+                      }}
+                      onAddXlsxSheet={() => {
+                        const currentTab = tabsRef.current.find(
+                          (tab) => tab.node.path === activeTabPathRef.current,
+                        );
+                        if (!currentTab?.xlsxWorkbook) return;
+                        const updatedSheets = mergeActiveXlsxSheets(currentTab);
+                        const used = new Set(updatedSheets.map((s) => s.name.toLowerCase()));
+                        let n = updatedSheets.length + 1;
+                        while (used.has(`sheet${n}`)) n += 1;
+                        const createdName = `Sheet${n}`;
+                        const blankCsv = "Column1,Column2\n,";
+                        updateActiveTab((tab) => {
+                          if (!tab.xlsxWorkbook) return tab;
+                          const merged = mergeActiveXlsxSheets(tab);
+                          return {
+                            ...tab,
+                            content: blankCsv,
+                            xlsxWorkbook: {
+                              sheets: [...merged, { name: createdName, csv: blankCsv }],
+                              activeSheet: createdName,
+                            },
+                          };
+                        });
+                        showToolFeedback(t("已新建工作表：{name}", { name: createdName }), "success");
+                      }}
+                      onRenameXlsxSheet={(oldName, newName) => {
+                        const clean = newName.trim().replace(/[:\\/?*[\]]/g, "_").slice(0, 31);
+                        if (!clean || clean === oldName) return;
+                        const currentTab = tabsRef.current.find(
+                          (tab) => tab.node.path === activeTabPathRef.current,
+                        );
+                        if (!currentTab?.xlsxWorkbook) return;
+                        const updatedSheets = mergeActiveXlsxSheets(currentTab);
+                        if (
+                          updatedSheets.some(
+                            (s) => s.name !== oldName && s.name.toLowerCase() === clean.toLowerCase(),
+                          )
+                        ) {
+                          showToolFeedback(
+                            t("工作表名称「{name}」已存在", { name: clean }),
+                            "warning",
+                          );
+                          return;
+                        }
+                        updateActiveTab((tab) => {
+                          if (!tab.xlsxWorkbook) return tab;
+                          const merged = mergeActiveXlsxSheets(tab);
+                          return {
+                            ...tab,
+                            xlsxWorkbook: {
+                              sheets: merged.map((s) =>
+                                s.name === oldName ? { ...s, name: clean } : s,
+                              ),
+                              activeSheet:
+                                tab.xlsxWorkbook.activeSheet === oldName
+                                  ? clean
+                                  : tab.xlsxWorkbook.activeSheet,
+                            },
+                          };
+                        });
+                        showToolFeedback(t("已重命名工作表：{name}", { name: clean }), "success");
+                      }}
+                      onDuplicateXlsxSheet={(sourceName) => {
+                        const currentTab = tabsRef.current.find(
+                          (tab) => tab.node.path === activeTabPathRef.current,
+                        );
+                        if (!currentTab?.xlsxWorkbook) return;
+                        const updatedSheets = mergeActiveXlsxSheets(currentTab);
+                        const src = updatedSheets.find((s) => s.name === sourceName);
+                        if (!src) return;
+                        const used = new Set(updatedSheets.map((s) => s.name.toLowerCase()));
+                        let n = 2;
+                        let dupName = `${sourceName.slice(0, 26)}_copy`;
+                        while (used.has(dupName.toLowerCase())) {
+                          dupName = `${sourceName.slice(0, 24)}_${n}`;
+                          n += 1;
+                        }
+                        updateActiveTab((tab) => {
+                          if (!tab.xlsxWorkbook) return tab;
+                          const merged = mergeActiveXlsxSheets(tab);
+                          const liveSrc = merged.find((s) => s.name === sourceName) ?? src;
+                          return {
+                            ...tab,
+                            content: liveSrc.csv,
+                            xlsxWorkbook: {
+                              sheets: [...merged, { name: dupName, csv: liveSrc.csv }],
+                              activeSheet: dupName,
+                            },
+                          };
+                        });
+                        showToolFeedback(t("已复制工作表：{name}", { name: dupName }), "success");
+                      }}
+                      onDeleteXlsxSheet={(targetName) => {
+                        const currentTab = tabsRef.current.find(
+                          (tab) => tab.node.path === activeTabPathRef.current,
+                        );
+                        if (!currentTab?.xlsxWorkbook) return;
+                        const updatedSheets = mergeActiveXlsxSheets(currentTab);
+                        if (updatedSheets.length <= 1) return;
+                        if (!updatedSheets.some((s) => s.name === targetName)) return;
+                        updateActiveTab((tab) => {
+                          if (!tab.xlsxWorkbook) return tab;
+                          const merged = mergeActiveXlsxSheets(tab);
+                          if (merged.length <= 1) return tab;
+                          const remaining = merged.filter((s) => s.name !== targetName);
+                          if (remaining.length === merged.length) return tab;
+                          const nextActive = remaining[0];
+                          const savedSheetCsv =
+                            tab.savedXlsxWorkbook?.sheets.find((s) => s.name === nextActive.name)
+                              ?.csv ?? nextActive.csv;
+                          return {
+                            ...tab,
+                            content: nextActive.csv,
+                            savedContent: savedSheetCsv,
+                            xlsxWorkbook: {
+                              sheets: remaining,
+                              activeSheet: nextActive.name,
+                            },
+                          };
+                        });
+                        showToolFeedback(t("已删除工作表：{name}", { name: targetName }), "success");
                       }}
                       workspaceTree={tree}
                       openTabs={tabs}
@@ -3670,13 +4282,40 @@ export function App() {
                     <p>{t("加载编辑器…")}</p>
                   </div>
                 ) : (
-                  <PlainTextEditor
-                    key={current.path}
-                    value={content}
-                    onChange={setActiveContent}
-                    textareaRef={textareaRef}
-                    t={t}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="editor-empty">
+                        <p>{t("加载编辑器…")}</p>
+                      </div>
+                    }
+                  >
+                    <LazyPlainTextEditor
+                      key={current.path}
+                      value={content}
+                      onChange={setActiveContent}
+                      filePath={current.path}
+                      theme={prefs.resolvedTheme}
+                      viewMode={current.extension === "text" ? (activeTab?.textViewMode ?? "edit") : "edit"}
+                      onChangeViewMode={(mode) =>
+                        updateActiveTab((tab) => ({ ...tab, textViewMode: mode }))
+                      }
+                      editorRef={plainTextEditorRef}
+                      textareaRef={textareaRef}
+                      hideToolbar={current.extension === "csv"}
+                      csvRainbowDelimiter={
+                        current.extension === "csv"
+                          ? (csvDelimiterOverride ?? csvTable?.delimiter ?? ",")
+                          : undefined
+                      }
+                      defaultWordWrap={prefs.textTypes.editorWordWrap !== false}
+                      defaultShowWhitespace={Boolean(prefs.textTypes.editorShowWhitespace)}
+                      tabSize={prefs.textTypes.editorTabSize ?? 2}
+                      onCursorChange={handleCursorChange}
+                      onOpenGoToLine={() => setGoToLineOpen(true)}
+                      onNotify={(msg, tone) => showToolFeedback(msg, tone ?? "success")}
+                      t={t}
+                    />
+                  </Suspense>
                 )}
                 </div>
               </div>
@@ -3687,6 +4326,16 @@ export function App() {
                 fileEncoding={activeTab?.encoding ?? "utf-8"}
                 content={content}
                 csvTable={csvTable}
+                cursorPosition={
+                  current &&
+                  !isComparingActive &&
+                  ((current.extension === "md" && viewMode !== "preview") ||
+                    (current.extension === "json" && jsonViewMode === "code") ||
+                    (current.extension === "text" && activeTab?.textViewMode !== "analyze") ||
+                    (current.extension === "csv" && csvViewMode === "text"))
+                    ? cursorPosition
+                    : null
+                }
                 isDirty={isDirty}
                 saveState={saveState}
                 autoSaveEnabled={prefs.textTypes.autoSave}
@@ -3694,6 +4343,22 @@ export function App() {
                 showQuickControls={!sidebarVisible}
                 themePreference={prefs.appearance.theme}
                 locale={prefs.locale}
+                onOpenGoToLine={() => setGoToLineOpen(true)}
+                onToggleEol={(target: LineEnding) => {
+                  if (!activeTab) return;
+                  if (!activeTab.content.includes("\n") && !activeTab.content.includes("\r")) {
+                    showToolFeedback(t("当前文档仅有一行，无需转换换行符"), "info");
+                    return;
+                  }
+                  const converted = convertEol(activeTab.content, target);
+                  if (converted !== activeTab.content) {
+                    setActiveContent(converted);
+                  }
+                  showToolFeedback(
+                    t("已将换行符转换为 {eol}", { eol: target === "\r\n" ? "CRLF" : "LF" }),
+                    "success",
+                  );
+                }}
                 onChangeEncoding={handleChangeActiveEncoding}
                 onChangeZoom={(next) => prefs.setContentZoom(clampContentZoom(next))}
                 onResetZoom={() => prefs.setContentZoom(DEFAULT_CONTENT_ZOOM)}
@@ -3860,6 +4525,18 @@ export function App() {
           onToggleAllowRemoteSchema={(enabled) =>
             prefs.setTextTypes((prev) => ({ ...prev, allowRemoteSchema: enabled }))
           }
+          onToggleEditorWordWrap={(enabled) =>
+            prefs.setTextTypes((prev) => ({ ...prev, editorWordWrap: enabled }))
+          }
+          onToggleEditorShowWhitespace={(enabled) =>
+            prefs.setTextTypes((prev) => ({ ...prev, editorShowWhitespace: enabled }))
+          }
+          onChangeEditorTabSize={(tabSize) =>
+            prefs.setTextTypes((prev) => ({ ...prev, editorTabSize: tabSize }))
+          }
+          onChangeMarkdownImageDir={(markdownImageDir) =>
+            prefs.setTextTypes((prev) => ({ ...prev, markdownImageDir }))
+          }
           onToggleAutoCheckUpdates={(enabled) =>
             prefs.setGeneral((prev) => ({ ...prev, autoCheckUpdates: enabled }))
           }
@@ -3908,6 +4585,70 @@ export function App() {
         </Suspense>
       )}
 
+      {goToLineOpen && activeTab && (
+        <GoToLineModal
+          totalLines={activeTab.content ? activeTab.content.split(/\r?\n/).length : 1}
+          currentLine={(() => {
+            const view =
+              activeTab.node.extension === "md"
+                ? markdownEditorRef.current?.view
+                : activeTab.node.extension === "json"
+                  ? jsonEditorRef.current?.view
+                  : plainTextEditorRef.current?.view;
+            if (!view) return 1;
+            return view.state.doc.lineAt(view.state.selection.main.head).number;
+          })()}
+          onJump={(line, col) => {
+            if (activeTab.node.extension === "md" && activeTab.viewMode === "preview") {
+              updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
+            } else if (
+              activeTab.node.extension === "json" &&
+              activeTab.jsonViewMode !== "code"
+            ) {
+              updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }));
+            } else if (
+              activeTab.node.extension === "text" &&
+              activeTab.textViewMode === "analyze"
+            ) {
+              updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
+            } else if (
+              activeTab.node.extension === "csv" &&
+              activeTab.csvViewMode === "table"
+            ) {
+              const targetRowIdx = Math.max(0, line - (activeTab.csvHasHeader ? 2 : 1));
+              csvGridRef.current?.api?.ensureIndexVisible(targetRowIdx, "middle");
+              return;
+            }
+            const targetExt = activeTab.node.extension;
+            const attemptJump = (remainingFrames: number) => {
+              requestAnimationFrame(() => {
+                const view =
+                  targetExt === "md"
+                    ? markdownEditorRef.current?.view
+                    : targetExt === "json"
+                      ? jsonEditorRef.current?.view
+                      : plainTextEditorRef.current?.view;
+                if (!view) {
+                  if (remainingFrames > 0) attemptJump(remainingFrames - 1);
+                  return;
+                }
+                const clampedLine = Math.min(Math.max(1, line), view.state.doc.lines);
+                const lineObj = view.state.doc.line(clampedLine);
+                const pos = Math.min(lineObj.from + Math.max(0, col - 1), lineObj.to);
+                view.dispatch({
+                  selection: { anchor: pos },
+                  scrollIntoView: true,
+                });
+                view.focus();
+              });
+            };
+            attemptJump(12);
+          }}
+          onClose={() => setGoToLineOpen(false)}
+          t={t}
+        />
+      )}
+
       {localHistoryOpen && activeTab && (
         <Suspense fallback={null}>
           <LazyLocalHistoryModal
@@ -3934,6 +4675,7 @@ export function App() {
             workspaceRoot={root}
             workspaceTree={tree}
             openTabs={tabs}
+            markdownImageDir={prefs.textTypes.markdownImageDir}
             onJumpToLine={(line) => {
               void handleOpenFileAtLine(activeTab.node.path, line);
             }}
@@ -3991,6 +4733,7 @@ export function App() {
             onToggleCaseSensitive={() => setProjectCaseSensitive((v) => !v)}
             onToggleRegex={() => setProjectRegex((v) => !v)}
             onLoadFilePreview={loadFilePreview}
+            onReplaceInFiles={handleReplaceInFiles}
             onSwitchToInFileFind={() => {
               if (projectSearchQuery.trim()) setFindQuery(projectSearchQuery);
               setFindCaseSensitive(projectCaseSensitive);

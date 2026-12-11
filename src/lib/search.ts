@@ -49,7 +49,16 @@ export function compileSearchRegex(
 ): { regex: RegExp | null; error?: string } {
   const raw = query;
   if (!raw.trim()) return { regex: null };
-  const pattern = options?.regex ? raw : escapeRegExp(raw);
+  let pattern = options?.regex ? raw : escapeRegExp(raw);
+  if (options?.wholeWord) {
+    if (options.regex) {
+      pattern = `\\b(?:${pattern})\\b`;
+    } else {
+      const startWord = /^[\w$]/.test(raw);
+      const endWord = /[\w$]$/.test(raw);
+      pattern = `${startWord ? "(?<![\\w$])" : ""}${pattern}${endWord ? "(?![\\w$])" : ""}`;
+    }
+  }
   const flags = options?.caseSensitive ? "gm" : "gim";
   try {
     return { regex: new RegExp(pattern, flags) };
@@ -208,6 +217,28 @@ export function replaceAllInText(
   if (count === 0) return { content, count: 0 };
   out += content.slice(cursor);
   return { content: out, count };
+}
+
+export function replaceAllInRange(
+  content: string,
+  rangeStart: number,
+  rangeEnd: number,
+  query: string,
+  replacement: string,
+  options?: PartialSearchOptions,
+): { content: string; count: number; error?: string } {
+  const from = Math.max(0, Math.min(rangeStart, content.length));
+  const to = Math.max(from, Math.min(rangeEnd, content.length));
+  if (to <= from) return { content, count: 0 };
+  const slice = content.slice(from, to);
+  const result = replaceAllInText(slice, query, replacement, options);
+  if (result.error || result.count === 0) {
+    return { content, count: 0, error: result.error };
+  }
+  return {
+    content: content.slice(0, from) + result.content + content.slice(to),
+    count: result.count,
+  };
 }
 
 export function lineRange(text: string, line: number): { start: number; end: number } {

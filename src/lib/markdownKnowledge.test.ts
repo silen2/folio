@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  interpolateReverseScrollLine,
+  interpolateScrollAnchor,
+  sanitizeImageSubdir,
+} from "./markdownCore";
 import type { FileNode } from "../types/workspace";
 import {
   auditMarkdownDocumentHealth,
@@ -107,5 +112,19 @@ describe("Markdown knowledge-base tools (WikiLinks, Backlinks, TOC, Health Audit
     expect(wechat).toMatch(/#07c160|rgb\(7,\s*193,\s*96\)/);
     const feishu = applyRichTextPresetHtml("<h2>Section</h2>", "feishu");
     expect(feishu).toMatch(/#3370ff|rgb\(51,\s*112,\s*255\)/);
+  });
+
+  it("interpolates block-level scroll anchors accurately and sanitizes custom image subdirs", () => {
+    const anchors = [
+      { line: 1, top: 0 },
+      { line: 10, top: 600 }, // e.g., tall Mermaid diagram between lines 1 and 10
+      { line: 20, top: 800 },
+    ];
+    expect(interpolateScrollAnchor(anchors, 15, 20, 800)).toBe(700);
+    expect(interpolateReverseScrollLine(anchors, 700, 20, 800)).toBe(15);
+
+    expect(sanitizeImageSubdir("./images/shots")).toBe("images/shots");
+    expect(sanitizeImageSubdir("../../etc/passwd")).toBe("etc/passwd");
+    expect(sanitizeImageSubdir("   ")).toBe("assets");
   });
 });

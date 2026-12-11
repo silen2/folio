@@ -1321,3 +1321,62 @@ export function clearCsvColumnWidths(fileKey?: string): void {
     // Ignore
   }
 }
+
+export interface CsvGroupByBucket {
+  value: string;
+  isEmpty: boolean;
+  count: number;
+  ratio: number;
+  numericCount: number;
+  sum?: number;
+  avg?: number;
+}
+
+export function computeCsvGroupBy(
+  rows: CsvGridRow[],
+  groupColKey: string,
+  metricColKey?: string,
+): CsvGroupByBucket[] {
+  const total = rows.length;
+  if (total === 0 || !groupColKey) return [];
+
+  const map = new Map<
+    string,
+    { value: string; isEmpty: boolean; count: number; numericCount: number; sum: number }
+  >();
+
+  for (const row of rows) {
+    const raw = (row[groupColKey] ?? "").trim();
+    const isEmpty = raw.length === 0 || isSqlNullCell(raw);
+    const key = isEmpty ? "__FOLIO_EMPTY__" : raw;
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = { value: isEmpty ? "" : raw, isEmpty, count: 0, numericCount: 0, sum: 0 };
+      map.set(key, bucket);
+    }
+    bucket.count += 1;
+
+    if (metricColKey) {
+      const mRaw = (row[metricColKey] ?? "").trim().replace(/,/g, "");
+      if (mRaw && !isSnowflakeLikeId(mRaw)) {
+        const num = Number(mRaw);
+        if (Number.isFinite(num)) {
+          bucket.numericCount += 1;
+          bucket.sum += num;
+        }
+      }
+    }
+  }
+
+  return Array.from(map.values())
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value))
+    .map((b) => ({
+      value: b.value,
+      isEmpty: b.isEmpty,
+      count: b.count,
+      ratio: b.count / total,
+      numericCount: b.numericCount,
+      sum: b.numericCount > 0 ? b.sum : undefined,
+      avg: b.numericCount > 0 ? b.sum / b.numericCount : undefined,
+    }));
+}

@@ -194,12 +194,20 @@ pub fn encode_text_bytes(content: &str, encoding: Option<&str>) -> Result<Vec<u8
 }
 
 pub fn supported(path: &Path, extensions: &[String]) -> Option<String> {
-    let kind = match path.extension()?.to_string_lossy().to_lowercase().as_str() {
-        "md" | "markdown" => "md",
-        "json" | "jsonl" | "ndjson" | "jsonc" => "json",
-        "txt" => "text",
-        "csv" | "tsv" | "xlsx" => "csv",
-        _ => return None,
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let kind = if file_name == ".env" || file_name.starts_with(".env.") {
+        "text"
+    } else {
+        match path.extension()?.to_string_lossy().to_lowercase().as_str() {
+            "md" | "markdown" => "md",
+            "json" | "jsonl" | "ndjson" | "jsonc" => "json",
+            "txt" | "log" | "ini" | "cfg" | "conf" | "properties" | "env" | "sql" => "text",
+            "csv" | "tsv" | "xlsx" => "csv",
+            _ => return None,
+        }
     };
     extensions
         .iter()
@@ -313,6 +321,44 @@ pub fn read_workspace_image(root: String, path: String) -> Result<String, String
     read_workspace_image_data_url(Path::new(&root), Path::new(&path))
 }
 
+fn ensure_workspace_image_dir(root: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    let canonical_dir = if dir.exists() {
+        dir.canonicalize().map_err(|error| error.to_string())?
+    } else {
+        let mut cursor = dir;
+        let mut missing_segments: Vec<String> = Vec::new();
+        while !cursor.exists() {
+            let dir_name = cursor
+                .file_name()
+                .ok_or("Invalid image directory name.")?
+                .to_string_lossy()
+                .into_owned();
+            if !valid_entry_name(&dir_name) {
+                return Err("Invalid image directory name.".into());
+            }
+            missing_segments.push(dir_name);
+            cursor = cursor
+                .parent()
+                .ok_or("The image directory has no parent directory.")?;
+        }
+        let mut created = cursor.canonicalize().map_err(|error| error.to_string())?;
+        if created != canonical_root && !created.starts_with(&canonical_root) {
+            return Err("Image directory must belong to the current workspace.".into());
+        }
+        for segment in missing_segments.into_iter().rev() {
+            created.push(segment);
+        }
+        fs::create_dir_all(&created).map_err(|error| error.to_string())?;
+        created.canonicalize().map_err(|error| error.to_string())?
+    };
+
+    if canonical_dir != canonical_root && !canonical_dir.starts_with(&canonical_root) {
+        return Err("Image directory must belong to the current workspace.".into());
+    }
+    Ok(canonical_dir)
+}
+
 pub fn save_workspace_image_in_workspace(
     root: &Path,
     dir: &Path,
@@ -325,33 +371,7 @@ pub fn save_workspace_image_in_workspace(
     if image_mime_type(Path::new(file_name)).is_none() {
         return Err("Unsupported image file extension.".into());
     }
-    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
-    let canonical_dir = if dir.exists() {
-        dir.canonicalize().map_err(|error| error.to_string())?
-    } else {
-        let parent = dir
-            .parent()
-            .ok_or("The image directory has no parent directory.")?
-            .canonicalize()
-            .map_err(|error| error.to_string())?;
-        if parent != canonical_root && !parent.starts_with(&canonical_root) {
-            return Err("Image directory must belong to the current workspace.".into());
-        }
-        let dir_name = dir
-            .file_name()
-            .ok_or("Invalid image directory name.")?
-            .to_string_lossy();
-        if !valid_entry_name(&dir_name) {
-            return Err("Invalid image directory name.".into());
-        }
-        let created = parent.join(dir_name.as_ref());
-        fs::create_dir_all(&created).map_err(|error| error.to_string())?;
-        created.canonicalize().map_err(|error| error.to_string())?
-    };
-
-    if canonical_dir != canonical_root && !canonical_dir.starts_with(&canonical_root) {
-        return Err("Image directory must belong to the current workspace.".into());
-    }
+    let canonical_dir = ensure_workspace_image_dir(root, dir)?;
 
     let bytes = decode_base64(base64_data)?;
     if bytes.len() as u64 > MAX_IMAGE_FILE_BYTES {
@@ -390,33 +410,7 @@ pub fn copy_image_to_workspace_assets_in_workspace(
         return Err("Image file exceeds the 20 MB limit.".into());
     }
 
-    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
-    let canonical_dir = if target_dir.exists() {
-        target_dir.canonicalize().map_err(|error| error.to_string())?
-    } else {
-        let parent = target_dir
-            .parent()
-            .ok_or("The image directory has no parent directory.")?
-            .canonicalize()
-            .map_err(|error| error.to_string())?;
-        if parent != canonical_root && !parent.starts_with(&canonical_root) {
-            return Err("Image directory must belong to the current workspace.".into());
-        }
-        let dir_name = target_dir
-            .file_name()
-            .ok_or("Invalid image directory name.")?
-            .to_string_lossy();
-        if !valid_entry_name(&dir_name) {
-            return Err("Invalid image directory name.".into());
-        }
-        let created = parent.join(dir_name.as_ref());
-        fs::create_dir_all(&created).map_err(|error| error.to_string())?;
-        created.canonicalize().map_err(|error| error.to_string())?
-    };
-
-    if canonical_dir != canonical_root && !canonical_dir.starts_with(&canonical_root) {
-        return Err("Image directory must belong to the current workspace.".into());
-    }
+    let canonical_dir = ensure_workspace_image_dir(root, target_dir)?;
 
     let orig_name = source_path
         .file_name()
@@ -953,7 +947,7 @@ pub fn create_workspace_entry_in_workspace(
     if is_dir {
         fs::create_dir(&path).map_err(|error| error.to_string())
     } else if is_xlsx_file(&path) || supported(&path, &allowed_extensions()).is_none() {
-        Err("New files must use .md, .markdown, .json, .jsonl, .jsonc, .txt, .csv, or .tsv.".into())
+        Err("New files must use a supported format (.md, .json, .jsonl, .jsonc, .csv, .tsv, .txt, .log, .ini, .cfg, .conf, .properties, .env, or .sql).".into())
     } else {
         File::create(&path)
             .and_then(|file| file.sync_all())
@@ -991,7 +985,7 @@ pub fn rename_workspace_entry_in_workspace(
     }
     if path.is_file() {
         if supported(&target, &allowed_extensions()).is_none() {
-            return Err("Files must use .md, .json, .txt, .csv, .tsv, or .xlsx.".into());
+            return Err("Files must use a supported format (.md, .json, .csv, .tsv, .xlsx, .txt, .log, .ini, .cfg, .conf, .properties, .env, or .sql).".into());
         }
         if is_xlsx_file(&path) != is_xlsx_file(&target) {
             return Err("Cannot change file extension between binary .xlsx and text formats.".into());
@@ -1243,7 +1237,7 @@ pub fn resolve_drop_path(raw: &Path) -> Result<DropTarget, String> {
             file: Some(canonical.to_string_lossy().into_owned()),
         });
     }
-    Err("Only folders or Markdown (.md), JSON (.json), text (.txt), and CSV (.csv) files can be opened.".into())
+    Err("Only folders or supported Markdown, JSON, CSV/Excel, and Text/Log/Config files can be opened.".into())
 }
 
 #[tauri::command]
@@ -1665,6 +1659,12 @@ mod tests {
         assert_eq!(supported(Path::new("bulk.ndjson"), &all), Some("json".into()));
         assert_eq!(supported(Path::new("tsconfig.jsonc"), &all), Some("json".into()));
         assert_eq!(supported(Path::new("guide.markdown"), &all), Some("md".into()));
+        assert_eq!(supported(Path::new("server.log"), &all), Some("text".into()));
+        assert_eq!(supported(Path::new("project.cfg"), &all), Some("text".into()));
+        assert_eq!(supported(Path::new("application.properties"), &all), Some("text".into()));
+        assert_eq!(supported(Path::new("schema.sql"), &all), Some("text".into()));
+        assert_eq!(supported(Path::new(".env"), &all), Some("text".into()));
+        assert_eq!(supported(Path::new(".env.local"), &all), Some("text".into()));
 
         // Binary XLSX roundtrip + export guard
         let xlsx_path = root.join("demo.xlsx");
@@ -1692,6 +1692,21 @@ mod tests {
 
         let listed = list_workspace_assets_in_workspace(&root, &assets_dir).expect("list assets");
         assert_eq!(listed.len(), 2);
+
+        // Nested nonexistent image subdirectory (e.g. images/shots) should create & save safely
+        let nested_assets = root.join("images").join("shots");
+        let nested_saved = save_workspace_image_in_workspace(
+            &root,
+            &nested_assets,
+            "nested.png",
+            &encode_base64(&[137, 80, 78, 71]),
+        )
+        .expect("save nested image");
+        assert!(nested_saved.exists());
+        let nested_copied =
+            copy_image_to_workspace_assets_in_workspace(&root, &png_export, &root.join("media").join("2026"))
+                .expect("copy nested image");
+        assert_eq!(nested_copied, "diagram.png");
 
         // DecodedTextFile byte_len reporting
         let decoded = read_text_file_decoded(&root.join("README.md")).expect("read readme");

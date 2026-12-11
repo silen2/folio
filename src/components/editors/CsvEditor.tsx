@@ -80,6 +80,7 @@ import {
   CsvCleaningModal,
   CsvColumnsModal,
   CsvExportModal,
+  CsvGroupByModal,
 } from "./CsvWorkbenchOverlays";
 
 export interface CsvEditorProps {
@@ -92,6 +93,10 @@ export interface CsvEditorProps {
   xlsxSheets?: string[];
   activeXlsxSheet?: string;
   onSelectXlsxSheet?: (sheetName: string) => void;
+  onAddXlsxSheet?: () => void;
+  onRenameXlsxSheet?: (oldName: string, newName: string) => void;
+  onDuplicateXlsxSheet?: (sheetName: string) => void;
+  onDeleteXlsxSheet?: (sheetName: string) => void;
   workspaceTree?: FileNode[];
   openTabs?: OpenTab[];
   onJumpToJsonRef?: (filePath: string, query: string) => void;
@@ -142,6 +147,10 @@ export function CsvEditor({
   xlsxSheets,
   activeXlsxSheet,
   onSelectXlsxSheet,
+  onAddXlsxSheet,
+  onRenameXlsxSheet,
+  onDuplicateXlsxSheet,
+  onDeleteXlsxSheet,
   workspaceTree,
   openTabs,
   onJumpToJsonRef,
@@ -194,6 +203,11 @@ export function CsvEditor({
   const [columnsModalOpen, setColumnsModalOpen] = useState(false);
   const [cleaningModalOpen, setCleaningModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [groupByModalOpen, setGroupByModalOpen] = useState(false);
+  const [formulaExpanded, setFormulaExpanded] = useState(false);
+  const [formulaDraft, setFormulaDraft] = useState("");
+  const [renamingSheet, setRenamingSheet] = useState<string | null>(null);
+  const [renameSheetDraft, setRenameSheetDraft] = useState("");
   const [cellEditorTarget, setCellEditorTarget] = useState<{
     rowId: string;
     rowNumber: number;
@@ -244,6 +258,44 @@ export function CsvEditor({
     setRefPopover(null);
     setSavedColWidths(loadCsvColumnWidths(widthStorageKey));
   }, [activeXlsxSheet, fileName, widthStorageKey]);
+
+  const focusedCellRecord = useMemo(() => {
+    if (!focusedCell) return null;
+    const rowIdx = table.rows.findIndex((r) => r.__rowId === focusedCell.rowId);
+    if (rowIdx < 0) return null;
+    const colIdx = table.keys.indexOf(focusedCell.colKey);
+    if (colIdx < 0) return null;
+    return {
+      rowIdx,
+      rowId: focusedCell.rowId,
+      colKey: focusedCell.colKey,
+      colHeader: table.headers[colIdx] || focusedCell.colKey,
+      value: table.rows[rowIdx][focusedCell.colKey] ?? "",
+    };
+  }, [focusedCell, table.headers, table.keys, table.rows]);
+
+  useEffect(() => {
+    setFormulaDraft(focusedCellRecord?.value ?? "");
+  }, [focusedCellRecord?.rowId, focusedCellRecord?.colKey, focusedCellRecord?.value]);
+
+  const commitFormulaBarValue = () => {
+    if (!focusedCellRecord) return;
+    if (formulaDraft === focusedCellRecord.value) return;
+    const nextRows = table.rows.map((row) =>
+      row.__rowId === focusedCellRecord.rowId
+        ? { ...row, [focusedCellRecord.colKey]: formulaDraft }
+        : row,
+    );
+    const patches: CsvCellPatch[] = [
+      {
+        rowId: focusedCellRecord.rowId,
+        colKey: focusedCellRecord.colKey,
+        before: focusedCellRecord.value,
+        after: formulaDraft,
+      },
+    ];
+    commitTableMutation({ ...table, rows: nextRows }, true, patches);
+  };
 
   // Prune hidden column keys that were deleted from the table
   useEffect(() => {
@@ -1192,6 +1244,15 @@ export function CsvEditor({
           <button
             type="button"
             className="tool-btn"
+            onClick={() => setGroupByModalOpen(true)}
+          >
+            <BarChart3 size={12.5} strokeWidth={1.9} />
+            <span>{t("分组统计")}</span>
+          </button>
+
+          <button
+            type="button"
+            className="tool-btn"
             onClick={() => setExportModalOpen(true)}
           >
             <Download size={12.5} strokeWidth={1.9} />
@@ -1409,6 +1470,61 @@ export function CsvEditor({
         </div>
       )}
 
+      <div className="csv-formula-bar" role="region" aria-label={t("单元格编辑栏")}>
+        <span className="csv-formula-addr">
+          {focusedCellRecord
+            ? `#${focusedCellRecord.rowIdx + 1} · ${focusedCellRecord.colHeader}`
+            : "fx"}
+        </span>
+        {formulaExpanded || formulaDraft.includes("\n") ? (
+          <textarea
+            className="csv-formula-textarea"
+            rows={3}
+            disabled={!focusedCellRecord}
+            value={formulaDraft}
+            placeholder={t("点击任意单元格在此快速编辑（Enter 提交）")}
+            onChange={(e) => setFormulaDraft(e.target.value)}
+            onBlur={commitFormulaBarValue}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                commitFormulaBarValue();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setFormulaDraft(focusedCellRecord?.value ?? "");
+              }
+            }}
+          />
+        ) : (
+          <input
+            type="text"
+            className="csv-formula-input"
+            disabled={!focusedCellRecord}
+            value={formulaDraft}
+            placeholder={t("点击任意单元格在此快速编辑（Enter 提交）")}
+            onChange={(e) => setFormulaDraft(e.target.value)}
+            onBlur={commitFormulaBarValue}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitFormulaBarValue();
+              } else if (e.key === "Escape") {
+                setFormulaDraft(focusedCellRecord?.value ?? "");
+              }
+            }}
+          />
+        )}
+        <button
+          type="button"
+          className={`icon-btn icon-btn-sm ${formulaExpanded ? "is-active" : ""}`}
+          title={t("展开多行编辑")}
+          aria-label={t("展开多行编辑")}
+          onClick={() => setFormulaExpanded((v) => !v)}
+        >
+          <Maximize2 size={12} strokeWidth={1.9} />
+        </button>
+      </div>
+
       <div className="csv-stage" onContextMenu={handleGridContextMenu}>
         <AgGridReact<CsvGridRow>
           ref={gridRef}
@@ -1446,6 +1562,22 @@ export function CsvEditor({
                 setFocusedCell({
                   rowIndex: event.rowIndex ?? 0,
                   rowId: event.data.__rowId,
+                  colKey: colId,
+                });
+              }
+            }
+          }}
+          onCellFocused={(event) => {
+            const colId =
+              typeof event.column === "string" ? event.column : event.column?.getColId();
+            if (!colId || !table.keys.includes(colId)) return;
+            setSelectedColKey(colId);
+            if (typeof event.rowIndex === "number" && event.rowIndex >= 0) {
+              const rowNode = event.api.getDisplayedRowAtIndex(event.rowIndex);
+              if (rowNode?.data) {
+                setFocusedCell({
+                  rowIndex: event.rowIndex,
+                  rowId: rowNode.data.__rowId,
                   colKey: colId,
                 });
               }
@@ -1493,18 +1625,91 @@ export function CsvEditor({
           <span className="csv-sheet-tabs-icon">
             <FileSpreadsheet size={13} strokeWidth={1.9} />
           </span>
-          {xlsxSheets.map((sheetName) => (
-            <button
-              key={sheetName}
-              type="button"
-              role="tab"
-              aria-selected={sheetName === activeXlsxSheet}
-              className={`csv-sheet-tab ${sheetName === activeXlsxSheet ? "is-active" : ""}`}
-              onClick={() => onSelectXlsxSheet(sheetName)}
-            >
-              {sheetName}
-            </button>
-          ))}
+          {xlsxSheets.map((sheetName) =>
+            renamingSheet === sheetName ? (
+              <input
+                key={sheetName}
+                type="text"
+                autoFocus
+                className="csv-sheet-rename-input"
+                aria-label={t("输入新工作表名称")}
+                value={renameSheetDraft}
+                onChange={(e) => setRenameSheetDraft(e.target.value)}
+                onBlur={() => {
+                  const trimmed = renameSheetDraft.trim();
+                  if (trimmed && trimmed !== sheetName) {
+                    onRenameXlsxSheet?.(sheetName, trimmed);
+                  }
+                  setRenamingSheet(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    const trimmed = renameSheetDraft.trim();
+                    if (trimmed && trimmed !== sheetName) {
+                      onRenameXlsxSheet?.(sheetName, trimmed);
+                    }
+                    setRenamingSheet(null);
+                  } else if (e.key === "Escape") {
+                    setRenamingSheet(null);
+                  }
+                }}
+              />
+            ) : (
+              <button
+                key={sheetName}
+                type="button"
+                role="tab"
+                aria-selected={sheetName === activeXlsxSheet}
+                className={`csv-sheet-tab ${sheetName === activeXlsxSheet ? "is-active" : ""}`}
+                title={onRenameXlsxSheet ? `${sheetName} (${t("重命名工作表")})` : sheetName}
+                onClick={() => onSelectXlsxSheet(sheetName)}
+                onDoubleClick={() => {
+                  if (!onRenameXlsxSheet) return;
+                  setRenamingSheet(sheetName);
+                  setRenameSheetDraft(sheetName);
+                }}
+              >
+                {sheetName}
+              </button>
+            ),
+          )}
+
+          <div className="csv-sheet-actions">
+            {onAddXlsxSheet && (
+              <button
+                type="button"
+                className="csv-sheet-icon-btn"
+                title={t("新建工作表")}
+                aria-label={t("新建工作表")}
+                onClick={onAddXlsxSheet}
+              >
+                <Plus size={12.5} strokeWidth={2.1} />
+              </button>
+            )}
+            {onDuplicateXlsxSheet && activeXlsxSheet && (
+              <button
+                type="button"
+                className="csv-sheet-icon-btn"
+                title={t("复制工作表")}
+                aria-label={t("复制工作表")}
+                onClick={() => onDuplicateXlsxSheet(activeXlsxSheet)}
+              >
+                <Copy size={11.5} strokeWidth={2} />
+              </button>
+            )}
+            {onDeleteXlsxSheet && activeXlsxSheet && (
+              <button
+                type="button"
+                className="csv-sheet-icon-btn is-danger"
+                title={xlsxSheets.length <= 1 ? t("至少保留一个工作表") : t("删除工作表")}
+                aria-label={t("删除工作表")}
+                disabled={xlsxSheets.length <= 1}
+                onClick={() => onDeleteXlsxSheet(activeXlsxSheet)}
+              >
+                <Trash2 size={11.5} strokeWidth={2} />
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1843,6 +2048,37 @@ export function CsvEditor({
             commitTableMutation({ ...table, rows: nextRows }, true, patches);
           }}
           onClose={() => setCellEditorTarget(null)}
+          t={t}
+        />
+      )}
+
+      {groupByModalOpen && (
+        <CsvGroupByModal
+          table={table}
+          rows={displayedRows}
+          initialGroupColKey={activeColKey}
+          onFilterByValue={(colKey, val, isEmpty) => {
+            const api = gridRef.current?.api;
+            if (api && typeof api.setColumnFilterModel === "function") {
+              void api
+                .setColumnFilterModel(
+                  colKey,
+                  isEmpty
+                    ? { filterType: "text", type: "blank" }
+                    : { filterType: "text", type: "equals", filter: val },
+                )
+                .then(() => {
+                  api.onFilterChanged();
+                });
+            } else if (!isEmpty) {
+              setQuickFilter(val);
+            }
+            onNotify?.(
+              t("已按「{value}」筛选表格", { value: isEmpty ? "∅ (NULL / Empty)" : val }),
+              "info",
+            );
+          }}
+          onClose={() => setGroupByModalOpen(false)}
           t={t}
         />
       )}

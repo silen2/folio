@@ -199,7 +199,9 @@ export function indentMarkdownLines(
   selectionStart: number,
   selectionEnd: number,
   outdent: boolean,
+  tabSize = 2,
 ): TextEditResult {
+  const indentSpaces = " ".repeat(Math.max(1, tabSize));
   const lineStart = value.lastIndexOf("\n", selectionStart - 1) + 1;
   const lineEndRaw = value.indexOf("\n", selectionEnd);
   const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
@@ -211,17 +213,20 @@ export function indentMarkdownLines(
 
   const nextLines = lines.map((line, index) => {
     if (!outdent) {
-      if (index === 0) firstLineDelta = 2;
-      totalDelta += 2;
-      return `  ${line}`;
+      if (index === 0) firstLineDelta = indentSpaces.length;
+      totalDelta += indentSpaces.length;
+      return `${indentSpaces}${line}`;
     }
-    const stripped = line.startsWith("  ")
-      ? line.slice(2)
-      : line.startsWith("\t")
-        ? line.slice(1)
-        : line.startsWith(" ")
-          ? line.slice(1)
-          : line;
+    let stripped = line;
+    if (line.startsWith(indentSpaces)) {
+      stripped = line.slice(indentSpaces.length);
+    } else if (line.startsWith("\t")) {
+      stripped = line.slice(1);
+    } else {
+      const leadingSpaces = /^ +/.exec(line)?.[0].length ?? 0;
+      const toRemove = Math.min(leadingSpaces, indentSpaces.length);
+      stripped = line.slice(toRemove);
+    }
     const removed = line.length - stripped.length;
     if (index === 0) firstLineDelta = -removed;
     totalDelta -= removed;

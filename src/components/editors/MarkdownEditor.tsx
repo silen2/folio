@@ -23,7 +23,12 @@ import {
   syntaxHighlighting,
   unfoldAll,
 } from "@codemirror/language";
-import { EditorView } from "@codemirror/view";
+import { EditorView, keymap } from "@codemirror/view";
+import {
+  createCursorPositionExtension,
+  createSharedEditorExtensions,
+  type CursorPosition,
+} from "../../lib/cmShared";
 import { tags } from "@lezer/highlight";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -37,6 +42,7 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  AlignVerticalJustifyCenter,
   Bold,
   Check,
   ChevronDown,
@@ -100,8 +106,12 @@ import {
 import {
   createSlugAllocator,
   extractMarkdownHeadingsCore,
+  findFrontmatterEndLine,
+  interpolateReverseScrollLine,
+  interpolateScrollAnchor,
   slugifyHeading,
   stripMarkdownHeadingInline,
+  type ScrollLineAnchor,
 } from "../../lib/markdownCore";
 import { splitHighlightSegments } from "../../lib/search";
 import {
@@ -122,6 +132,7 @@ export interface MarkdownSearchHighlight {
   query: string;
   caseSensitive: boolean;
   regex: boolean;
+  wholeWord?: boolean;
   activeIndex: number;
   focusNonce?: number;
 }
@@ -130,8 +141,49 @@ interface HastNode {
   type: string;
   value?: string;
   tagName?: string;
+  position?: { start?: { line?: number } };
   properties?: Record<string, unknown>;
   children?: HastNode[];
+}
+
+const SOURCE_LINE_BLOCK_TAGS = new Set([
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "pre",
+  "blockquote",
+  "ul",
+  "ol",
+  "li",
+  "table",
+  "tr",
+  "hr",
+]);
+
+function createRehypeSourceLines(lineOffset: number) {
+  return () => (tree: HastNode) => {
+    const visit = (node: HastNode) => {
+      if (
+        node.type === "element" &&
+        node.tagName &&
+        SOURCE_LINE_BLOCK_TAGS.has(node.tagName) &&
+        typeof node.position?.start?.line === "number"
+      ) {
+        node.properties = {
+          ...(node.properties ?? {}),
+          "data-source-line": node.position.start.line + lineOffset,
+        };
+      }
+      if (node.children) {
+        for (const child of node.children) visit(child);
+      }
+    };
+    visit(tree);
+  };
 }
 
 type GithubAlertKind = "note" | "tip" | "important" | "warning" | "caution";
@@ -216,6 +268,7 @@ function createRehypeSearchHighlight(
   query: string,
   caseSensitive: boolean,
   regex: boolean,
+  wholeWord = false,
 ) {
   return () => (tree: HastNode) => {
     let matchCounter = 0;
@@ -238,6 +291,7 @@ function createRehypeSearchHighlight(
           const segments = splitHighlightSegments(child.value, query, {
             caseSensitive,
             regex,
+            wholeWord,
           });
           if (segments.length === 1 && !segments[0].match) {
             nextChildren.push(child);
@@ -361,10 +415,12 @@ export function computeActiveHeadingIndex(
 function CodeBlockCard({
   children,
   resolvedTheme,
+  sourceLine,
   t,
 }: {
   children?: ReactNode;
   resolvedTheme: ResolvedTheme;
+  sourceLine?: number | string;
   t: Translator;
 }) {
   const [copied, setCopied] = useState(false);
@@ -382,7 +438,11 @@ function CodeBlockCard({
       : "";
 
   if (language.toLowerCase() === "mermaid") {
-    return <MermaidBlock code={rawCode} resolvedTheme={resolvedTheme} t={t} />;
+    return (
+      <div data-source-line={sourceLine}>
+        <MermaidBlock code={rawCode} resolvedTheme={resolvedTheme} t={t} />
+      </div>
+    );
   }
 
   const handleCopy = async () => {
@@ -396,7 +456,7 @@ function CodeBlockCard({
   };
 
   return (
-    <div className="md-code-card">
+    <div className="md-code-card" data-source-line={sourceLine}>
       <div className="md-code-header">
         <span className="md-code-lang">{language}</span>
         <button
@@ -574,6 +634,10 @@ export function MarkdownPreviewArticle({
   const hasTaskToggle = Boolean(onToggleTask);
   const parsedFrontmatter = useMemo(() => extractFrontmatter(value), [value]);
   const rawBody = parsedFrontmatter ? parsedFrontmatter.body : value;
+  const frontmatterLineOffset = useMemo(
+    () => (parsedFrontmatter ? findFrontmatterEndLine(value.replace(/\r\n/g, "\n").split("\n")) : 0),
+    [parsedFrontmatter, value],
+  );
   const markdownBody = useMemo(() => preprocessWikiLinks(rawBody), [rawBody]);
 
   const handleArticleClick = (event: MouseEvent<HTMLElement>) => {
@@ -639,12 +703,19 @@ export function MarkdownPreviewArticle({
       }: {
         children?: ReactNode;
         "data-alert"?: GithubAlertKind;
+        "data-source-line"?: number | string;
       }) => {
         const alertKind = props["data-alert"];
+        const sourceLine = props["data-source-line"];
         if (alertKind && alertKind in GITHUB_ALERT_META) {
           const { label, Icon } = GITHUB_ALERT_META[alertKind];
           return (
-            <div className={`md-alert is-${alertKind}`} data-alert-type={alertKind} role="note">
+            <div
+              className={`md-alert is-${alertKind}`}
+              data-alert-type={alertKind}
+              data-source-line={sourceLine}
+              role="note"
+            >
               <div className="md-alert-title">
                 <Icon size={15} strokeWidth={2.1} aria-hidden="true" />
                 <span>{t(label)}</span>
@@ -653,7 +724,7 @@ export function MarkdownPreviewArticle({
             </div>
           );
         }
-        return <blockquote>{children}</blockquote>;
+        return <blockquote data-source-line={sourceLine}>{children}</blockquote>;
       },
       a: ({
         href,
@@ -670,8 +741,18 @@ export function MarkdownPreviewArticle({
           </a>
         );
       },
-      pre: ({ children }: { children?: ReactNode }) => (
-        <CodeBlockCard resolvedTheme={resolvedTheme} t={t}>
+      pre: ({
+        children,
+        ...props
+      }: {
+        children?: ReactNode;
+        "data-source-line"?: number | string;
+      }) => (
+        <CodeBlockCard
+          resolvedTheme={resolvedTheme}
+          sourceLine={props["data-source-line"]}
+          t={t}
+        >
           {children}
         </CodeBlockCard>
       ),
@@ -728,6 +809,7 @@ export function MarkdownPreviewArticle({
   const activeQuery = searchHighlight?.query.trim() ? searchHighlight.query : "";
   const activeCase = Boolean(searchHighlight?.caseSensitive);
   const activeRegex = Boolean(searchHighlight?.regex);
+  const activeWholeWord = Boolean(searchHighlight?.wholeWord);
 
   const remarkPlugins = useMemo(() => [remarkGfm, remarkMath], []);
 
@@ -743,6 +825,7 @@ export function MarkdownPreviewArticle({
     const plugins: unknown[] = [
       rehypeGithubAlerts,
       rehypeHeadingSlugs,
+      createRehypeSourceLines(frontmatterLineOffset),
       [rehypeKatex, { throwOnError: false, strict: false }],
       [
         rehypeHighlight,
@@ -755,10 +838,12 @@ export function MarkdownPreviewArticle({
       ],
     ];
     if (activeQuery) {
-      plugins.push(createRehypeSearchHighlight(activeQuery, activeCase, activeRegex));
+      plugins.push(
+        createRehypeSearchHighlight(activeQuery, activeCase, activeRegex, activeWholeWord),
+      );
     }
     return plugins;
-  }, [activeCase, activeQuery, activeRegex]);
+  }, [activeCase, activeQuery, activeRegex, activeWholeWord, frontmatterLineOffset]);
 
   useEffect(() => {
     const root = articleRef.current;
@@ -785,6 +870,7 @@ export function MarkdownPreviewArticle({
     activeCase,
     activeQuery,
     activeRegex,
+    activeWholeWord,
     onPreviewMatchCount,
     searchHighlight?.activeIndex,
     searchHighlight?.focusNonce,
@@ -827,10 +913,15 @@ export interface MarkdownEditorProps {
   onChange: (value: string) => void;
   onOpenLink: (href: string) => void;
   onOpenBacklink?: (path: string, line: number) => void;
+  onRequestSplitMode?: () => void;
   onOpenImage?: (src: string, alt?: string) => void;
   onPasteImage?: (payload: { base64Data: string; ext: string }) => Promise<string | null>;
   editorRef?: RefObject<ReactCodeMirrorRef>;
   textareaRef?: RefObject<HTMLTextAreaElement>;
+  defaultWordWrap?: boolean;
+  showWhitespace?: boolean;
+  tabSize?: 2 | 4;
+  onCursorChange?: (pos: CursorPosition) => void;
   t: Translator;
 }
 
@@ -867,9 +958,14 @@ export function MarkdownEditor({
   onChange,
   onOpenLink,
   onOpenBacklink,
+  onRequestSplitMode,
   onOpenImage,
   onPasteImage,
   editorRef,
+  defaultWordWrap = true,
+  showWhitespace = false,
+  tabSize = 2,
+  onCursorChange,
   t,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -912,8 +1008,31 @@ export function MarkdownEditor({
   const [splitRatio, setSplitRatio] = useState(50);
   const [dragging, setDragging] = useState(false);
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
-  const [wordWrap, setWordWrap] = useState(true);
+  const [wordWrap, setWordWrap] = useState(defaultWordWrap);
+  const onCursorChangeRef = useRef(onCursorChange);
+  onCursorChangeRef.current = onCursorChange;
+  useEffect(() => {
+    setWordWrap(defaultWordWrap);
+  }, [defaultWordWrap]);
   const [showLineNumbers, setShowLineNumbers] = useState(true);
+  const [typewriterMode, setTypewriterMode] = useState(false);
+  const typewriterModeRef = useRef(false);
+  typewriterModeRef.current = typewriterMode;
+  const tabSizeRef = useRef(tabSize);
+  tabSizeRef.current = tabSize;
+  const [bubblePos, setBubblePos] = useState<{ top: number; left: number } | null>(null);
+  const bubbleHideTimerRef = useRef<number | null>(null);
+  const pendingPreviewJumpLineRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setBubblePos(null);
+    return () => {
+      if (bubbleHideTimerRef.current !== null) {
+        window.clearTimeout(bubbleHideTimerRef.current);
+        bubbleHideTimerRef.current = null;
+      }
+    };
+  }, [filePath, viewMode]);
   const [cmReadyTick, setCmReadyTick] = useState(0);
   const [cursorOffset, setCursorOffset] = useState(0);
   const [backlinks, setBacklinks] = useState<BacklinkHit[]>([]);
@@ -1084,41 +1203,125 @@ export function MarkdownEditor({
     }, 80);
   };
 
+  const collectPreviewLineAnchors = useCallback((): ScrollLineAnchor[] => {
+    const preview = previewRef.current;
+    if (!preview) return [];
+    const previewRect = preview.getBoundingClientRect();
+    const nodes = preview.querySelectorAll<HTMLElement>("[data-source-line]");
+    const anchors: ScrollLineAnchor[] = [];
+    for (const el of nodes) {
+      const line = Number.parseInt(el.dataset.sourceLine ?? "", 10);
+      if (!Number.isFinite(line) || line < 1) continue;
+      const top = Math.max(0, el.getBoundingClientRect().top - previewRect.top + preview.scrollTop);
+      if (anchors.length === 0 || line > anchors[anchors.length - 1].line) {
+        anchors.push({ line, top });
+      }
+    }
+    return anchors;
+  }, []);
+
   const handleEditorScroll = useCallback(() => {
     if (!syncScrollRef.current || viewModeRef.current !== "split" || syncLockRef.current === "preview") {
       return;
     }
-    const scroller = activeEditorRef.current?.view?.scrollDOM;
+    const view = activeEditorRef.current?.view;
+    const scroller = view?.scrollDOM;
     const preview = previewRef.current;
-    if (!scroller || !preview) return;
+    if (!view || !scroller || !preview) return;
     const maxEditor = scroller.scrollHeight - scroller.clientHeight;
     const maxPreview = preview.scrollHeight - preview.clientHeight;
     if (maxEditor <= 0 || maxPreview <= 0) return;
+
     syncLockRef.current = "editor";
-    preview.scrollTop = (scroller.scrollTop / maxEditor) * maxPreview;
+    if (scroller.scrollTop <= 1) {
+      preview.scrollTop = 0;
+    } else if (scroller.scrollTop >= maxEditor - 1) {
+      preview.scrollTop = maxPreview;
+    } else {
+      const anchors = collectPreviewLineAnchors();
+      if (anchors.length >= 2) {
+        const topBlock = view.lineBlockAtHeight(scroller.scrollTop);
+        const topLine = view.state.doc.lineAt(topBlock.from).number;
+        const fraction =
+          topBlock.height > 0 ? Math.max(0, Math.min(1, (scroller.scrollTop - topBlock.top) / topBlock.height)) : 0;
+        preview.scrollTop = interpolateScrollAnchor(
+          anchors,
+          topLine + fraction,
+          view.state.doc.lines,
+          maxPreview,
+        );
+      } else {
+        preview.scrollTop = (scroller.scrollTop / maxEditor) * maxPreview;
+      }
+    }
     scheduleUnlock();
-  }, [activeEditorRef]);
+  }, [activeEditorRef, collectPreviewLineAnchors]);
 
   useEffect(() => {
     const scroller = activeEditorRef.current?.view?.scrollDOM;
     if (!scroller) return;
-    scroller.addEventListener("scroll", handleEditorScroll, { passive: true });
-    return () => scroller.removeEventListener("scroll", handleEditorScroll);
+    const onScroll = () => {
+      setBubblePos(null);
+      handleEditorScroll();
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
   }, [activeEditorRef, cmReadyTick, filePath, handleEditorScroll, viewMode]);
 
   const handlePreviewScroll = () => {
     scheduleScrollSpy();
     if (!syncScroll || viewMode !== "split" || syncLockRef.current === "editor") return;
-    const scroller = activeEditorRef.current?.view?.scrollDOM;
+    const view = activeEditorRef.current?.view;
+    const scroller = view?.scrollDOM;
     const preview = previewRef.current;
-    if (!scroller || !preview) return;
+    if (!view || !scroller || !preview) return;
     const maxEditor = scroller.scrollHeight - scroller.clientHeight;
     const maxPreview = preview.scrollHeight - preview.clientHeight;
     if (maxEditor <= 0 || maxPreview <= 0) return;
     syncLockRef.current = "preview";
-    scroller.scrollTop = (preview.scrollTop / maxPreview) * maxEditor;
+    if (preview.scrollTop <= 1) {
+      scroller.scrollTop = 0;
+    } else if (preview.scrollTop >= maxPreview - 1) {
+      scroller.scrollTop = maxEditor;
+    } else {
+      const anchors = collectPreviewLineAnchors();
+      if (anchors.length >= 2) {
+        const targetLineFloat = interpolateReverseScrollLine(
+          anchors,
+          preview.scrollTop,
+          view.state.doc.lines,
+          maxPreview,
+        );
+        const lineNum = Math.max(1, Math.min(view.state.doc.lines, Math.floor(targetLineFloat)));
+        const lineObj = view.state.doc.line(lineNum);
+        const block = view.lineBlockAt(lineObj.from);
+        const sub = targetLineFloat - lineNum;
+        scroller.scrollTop = Math.max(0, Math.min(maxEditor, block.top + sub * block.height));
+      } else {
+        scroller.scrollTop = (preview.scrollTop / maxPreview) * maxEditor;
+      }
+    }
     scheduleUnlock();
   };
+
+  // Execute pending preview double-click jump after switching to split mode
+  useEffect(() => {
+    if (viewMode === "preview" || pendingPreviewJumpLineRef.current === null) return;
+    const lineNum = pendingPreviewJumpLineRef.current;
+    const rafId = requestAnimationFrame(() => {
+      const view = activeEditorRef.current?.view;
+      if (!view) return;
+      pendingPreviewJumpLineRef.current = null;
+      const clamped = Math.min(Math.max(1, lineNum), view.state.doc.lines);
+      const lineObj = view.state.doc.line(clamped);
+      view.dispatch({
+        selection: { anchor: lineObj.from },
+        effects: EditorView.scrollIntoView(lineObj.from, { y: "center" }),
+      });
+      view.focus();
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [activeEditorRef, cmReadyTick, viewMode]);
 
   const handleStartDrag = (event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -1363,7 +1566,10 @@ export function MarkdownEditor({
         if (event.key === "Tab" && !mod && !event.altKey) {
           event.preventDefault();
           event.stopPropagation();
-          applyTextEditRef.current(indentMarkdownLines(doc, start, end, event.shiftKey), view);
+          applyTextEditRef.current(
+            indentMarkdownLines(doc, start, end, event.shiftKey, tabSizeRef.current),
+            view,
+          );
           return true;
         }
 
@@ -1577,6 +1783,84 @@ export function MarkdownEditor({
             }
             return options.length > 0 ? { from, options, validFor: /^[^()#]*$/ } : null;
           }
+          // Slash commands only at start of line (and outside fenced code blocks)
+          const slashMatch = textBefore.match(/^\s*(\/[a-zA-Z]*)$/);
+          if (slashMatch) {
+            let inCodeFence = false;
+            for (let ln = 1; ln < line.number; ln += 1) {
+              const txt = context.state.doc.line(ln).text.trimStart();
+              if (/^(?:`{3,}|~{3,})/.test(txt)) {
+                inCodeFence = !inCodeFence;
+              }
+            }
+            if (inCodeFence) return null;
+            const token = slashMatch[1];
+            const from = context.pos - token.length;
+            const slashOptions: Completion[] = [
+              {
+                label: "/table",
+                detail: t("斜杠命令：插入标准 GFM 表格"),
+                type: "keyword",
+                apply: "| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n| Value 1 | Value 2 | Value 3 |\n",
+              },
+              {
+                label: "/mermaid",
+                detail: t("斜杠命令：插入 Mermaid 流程图"),
+                type: "keyword",
+                apply: "```mermaid\nflowchart TD\n  A[Start] --> B[Done]\n```\n",
+              },
+              {
+                label: "/math",
+                detail: t("斜杠命令：插入 KaTeX 数学公式块"),
+                type: "keyword",
+                apply: "$$\nE = mc^2\n$$\n",
+              },
+              {
+                label: "/note",
+                detail: `${t("斜杠命令：插入 GitHub 提示警示块")} (NOTE)`,
+                type: "keyword",
+                apply: "> [!NOTE]\n> ",
+              },
+              {
+                label: "/tip",
+                detail: `${t("斜杠命令：插入 GitHub 提示警示块")} (TIP)`,
+                type: "keyword",
+                apply: "> [!TIP]\n> ",
+              },
+              {
+                label: "/warning",
+                detail: `${t("斜杠命令：插入 GitHub 提示警示块")} (WARNING)`,
+                type: "keyword",
+                apply: "> [!WARNING]\n> ",
+              },
+              {
+                label: "/code",
+                detail: t("斜杠命令：插入代码块"),
+                type: "keyword",
+                apply: "```ts\n\n```\n",
+              },
+              {
+                label: "/task",
+                detail: t("斜杠命令：插入任务清单"),
+                type: "keyword",
+                apply: "- [ ] ",
+              },
+              {
+                label: "/toc",
+                detail: t("斜杠命令：插入目录标记 [[TOC]]"),
+                type: "keyword",
+                apply: "[[TOC]]\n",
+              },
+              {
+                label: "/hr",
+                detail: t("斜杠命令：插入分割线"),
+                type: "keyword",
+                apply: "---\n",
+              },
+            ];
+            return { from, options: slashOptions, validFor: /^\/[a-zA-Z]*$/ };
+          }
+
           return null;
         },
       ],
@@ -1584,7 +1868,52 @@ export function MarkdownEditor({
 
     const cursorTracker = EditorView.updateListener.of((update) => {
       if (update.selectionSet || update.docChanged) {
-        setCursorOffset(update.state.selection.main.head);
+        const main = update.state.selection.main;
+        setCursorOffset(main.head);
+
+        // Typewriter scroll: keep active cursor vertically centered
+        if (typewriterModeRef.current && update.view.hasFocus) {
+          try {
+            const block = update.view.lineBlockAt(main.head);
+            const targetTop = Math.max(0, block.top - update.view.scrollDOM.clientHeight / 2 + block.height / 2);
+            update.view.scrollDOM.scrollTop = targetTop;
+          } catch {
+            // Ignore measurement errors in test environments
+          }
+        }
+
+        // Selection Bubble Menu coordinates
+        if (bubbleHideTimerRef.current !== null) {
+          window.clearTimeout(bubbleHideTimerRef.current);
+          bubbleHideTimerRef.current = null;
+        }
+        if (main.to > main.from && update.state.selection.ranges.length === 1 && update.view.hasFocus) {
+          try {
+            const coords = update.view.coordsAtPos(main.from);
+            if (coords) {
+              const menuWidth = 186;
+              setBubblePos({
+                top: Math.max(48, coords.top - 38),
+                left: Math.max(12, Math.min(coords.left, window.innerWidth - menuWidth - 12)),
+              });
+            }
+          } catch {
+            setBubblePos(null);
+          }
+        } else {
+          setBubblePos(null);
+        }
+      } else if (update.focusChanged) {
+        if (bubbleHideTimerRef.current !== null) {
+          window.clearTimeout(bubbleHideTimerRef.current);
+          bubbleHideTimerRef.current = null;
+        }
+        if (!update.view.hasFocus) {
+          bubbleHideTimerRef.current = window.setTimeout(() => {
+            bubbleHideTimerRef.current = null;
+            setBubblePos(null);
+          }, 160);
+        }
       }
     });
 
@@ -1595,15 +1924,28 @@ export function MarkdownEditor({
         "aria-label": editorLabel,
         "data-editor-kind": "markdown-cm",
       }),
+      ...createSharedEditorExtensions({
+        wordWrap,
+        showWhitespace,
+        tabSize,
+        enableMultiCursor: true,
+      }),
+      createCursorPositionExtension(onCursorChangeRef),
+      keymap.of([
+        {
+          key: "Alt-z",
+          run: () => {
+            setWordWrap((v) => !v);
+            return true;
+          },
+        },
+      ]),
       linkAutocomplete,
       cursorTracker,
       domHandlers,
     ];
-    if (wordWrap) {
-      exts.push(EditorView.lineWrapping);
-    }
     return exts;
-  }, [activeEditorRef, t, wordWrap]);
+  }, [activeEditorRef, showWhitespace, t, tabSize, wordWrap]);
 
   const cmBasicSetup = useMemo(
     () => ({
@@ -1797,6 +2139,37 @@ export function MarkdownEditor({
               >
                 <WrapText size={13} strokeWidth={2} />
               </button>
+              <button
+                type="button"
+                className={`md-fmt-btn ${typewriterMode ? "is-active" : ""}`}
+                title={t("打字机滚动模式")}
+                aria-label={t("打字机滚动模式")}
+                aria-pressed={typewriterMode}
+                onClick={() => {
+                  setTypewriterMode((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      requestAnimationFrame(() => {
+                        const view = activeEditorRef.current?.view;
+                        if (!view) return;
+                        view.focus();
+                        try {
+                          const block = view.lineBlockAt(view.state.selection.main.head);
+                          view.scrollDOM.scrollTop = Math.max(
+                            0,
+                            block.top - view.scrollDOM.clientHeight / 2 + block.height / 2,
+                          );
+                        } catch {
+                          // Ignore in test environments
+                        }
+                      });
+                    }
+                    return next;
+                  });
+                }}
+              >
+                <AlignVerticalJustifyCenter size={13} strokeWidth={2} />
+              </button>
             </div>
           </div>
 
@@ -1952,12 +2325,67 @@ export function MarkdownEditor({
           )}
 
           <div className="source-editor-body">
+            {bubblePos && (
+              <div
+                className="md-bubble-menu"
+                style={{ top: bubblePos.top, left: bubblePos.left }}
+                role="toolbar"
+                aria-label={t("Markdown 格式工具栏")}
+                onMouseDown={(e) => e.preventDefault()}
+              >
+                <button
+                  type="button"
+                  className="md-fmt-btn"
+                  title={`${t("粗体")} (Ctrl+B)`}
+                  aria-label={t("粗体")}
+                  onClick={() => runToolbarEdit((txt, s, e) => wrapMarkdownSelection(txt, s, e, "**", "**", "bold"))}
+                >
+                  <Bold size={13} strokeWidth={2.2} />
+                </button>
+                <button
+                  type="button"
+                  className="md-fmt-btn"
+                  title={`${t("斜体")} (Ctrl+I)`}
+                  aria-label={t("斜体")}
+                  onClick={() => runToolbarEdit((txt, s, e) => wrapMarkdownSelection(txt, s, e, "*", "*", "italic"))}
+                >
+                  <Italic size={13} strokeWidth={2} />
+                </button>
+                <button
+                  type="button"
+                  className="md-fmt-btn"
+                  title={`${t("删除线")} (Ctrl+Shift+X)`}
+                  aria-label={t("删除线")}
+                  onClick={() => runToolbarEdit((txt, s, e) => wrapMarkdownSelection(txt, s, e, "~~", "~~", "text"))}
+                >
+                  <Strikethrough size={13} strokeWidth={2} />
+                </button>
+                <button
+                  type="button"
+                  className="md-fmt-btn"
+                  title={t("行内代码")}
+                  aria-label={t("行内代码")}
+                  onClick={() => runToolbarEdit((txt, s, e) => wrapMarkdownSelection(txt, s, e, "`", "`", "code"))}
+                >
+                  <Code size={13} strokeWidth={2} />
+                </button>
+                <button
+                  type="button"
+                  className="md-fmt-btn"
+                  title={`${t("链接")} (Ctrl+K)`}
+                  aria-label={t("链接")}
+                  onClick={() => runToolbarEdit((txt, s, e) => insertMarkdownLink(txt, s, e))}
+                >
+                  <Link2 size={13} strokeWidth={2} />
+                </button>
+              </div>
+            )}
             <CodeMirror
               key={filePath ?? "markdown-doc"}
               ref={activeEditorRef}
               value={lfValue}
               height="100%"
-              className={`markdown-cm-editor ${showLineNumbers ? "has-line-numbers" : "no-line-numbers"}`}
+              className={`markdown-cm-editor ${showLineNumbers ? "has-line-numbers" : "no-line-numbers"} ${typewriterMode ? "is-typewriter" : ""}`}
               theme="none"
               placeholder={t("开始输入内容…")}
               extensions={cmExtensions}
@@ -1988,6 +2416,28 @@ export function MarkdownEditor({
             ref={previewRef}
             className="markdown-preview-scroll"
             onScroll={handlePreviewScroll}
+            onDoubleClick={(event) => {
+              const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+                "[data-source-line]",
+              );
+              if (!target) return;
+              const lineNum = Number.parseInt(target.dataset.sourceLine ?? "", 10);
+              if (!Number.isFinite(lineNum) || lineNum < 1) return;
+              if (viewMode === "preview") {
+                pendingPreviewJumpLineRef.current = lineNum;
+                onRequestSplitMode?.();
+                return;
+              }
+              const view = activeEditorRef.current?.view;
+              if (!view) return;
+              const clamped = Math.min(Math.max(1, lineNum), view.state.doc.lines);
+              const lineObj = view.state.doc.line(clamped);
+              view.dispatch({
+                selection: { anchor: lineObj.from },
+                effects: EditorView.scrollIntoView(lineObj.from, { y: "center" }),
+              });
+              view.focus();
+            }}
           >
             <MarkdownPreviewArticle
               value={value}

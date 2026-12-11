@@ -44,6 +44,7 @@ export function ShortcutsModal({
       title: "搜索与替换",
       rows: [
         { label: "快速切换文件", keys: ["Ctrl+P"] },
+        { label: "跳转到指定行", keys: ["Ctrl+G"] },
         { label: "搜索当前文件", keys: [shortcuts.find || t("未设置")] },
         { label: "查找与替换", keys: ["Ctrl+H"] },
         { label: "搜索当前项目", keys: [shortcuts.projectFind || t("未设置")] },
@@ -54,6 +55,7 @@ export function ShortcutsModal({
       title: "阅读与视图",
       rows: [
         { label: "专注模式", keys: ["F11"] },
+        { label: "切换自动换行", keys: ["Alt+Z"] },
         { label: "放大 / 缩小正文", keys: ["Ctrl+=", "Ctrl+-", t("Ctrl+滚轮")] },
         { label: "恢复默认缩放", keys: ["Ctrl+0"] },
         { label: "展开 / 收起侧边栏", keys: ["Ctrl+B"] },
@@ -77,6 +79,14 @@ export function ShortcutsModal({
         { label: "加粗 / 斜体 / 插入链接", keys: ["Ctrl+B", "Ctrl+I", "Ctrl+K"] },
         { label: "缩进 / 取消缩进", keys: ["Tab", "Shift+Tab"] },
         { label: "自动续写列表 / 粘贴截图保存", keys: ["Enter", "Ctrl+V"] },
+      ],
+    },
+    {
+      title: "纯文本与日志工作台",
+      rows: [
+        { label: "添加下一处相同选区（多光标）", keys: ["Ctrl+D"] },
+        { label: "切换当前行书签", keys: ["Ctrl+F2"] },
+        { label: "上 / 下一个书签", keys: ["Shift+F2", "F2"] },
       ],
     },
   ];

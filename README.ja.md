@@ -45,15 +45,15 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 
 **簡体字中国語 / English / 日本語 / 한국어** の 4 言語対応インタラクティブマニュアルを公開中：**https://silen2.github.io/folio/ja/**
 
-サイト内には **デスクトップ体験シミュレーター**・**38 個のショートカット検索センター**・**JSONPath オンライン試算ツール** を備えており、初めての方でも全機能をすぐ把握できます。
+サイト内には **デスクトップ体験シミュレーター**・**43 個のショートカット検索センター**・**JSONPath オンライン試算ツール** を備え、アプリ起動時のスタート画面にも **4 言語インタラクティブ体験サンドボックス** を内蔵しています。
 
 | 章 | 主な内容 | リンク |
 | --- | --- | --- |
-| **クイックスタート＆便利技 10 選** | インストール、Windows 単一インスタンス＆関連付け、ようこそ単体ファイル起動と時短技 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/getting-started) |
+| **クイックスタート＆便利技 10 選** | インストール、**スタート画面 4 言語体験サンドボックス**、Windows 単一インスタンス＆関連付け、時短技 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/getting-started) |
 | **ワークスペース・サイドバー・タブ** | タブドラッグ並び替え＆永続ピン留め、**ローカル履歴スナップショット復元**、お気に入り、ごみ箱削除、自動リロード、並べて比較＆ 3 形式 Diff、集中モード（`F11`） | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/workspace-tabs) |
-| **検索・置換・クイック切替** | `Ctrl+P` あいまい切替、`Ctrl+F` 閲覧モード本文ハイライト・正規表現、`Ctrl+Shift+F` 2 ペイン検索 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/search-navigation) |
-| **書き出し・共有・外観設定** | PDF 印刷、単体 HTML、**技術文書 / WeChat / Feishu 向けリッチテキストコピー**、3 テーマ・3 段階ページ幅・本文ズーム・選択文字数統計・最前面表示 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/export-appearance) |
-| **ショートカット検索一覧** | カテゴリ絞り込み・キーワード検索対応の全 38 ショートカット | [一覧を開く →](https://silen2.github.io/folio/ja/reference/shortcuts) |
+| **検索・置換・クイック切替** | `Ctrl+P` あいまい切替、`Ctrl+G` 行/列ジャンプ、`Ctrl+F` 単語一致・選択範囲置換・ハイライト、`Ctrl+Shift+F` **複数ファイル一括置換** | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/search-navigation) |
+| **書き出し・共有・外観設定** | PDF 印刷、単体 HTML、**技術文書 / WeChat / Feishu 向けリッチテキストコピー**、3 テーマ・3 段階ページ幅・本文ズーム・行列＆改行コード変換・最前面表示 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/export-appearance) |
+| **ショートカット検索一覧** | カテゴリ絞り込み・キーワード検索対応の全 43 ショートカット | [一覧を開く →](https://silen2.github.io/folio/ja/reference/shortcuts) |
 | **自動更新・プロキシ・FAQ** | バックグラウンド確認、サイレント更新、更新プロキシ設定、よくある質問 | [ガイドを開く →](https://silen2.github.io/folio/ja/guide/updates-proxy) |
 
 ---
@@ -62,10 +62,10 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 
 | 形式 | 主な機能 | 詳細ガイド |
 | --- | --- | --- |
-| **Markdown (`.md`)** | 閲覧 / 分割 / **CodeMirror 6 ソース編集**（構文ハイライト・見出し/ブロック折りたたみ・行番号＆折り返し・書式ツールバー・アンドゥ保護・同期スクロール）。**`[[Wiki リンク]]` 補完＆バックリンク、ワンクリック `[[TOC]]`、ワークスペース健全性監査、ビジュアル GFM 表ツールバー、用途別リッチテキストコピー**；Mermaid 図（**専用ライトボックス＆SVG/PNG 書き出し**）、KaTeX 数式、GitHub アラート＆脚注、YAML Frontmatter カード、`Ctrl+V` スクショ自動保存 | [Markdown ガイド](https://silen2.github.io/folio/ja/formats/markdown) |
-| **JSON (`.json / .jsonc / .jsonl`)** | **ソース / ツリー / テーブル 3 ビューワークベンチ**：**JSONC / JSONL** ネイティブ対応・構文診断・**ローカル/リモート HTTPS `$schema` 検証＆自動補完**・Sticky JSONPath・Redis エスケープ解除・汚れた JSON 修復・**5 形式逆生成（Java Record / Lombok / JSON Schema / TypeScript / Godot GDScript）**・構造化 JSON Diff；ツリー要約・チップ表示・直接編集・異常検出・**Godot 会話ツリー ↔ 翻訳 CSV 連携**；ES `_source` 自動展開対応テーブルビュー | [JSON ガイド](https://silen2.github.io/folio/ja/formats/json) |
-| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel プロワークベンチ**：**複数シート `.xlsx` 直接読み書き＆書き出し**、`.tsv` 自動タブ解析、6 種文字コード自動判定・変換、**200 KB 超 Web Worker 解析＆ 5 万行超高速モード**；列管理、Godot BBCode プレビュー付き複数行セル編集、`Ctrl+D` 下方向一括入力、列幅記憶、Excel 2D 貼り付け＆TSV コピー；**Godot 翻訳 QA ダッシュボード**；SQL `NULL` ピル・Snowflake ID 保持・`SQL IN (...)` 生成・一括クレンジング＆ **SQL / JSON / Markdown / `.xlsx` 書き出し**・分割比較「テーブル Diff」 | [CSV ガイド](https://silen2.github.io/folio/ja/formats/csv) |
-| **プレーンテキスト (`.txt`)** | 集中できる等幅組版。フォント・文字サイズ・行間調整、3 段階ページ幅、本文単独ズーム、自動スペース調整、正規表現置換 | [テキストガイド](https://silen2.github.io/folio/ja/formats/plaintext) |
+| **Markdown (`.md`)** | 閲覧 / 分割 / **CodeMirror 6 ソース編集**（構文ハイライト・ブロック同期スクロール＆プレビューダブルクリックジャンプ・**`/` スラッシュコマンド・選択書式バー・タイプライター中央スクロール**・画像サブディレクトリ設定）。**`[[Wiki リンク]]` 補完＆バックリンク、ワンクリック `[[TOC]]`、ワークスペース健全性監査、ビジュアル GFM 表ツールバー、用途別リッチテキストコピー**；Mermaid 図（**専用ライトボックス＆SVG/PNG 書き出し**）、KaTeX 数式、GitHub アラート＆脚注、YAML Frontmatter カード、`Ctrl+V` スクショ自動保存 | [Markdown ガイド](https://silen2.github.io/folio/ja/formats/markdown) |
+| **JSON (`.json / .jsonc / .jsonl`)** | **ソース / ツリー / テーブル 3 ビューワークベンチ**：**JSONC / JSONL** ネイティブ対応・構文診断・**ローカル/リモート HTTPS `$schema` 検証＆自動補完**・Sticky JSONPath・**JSON ⇄ YAML / URL QueryString 相互変換**・選択範囲のみ整形・**400 KB 超 Web Worker 非同期解析**・Redis エスケープ解除・汚れた JSON 修復・**5 形式逆生成（Java Record / Lombok / JSON Schema / TypeScript / Godot GDScript）**・構造化 JSON Diff；ツリー配列並替・要約・チップ表示・直接編集・異常検出・**Godot 会話ツリー ↔ 翻訳 CSV 連携**；ES `_source` 自動展開テーブル | [JSON ガイド](https://silen2.github.io/folio/ja/formats/json) |
+| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel プロワークベンチ**：**複数シート `.xlsx` 直接読み書き＆シート追加/改名/複製/削除**、**8 色レインボー CSV テキスト表示**、Excel 風セル数式バー、**列別グループ集計（Group By）**、`.tsv` 自動タブ解析、6 種文字コード変換、**200 KB 超 Web Worker＆5 万行超高速モード**；列管理、Godot BBCode プレビュー、`Ctrl+D` 下方向一括入力、列幅記憶、Excel 2D 貼り付け＆TSV コピー；**Godot 翻訳 QA ダッシュボード**；SQL `NULL` ピル・Snowflake ID 保持・`SQL IN (...)`・一括クレンジング＆ **SQL / JSON / Markdown / `.xlsx` 書き出し**・分割比較「テーブル Diff」 | [CSV ガイド](https://silen2.github.io/folio/ja/formats/csv) |
+| **テキスト＆ログ (`.txt / .log / .ini / .cfg / .conf / .properties / .env / .sql`)** | **CodeMirror 6 テキスト・ログ・設定プロワークベンチ**：ログ・INI・ENV・Properties・SQL 構文ハイライト、`Ctrl+D` マルチカーソル＆`Alt+ドラッグ` 矩形選択；**Notepad++ 級の行操作**（空行削除・重複除去・自然順ソート・前後文字列付与・結合/分割・大文字小文字）、**行ブックマーク（`Ctrl+F2 / F2`）**＆`Ctrl+G` ジャンプ；**「分析・閲覧」ビュー**に **ログ分析（レベル絞込＋Java スタック折畳＋`Tail -f`）**・長文自動目次・**KV 設定検査（Java `\uXXXX` 自動デコード）**を搭載 | [テキスト＆ログガイド](https://silen2.github.io/folio/ja/formats/plaintext) |
 
 ---
 
@@ -81,7 +81,7 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 ## ダウンロードとインストール
 
 - **最新リリースページ（推奨）**：https://github.com/silen2/folio/releases/latest
-- **Windows x64 インストーラー（v0.12.0）**：[`Folio_0.12.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.12.0/Folio_0.12.0_x64-setup.exe)
+- **Windows x64 インストーラー（v0.13.0）**：[`Folio_0.13.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.0/Folio_0.13.0_x64-setup.exe)
 - 管理者権限不要の `currentUser` インストール方式を採用し、`.md`・`.json`・`.csv`・`.txt` のファイル関連付けと単一インスタンス新タブ起動に対応します。
 
 > GitHub Releases への接続にプロキシが必要な場合は、アプリ内の **環境設定（`Ctrl+,`）→ 一般 → アプリのアップデート** で「更新プロキシ（任意）」（例：`http://127.0.0.1:7890`）を設定してください。

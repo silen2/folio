@@ -44,6 +44,7 @@ import {
   EditorView,
   ViewPlugin,
   hoverTooltip,
+  keymap,
   type DecorationSet,
   type Tooltip,
   type ViewUpdate,
@@ -75,6 +76,18 @@ import {
   type JsonSchemaObject,
 } from "../../lib/jsonSchema";
 import { JavaCodegenModal } from "./JavaCodegenModal";
+import { Modal } from "../overlays/Modal";
+import {
+  jsonToQueryString,
+  jsonToYaml,
+  queryStringToJson,
+  yamlToJson,
+} from "../../lib/jsonConversions";
+import {
+  createCursorPositionExtension,
+  createSharedEditorExtensions,
+  type CursorPosition,
+} from "../../lib/cmShared";
 
 export interface JsonEditorProps {
   value: string;
@@ -90,6 +103,10 @@ export interface JsonEditorProps {
   onAction: (action: JsonTransform) => void;
   onExportCsv?: () => void;
   onNotify?: (message: string) => void;
+  wordWrap?: boolean;
+  showWhitespace?: boolean;
+  tabSize?: 2 | 4;
+  onCursorChange?: (pos: CursorPosition) => void;
   editorRef: RefObject<ReactCodeMirrorRef>;
   t: Translator;
 }
@@ -351,13 +368,48 @@ export function JsonEditor({
   onAction,
   onExportCsv,
   onNotify,
+  wordWrap = false,
+  showWhitespace = false,
+  tabSize = 2,
+  onCursorChange,
   editorRef,
   t,
 }: JsonEditorProps) {
+  const onCursorChangeRef = useRef(onCursorChange);
+  onCursorChangeRef.current = onCursorChange;
   const [cursorOffset, setCursorOffset] = useState(0);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [schemaMenuOpen, setSchemaMenuOpen] = useState(false);
   const [javaModalOpen, setJavaModalOpen] = useState(false);
+  const [convertModalOpen, setConvertModalOpen] = useState(false);
+  const [convertTab, setConvertTab] = useState<"to-yaml" | "from-yaml" | "query">("to-yaml");
+  const [yamlInput, setYamlInput] = useState("");
+  const [queryInput, setQueryInput] = useState("");
+  const [localWordWrap, setLocalWordWrap] = useState(wordWrap);
+  useEffect(() => {
+    setLocalWordWrap(wordWrap);
+  }, [wordWrap]);
+  const toggleWordWrap = useCallback(() => {
+    setLocalWordWrap((prev) => !prev);
+    return true;
+  }, []);
+
+  const lfValue = useMemo(() => value.replace(/\r\n/g, "\n"), [value]);
+  const lineEndingRef = useRef<"\r\n" | "\n">(value.includes("\r\n") ? "\r\n" : "\n");
+  useEffect(() => {
+    lineEndingRef.current = value.includes("\r\n") ? "\r\n" : "\n";
+  }, [value]);
+  const lfValueRef = useRef(lfValue);
+  lfValueRef.current = lfValue;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const handleCmChange = useCallback((nextLf: string) => {
+    if (nextLf === lfValueRef.current) return;
+    lfValueRef.current = nextLf;
+    const restored =
+      lineEndingRef.current === "\r\n" ? nextLf.replace(/\n/g, "\r\n") : nextLf;
+    onChangeRef.current(restored);
+  }, []);
   const [queryBarOpen, setQueryBarOpen] = useState(false);
   const [jsonPathQuery, setJsonPathQuery] = useState("");
   const [copiedPath, setCopiedPath] = useState(false);
@@ -660,6 +712,14 @@ export function JsonEditor({
     return [
       json(),
       bracketMatching(),
+      ...createSharedEditorExtensions({
+        wordWrap: localWordWrap,
+        showWhitespace,
+        tabSize,
+        enableMultiCursor: true,
+      }),
+      keymap.of([{ key: "Alt-z", run: toggleWordWrap }]),
+      createCursorPositionExtension(onCursorChangeRef),
       rainbowBracketsPlugin,
       indentGuidesPlugin,
       jsonDiagnosticField,
@@ -670,7 +730,16 @@ export function JsonEditor({
       isDark ? darkChromeTheme : lightChromeTheme,
       syntaxHighlighting(isDark ? oneDarkHighlightStyle : defaultHighlightStyle),
     ];
-  }, [resolvedTheme, schemaCompletionExtension, schemaHoverExtension, selectionListener]);
+  }, [
+    localWordWrap,
+    resolvedTheme,
+    schemaCompletionExtension,
+    schemaHoverExtension,
+    selectionListener,
+    showWhitespace,
+    tabSize,
+    toggleWordWrap,
+  ]);
 
   const jumpToOffset = useCallback(
     (offset: number, selectEnd?: number) => {
@@ -688,6 +757,41 @@ export function JsonEditor({
       view.focus();
     },
     [editorRef],
+  );
+
+  const yamlOut = useMemo(
+    () => (convertModalOpen && flexibleParsed.ok ? jsonToYaml(flexibleParsed.data) : ""),
+    [convertModalOpen, flexibleParsed],
+  );
+  const queryOut = useMemo(
+    () => (convertModalOpen && flexibleParsed.ok ? jsonToQueryString(flexibleParsed.data) : ""),
+    [convertModalOpen, flexibleParsed],
+  );
+  const fromYamlResult = useMemo(() => {
+    if (!convertModalOpen || convertTab !== "from-yaml" || !yamlInput.trim()) {
+      return { preview: "", error: "" };
+    }
+    try {
+      return { preview: JSON.stringify(yamlToJson(yamlInput), null, tabSize), error: "" };
+    } catch (err) {
+      return { preview: "", error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [convertModalOpen, convertTab, tabSize, yamlInput]);
+  const fromQueryPreview = useMemo(() => {
+    if (!convertModalOpen || convertTab !== "query" || !queryInput.trim()) return "";
+    return JSON.stringify(queryStringToJson(queryInput), null, tabSize);
+  }, [convertModalOpen, convertTab, queryInput, tabSize]);
+
+  const cmBasicSetup = useMemo(
+    () => ({
+      lineNumbers: true,
+      foldGutter: true,
+      highlightActiveLine: true,
+      highlightActiveLineGutter: true,
+      autocompletion: false,
+      tabSize,
+    }),
+    [tabSize],
   );
 
   const handleCopyPath = async () => {
@@ -856,7 +960,57 @@ export function JsonEditor({
                 >
                   <span className="menu-item-label">{t("去转义")}</span>
                 </button>
+                <button
+                  type="button"
+                  className="menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    const view = editorRef.current?.view;
+                    if (!view) return;
+                    const main = view.state.selection.main;
+                    if (main.empty) {
+                      onNotify?.(t("请先在编辑器中选中一段 JSON 文本"));
+                      return;
+                    }
+                    const fragment = view.state.doc.sliceString(main.from, main.to);
+                    try {
+                      const parsedFrag = JSON.parse(fragment);
+                      const formatted = JSON.stringify(parsedFrag, null, tabSize);
+                      view.dispatch({
+                        changes: { from: main.from, to: main.to, insert: formatted },
+                        selection: { anchor: main.from, head: main.from + formatted.length },
+                      });
+                      view.focus();
+                      onNotify?.(t("已格式化选中的 JSON 片段"));
+                    } catch {
+                      onNotify?.(t("选中片段不是有效的 JSON"));
+                    }
+                  }}
+                >
+                  <span className="menu-item-icon">
+                    <Sparkles size={14} strokeWidth={1.85} />
+                  </span>
+                  <span className="menu-item-label">{t("格式化选中片段")}</span>
+                </button>
                 <div className="menu-separator" role="separator" />
+                <button
+                  type="button"
+                  className="menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setConvertTab("to-yaml");
+                    setYamlInput("");
+                    setQueryInput("");
+                    setConvertModalOpen(true);
+                  }}
+                >
+                  <span className="menu-item-icon">
+                    <Code2 size={14} strokeWidth={1.85} />
+                  </span>
+                  <span className="menu-item-label">{t("JSON ⇄ YAML / Query 互转…")}</span>
+                </button>
                 <button
                   type="button"
                   className="menu-item"
@@ -1169,6 +1323,25 @@ export function JsonEditor({
                   <Download size={11} strokeWidth={2} />
                   <span>{t("导出结果 CSV")}</span>
                 </button>
+                <button
+                  type="button"
+                  className="json-action-pill"
+                  onClick={() => {
+                    const out = JSON.stringify(jsonPathEval.value, null, 2);
+                    void saveExportedTextFile({
+                      title: t("导出结果 JSON"),
+                      defaultPath: "jsonpath-result.json",
+                      filterName: "JSON",
+                      extensions: ["json"],
+                      content: out,
+                    }).then((saved) => {
+                      if (saved) onNotify?.(t("已导出 JSONPath 查询结果"));
+                    });
+                  }}
+                >
+                  <Download size={11} strokeWidth={2} />
+                  <span>{t("导出结果 JSON")}</span>
+                </button>
               </>
             ) : (
               <span className="json-path-miss">{t("未命中节点")}</span>
@@ -1298,18 +1471,12 @@ export function JsonEditor({
       <div className="json-stage">
         <CodeMirror
           ref={editorRef}
-          value={value}
+          value={lfValue}
           height="100%"
           theme="none"
           extensions={extensions}
-          onChange={onChange}
-          basicSetup={{
-            lineNumbers: true,
-            foldGutter: true,
-            highlightActiveLine: true,
-            highlightActiveLineGutter: true,
-            autocompletion: false,
-          }}
+          onChange={handleCmChange}
+          basicSetup={cmBasicSetup}
         />
       </div>
 
@@ -1323,6 +1490,230 @@ export function JsonEditor({
           onClose={() => setJavaModalOpen(false)}
           t={t}
         />
+      )}
+
+      {convertModalOpen && (
+        <Modal onClose={() => setConvertModalOpen(false)}>
+          <div
+            className="text-affix-dialog"
+            style={{ width: "min(640px, 94vw)" }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("JSON ⇄ YAML / Query 互转")}
+          >
+            <div className="text-affix-header">
+              <div className="text-affix-title">
+                <Code2 size={15} strokeWidth={2} />
+                <h3>{t("JSON ⇄ YAML / Query 互转")}</h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                aria-label={t("关闭")}
+                onClick={() => setConvertModalOpen(false)}
+              >
+                <X size={14} strokeWidth={2} />
+              </button>
+            </div>
+            <div className="text-affix-tabs">
+              <button
+                type="button"
+                className={`text-affix-tab ${convertTab === "to-yaml" ? "is-active" : ""}`}
+                onClick={() => setConvertTab("to-yaml")}
+              >
+                {t("JSON 转 YAML")}
+              </button>
+              <button
+                type="button"
+                className={`text-affix-tab ${convertTab === "from-yaml" ? "is-active" : ""}`}
+                onClick={() => setConvertTab("from-yaml")}
+              >
+                {t("YAML 转 JSON")}
+              </button>
+              <button
+                type="button"
+                className={`text-affix-tab ${convertTab === "query" ? "is-active" : ""}`}
+                onClick={() => setConvertTab("query")}
+              >
+                {t("JSON ⇄ URL Query")}
+              </button>
+            </div>
+            <div className="text-affix-body">
+              {convertTab === "to-yaml" ? (
+                <>
+                  {!flexibleParsed.ok && (
+                    <div className="json-path-error">{flexibleParsed.error}</div>
+                  )}
+                  <textarea
+                    readOnly
+                    rows={14}
+                    value={yamlOut}
+                    style={{
+                      width: "100%",
+                      fontFamily: "var(--font-mono)",
+                      fontSize: 12.5,
+                      padding: 10,
+                      borderRadius: 8,
+                      border: "1px solid var(--border-subtle)",
+                      background: "var(--bg-surface)",
+                      color: "var(--text-primary)",
+                      resize: "vertical",
+                    }}
+                  />
+                  <div className="text-affix-footer">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!yamlOut}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(yamlOut);
+                        onNotify?.(t("已复制"));
+                      }}
+                    >
+                      <Copy size={12.5} strokeWidth={2} />
+                      <span>{t("复制结果")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!yamlOut}
+                      onClick={() => {
+                        void saveExportedTextFile({
+                          title: t("导出 YAML 文件"),
+                          defaultPath: `${(fileName ?? "data").replace(/\.[^.]+$/, "")}.yaml`,
+                          filterName: "YAML",
+                          extensions: ["yaml", "yml"],
+                          content: yamlOut,
+                        }).then((saved) => {
+                          if (saved) onNotify?.(t("已导出 YAML 文件"));
+                        });
+                      }}
+                    >
+                      <Download size={12.5} strokeWidth={2} />
+                      <span>{t("导出 YAML 文件")}</span>
+                    </button>
+                  </div>
+                </>
+              ) : convertTab === "from-yaml" ? (
+                <>
+                  <textarea
+                    rows={7}
+                    value={yamlInput}
+                    onChange={(e) => setYamlInput(e.target.value)}
+                    placeholder={t("粘贴 YAML 内容（如 Spring application.yml）…")}
+                    style={{
+                      width: "100%",
+                      fontFamily: "var(--font-mono)",
+                      fontSize: 12.5,
+                      padding: 10,
+                      borderRadius: 8,
+                      border: "1px solid var(--border-subtle)",
+                      background: "var(--bg-surface)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                  {fromYamlResult.error ? (
+                    <div className="json-path-error">{fromYamlResult.error}</div>
+                  ) : (
+                    fromYamlResult.preview && (
+                      <textarea
+                        readOnly
+                        rows={7}
+                        value={fromYamlResult.preview}
+                        style={{
+                          width: "100%",
+                          fontFamily: "var(--font-mono)",
+                          fontSize: 12,
+                          padding: 10,
+                          borderRadius: 8,
+                          border: "1px solid var(--border-subtle)",
+                          background: "var(--bg-canvas)",
+                          color: "var(--text-secondary)",
+                        }}
+                      />
+                    )
+                  )}
+                  <div className="text-affix-footer">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!fromYamlResult.preview}
+                      onClick={() => {
+                        onChange(fromYamlResult.preview);
+                        setConvertModalOpen(false);
+                        onNotify?.(t("已应用更改"));
+                      }}
+                    >
+                      {t("写回当前 JSON")}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {!flexibleParsed.ok && (
+                    <div className="json-path-error">{flexibleParsed.error}</div>
+                  )}
+                  <label className="text-affix-field">
+                    <span>JSON → QueryString</span>
+                    <input type="text" readOnly value={queryOut} />
+                  </label>
+                  <label className="text-affix-field">
+                    <span>QueryString → JSON</span>
+                    <input
+                      type="text"
+                      value={queryInput}
+                      onChange={(e) => setQueryInput(e.target.value)}
+                      placeholder={t("粘贴 URL 或 QueryString（如 ?page=1&tag=a&tag=b）…")}
+                      spellCheck={false}
+                    />
+                  </label>
+                  {fromQueryPreview && (
+                    <textarea
+                      readOnly
+                      rows={7}
+                      value={fromQueryPreview}
+                      style={{
+                        width: "100%",
+                        fontFamily: "var(--font-mono)",
+                        fontSize: 12,
+                        padding: 10,
+                        borderRadius: 8,
+                        border: "1px solid var(--border-subtle)",
+                        background: "var(--bg-canvas)",
+                        color: "var(--text-secondary)",
+                      }}
+                    />
+                  )}
+                  <div className="text-affix-footer">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!queryOut}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(queryOut);
+                        onNotify?.(t("已复制"));
+                      }}
+                    >
+                      {t("复制结果")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!fromQueryPreview}
+                      onClick={() => {
+                        onChange(fromQueryPreview);
+                        setConvertModalOpen(false);
+                        onNotify?.(t("已应用更改"));
+                      }}
+                    >
+                      {t("写回当前 JSON")}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );

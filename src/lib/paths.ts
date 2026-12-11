@@ -2,6 +2,24 @@ import type { EntryKind, FileKind, FileNode } from "../types/workspace";
 
 export const ALL_FILE_KINDS: FileKind[] = ["md", "json", "text", "csv"];
 
+export const TEXT_FILE_EXTENSIONS = [
+  "txt",
+  "log",
+  "ini",
+  "cfg",
+  "conf",
+  "properties",
+  "env",
+  "sql",
+] as const;
+
+export type TextSyntaxFlavor = "auto" | "plain" | "log" | "ini" | "sql";
+
+export function isEnvFileName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower === ".env" || lower.startsWith(".env.");
+}
+
 export function fileExtension(path: string): string {
   const name = baseName(path);
   const dot = name.lastIndexOf(".");
@@ -10,12 +28,61 @@ export function fileExtension(path: string): string {
 }
 
 export function supportedFileKind(path: string): FileKind | undefined {
+  const name = baseName(path);
+  if (isEnvFileName(name)) return "text";
   const ext = fileExtension(path);
   if (ext === "md" || ext === "markdown") return "md";
   if (ext === "json" || ext === "jsonl" || ext === "ndjson" || ext === "jsonc") return "json";
-  if (ext === "txt") return "text";
+  if ((TEXT_FILE_EXTENSIONS as readonly string[]).includes(ext)) return "text";
   if (ext === "csv" || ext === "tsv" || ext === "xlsx") return "csv";
   return undefined;
+}
+
+export function detectTextSyntaxFlavor(
+  filePath?: string,
+  content?: string,
+): Exclude<TextSyntaxFlavor, "auto"> {
+  if (filePath) {
+    const name = baseName(filePath);
+    if (isEnvFileName(name)) return "ini";
+    const ext = fileExtension(filePath);
+    if (ext === "log") return "log";
+    if (ext === "ini" || ext === "cfg" || ext === "conf" || ext === "properties" || ext === "env") {
+      return "ini";
+    }
+    if (ext === "sql") return "sql";
+  }
+  if (content) {
+    const sample = content.slice(0, 4000);
+    const lines = sample.split(/\r?\n/).slice(0, 40);
+    let logHits = 0;
+    let iniHits = 0;
+    let sqlHits = 0;
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      if (
+        /\b(ERROR|FATAL|SEVERE|WARN|WARNING|INFO|DEBUG|TRACE)\b/.test(line) &&
+        (/\d{4}[-/]\d{2}[-/]\d{2}|\d{2}:\d{2}:\d{2}/.test(line) || /^\[/.test(line))
+      ) {
+        logHits += 1;
+      }
+      if (/^\[[^\]\r\n]+\]$/.test(line) || /^[A-Za-z0-9_.-]+\s*=\s*/.test(line)) {
+        iniHits += 1;
+      }
+      if (
+        /^(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+(TABLE|INDEX|VIEW)|ALTER\s+TABLE|DROP\s+TABLE|WITH\s+)/i.test(
+          line,
+        )
+      ) {
+        sqlHits += 1;
+      }
+    }
+    if (logHits >= 2) return "log";
+    if (sqlHits >= 2) return "sql";
+    if (iniHits >= 3) return "ini";
+  }
+  return "plain";
 }
 
 export function isXlsxPath(path: string): boolean {
@@ -63,7 +130,7 @@ const VALID_ENTRY_EXTENSIONS: Record<Exclude<EntryKind, "folder">, readonly stri
   md: [".md", ".markdown"],
   json: [".json", ".jsonl", ".ndjson", ".jsonc"],
   csv: [".csv", ".tsv"],
-  text: [".txt"],
+  text: [".txt", ".log", ".ini", ".cfg", ".conf", ".properties", ".env", ".sql"],
 };
 
 export function joinEntryPath(parentPath: string, name: string, kind: EntryKind): string {
@@ -71,6 +138,7 @@ export function joinEntryPath(parentPath: string, name: string, kind: EntryKind)
   const lowerName = name.toLowerCase();
   const hasValidExt =
     kind === "folder" ||
+    (kind === "text" && isEnvFileName(lowerName)) ||
     VALID_ENTRY_EXTENSIONS[kind].some((suffix) => lowerName.endsWith(suffix));
   const fileName = hasValidExt ? name : `${name}.${ext}`;
   const separator = parentPath.includes("\\") || /^[A-Za-z]:/.test(parentPath) ? "\\" : "/";

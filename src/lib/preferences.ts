@@ -47,6 +47,10 @@ export const defaultTextTypeSettings: TextTypeSettings = {
   autoSave: false,
   autoSaveDelayMs: 1200,
   allowRemoteSchema: false,
+  editorWordWrap: true,
+  editorShowWhitespace: false,
+  editorTabSize: 2,
+  markdownImageDir: "assets",
 };
 
 export const defaultGeneralSettings: GeneralSettings = {

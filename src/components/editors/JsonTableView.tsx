@@ -50,6 +50,7 @@ export interface JsonTableViewProps {
   onSwitchToCode: () => void;
   onExportCsv?: () => void;
   onNotify: (message: string) => void;
+  externalSearchQuery?: string;
   t: Translator;
 }
 
@@ -171,10 +172,25 @@ export function JsonTableView({
   onSwitchToCode,
   onExportCsv,
   onNotify,
+  externalSearchQuery,
   t,
 }: JsonTableViewProps) {
   const gridRef = useRef<AgGridReact<JsonTableRow>>(null);
-  const [quickFilter, setQuickFilter] = useState("");
+  const [quickFilter, setQuickFilter] = useState(() => externalSearchQuery ?? "");
+  const prevExternalQueryRef = useRef<string | undefined>(externalSearchQuery);
+  const externalSearchRef = useRef<string | undefined>(externalSearchQuery);
+  externalSearchRef.current = externalSearchQuery;
+  useEffect(() => {
+    const prev = prevExternalQueryRef.current;
+    prevExternalQueryRef.current = externalSearchQuery;
+    if (externalSearchQuery !== undefined) {
+      if (externalSearchQuery !== "" || (prev !== undefined && prev !== "")) {
+        setQuickFilter(externalSearchQuery);
+      }
+    } else if (prev !== undefined && prev !== "") {
+      setQuickFilter("");
+    }
+  }, [externalSearchQuery]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>("");
   const [showStats, setShowStats] = useState(false);
   const [activeStatsField, setActiveStatsField] = useState<string>("");
@@ -189,7 +205,7 @@ export function JsonTableView({
     setRedoStack([]);
     setNestedTarget(null);
     setSelectedSourceId("");
-    setQuickFilter("");
+    setQuickFilter(externalSearchRef.current ?? "");
     jsoncWarnedRef.current = false;
   }, [filePath]);
 

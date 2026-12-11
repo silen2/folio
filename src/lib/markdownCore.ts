@@ -141,3 +141,84 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
   }
   return headings;
 }
+
+export interface ScrollLineAnchor {
+  line: number;
+  top: number;
+}
+
+export function sanitizeImageSubdir(raw?: string): string {
+  if (!raw) return "assets";
+  const segments = raw
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.?\//, "")
+    .split("/")
+    .map((s) => s.trim())
+    .filter((s) => s && s !== "." && s !== ".." && !/[<>:"|?*]/.test(s));
+  return segments.length > 0 ? segments.join("/") : "assets";
+}
+
+export function interpolateScrollAnchor(
+  anchors: ScrollLineAnchor[],
+  targetLine: number,
+  maxLine: number,
+  maxScrollTop: number,
+): number {
+  if (maxScrollTop <= 0 || maxLine <= 1) return 0;
+  const clampedLine = Math.max(1, Math.min(targetLine, maxLine));
+  if (anchors.length === 0) {
+    return ((clampedLine - 1) / Math.max(1, maxLine - 1)) * maxScrollTop;
+  }
+
+  let prev: ScrollLineAnchor = { line: 1, top: 0 };
+  let next: ScrollLineAnchor = { line: maxLine, top: maxScrollTop };
+
+  for (const anchor of anchors) {
+    if (anchor.line <= clampedLine && anchor.line >= prev.line) {
+      prev = anchor;
+    }
+    if (anchor.line >= clampedLine && anchor.line <= next.line) {
+      next = anchor;
+      break;
+    }
+  }
+
+  if (next.line <= prev.line) {
+    return Math.max(0, Math.min(maxScrollTop, prev.top));
+  }
+  const ratio = (clampedLine - prev.line) / (next.line - prev.line);
+  return Math.max(0, Math.min(maxScrollTop, prev.top + ratio * (next.top - prev.top)));
+}
+
+export function interpolateReverseScrollLine(
+  anchors: ScrollLineAnchor[],
+  targetScrollTop: number,
+  maxLine: number,
+  maxScrollTop: number,
+): number {
+  if (maxScrollTop <= 0 || maxLine <= 1) return 1;
+  const clampedTop = Math.max(0, Math.min(targetScrollTop, maxScrollTop));
+  if (anchors.length === 0) {
+    return 1 + (clampedTop / maxScrollTop) * (maxLine - 1);
+  }
+
+  let prev: ScrollLineAnchor = { line: 1, top: 0 };
+  let next: ScrollLineAnchor = { line: maxLine, top: maxScrollTop };
+
+  for (const anchor of anchors) {
+    if (anchor.top <= clampedTop && anchor.top >= prev.top) {
+      prev = anchor;
+    }
+    if (anchor.top >= clampedTop && anchor.top <= next.top) {
+      next = anchor;
+      break;
+    }
+  }
+
+  if (next.top <= prev.top) {
+    return Math.max(1, Math.min(maxLine, prev.line));
+  }
+  const ratio = (clampedTop - prev.top) / (next.top - prev.top);
+  return Math.max(1, Math.min(maxLine, prev.line + ratio * (next.line - prev.line)));
+}

@@ -25,6 +25,16 @@ import {
   demoWriteFile,
   isDemoMode,
 } from "./demoWorkspace";
+import {
+  isVirtualSandboxPath,
+  sandboxCreateEntry,
+  sandboxDeleteEntry,
+  sandboxReadFile,
+  sandboxRenameEntry,
+  sandboxScanWorkspace,
+  sandboxSearchWorkspace,
+  sandboxWriteFile,
+} from "./sampleSandbox";
 
 export function isDesktopRuntime(): boolean {
   return Boolean(
@@ -37,6 +47,9 @@ export function currentDesktopWindow() {
 }
 
 export async function scanWorkspace(root: string, extensions: FileKind[]): Promise<FileNode[]> {
+  if (isVirtualSandboxPath(root)) {
+    return sandboxScanWorkspace(extensions);
+  }
   if (!isDesktopRuntime() && isDemoMode()) {
     if (root !== DEMO_WORKSPACE_ROOT) {
       throw new Error("Workspace folder does not exist or has been deleted.");
@@ -48,16 +61,23 @@ export async function scanWorkspace(root: string, extensions: FileKind[]): Promi
 
 export async function filterExistingDirectories(paths: string[]): Promise<string[]> {
   if (paths.length === 0) return [];
+  const virtualPaths = paths.filter((path) => isVirtualSandboxPath(path));
+  const realPaths = paths.filter((path) => !isVirtualSandboxPath(path));
   if (!isDesktopRuntime()) {
     if (isDemoMode()) {
-      return paths.filter((path) => path === DEMO_WORKSPACE_ROOT);
+      return paths.filter((path) => path === DEMO_WORKSPACE_ROOT || isVirtualSandboxPath(path));
     }
     return paths;
   }
-  return invoke<string[]>("filter_existing_directories", { paths });
+  const existingReal =
+    realPaths.length > 0
+      ? await invoke<string[]>("filter_existing_directories", { paths: realPaths })
+      : [];
+  return paths.filter((path) => virtualPaths.includes(path) || existingReal.includes(path));
 }
 
 export async function directoryExists(path: string): Promise<boolean> {
+  if (isVirtualSandboxPath(path)) return true;
   if (!isDesktopRuntime()) {
     if (isDemoMode()) {
       return path === DEMO_WORKSPACE_ROOT;
@@ -91,6 +111,9 @@ export function normalizeFileEncoding(raw?: string | null): FileEncoding {
 }
 
 export async function readTextFile(path: string): Promise<string> {
+  if (isVirtualSandboxPath(path)) {
+    return sandboxReadFile(path);
+  }
   if (!isDesktopRuntime() && isDemoMode()) {
     return demoReadFile(path);
   }
@@ -100,6 +123,10 @@ export async function readTextFile(path: string): Promise<string> {
 export async function readTextFileWithEncoding(
   path: string,
 ): Promise<{ content: string; encoding: FileEncoding; byteSize: number }> {
+  if (isVirtualSandboxPath(path)) {
+    const content = sandboxReadFile(path);
+    return { content, encoding: "utf-8", byteSize: new TextEncoder().encode(content).byteLength };
+  }
   if (!isDesktopRuntime() && isDemoMode()) {
     const content = demoReadFile(path);
     return { content, encoding: "utf-8", byteSize: new TextEncoder().encode(content).byteLength };
@@ -148,7 +175,7 @@ export async function copyImageToWorkspaceAssets(
 }
 
 export async function listWorkspaceAssets(root: string, dir: string): Promise<string[]> {
-  if (!isDesktopRuntime()) return [];
+  if (!isDesktopRuntime() || isVirtualSandboxPath(root)) return [];
   return invoke<string[]>("list_workspace_assets", { root, dir });
 }
 
@@ -200,6 +227,10 @@ export async function writeWorkspaceTextFile(
   content: string,
   encoding?: FileEncoding,
 ): Promise<void> {
+  if (isVirtualSandboxPath(root) || isVirtualSandboxPath(path)) {
+    sandboxWriteFile(path, content);
+    return;
+  }
   if (!isDesktopRuntime() && isDemoMode()) {
     demoWriteFile(path, content);
     return;
@@ -215,6 +246,10 @@ export async function createWorkspaceEntry(
   path: string,
   isDir: boolean,
 ): Promise<void> {
+  if (isVirtualSandboxPath(root) || isVirtualSandboxPath(path)) {
+    sandboxCreateEntry(path, isDir);
+    return;
+  }
   if (!isDesktopRuntime() && isDemoMode()) {
     demoCreateEntry(path, isDir);
     return;
@@ -227,6 +262,9 @@ export async function renameWorkspaceEntry(
   path: string,
   newName: string,
 ): Promise<string> {
+  if (isVirtualSandboxPath(root) || isVirtualSandboxPath(path)) {
+    return sandboxRenameEntry(path, newName);
+  }
   if (!isDesktopRuntime() && isDemoMode()) {
     return demoRenameEntry(path, newName);
   }
@@ -234,6 +272,10 @@ export async function renameWorkspaceEntry(
 }
 
 export async function deleteWorkspaceEntry(root: string, path: string): Promise<void> {
+  if (isVirtualSandboxPath(root) || isVirtualSandboxPath(path)) {
+    sandboxDeleteEntry(path);
+    return;
+  }
   if (!isDesktopRuntime() && isDemoMode()) {
     demoDeleteEntry(path);
     return;
@@ -247,6 +289,9 @@ export async function searchWorkspace(
   query: string,
   options?: Partial<SearchOptions>,
 ): Promise<SearchMatch[]> {
+  if (isVirtualSandboxPath(root)) {
+    return sandboxSearchWorkspace(extensions, query, options);
+  }
   if (!isDesktopRuntime() && isDemoMode()) {
     return demoSearchWorkspace(extensions, query, options);
   }
@@ -284,7 +329,7 @@ export async function openExternalUrl(url: string): Promise<void> {
 }
 
 export async function watchWorkspace(root: string): Promise<void> {
-  if (!isDesktopRuntime()) return;
+  if (!isDesktopRuntime() || isVirtualSandboxPath(root)) return;
   await invoke<void>("watch_workspace", { root });
 }
 
@@ -340,6 +385,13 @@ export function chooseDocumentFile(title: string, filterName: string) {
           "tsv",
           "xlsx",
           "txt",
+          "log",
+          "ini",
+          "cfg",
+          "conf",
+          "properties",
+          "env",
+          "sql",
         ],
       },
     ],

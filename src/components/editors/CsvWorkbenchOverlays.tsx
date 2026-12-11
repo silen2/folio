@@ -11,6 +11,7 @@ import {
   EyeOff,
   FileSpreadsheet,
   Plus,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Wand2,
@@ -24,6 +25,7 @@ import { baseName } from "../../lib/paths";
 import {
   addCsvColumn,
   batchReplaceCsvCells,
+  computeCsvGroupBy,
   deduplicateCsvByColumn,
   deleteCsvColumn,
   exportCsvToJson,
@@ -1083,6 +1085,149 @@ export function CsvExportModal({
             <Download size={13} strokeWidth={1.9} />
             <span>{t("导出文件…")}</span>
           </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ============================================================================
+   5. Group By Column Aggregation Modal
+   ============================================================================ */
+
+export interface CsvGroupByModalProps {
+  table: CsvTable;
+  rows: CsvGridRow[];
+  initialGroupColKey?: string;
+  onFilterByValue: (colKey: string, value: string, isEmpty: boolean) => void;
+  onClose: () => void;
+  t: Translator;
+}
+
+export function CsvGroupByModal({
+  table,
+  rows,
+  initialGroupColKey,
+  onFilterByValue,
+  onClose,
+  t,
+}: CsvGroupByModalProps) {
+  const [groupColKey, setGroupColKey] = useState(
+    initialGroupColKey && table.keys.includes(initialGroupColKey)
+      ? initialGroupColKey
+      : table.keys[0] ?? "",
+  );
+  const [metricColKey, setMetricColKey] = useState("");
+
+  const buckets = useMemo(
+    () => computeCsvGroupBy(rows, groupColKey, metricColKey || undefined),
+    [groupColKey, metricColKey, rows],
+  );
+
+  const maxCount = buckets[0]?.count ?? 1;
+  const formatNum = (n: number) =>
+    Number.isInteger(n) ? n.toLocaleString() : n.toFixed(2);
+
+  return (
+    <Modal onClose={onClose}>
+      <div
+        className="csv-modal-dialog csv-groupby-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("按列分组聚合统计")}
+      >
+        <div className="csv-modal-header">
+          <div className="csv-modal-title">
+            <SlidersHorizontal size={15} strokeWidth={2} />
+            <h2>{t("按列分组聚合统计")}</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            aria-label={t("关闭")}
+            onClick={onClose}
+          >
+            <X size={15} strokeWidth={2} />
+          </button>
+        </div>
+
+        <div className="csv-groupby-controls">
+          <label className="csv-groupby-field">
+            <span>{t("分组列")}</span>
+            <select value={groupColKey} onChange={(e) => setGroupColKey(e.target.value)}>
+              {table.keys.map((key, idx) => (
+                <option key={key} value={key}>
+                  {table.headers[idx] || key}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="csv-groupby-field">
+            <span>{t("统计数值列（可选）")}</span>
+            <select value={metricColKey} onChange={(e) => setMetricColKey(e.target.value)}>
+              <option value="">{t("仅计数（不聚合数值）")}</option>
+              {table.keys.map((key, idx) => (
+                <option key={key} value={key}>
+                  {table.headers[idx] || key}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="csv-groupby-hint">
+          {t("点击任意分组可快速筛选回主表格")} · {buckets.length} / {rows.length}
+        </div>
+
+        <div className="csv-groupby-list">
+          <table className="csv-groupby-table">
+            <thead>
+              <tr>
+                <th>{t("分组值")}</th>
+                <th className="is-num">{t("行数")}</th>
+                <th className="is-num">{t("占比")}</th>
+                {metricColKey && <th className="is-num">SUM</th>}
+                {metricColKey && <th className="is-num">AVG</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {buckets.slice(0, 200).map((b, idx) => (
+                <tr
+                  key={`${b.value}-${idx}`}
+                  onClick={() => {
+                    onFilterByValue(groupColKey, b.value, b.isEmpty);
+                    onClose();
+                  }}
+                >
+                  <td>
+                    <div className="csv-groupby-val-cell">
+                      <span className={b.isEmpty ? "is-muted" : ""}>
+                        {b.isEmpty ? "∅ (NULL / Empty)" : b.value}
+                      </span>
+                      <div className="csv-groupby-bar-track">
+                        <div
+                          className="csv-groupby-bar-fill"
+                          style={{ width: `${Math.max(4, (b.count / maxCount) * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  </td>
+                  <td className="is-num">{b.count.toLocaleString()}</td>
+                  <td className="is-num">{(b.ratio * 100).toFixed(1)}%</td>
+                  {metricColKey && (
+                    <td className="is-num">
+                      {b.sum !== undefined ? formatNum(b.sum) : "—"}
+                    </td>
+                  )}
+                  {metricColKey && (
+                    <td className="is-num">
+                      {b.avg !== undefined ? formatNum(b.avg) : "—"}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </Modal>

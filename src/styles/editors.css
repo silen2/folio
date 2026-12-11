@@ -1,6 +1,47 @@
 /* ============================================================================
-   Editor Stage Host & Live Markdown Search Highlight Marks
+   Editor Stage Host & Live Markdown / CodeMirror Search Highlight Marks
    ============================================================================ */
+.cm-folio-find-match {
+  background: rgba(250, 204, 21, 0.34);
+  border-radius: 2px;
+}
+
+.cm-folio-find-active {
+  background: rgba(249, 115, 22, 0.48);
+  outline: 1px solid rgba(234, 88, 12, 0.72);
+  border-radius: 2px;
+}
+
+[data-theme="dark"] .cm-folio-find-match {
+  background: rgba(250, 204, 21, 0.24);
+}
+
+[data-theme="dark"] .cm-folio-find-active {
+  background: rgba(249, 115, 22, 0.42);
+  outline: 1px solid rgba(251, 146, 60, 0.8);
+}
+
+.cm-editor .cm-highlightSpace {
+  background-image: radial-gradient(circle at center, var(--text-muted) 1px, transparent 1.2px);
+  background-size: 0.6em 100%;
+  background-repeat: repeat-x;
+  opacity: 0.52;
+}
+
+.cm-editor .cm-highlightTab {
+  background-image: linear-gradient(
+    90deg,
+    transparent 20%,
+    var(--text-muted) 20%,
+    var(--text-muted) 80%,
+    transparent 80%
+  );
+  background-size: 100% 1px;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: 0.42;
+}
+
 .editor-stage-wrap {
   position: relative;
   flex: 1;

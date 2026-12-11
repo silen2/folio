@@ -45,15 +45,15 @@ Tauri v2 + React + TypeScript 기반 · 즉각 실행 · 정교한 타이포그�
 
 **简体中文 / English / 日本語 / 한국어** 4개 국어를 지원하는 인터랙티브 설명서 사이트: **https://silen2.github.io/folio/ko/**
 
-웹페이지 안에서 바로 체험할 수 있는 **실시간 데스크톱 시뮬레이터**, **38개 단축키 검색 센터**, **JSONPath 온라인 플레이그라운드**를 제공합니다.
+웹페이지 안에서 바로 체험할 수 있는 **실시간 데스크톱 시뮬레이터**, **43개 단축키 검색 센터**, **JSONPath 온라인 플레이그라운드**와 앱 시작 화면의 **4개 국어 메모리 체험 샌드박스**를 제공합니다.
 
 | 챕터 | 주요 내용 | 바로가기 |
 | --- | --- | --- |
-| **빠른 시작 및 필수 팁 10선** | 설치, Windows 단일 인스턴스·파일 연결, 시작 화면 단일 파일 열기 및 핵심 팁 | [가이드 보기 →](https://silen2.github.io/folio/ko/guide/getting-started) |
+| **빠른 시작 및 필수 팁 10선** | 설치, **시작 화면 4개 국어 체험 샌드박스**, Windows 단일 인스턴스·파일 연결, 단일 파일 열기 및 핵심 팁 | [가이드 보기 →](https://silen2.github.io/folio/ko/guide/getting-started) |
 | **워크스페이스, 사이드바 및 탭** | 탭 드래그 정렬·영구 고정, **로컬 히스토리 스냅샷 복원**, 즐겨찾기, 휴지통 삭제, 핫 리로드, 나란히 비교·3형식 Diff, 집중 모드(`F11`) | [가이드 보기 →](https://silen2.github.io/folio/ko/guide/workspace-tabs) |
-| **검색, 바꾸기 및 빠른 이동** | `Ctrl+P` 퍼지 빠른 전환, `Ctrl+F` 읽기 모드 본문 강조 및 정규식, `Ctrl+Shift+F` 프로젝트 전체 검색 | [가이드 보기 →](https://silen2.github.io/folio/ko/guide/search-navigation) |
-| **내보내기, 공유 및 모양 설정** | PDF 인쇄, 단독 HTML, **기술 문서·WeChat·Feishu 리치 텍스트 복사**, 3대 테마, 3단계 너비, 본문 확대/축소, 선택 글자 수 통계, 항상 위에 고정 | [가이드 보기 →](https://silen2.github.io/folio/ko/guide/export-appearance) |
-| **인터랙티브 단축키 사전** | 분류 필터 및 키워드 검색을 지원하는 38개 전체 단축키 안내 | [사전 열기 →](https://silen2.github.io/folio/ko/reference/shortcuts) |
+| **검색, 바꾸기 및 빠른 이동** | `Ctrl+P` 퍼지 전환, `Ctrl+G` 줄/열 이동, `Ctrl+F` 단어 일치·선택 영역·지속 하이라이트, `Ctrl+Shift+F` **프로젝트 일괄 바꾸기** | [가이드 보기 →](https://silen2.github.io/folio/ko/guide/search-navigation) |
+| **내보내기, 공유 및 모양 설정** | PDF 인쇄, 단독 HTML, **기술 문서·WeChat·Feishu 리치 텍스트 복사**, 3대 테마, 3단계 너비, 본문 확대/축소, 상태 표시줄 줄/열·CRLF/LF 변환, 항상 위에 고정 | [가이드 보기 →](https://silen2.github.io/folio/ko/guide/export-appearance) |
+| **인터랙티브 단축키 사전** | 분류 필터 및 키워드 검색을 지원하는 43개 전체 단축키 안내 | [사전 열기 →](https://silen2.github.io/folio/ko/reference/shortcuts) |
 | **자동 업데이트, 프록시 및 FAQ** | 백그라운드 확인, 무음 자동 업데이트, 프록시 설정 및 자주 묻는 질문 | [가이드 보기 →](https://silen2.github.io/folio/ko/guide/updates-proxy) |
 
 ---
@@ -62,10 +62,10 @@ Tauri v2 + React + TypeScript 기반 · 즉각 실행 · 정교한 타이포그�
 
 | 형식 | 주요 기능 | 상세 가이드 |
 | --- | --- | --- |
-| **Markdown (`.md`)** | 읽기 / 분할 / **CodeMirror 6 원본 편집기**(구문 강조·제목/코드 블록 접기·줄 번호·줄바꿈·서식 도구 모음·실행 취소 보호·양방향 동기화); **`[[위키링크]]` 자동 완성 및 백링크, 원클릭 `[[TOC]]`, 전체 워크스페이스 문서 점검, 시각적 GFM 표 도구 모음, 플랫폼별 리치 텍스트 복사**; Mermaid 다이어그램(**전용 라이트박스 및 SVG/PNG 내보내기**), KaTeX 수식, GitHub 알림 블록·각주, YAML Frontmatter 카드, `Ctrl+V` 스크린샷 자동 저장 | [Markdown 가이드](https://silen2.github.io/folio/ko/formats/markdown) |
-| **JSON (`.json / .jsonc / .jsonl`)** | **원본 / 트리 / 테이블 3-뷰 워크벤치**: **JSONC / JSONL** 네이티브 지원·실시간 구문 진단·**로컬 및 원격 HTTPS `$schema` 검증 / 자동 완성**·Sticky JSONPath·Redis 언이스케이프·비표준 JSON 복구·**5-in-1 역생성(Java Record / Lombok / JSON Schema / TypeScript / Godot GDScript)**·구조화 JSON Diff; 트리 요약·칩 표시·인라인 편집·이상 감지·**Godot 대화 트리 ↔ 번역 CSV 연동**; ES `_source` 언래핑 테이블 뷰 | [JSON 가이드](https://silen2.github.io/folio/ko/formats/json) |
-| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel 프로 워크벤치**: **다중 시트 `.xlsx` 직접 읽기/쓰기 및 내보내기**, `.tsv` 자동 탭 파싱, 6종 인코딩 자동 감지·변환, **200 KB 이상 Web Worker 비동기 파싱 및 5만 행 초과 고속 모드**; 열 관리자, Godot BBCode 미리보기 다중 줄 편집기, `Ctrl+D` 아래 채우기, 열 너비 기억, Excel 2D 붙여넣기 및 TSV 복사; **Godot 번역 QA 대시보드**; SQL `NULL` 배지·Snowflake ID 보호·`SQL IN (...)` 생성·일괄 정제 및 **SQL / JSON / Markdown / `.xlsx` 내보내기**·분할 비교 「테이블 Diff」 | [CSV 가이드](https://silen2.github.io/folio/ko/formats/csv) |
-| **일반 텍스트 (`.txt`)** | 방해 없는 고정폭 조판. 글꼴·크기·줄 간격 사용자 지정, 3단계 페이지 너비, 본문 단독 확대/축소, 자동 띄어쓰기 및 정규식 바꾸기 | [일반 텍스트 가이드](https://silen2.github.io/folio/ko/formats/plaintext) |
+| **Markdown (`.md`)** | 읽기 / 분할 / **CodeMirror 6 원본 편집기**(구문 강조·블록 단위 동기 스크롤 및 미리보기 더블클릭 이동·**`/` 슬래시 명령·선택 버블 메뉴·타자기 중앙 스크롤**·이미지 하위 폴더 설정); **`[[위키링크]]` 자동 완성 및 백링크, 원클릭 `[[TOC]]`, 전체 워크스페이스 문서 점검, 시각적 GFM 표 도구 모음, 플랫폼별 리치 텍스트 복사**; Mermaid 다이어그램(**전용 라이트박스 및 SVG/PNG 내보내기**), KaTeX 수식, GitHub 알림 블록·각주, YAML Frontmatter 카드, `Ctrl+V` 스크린샷 자동 저장 | [Markdown 가이드](https://silen2.github.io/folio/ko/formats/markdown) |
+| **JSON (`.json / .jsonc / .jsonl`)** | **원본 / 트리 / 테이블 3-뷰 워크벤치**: **JSONC / JSONL** 네이티브 지원·실시간 구문 진단·**로컬 및 원격 HTTPS `$schema` 검증 / 자동 완성**·Sticky JSONPath·**JSON ⇄ YAML / URL QueryString 변환**·선택 영역 포맷·**400 KB 이상 Web Worker 비동기 파싱**·Redis 언이스케이프·비표준 JSON 복구·**5-in-1 역생성(Java Record / Lombok / JSON Schema / TypeScript / Godot GDScript)**·구조화 JSON Diff; 트리 배열 순서 변경·요약·칩 표시·인라인 편집·이상 감지·**Godot 대화 트리 ↔ 번역 CSV 연동**; ES `_source` 언래핑 테이블 뷰 | [JSON 가이드](https://silen2.github.io/folio/ko/formats/json) |
+| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel 프로 워크벤치**: **다중 시트 `.xlsx` 직접 읽기/쓰기 및 시트 추가/이름 변경/복제/삭제**, **8색 레인보우 CSV 텍스트 뷰**, Excel 스타일 수식/셀 편집 바, **열 기준 그룹 집계(Group By)**, `.tsv` 자동 탭 파싱, 6종 인코딩 변환, **200 KB 이상 Web Worker 및 5만 행 초과 고속 모드**; 열 관리자, Godot BBCode 미리보기, `Ctrl+D` 아래 채우기, 열 너비 기억, Excel 2D 붙여넣기 및 TSV 복사; **Godot 번역 QA 대시보드**; SQL `NULL` 배지·Snowflake ID 보호·`SQL IN (...)` 생성·일괄 정제 및 **SQL / JSON / Markdown / `.xlsx` 내보내기**·분할 비교 「테이블 Diff」 | [CSV 가이드](https://silen2.github.io/folio/ko/formats/csv) |
+| **텍스트 & 로그 (`.txt / .log / .ini / .cfg / .conf / .properties / .env / .sql`)** | **CodeMirror 6 텍스트·로그·설정 프로 워크벤치**: 로그/INI/ENV/Properties/SQL 자동 구문 강조, `Ctrl+D` 다중 커서 및 `Alt+드래그` 열 블록 편집; **Notepad++급 줄 도구**(빈 줄 제거·공백 정리·중복 제거·자연 정렬·일괄 접두/접미사·합치기/나누기·대소문자), **거터 줄 북마크(`Ctrl+F2 / F2`)** 및 `Ctrl+G` 이동; **「분석 / 읽기」 뷰**의 **로그 필터(레벨 필터 + Java 스택 접기 + `Tail -f`)**, 장문 자동 목차 리더 및 **KV 설정 검사기(Java `\uXXXX` 유니코드 자동 디코딩)** | [텍스트 & 로그 가이드](https://silen2.github.io/folio/ko/formats/plaintext) |
 
 ---
 
@@ -81,7 +81,7 @@ Tauri v2 + React + TypeScript 기반 · 즉각 실행 · 정교한 타이포그�
 ## 다운로드 및 설치
 
 - **최신 릴리스 페이지(권장)**: https://github.com/silen2/folio/releases/latest
-- **Windows x64 설치 파일(v0.12.0)**: [`Folio_0.12.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.12.0/Folio_0.12.0_x64-setup.exe)
+- **Windows x64 설치 파일(v0.13.0)**: [`Folio_0.13.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.0/Folio_0.13.0_x64-setup.exe)
 - 관리자 권한 창 없이 빠르게 설치되는 `currentUser` 모드를 사용하며 `.md`, `.json`, `.csv`, `.txt` 파일 연결 및 단일 인스턴스 새 탭 바로 열기를 지원합니다.
 
 > 네트워크 환경상 GitHub 접근에 프록시가 필요하다면 앱의 **환경설정(`Ctrl+,`) → 일반 → 앱 업데이트**에서 「업데이트 프록시(선택 사항)」(예: `http://127.0.0.1:7890`)를 입력하세요.

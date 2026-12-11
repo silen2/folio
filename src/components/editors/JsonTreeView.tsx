@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   ArrowUpRight,
   Braces,
   Check,
@@ -30,6 +32,7 @@ import type { Translator } from "../../lib/i18n";
 import { readTextFile } from "../../lib/desktop";
 import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv } from "../../lib/json";
 import { parseJsonFlexible, serializeJsonFlexible } from "../../lib/jsonFormats";
+import { parseJsonFlexibleAsync } from "../../lib/jsonAsync";
 import { saveExportedTextFile } from "../../lib/desktop";
 import { normalizePathKey } from "../../lib/paths";
 import {
@@ -46,6 +49,7 @@ import {
   duplicateJsonNodeAtPath,
   formatJsonWithDetectedIndent,
   getJsonValueKind,
+  moveArrayItemInJson,
   reEscapeEmbeddedJson,
   renameJsonKeyAtPath,
   setJsonValueAtPath,
@@ -90,6 +94,7 @@ export interface JsonTreeViewProps {
   workspaceChangeTick?: number;
   onSyncExternalFile?: (path: string, nextContent: string) => Promise<void>;
   onOpenFileAtLine?: (path: string, line: number, query?: string) => void;
+  externalSearchQuery?: string;
   t: Translator;
 }
 
@@ -573,6 +578,7 @@ function InlineAddFieldRow({
 interface TreeNodeProps {
   label?: string | number;
   isArrayItem?: boolean;
+  siblingCount?: number;
   val: unknown;
   path: string;
   pathSegments: (string | number)[];
@@ -618,6 +624,7 @@ interface TreeNodeProps {
   ) => void;
   onAppendArrayItem: (arraySegments: (string | number)[], arrayPath: string) => void;
   onDuplicateNode: (parentSegments: (string | number)[], keyOrIndex: string | number, parentPath: string) => void;
+  onMoveArrayItem?: (parentSegments: (string | number)[], fromIndex: number, toIndex: number, parentPath: string) => void;
   onDeleteNode: (segments: (string | number)[]) => void;
   onNotify: (message: string) => void;
   t: Translator;
@@ -626,6 +633,7 @@ interface TreeNodeProps {
 function JsonTreeNode({
   label,
   isArrayItem = false,
+  siblingCount,
   val,
   path,
   pathSegments,
@@ -662,6 +670,7 @@ function JsonTreeNode({
   onCommitAddField,
   onAppendArrayItem,
   onDuplicateNode,
+  onMoveArrayItem,
   onDeleteNode,
   onNotify,
   t,
@@ -1170,6 +1179,30 @@ function JsonTreeNode({
           )}
           {canEdit && pathSegments.length > 0 && label !== undefined && (
             <>
+              {typeof label === "number" && onMoveArrayItem && (
+                <>
+                  <button
+                    type="button"
+                    className="json-action-pill is-icon-only"
+                    title={t("上移元素")}
+                    aria-label={`${t("上移元素")} ${path}`}
+                    disabled={label <= 0}
+                    onClick={() => onMoveArrayItem(parentSegments, label, label - 1, parentPath)}
+                  >
+                    <ArrowUp size={11} strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    className="json-action-pill is-icon-only"
+                    title={t("下移元素")}
+                    aria-label={`${t("下移元素")} ${path}`}
+                    disabled={siblingCount !== undefined && label >= siblingCount - 1}
+                    onClick={() => onMoveArrayItem(parentSegments, label, label + 1, parentPath)}
+                  >
+                    <ArrowDown size={11} strokeWidth={2} />
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="json-action-pill is-icon-only"
@@ -1233,6 +1266,7 @@ function JsonTreeNode({
                 key={childPath}
                 label={childKey}
                 isArrayItem={isArr}
+                siblingCount={isArr ? entries.length : undefined}
                 val={childVal}
                 path={childPath}
                 pathSegments={[...pathSegments, childKey]}
@@ -1268,6 +1302,7 @@ function JsonTreeNode({
                 onCommitAddField={onCommitAddField}
                 onAppendArrayItem={onAppendArrayItem}
                 onDuplicateNode={onDuplicateNode}
+                onMoveArrayItem={onMoveArrayItem}
                 onDeleteNode={onDeleteNode}
                 onNotify={onNotify}
                 t={t}
@@ -1293,9 +1328,22 @@ export function JsonTreeView({
   workspaceChangeTick = 0,
   onSyncExternalFile,
   onOpenFileAtLine,
+  externalSearchQuery,
   t,
 }: JsonTreeViewProps) {
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(() => externalSearchQuery ?? "");
+  const prevExternalQueryRef = useRef<string | undefined>(externalSearchQuery);
+  useEffect(() => {
+    const prev = prevExternalQueryRef.current;
+    prevExternalQueryRef.current = externalSearchQuery;
+    if (externalSearchQuery !== undefined) {
+      if (externalSearchQuery !== "" || (prev !== undefined && prev !== "")) {
+        setFilter(externalSearchQuery);
+      }
+    } else if (prev !== undefined && prev !== "") {
+      setFilter("");
+    }
+  }, [externalSearchQuery]);
   const [showSemantics, setShowSemantics] = useState(true);
   const [embeddedTarget, setEmbeddedTarget] = useState<EmbeddedInspectionTarget | null>(null);
   const [csvBindModalOpen, setCsvBindModalOpen] = useState(false);
@@ -1334,6 +1382,8 @@ export function JsonTreeView({
     setTreeScrollTop(0);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     jsoncWarnedRef.current = false;
+    setAsyncParsed(null);
+    expandedInitFileRef.current = null;
   }, [filePath]);
 
   // Per-workspace CSV localization binding config
@@ -1434,7 +1484,12 @@ export function JsonTreeView({
     return locIndex.langColumns[0];
   }, [csvConfig.activeLang, locIndex]);
 
-  const parsed = useMemo(() => {
+  const isLargeJson = value.length >= 400 * 1024;
+  const largeParseKey = isLargeJson
+    ? `${filePath ?? ""}:${value.length}:${value.slice(0, 64)}:${value.slice(-64)}`
+    : "";
+  const syncParsed = useMemo(() => {
+    if (isLargeJson) return null;
     const res = parseJsonFlexible(value, filePath);
     if (!res.ok) return { ok: false as const, dialect: res.dialect, error: res.error };
     return {
@@ -1444,16 +1499,59 @@ export function JsonTreeView({
       count: countNodes(res.data),
       invalidLines: res.invalidLines,
     };
-  }, [filePath, value]);
+  }, [filePath, isLargeJson, value]);
+
+  const [asyncParsed, setAsyncParsed] = useState<{
+    key: string;
+    result: NonNullable<typeof syncParsed>;
+  } | null>(null);
+  const expandedInitFileRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isLargeJson) {
+      setAsyncParsed(null);
+      return;
+    }
+    let cancelled = false;
+    const reqKey = largeParseKey;
+    void parseJsonFlexibleAsync(value, filePath).then((res) => {
+      if (cancelled) return;
+      const result: NonNullable<typeof syncParsed> = !res.ok
+        ? { ok: false as const, dialect: res.dialect, error: res.error }
+        : {
+            ok: true as const,
+            dialect: res.dialect,
+            data: res.data,
+            count: countNodes(res.data),
+            invalidLines: res.invalidLines,
+          };
+      setAsyncParsed({ key: reqKey, result });
+      if (result.ok && expandedInitFileRef.current !== (filePath ?? "__json__")) {
+        expandedInitFileRef.current = filePath ?? "__json__";
+        setExpanded(collectContainerPaths(result.data, "$", 2));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [filePath, isLargeJson, largeParseKey, value]);
+
+  const isAsyncParsing = isLargeJson && (!asyncParsed || asyncParsed.key !== largeParseKey);
+
+  const parsed = useMemo(() => {
+    if (!isLargeJson && syncParsed) return syncParsed;
+    if (asyncParsed && asyncParsed.key === largeParseKey) return asyncParsed.result;
+    return { ok: true as const, dialect: "json" as const, data: {}, count: 0, invalidLines: undefined };
+  }, [asyncParsed, isLargeJson, largeParseKey, syncParsed]);
 
   const dialogueGraph = useMemo(
-    () => (parsed.ok ? buildDialogueNodeGraph(parsed.data) : buildDialogueNodeGraph(null)),
-    [parsed],
+    () => (parsed.ok && !isLargeJson ? buildDialogueNodeGraph(parsed.data) : buildDialogueNodeGraph(null)),
+    [isLargeJson, parsed],
   );
 
   const anomalies = useMemo(
-    () => (parsed.ok ? detectJsonStructuralAnomalies(parsed.data) : []),
-    [parsed],
+    () => (parsed.ok && !isLargeJson ? detectJsonStructuralAnomalies(parsed.data) : []),
+    [isLargeJson, parsed],
   );
   const anomaliesByPath = useMemo(() => {
     const map = new Map<string, JsonStructuralAnomaly>();
@@ -1484,6 +1582,7 @@ export function JsonTreeView({
   type FlatTreeRow = {
     label?: string | number;
     isArrayItem: boolean;
+    siblingCount?: number;
     val: unknown;
     path: string;
     pathSegments: (string | number)[];
@@ -1491,17 +1590,18 @@ export function JsonTreeView({
   };
 
   const flatVisibleRows = useMemo<FlatTreeRow[]>(() => {
-    if (!parsed.ok) return [];
+    if (!parsed.ok || isAsyncParsing) return [];
     const rows: FlatTreeRow[] = [];
     const walk = (
       val: unknown,
       label: string | number | undefined,
       isArrayItem: boolean,
+      siblingCount: number | undefined,
       path: string,
       segments: (string | number)[],
       depth: number,
     ) => {
-      rows.push({ label, isArrayItem, val, path, pathSegments: segments, depth });
+      rows.push({ label, isArrayItem, siblingCount, val, path, pathSegments: segments, depth });
       if (!isContainer(val)) return;
       const isExp = Boolean(needlePre) || expanded.has(path) || addingFieldPath === path;
       if (!isExp) return;
@@ -1509,18 +1609,18 @@ export function JsonTreeView({
         for (let i = 0; i < val.length; i += 1) {
           const item = val[i];
           if (needlePre && !subtreeMatchesQuery(i, item, needlePre)) continue;
-          walk(item, i, true, formatJsonPath(path, i, true), [...segments, i], depth + 1);
+          walk(item, i, true, val.length, formatJsonPath(path, i, true), [...segments, i], depth + 1);
         }
       } else {
         for (const [k, childVal] of Object.entries(val)) {
           if (needlePre && !subtreeMatchesQuery(k, childVal, needlePre)) continue;
-          walk(childVal, k, false, formatJsonPath(path, k, false), [...segments, k], depth + 1);
+          walk(childVal, k, false, undefined, formatJsonPath(path, k, false), [...segments, k], depth + 1);
         }
       }
     };
-    walk(parsed.data, undefined, false, "$", [], 0);
+    walk(parsed.data, undefined, false, undefined, "$", [], 0);
     return rows;
-  }, [addingFieldPath, expanded, needlePre, parsed]);
+  }, [addingFieldPath, expanded, isAsyncParsing, needlePre, parsed]);
 
   const useVirtualTree = flatVisibleRows.length > VIRTUALIZE_THRESHOLD;
 
@@ -1585,6 +1685,19 @@ export function JsonTreeView({
   useEffect(() => {
     return () => window.clearTimeout(highlightTimerRef.current);
   }, []);
+
+  if (isAsyncParsing) {
+    return (
+      <div className="editor-empty" role="status">
+        <h2>{t("正在后台解析大型 JSON…")}</h2>
+        <div className="editor-empty-actions">
+          <button type="button" className="btn btn-sm" onClick={onSwitchToCode}>
+            {t("返回源码修复")}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!parsed.ok) {
     return (
@@ -1843,6 +1956,20 @@ export function JsonTreeView({
     setEditingKeyPath(null);
     commitNextRoot(deleteJsonNodeAtPath(parsed.data, segments));
     onNotify(t("已删除节点"));
+  };
+
+  const handleMoveArrayItem = (
+    parentSegments: (string | number)[],
+    fromIndex: number,
+    toIndex: number,
+    parentPath: string,
+  ) => {
+    if (!parsed.ok) return;
+    const nextRoot = moveArrayItemInJson(parsed.data, parentSegments, fromIndex, toIndex);
+    if (nextRoot === parsed.data) return;
+    commitNextRoot(nextRoot);
+    scrollAndHighlightPath(formatJsonPath(parentPath, toIndex, true));
+    onNotify(t("已调整数组元素顺序"));
   };
 
   const handleJumpToNode = (targetId: string, fromPath?: string) => {
@@ -2222,6 +2349,25 @@ export function JsonTreeView({
                 <Download size={11} strokeWidth={2} />
                 <span>{t("导出结果 CSV")}</span>
               </button>
+              <button
+                type="button"
+                className="json-action-pill"
+                onClick={() => {
+                  const out = JSON.stringify(jsonPathEval.value, null, 2);
+                  void saveExportedTextFile({
+                    title: t("导出结果 JSON"),
+                    defaultPath: "jsonpath-result.json",
+                    filterName: "JSON",
+                    extensions: ["json"],
+                    content: out,
+                  }).then((saved) => {
+                    if (saved) onNotify(t("已导出 JSONPath 查询结果"));
+                  });
+                }}
+              >
+                <Download size={11} strokeWidth={2} />
+                <span>{t("导出结果 JSON")}</span>
+              </button>
             </>
           ) : (
             <span className="json-path-miss">{t("未命中节点")}</span>
@@ -2266,6 +2412,7 @@ export function JsonTreeView({
                   key={row.path}
                   label={row.label}
                   isArrayItem={row.isArrayItem}
+                  siblingCount={row.siblingCount}
                   val={row.val}
                   path={row.path}
                   pathSegments={row.pathSegments}
@@ -2315,6 +2462,7 @@ export function JsonTreeView({
                   onCommitAddField={handleCommitAddField}
                   onAppendArrayItem={handleAppendArrayItem}
                   onDuplicateNode={handleDuplicateNode}
+                  onMoveArrayItem={handleMoveArrayItem}
                   onDeleteNode={handleDeleteNode}
                   onNotify={onNotify}
                   t={t}
@@ -2372,6 +2520,7 @@ export function JsonTreeView({
             onCommitAddField={handleCommitAddField}
             onAppendArrayItem={handleAppendArrayItem}
             onDuplicateNode={handleDuplicateNode}
+            onMoveArrayItem={handleMoveArrayItem}
             onDeleteNode={handleDeleteNode}
             onNotify={onNotify}
             t={t}

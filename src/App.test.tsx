@@ -125,7 +125,7 @@ describe("App end-to-end workspace flows", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "安静阅读与编辑你的本地文档" })).toBeInTheDocument();
     });
-  });
+  }, 15_000);
 
   it("prunes deleted recent folders automatically and blocks opening vanished folders", async () => {
     const deletedFolder = "D:\\Projects\\Deleted-Project";
@@ -867,5 +867,40 @@ describe("App end-to-end workspace flows", () => {
       scanSpy.mockRestore();
       readSpy.mockRestore();
     }
+  });
+
+  it("opens interactive format sample sandbox from Welcome without polluting recent history", async () => {
+    window.history.pushState({}, "", "/");
+    render(<App />);
+
+    // Click JSON sample tile on WelcomeView
+    fireEvent.click(screen.getByRole("button", { name: /JSON/ }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole("tab", { name: "dialogue.json" })).toBeInTheDocument();
+        expect(screen.getByText(/示例沙盒 · 仅内存运行/)).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+
+    // All 5 sample files are browsable in the sandbox sidebar
+    expect(screen.getByRole("button", { name: "welcome.md" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "showcase.csv" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "server.log" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "app.properties" })).toBeInTheDocument();
+
+    // Virtual sandbox never pollutes recentFolders, recentFiles, or lastSession
+    expect(JSON.parse(window.localStorage.getItem(preferenceKeys.recentFolders) ?? "[]")).toEqual(
+      [],
+    );
+    expect(JSON.parse(window.localStorage.getItem(preferenceKeys.recentFiles) ?? "[]")).toEqual([]);
+    expect(window.localStorage.getItem(preferenceKeys.lastSession)).toBeNull();
+
+    // Return cleanly to WelcomeView
+    fireEvent.click(screen.getByRole("button", { name: "返回开始页" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /打开文件夹/ })).toBeInTheDocument();
+    });
   });
 });

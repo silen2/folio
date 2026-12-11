@@ -58,6 +58,7 @@ describe("WelcomeView", () => {
     const onChooseFolder = vi.fn();
     const onOpenRecent = vi.fn();
     const onOpenRecentNewWindow = vi.fn();
+    const onOpenSample = vi.fn();
     const onSelectTheme = vi.fn();
     const onClearRecent = vi.fn();
     const onCloseWindow = vi.fn();
@@ -74,6 +75,7 @@ describe("WelcomeView", () => {
         onOpenRecentNewWindow={onOpenRecentNewWindow}
         onRemoveRecent={vi.fn()}
         onClearRecent={onClearRecent}
+        onOpenSample={onOpenSample}
         onSelectTheme={onSelectTheme}
         onOpenSettings={vi.fn()}
         onCloseWindow={onCloseWindow}
@@ -83,6 +85,15 @@ describe("WelcomeView", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /打开文件夹/ }));
     expect(onChooseFolder).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole("button", { name: /Markdown/ }));
+    expect(onOpenSample).toHaveBeenCalledWith("md");
+    fireEvent.click(screen.getByRole("button", { name: /JSON/ }));
+    expect(onOpenSample).toHaveBeenCalledWith("json");
+    fireEvent.click(screen.getByRole("button", { name: /CSV \/ Excel/ }));
+    expect(onOpenSample).toHaveBeenCalledWith("csv");
+    fireEvent.click(screen.getByRole("button", { name: /Text \/ Log/ }));
+    expect(onOpenSample).toHaveBeenCalledWith("text");
 
     fireEvent.click(screen.getByRole("button", { name: /notes/ }));
     expect(onOpenRecent).toHaveBeenCalledWith("D:\\notes");

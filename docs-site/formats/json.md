@@ -93,3 +93,4 @@ Folio 提供 **「源码 / 树形 / 表格」三视图协同 JSON 工作台**，
 - **超长树形虚拟滚动 & 大文件保护**：展开超过 260 行的巨型 JSON 树自动切换虚拟滚动窗口保持 60fps；超过 300 KB 的源码自动跳过全量彩虹括号遍历，并配备大文件极速保护模式。
 - **多目标代码与 Schema 反向生成**：一键生成 **Java 实体类**、**Draft-07 JSON Schema**（支持保存并立即绑定校验）、**Godot 4 GDScript `class_name`**（含 `from_dict` / `to_dict`）、**TypeScript 接口** 与 **MySQL / PostgreSQL `CREATE TABLE` 建表 SQL**。
 - **可选远程 `$schema` 本地缓存**：在 **设置 → 阅读与编辑** 中按需开启后，可安全拉取 `https://` 远程 `$schema` 并本地缓存 7 天（默认严格 100% 离线）。
+- **大文件异步解析、数组排序与格式互转**：超过 400 KB 的大 JSON 自动交由 Web Worker 后台解析（不阻塞主线程）；树形视图支持数组元素 **上移 / 下移** 调序（纳入撤销栈）；源码视图「智能处理」新增 **格式化选中区域**、**JSON ↔ YAML / URL QueryString 互转** 弹窗，JSONPath 查询结果支持直接 **导出 JSON**。

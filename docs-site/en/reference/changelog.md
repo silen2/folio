@@ -2,6 +2,31 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.0 (2026-12-11)
+
+### ✨ New Features
+- **Text, Log & Config Pro Workbench (Notepad++ Tools + Dual Analyze View)**:
+  - **CodeMirror 6 & Multi-Format Highlighting**: Expanded native support to `.txt`, `.log`, `.ini`, `.cfg`, `.conf`, `.properties`, `.env`, `.env.*`, and `.sql` with live syntax highlighting, `Ctrl+D` multi-cursor selection, and `Alt+Drag` column block editing.
+  - **Notepad++ Line Toolbox, Bookmarks & Global Go-to-Line**: Added blank-line cleanup, trim, deduplicate (keep first / keep duplicates only), lexicographic/natural/length/reverse sorting, batch prefix/suffix (SQL/JSON/List presets), join/split lines, case transforms, gutter line bookmarks (`Ctrl+F2` / `F2` / `Shift+F2` + copy/delete/keep bookmarked lines), and cross-editor `Ctrl+G` Go-to-Line (`line:col`).
+  - **Analyze / Read Second View**: Added **Log Filter** (include/exclude, regex, context lines, severity badges, 1-click Java stack-trace folding, and `Tail -f` live follow), **Long-Form Reader** (auto chapter outline), and **KV Config Inspector** (auto-decodes Java `.properties` `\uXXXX` Unicode escapes with click-to-jump).
+- **Cross-Editor Foundation & Unified Find/Replace**:
+  - **Status Bar `Ln X, Col Y` & `CRLF / LF` Converter**: Clickable cursor position opens `Ctrl+G`, plus 1-click line-ending conversion and shared source editor preferences in Settings (Word Wrap `Alt+Z`, Show Whitespace, 2/4-space Tab Size).
+  - **Unified `Ctrl+F` Highlights & Workspace Replace-in-Files**: Added Whole Word (`ab`), Replace-in-Selection, persistent CodeMirror all-match highlights, JSON Tree/Table `Ctrl+F` bridge, and workspace-wide Replace-in-Files in `Ctrl+Shift+F` (preserving encodings & local history snapshots).
+- **Markdown, JSON & CSV Pro Upgrades**:
+  - **Markdown**: Block-level `data-source-line` scroll sync & preview double-click jump to source, `/` Slash Commands, selection Bubble Menu, Typewriter centered scroll mode, and configurable image asset subfolder (including nested paths).
+  - **JSON**: Array item reorder (`↑`/`↓`) in Tree View, async Web Worker parsing for ≥ 400 KB files, format-selection-only, **JSON ⇄ YAML & JSON ⇄ URL QueryString** converter modal, and export JSONPath result as JSON.
+  - **CSV / Excel**: **8-Color Rainbow CSV Text View** (RFC 4180 quote-aware with live active column header bar), Excel-style Formula/Cell Bar (auto-expanding multiline protection), **Group By** aggregation modal (count/ratio/sum/avg with 1-click column filtering), and `.xlsx` sheet add, double-click rename, duplicate, and delete.
+- **4-Language Interactive Welcome Sample Sandbox**:
+  - Upgraded the 4 Welcome format cards into clickable **Sample** entry points opening an in-memory playground (`welcome.md`, `dialogue.json`, `showcase.csv`, `server.log`, `app.properties`) localized dynamically across Chinese, English, Japanese, and Korean without touching local disk or polluting recent history.
+
+### 🎨 Experience & Polish
+- **Code-Splitting & Documentation Sync**: Dynamically loaded shared CodeMirror search highlight dispatch to keep startup lean; updated the in-app Shortcuts cheatsheet, 100% 4-language UI dictionaries, 4-language online manuals, and repository READMEs.
+
+### 🐛 Bug Fixes
+- **Comprehensive Audit & Hardening**: Fixed CRLF offset mapping across CodeMirror highlights/selection/EOL preservation, encoding-safe Replace-in-Files with watcher suppression, `only-duplicates` zero-match safeguard, large-JSON read-only loading guard, CSV Group By modal styling & exact column filtering, multiline Formula Bar newline preservation, React 18 `.xlsx` sheet CRUD feedback & case-only rename, nested Markdown image directories in Rust, and async `ViewPlugin` cursor initialization.
+
+---
+
 ## v0.12.0 (2026-12-11)
 
 ### ✨ New Features

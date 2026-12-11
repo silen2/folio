@@ -6,6 +6,8 @@ import {
   serializeJsonFlexible,
   stripJsoncCommentsAndTrailingCommas,
 } from "./jsonFormats";
+import { jsonToQueryString, jsonToYaml, queryStringToJson, yamlToJson } from "./jsonConversions";
+import { moveArrayItemInJson } from "./jsonTools";
 
 describe("JSONL / NDJSON / JSONC formats & full JSONPath query engine", () => {
   it("parses and roundtrips JSONL / NDJSON logs including partial invalid-line reporting", () => {
@@ -92,5 +94,41 @@ describe("JSONL / NDJSON / JSONC formats & full JSONPath query engine", () => {
     // Truthy existence filter
     const withErr = evaluateJsonPath(sample, "$.hits.hits[?(@._source.error)]._id");
     expect(withErr.value).toEqual(["4"]);
+  });
+
+  it("roundtrips JSON <-> YAML, JSON <-> URL QueryString, and reorders array items", () => {
+    const config = {
+      server: { port: 8080, enabled: true },
+      tags: ["java", "godot"],
+      nodes: [
+        { id: "N1", text: "Hello" },
+        { id: "N2", text: "World" },
+      ],
+    };
+    const yaml = jsonToYaml(config);
+    expect(yaml).toContain("port: 8080");
+    expect(yaml).toContain("- java");
+    expect(yamlToJson(yaml)).toEqual(config);
+
+    const qs = jsonToQueryString({ page: 2, active: true, tag: ["a", "b"] });
+    expect(qs).toBe("page=2&active=true&tag=a&tag=b");
+    expect(queryStringToJson(`https://api.test/items?${qs}#hash`)).toEqual({
+      page: 2,
+      active: true,
+      tag: ["a", "b"],
+    });
+    expect(queryStringToJson("https://api.test/no-query")).toEqual({});
+    expect(queryStringToJson("a=1&redirect=https://x.com?k=v")).toEqual({
+      a: 1,
+      redirect: "https://x.com?k=v",
+    });
+
+    // Multiline block scalar inside array-of-objects + 0-indented mapping sequence
+    const multiYaml = jsonToYaml([{ note: "line1\nline2", ok: true }]);
+    expect(yamlToJson(multiYaml)).toEqual([{ note: "line1\nline2", ok: true }]);
+    expect(yamlToJson("items:\n- alpha\n- beta")).toEqual({ items: ["alpha", "beta"] });
+
+    const moved = moveArrayItemInJson(config, ["nodes"], 1, 0) as typeof config;
+    expect(moved.nodes.map((n) => n.id)).toEqual(["N2", "N1"]);
   });
 });

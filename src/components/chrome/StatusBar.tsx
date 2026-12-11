@@ -10,6 +10,8 @@ import type {
 } from "../../types/workspace";
 import { localeShortLabel, type Translator } from "../../lib/i18n";
 import { isValidJson } from "../../lib/jsonShared";
+import { isXlsxPath } from "../../lib/paths";
+import { detectEol, type LineEnding } from "../../lib/plainTextTools";
 import {
   CONTENT_ZOOM_PRESETS,
   CONTENT_ZOOM_SLIDER_STEP,
@@ -27,6 +29,7 @@ export interface StatusBarProps {
   fileEncoding?: FileEncoding;
   content: string;
   csvTable?: CsvTable;
+  cursorPosition?: { line: number; col: number } | null;
   isDirty: boolean;
   saveState: SaveState;
   autoSaveEnabled?: boolean;
@@ -34,6 +37,8 @@ export interface StatusBarProps {
   showQuickControls: boolean;
   themePreference: ThemePreference;
   locale: Locale;
+  onOpenGoToLine?: () => void;
+  onToggleEol?: (target: LineEnding) => void;
   onChangeEncoding?: (encoding: FileEncoding) => void;
   onChangeZoom?: (zoom: number) => void;
   onResetZoom?: () => void;
@@ -123,6 +128,7 @@ export function StatusBar({
   fileEncoding = "utf-8",
   content,
   csvTable,
+  cursorPosition,
   isDirty,
   saveState,
   autoSaveEnabled = false,
@@ -130,6 +136,8 @@ export function StatusBar({
   showQuickControls,
   themePreference,
   locale,
+  onOpenGoToLine,
+  onToggleEol,
   onChangeEncoding,
   onChangeZoom,
   onResetZoom,
@@ -198,6 +206,9 @@ export function StatusBar({
       : true;
   const delimiterLabel =
     csvTable?.delimiter === "\t" ? "Tab" : csvTable?.delimiter ?? ",";
+  const eol: LineEnding = detectEol(content);
+  const eolLabel = eol === "\r\n" ? "CRLF" : "LF";
+  const canToggleEol = Boolean(fileKind && onToggleEol && !isXlsxPath(filePath ?? ""));
 
   return (
     <footer className="canvas-footer">
@@ -239,6 +250,20 @@ export function StatusBar({
               </span>
             )}
 
+            {cursorPosition && (
+              <button
+                type="button"
+                className="statusbar-button"
+                title={t("点击跳转到指定行 (Ctrl+G)")}
+                onClick={() => onOpenGoToLine?.()}
+              >
+                {t("行 {line}, 列 {col}", {
+                  line: cursorPosition.line,
+                  col: cursorPosition.col,
+                })}
+              </button>
+            )}
+
             {selectionStats && (
               <span className="statusbar-selection-pill" data-testid="selection-stats">
                 {selectionStats.lines > 1
@@ -260,6 +285,17 @@ export function StatusBar({
       </div>
 
       <div className="statusbar-group">
+        {canToggleEol && (
+          <button
+            type="button"
+            className={`statusbar-button ${eol === "\r\n" ? "is-modified" : ""}`}
+            title={t("点击切换换行符 ({next})", { next: eol === "\r\n" ? "LF" : "CRLF" })}
+            aria-label={t("切换换行符")}
+            onClick={() => onToggleEol?.(eol === "\r\n" ? "\n" : "\r\n")}
+          >
+            {eolLabel}
+          </button>
+        )}
         {fileKind && onChangeEncoding && (
           <div className="statusbar-zoom-wrap" ref={encodingWrapRef}>
             <button

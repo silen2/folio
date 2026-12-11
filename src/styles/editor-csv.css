@@ -731,3 +731,255 @@
   color: var(--text-muted);
 }
 
+/* Excel-style Formula / Cell Bar */
+.csv-formula-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.csv-formula-addr {
+  display: inline-flex;
+  align-items: center;
+  min-width: 72px;
+  max-width: 180px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.csv-formula-input,
+.csv-formula-textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.csv-formula-input:focus,
+.csv-formula-textarea:focus {
+  border-color: var(--accent);
+}
+
+.csv-formula-input:disabled,
+.csv-formula-textarea:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Sheet CRUD Actions */
+.csv-sheet-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.csv-sheet-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.csv-sheet-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.csv-sheet-icon-btn.is-danger:hover:not(:disabled) {
+  color: #dc2626;
+}
+
+.csv-sheet-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.csv-sheet-rename-input {
+  height: 22px;
+  width: 120px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--accent);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+/* Group By Aggregation Modal */
+.csv-groupby-dialog {
+  width: min(640px, 94vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.csv-groupby-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 12px 16px 8px;
+}
+
+.csv-groupby-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.csv-groupby-field select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.csv-groupby-hint {
+  padding: 0 16px 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.csv-groupby-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.csv-groupby-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.csv-groupby-table th {
+  position: sticky;
+  top: 0;
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.csv-groupby-table th.is-num,
+.csv-groupby-table td.is-num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.csv-groupby-table tbody tr {
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.csv-groupby-table tbody tr:hover {
+  background: var(--bg-hover);
+}
+
+.csv-groupby-table td {
+  padding: 7px 12px;
+}
+
+.csv-groupby-val-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.csv-groupby-val-cell .is-muted {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.csv-groupby-bar-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.csv-groupby-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0.72;
+}
+
+/* Rainbow CSV Text View (8 harmonious columns) */
+.csv-rainbow-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cm-rainbow-csv-0 { color: #2563eb; }
+.cm-rainbow-csv-1 { color: #059669; }
+.cm-rainbow-csv-2 { color: #d97706; }
+.cm-rainbow-csv-3 { color: #7c3aed; }
+.cm-rainbow-csv-4 { color: #db2777; }
+.cm-rainbow-csv-5 { color: #0891b2; }
+.cm-rainbow-csv-6 { color: #ca8a04; }
+.cm-rainbow-csv-7 { color: #dc2626; }
+
+[data-theme="dark"] .cm-rainbow-csv-0 { color: #60a5fa; }
+[data-theme="dark"] .cm-rainbow-csv-1 { color: #34d399; }
+[data-theme="dark"] .cm-rainbow-csv-2 { color: #fbbf24; }
+[data-theme="dark"] .cm-rainbow-csv-3 { color: #c084fc; }
+[data-theme="dark"] .cm-rainbow-csv-4 { color: #f472b6; }
+[data-theme="dark"] .cm-rainbow-csv-5 { color: #22d3ee; }
+[data-theme="dark"] .cm-rainbow-csv-6 { color: #fde047; }
+[data-theme="dark"] .cm-rainbow-csv-7 { color: #f87171; }
+
+.cm-rainbow-csv-0.is-header,
+.cm-rainbow-csv-1.is-header,
+.cm-rainbow-csv-2.is-header,
+.cm-rainbow-csv-3.is-header,
+.cm-rainbow-csv-4.is-header,
+.cm-rainbow-csv-5.is-header,
+.cm-rainbow-csv-6.is-header,
+.cm-rainbow-csv-7.is-header {
+  font-weight: 700;
+}
+

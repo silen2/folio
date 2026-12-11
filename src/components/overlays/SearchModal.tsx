@@ -8,13 +8,14 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   FileText,
+  ReplaceAll,
   Search,
   Table,
   X,
 } from "lucide-react";
 import type { FileKind, SearchMatch } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
-import { relativePath } from "../../lib/paths";
+import { isXlsxPath, relativePath } from "../../lib/paths";
 import {
   MAX_PROJECT_SEARCH_RESULTS,
   buildCenteredSnippet,
@@ -53,6 +54,10 @@ export interface SearchModalProps {
   onToggleRegex?: () => void;
   onLoadFilePreview?: (path: string) => Promise<string>;
   onSwitchToInFileFind?: () => void;
+  onReplaceInFiles?: (
+    paths: string[],
+    replacement: string,
+  ) => Promise<{ filesUpdated: number; totalReplacements: number }>;
   onScopeChange?: (scope: "file" | "project") => void;
   onQueryChange: (query: string) => void;
   onSearch: () => void;
@@ -75,6 +80,7 @@ export function SearchModal({
   onToggleRegex,
   onLoadFilePreview,
   onSwitchToInFileFind,
+  onReplaceInFiles,
   onQueryChange,
   onSearch,
   onSelectMatch,
@@ -83,6 +89,11 @@ export function SearchModal({
 }: SearchModalProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [collapsedPaths, setCollapsedPaths] = useState<Set<string>>(() => new Set());
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [replaceValue, setReplaceValue] = useState("");
+  const [excludedReplacePaths, setExcludedReplacePaths] = useState<Set<string>>(() => new Set());
+  const [replacing, setReplacing] = useState(false);
+  const [replaceSummary, setReplaceSummary] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<{
     path?: string;
     content?: string;
@@ -132,7 +143,41 @@ export function SearchModal({
   useEffect(() => {
     setSelectedIndex(0);
     setCollapsedPaths(new Set());
+    setExcludedReplacePaths(new Set());
   }, [matches]);
+
+  const replaceablePaths = useMemo(
+    () =>
+      fileGroups
+        .map((g) => g.path)
+        .filter((p) => Boolean(p) && !isXlsxPath(p) && !excludedReplacePaths.has(p)),
+    [excludedReplacePaths, fileGroups],
+  );
+
+  const [previewVersion, setPreviewVersion] = useState(0);
+
+  useEffect(() => {
+    setReplaceSummary(null);
+  }, [query, replaceValue]);
+
+  const handleRunReplaceInFiles = async () => {
+    if (!onReplaceInFiles || !query.trim() || searchError || replaceablePaths.length === 0) return;
+    setReplacing(true);
+    setReplaceSummary(null);
+    try {
+      const res = await onReplaceInFiles(replaceablePaths, replaceValue);
+      previewCacheRef.current.clear();
+      setPreviewVersion((v) => v + 1);
+      setReplaceSummary(
+        t("已在 {files} 个文件中替换 {count} 处", {
+          files: res.filesUpdated,
+          count: res.totalReplacements,
+        }),
+      );
+    } finally {
+      setReplacing(false);
+    }
+  };
 
   useEffect(() => {
     if (visibleMatches.length === 0) {
@@ -184,7 +229,7 @@ export function SearchModal({
     return () => {
       cancelled = true;
     };
-  }, [activeMatch?.path, onLoadFilePreview]);
+  }, [activeMatch?.path, onLoadFilePreview, previewVersion]);
 
   const contextLines = useMemo(() => {
     if (!activeMatch || previewState.path !== activeMatch.path || previewState.content === undefined) {
@@ -303,6 +348,21 @@ export function SearchModal({
             </button>
           )}
 
+          {onReplaceInFiles && (
+            <button
+              type="button"
+              className={`search-scope-pill ${replaceOpen ? "is-active" : ""}`}
+              aria-pressed={replaceOpen}
+              onClick={() => {
+                setReplaceOpen((open) => !open);
+                setReplaceSummary(null);
+              }}
+            >
+              <ReplaceAll size={12.5} strokeWidth={1.9} />
+              <span>{t("批量替换")}</span>
+            </button>
+          )}
+
           <button
             type="button"
             className="icon-btn"
@@ -313,6 +373,34 @@ export function SearchModal({
             <X size={15} strokeWidth={2} />
           </button>
         </div>
+
+        {replaceOpen && onReplaceInFiles && (
+          <div className="search-replace-strip">
+            <input
+              type="text"
+              className="search-replace-input"
+              value={replaceValue}
+              onChange={(e) => setReplaceValue(e.target.value)}
+              placeholder={t("替换为…（将作用于勾选的匹配文件）")}
+              aria-label={t("跨文件替换为")}
+              spellCheck={false}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={replacing || !query.trim() || Boolean(searchError) || replaceablePaths.length === 0}
+              onClick={() => void handleRunReplaceInFiles()}
+            >
+              <ReplaceAll size={13} strokeWidth={2} />
+              <span>
+                {replacing
+                  ? t("替换中…")
+                  : t("替换所选 ({files} 个文件)", { files: replaceablePaths.length })}
+              </span>
+            </button>
+            {replaceSummary && <span className="search-replace-done">{replaceSummary}</span>}
+          </div>
+        )}
 
         {onToggleKindFilter && (
           <div className="search-filter-strip">
@@ -370,33 +458,55 @@ export function SearchModal({
             ) : (
               fileGroups.map((group) => {
                 const collapsed = collapsedPaths.has(group.path);
+                const isReplaceable = Boolean(group.path) && !isXlsxPath(group.path);
+                const isChecked = isReplaceable && !excludedReplacePaths.has(group.path);
                 return (
                   <section key={group.path || "__group__"} className="search-file-group">
-                    <button
-                      type="button"
-                      className="search-group-header"
-                      aria-expanded={!collapsed}
-                      title={group.path}
-                      onClick={() => toggleGroup(group.path)}
-                    >
-                      <span className="search-group-chevron" aria-hidden="true">
-                        {collapsed ? (
-                          <ChevronRight size={13} strokeWidth={2} />
-                        ) : (
-                          <ChevronDown size={13} strokeWidth={2} />
-                        )}
-                      </span>
-                      <span className={`tree-icon kind-${group.kind ?? "text"}`}>
-                        <KindIcon kind={group.kind} />
-                      </span>
-                      <span className="search-group-name">
-                        {group.fileName || t("文件内搜索")}
-                      </span>
-                      {group.dirPath && (
-                        <span className="search-group-dir">{group.dirPath}</span>
+                    <div className="search-group-header-row">
+                      {replaceOpen && onReplaceInFiles && (
+                        <input
+                          type="checkbox"
+                          className="search-group-checkbox"
+                          checked={isChecked}
+                          disabled={!isReplaceable}
+                          title={isReplaceable ? t("勾选参与批量替换") : t("二进制 .xlsx 不支持文本批量替换")}
+                          onChange={() => {
+                            if (!isReplaceable) return;
+                            setExcludedReplacePaths((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(group.path)) next.delete(group.path);
+                              else next.add(group.path);
+                              return next;
+                            });
+                          }}
+                        />
                       )}
-                      <span className="search-group-count">{group.matches.length}</span>
-                    </button>
+                      <button
+                        type="button"
+                        className="search-group-header"
+                        aria-expanded={!collapsed}
+                        title={group.path}
+                        onClick={() => toggleGroup(group.path)}
+                      >
+                        <span className="search-group-chevron" aria-hidden="true">
+                          {collapsed ? (
+                            <ChevronRight size={13} strokeWidth={2} />
+                          ) : (
+                            <ChevronDown size={13} strokeWidth={2} />
+                          )}
+                        </span>
+                        <span className={`tree-icon kind-${group.kind ?? "text"}`}>
+                          <KindIcon kind={group.kind} />
+                        </span>
+                        <span className="search-group-name">
+                          {group.fileName || t("文件内搜索")}
+                        </span>
+                        {group.dirPath && (
+                          <span className="search-group-dir">{group.dirPath}</span>
+                        )}
+                        <span className="search-group-count">{group.matches.length}</span>
+                      </button>
+                    </div>
 
                     {!collapsed && (
                       <div className="search-group-rows">

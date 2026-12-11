@@ -2,6 +2,7 @@ import { useState, type MouseEvent } from "react";
 import {
   AlignLeft,
   ArrowUpCircle,
+  ArrowUpRight,
   BookOpen,
   Braces,
   ChevronDown,
@@ -43,6 +44,7 @@ export interface WelcomeViewProps {
   onOpenRecentFile?: (filePath: string) => void;
   onRemoveRecentFile?: (filePath: string) => void;
   onClearRecentFiles?: () => void;
+  onOpenSample?: (kind: FileKind) => void;
   onSelectTheme: (theme: ThemePreference) => void;
   onOpenSettings: () => void;
   onCloseWindow: () => void;
@@ -81,6 +83,7 @@ export function WelcomeView({
   onOpenRecentFile,
   onRemoveRecentFile,
   onClearRecentFiles,
+  onOpenSample,
   onSelectTheme,
   onOpenSettings,
   onCloseWindow,
@@ -214,43 +217,64 @@ export function WelcomeView({
               </button>
             </div>
 
-            <div className="welcome-bento" aria-hidden="true">
-              <div className="bento-tile">
-                <span className="bento-icon kind-md">
-                  <FileText size={15} strokeWidth={1.9} />
-                </span>
-                <div className="bento-copy">
-                  <strong>Markdown</strong>
-                  <span>{t("出版级排版、分栏与大纲导航")}</span>
-                </div>
-              </div>
-              <div className="bento-tile">
-                <span className="bento-icon kind-json">
-                  <Braces size={15} strokeWidth={1.9} />
-                </span>
-                <div className="bento-copy">
-                  <strong>JSON</strong>
-                  <span>{t("语法高亮、代码折叠与一键校验")}</span>
-                </div>
-              </div>
-              <div className="bento-tile">
-                <span className="bento-icon kind-csv">
-                  <Table size={15} strokeWidth={1.9} />
-                </span>
-                <div className="bento-copy">
-                  <strong>CSV</strong>
-                  <span>{t("交互表格、快速筛选与行内编辑")}</span>
-                </div>
-              </div>
-              <div className="bento-tile">
-                <span className="bento-icon kind-text">
-                  <AlignLeft size={15} strokeWidth={1.9} />
-                </span>
-                <div className="bento-copy">
-                  <strong>Plain Text</strong>
-                  <span>{t("无干扰等宽排版与跨项目检索")}</span>
-                </div>
-              </div>
+            <div className="welcome-bento" role="group" aria-label={t("体验四种格式示例")}>
+              {(
+                [
+                  {
+                    kind: "md" as const,
+                    title: "Markdown",
+                    iconClass: "kind-md",
+                    Icon: FileText,
+                    desc: "排版、Callout、Mermaid、公式与大纲",
+                  },
+                  {
+                    kind: "json" as const,
+                    title: "JSON",
+                    iconClass: "kind-json",
+                    Icon: Braces,
+                    desc: "树/表视图、JSONPath、校验与互转",
+                  },
+                  {
+                    kind: "csv" as const,
+                    title: "CSV / Excel",
+                    iconClass: "kind-csv",
+                    Icon: Table,
+                    desc: "交互表格、彩虹列、分组聚合与本地化",
+                  },
+                  {
+                    kind: "text" as const,
+                    title: "Text / Log",
+                    iconClass: "kind-text",
+                    Icon: AlignLeft,
+                    desc: "日志分析、堆栈折叠、书签与行处理",
+                  },
+                ] as const
+              ).map(({ kind, title, iconClass, Icon, desc }) => (
+                <button
+                  key={kind}
+                  type="button"
+                  className={`bento-tile ${onOpenSample ? "is-interactive" : ""}`}
+                  disabled={!onOpenSample}
+                  title={t("点击打开 {format} 交互示例（仅内存运行）", { format: title })}
+                  onClick={() => onOpenSample?.(kind)}
+                >
+                  <span className={`bento-icon ${iconClass}`}>
+                    <Icon size={15} strokeWidth={1.9} />
+                  </span>
+                  <div className="bento-copy">
+                    <div className="bento-copy-head">
+                      <strong>{title}</strong>
+                      {onOpenSample && (
+                        <span className="bento-try-pill">
+                          <span>{t("示例")}</span>
+                          <ArrowUpRight size={11} strokeWidth={2.2} />
+                        </span>
+                      )}
+                    </div>
+                    <span className="bento-copy-desc">{t(desc)}</span>
+                  </div>
+                </button>
+              ))}
             </div>
           </section>
 

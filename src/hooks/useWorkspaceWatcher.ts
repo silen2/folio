@@ -18,6 +18,7 @@ import {
   unwatchWorkspace,
   watchWorkspace,
 } from "../lib/desktop";
+import { isVirtualSandboxPath } from "../lib/sampleSandbox";
 import { LARGE_FILE_WARN_BYTES, estimateUtf8Bytes } from "../lib/largeFile";
 import {
   isJsoncPath,
@@ -238,7 +239,7 @@ export function useWorkspaceWatcher({
   handleWorkspaceChangedRef.current = handleWorkspaceChanged;
 
   useEffect(() => {
-    if (!root || !isDesktopRuntime()) return;
+    if (!root || !isDesktopRuntime() || isVirtualSandboxPath(root)) return;
     let active = true;
     let unlisten: (() => void) | undefined;
 

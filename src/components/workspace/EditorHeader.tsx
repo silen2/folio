@@ -33,6 +33,7 @@ import type {
   JsonViewMode,
   PageWidth,
   SaveState,
+  TextViewMode,
   ViewMode,
 } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
@@ -61,6 +62,7 @@ export interface EditorHeaderProps {
   outlineOpen: boolean;
   jsonViewMode: JsonViewMode;
   csvViewMode: CsvViewMode;
+  textViewMode?: TextViewMode;
   toolFeedback?: string;
   isDirty: boolean;
   saveState: SaveState;
@@ -96,6 +98,7 @@ export interface EditorHeaderProps {
   onToggleOutline: () => void;
   onJsonViewMode: (mode: JsonViewMode) => void;
   onCsvViewMode: (mode: CsvViewMode) => void;
+  onTextViewMode?: (mode: TextViewMode) => void;
   onCloseWindow: () => void;
   t: Translator;
 }
@@ -112,6 +115,7 @@ export function EditorHeader({
   outlineOpen,
   jsonViewMode,
   csvViewMode,
+  textViewMode = "edit",
   toolFeedback,
   isDirty,
   saveState,
@@ -147,6 +151,7 @@ export function EditorHeader({
   onToggleOutline,
   onJsonViewMode,
   onCsvViewMode,
+  onTextViewMode,
   onCloseWindow,
   t,
 }: EditorHeaderProps) {
@@ -361,6 +366,34 @@ export function EditorHeader({
             >
               <Code2 size={13} strokeWidth={1.9} />
               <span>{t("源码")}</span>
+            </button>
+          </SegmentedTrack>
+        )}
+
+        {fileKind === "text" && onTextViewMode && (
+          <SegmentedTrack
+            activeKey={compareMode ? "edit" : textViewMode}
+            className="segmented"
+            role="group"
+            aria-label={t("文本分析视图")}
+          >
+            <button
+              type="button"
+              className={`segmented-item ${compareMode || textViewMode === "edit" ? "is-selected" : ""}`}
+              onClick={() => onTextViewMode("edit")}
+            >
+              <Code2 size={13} strokeWidth={1.9} />
+              <span>{t("编辑")}</span>
+            </button>
+            <button
+              type="button"
+              className={`segmented-item ${!compareMode && textViewMode === "analyze" ? "is-selected" : ""}`}
+              disabled={compareMode}
+              title={compareMode ? t("分页对比模式下不可切换") : undefined}
+              onClick={() => onTextViewMode("analyze")}
+            >
+              <BookOpen size={13} strokeWidth={1.9} />
+              <span>{t("分析阅读")}</span>
             </button>
           </SegmentedTrack>
         )}

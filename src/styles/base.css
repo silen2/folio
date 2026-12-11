@@ -627,6 +627,7 @@ kbd.keycap {
   .find-bar,
   .find-replace-bar,
   .external-change-banner,
+  .sandbox-banner,
   .toast-stack,
   .modal-backdrop,
   .lightbox-backdrop,

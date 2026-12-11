@@ -13,6 +13,7 @@ import {
   listWorkspaceMarkdownFiles,
   type MarkdownHealthReport,
 } from "../../lib/markdownKnowledge";
+import { sanitizeImageSubdir } from "../../lib/markdownCore";
 import { Modal } from "./Modal";
 
 export interface MarkdownHealthModalProps {
@@ -22,6 +23,7 @@ export interface MarkdownHealthModalProps {
   workspaceRoot: string;
   workspaceTree: FileNode[];
   openTabs: OpenTab[];
+  markdownImageDir?: string;
   onJumpToLine?: (line: number) => void;
   onNotify?: (message: string, tone?: "info" | "success" | "warning") => void;
   onClose: () => void;
@@ -35,6 +37,7 @@ export function MarkdownHealthModal({
   workspaceRoot,
   workspaceTree,
   openTabs,
+  markdownImageDir,
   onJumpToLine,
   onNotify,
   onClose,
@@ -51,7 +54,8 @@ export function MarkdownHealthModal({
     try {
       const separator = workspaceRoot.includes("\\") ? "\\" : "/";
       const docDir = parentDir(docPath);
-      const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}assets`;
+      const imageSubdir = sanitizeImageSubdir(markdownImageDir).replace(/\//g, separator);
+      const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}${imageSubdir}`;
       const [assetsFiles, allWorkspaceImages] = await Promise.all([
         listWorkspaceAssets(workspaceRoot, assetsDir).catch(() => [] as string[]),
         listWorkspaceAssets(workspaceRoot, workspaceRoot).catch(() => [] as string[]),
@@ -109,7 +113,7 @@ export function MarkdownHealthModal({
         setScanning(false);
       }
     }
-  }, [docContent, docPath, openTabs, workspaceRoot, workspaceTree]);
+  }, [docContent, docPath, markdownImageDir, openTabs, workspaceRoot, workspaceTree]);
 
   useEffect(() => {
     let cancelled = false;

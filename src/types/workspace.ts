@@ -12,6 +12,7 @@ export type ViewMode = "text" | "split" | "preview";
 export type ComparePair = [string, string];
 export type JsonViewMode = "code" | "tree" | "table";
 export type CsvViewMode = "table" | "text";
+export type TextViewMode = "edit" | "analyze";
 export type Locale = "zh-CN" | "en-US" | "ja-JP" | "ko-KR";
 export type ThemePreference = "light" | "paper" | "dark" | "system";
 export type ResolvedTheme = "light" | "paper" | "dark";
@@ -85,6 +86,7 @@ export interface OpenTab {
   viewMode: ViewMode;
   jsonViewMode: JsonViewMode;
   csvViewMode: CsvViewMode;
+  textViewMode?: TextViewMode;
   csvHasHeader: boolean;
   csvDelimiterOverride?: string;
   pinned?: boolean;
@@ -94,6 +96,7 @@ export interface OpenTab {
 export interface SearchOptions {
   caseSensitive: boolean;
   regex: boolean;
+  wholeWord?: boolean;
 }
 
 export interface SearchMatch {
@@ -138,6 +141,10 @@ export interface TextTypeSettings {
   autoSave: boolean;
   autoSaveDelayMs: number;
   allowRemoteSchema?: boolean;
+  editorWordWrap?: boolean;
+  editorShowWhitespace?: boolean;
+  editorTabSize?: 2 | 4;
+  markdownImageDir?: string;
 }
 
 export interface GeneralSettings {

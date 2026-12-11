@@ -9,6 +9,7 @@ import {
   batchReplaceCsvCells,
   clearCsvColumnWidths,
   cloneCsvRowAt,
+  computeCsvGroupBy,
   computeCsvTableDiff,
   deduplicateCsvByColumn,
   deleteCsvColumn,
@@ -31,6 +32,7 @@ import {
   splitCsvColumn,
   trimCsvWhitespace,
 } from "./csvWorkbench";
+import { getCsvCursorColumnInfo, parseCsvLineFieldSpans } from "./rainbowCsv";
 
 describe("CSV Workbench core engine (Modules 1–6)", () => {
   it("handles column CRUD, reorder, smart row cloning, and Excel 2D TSV paste/copy", () => {
@@ -240,5 +242,59 @@ describe("CSV Workbench core engine (Modules 1–6)", () => {
     const asyncParsed = await parseCsvTableAsync("a,b\n1,2", true, "zh-CN");
     expect(asyncParsed.rows).toHaveLength(1);
     expect(asyncParsed.rows[0].column_1).toBe("2");
+  });
+
+  it("tokenizes RFC 4180 Rainbow CSV fields, resolves cursor header, and computes Group By aggregations", () => {
+    const csvDoc = 'id,region,amount,note\n1,EU,120,"hello, ""world"""\n2,EU,80,ok\n3,US,50,ok\n4,,30,empty\n';
+    const line1 = '1,EU,120,"hello, ""world"""';
+    const spans = parseCsvLineFieldSpans(line1, ",");
+    expect(spans).toHaveLength(4);
+    expect(spans.map((s) => s.colIndex)).toEqual([0, 1, 2, 3]);
+    expect(line1.slice(spans[3].from, spans[3].to)).toBe('"hello, ""world"""');
+
+    // Cursor inside quoted 4th field should resolve to header "note" (colIndex 3)
+    const noteOffset = csvDoc.indexOf('world');
+    expect(getCsvCursorColumnInfo(csvDoc, noteOffset, ",")).toEqual({
+      colIndex: 3,
+      header: "note",
+    });
+
+    // Sparse empty header column shouldn't shift subsequent header names
+    const sparseDoc = "id,,amount\n1,,99";
+    expect(getCsvCursorColumnInfo(sparseDoc, sparseDoc.indexOf("99"), ",")).toEqual({
+      colIndex: 2,
+      header: "amount",
+    });
+
+    // Consecutive empty fields & leading newline resolve accurate column indices
+    const emptyFieldsDoc = "a,b,c,d\n1,,,4";
+    expect(getCsvCursorColumnInfo(emptyFieldsDoc, emptyFieldsDoc.indexOf(",,,") + 2, ",")).toEqual({
+      colIndex: 2,
+      header: "c",
+    });
+    expect(getCsvCursorColumnInfo("\na,b\n1,2", 0, ",")).toEqual({
+      colIndex: 0,
+      header: "Col 1",
+    });
+
+    // Group By aggregation on region with metric column amount
+    const parsed = parseCsvTable(csvDoc, true, "zh-CN");
+    const buckets = computeCsvGroupBy(parsed.rows, "column_1", "column_2");
+    expect(buckets).toHaveLength(3);
+    expect(buckets[0]).toMatchObject({
+      value: "EU",
+      isEmpty: false,
+      count: 2,
+      sum: 200,
+      avg: 100,
+    });
+    const emptyBucket = buckets.find((b) => b.isEmpty);
+    expect(emptyBucket).toMatchObject({
+      value: "",
+      isEmpty: true,
+      count: 1,
+      sum: 30,
+      avg: 30,
+    });
   });
 });

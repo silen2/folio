@@ -1,32 +1,1155 @@
-import type { RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
+import {
+  EditorView,
+  keymap,
+} from "@codemirror/view";
+import type { Extension } from "@codemirror/state";
+import {
+  ArrowDownWideNarrow,
+  Bookmark,
+  ChevronDown,
+  Columns3,
+  CopyPlus,
+  Hash,
+  ListOrdered,
+  Pilcrow,
+  Radio,
+  Wand2,
+  WrapText,
+  X,
+} from "lucide-react";
+import type { ResolvedTheme, TextViewMode } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import {
+  detectTextSyntaxFlavor,
+  type TextSyntaxFlavor,
+} from "../../lib/paths";
+import {
+  buildPlainTextHighlightExtension,
+  getPlainTextLanguageExtension,
+  selectNextOccurrence,
+} from "../../lib/plainTextLanguages";
+import {
+  affixLines,
+  collapseBlankLines,
+  deduplicateLines,
+  extractBookmarkedLines,
+  joinLinesWithSeparator,
+  keepOnlyBookmarkedLines,
+  removeBookmarkedLines,
+  removeEmptyLines,
+  sortLines,
+  splitTextBySeparator,
+  transformTextCase,
+  trimLineWhitespace,
+  type LineSortMode,
+  type TextCaseMode,
+} from "../../lib/plainTextTools";
+import {
+  buildBookmarkExtension,
+  clearAllBookmarks,
+  getBookmarkedLineNumbers,
+  jumpBookmark,
+  toggleBookmarkAtPos,
+} from "../../lib/plainTextBookmarks";
+import { Modal } from "../overlays/Modal";
+import { PlainTextAnalyzeView } from "./PlainTextAnalyzeView";
+import {
+  createCursorPositionExtension,
+  createSharedEditorExtensions,
+  type CursorPosition,
+} from "../../lib/cmShared";
+import {
+  createRainbowCsvExtension,
+  getCsvCursorColumnInfoFromLines,
+} from "../../lib/rainbowCsv";
+
+const LARGE_TEXT_HIGHLIGHT_THRESHOLD = 2 * 1024 * 1024;
 
 export interface PlainTextEditorProps {
   value: string;
   onChange: (value: string) => void;
-  textareaRef: RefObject<HTMLTextAreaElement>;
+  filePath?: string;
+  theme?: ResolvedTheme;
+  viewMode?: TextViewMode;
+  onChangeViewMode?: (mode: TextViewMode) => void;
+  editorRef?: RefObject<ReactCodeMirrorRef>;
+  textareaRef?: RefObject<HTMLTextAreaElement>;
+  hideToolbar?: boolean;
+  csvRainbowDelimiter?: string;
+  defaultWordWrap?: boolean;
+  defaultShowWhitespace?: boolean;
+  tabSize?: 2 | 4;
+  onCursorChange?: (pos: CursorPosition) => void;
+  onOpenGoToLine?: () => void;
+  onNotify?: (message: string, tone?: "success" | "info" | "warning") => void;
   t: Translator;
 }
 
 export function PlainTextEditor({
   value,
   onChange,
-  textareaRef,
+  filePath,
+  theme = "light",
+  viewMode = "edit",
+  onChangeViewMode,
+  editorRef,
+  hideToolbar = false,
+  csvRainbowDelimiter,
+  defaultWordWrap = true,
+  defaultShowWhitespace = false,
+  tabSize = 4,
+  onCursorChange,
+  onOpenGoToLine,
+  onNotify,
   t,
 }: PlainTextEditorProps) {
-  return (
-    <div className="document-stage plain-text-stage">
-      <div className="source-pane">
-        <textarea
-          ref={textareaRef}
-          className="source-textarea"
-          aria-label={t("文件编辑器")}
+  const internalRef = useRef<ReactCodeMirrorRef>(null);
+  const resolvedRef = editorRef ?? internalRef;
+
+  const [syntaxChoice, setSyntaxChoice] = useState<TextSyntaxFlavor>("auto");
+  const [showLineNumbers, setShowLineNumbers] = useState(true);
+  const [wordWrap, setWordWrap] = useState(defaultWordWrap);
+  const [showWhitespace, setShowWhitespace] = useState(defaultShowWhitespace);
+  const onCursorChangeRef = useRef(onCursorChange);
+  onCursorChangeRef.current = onCursorChange;
+
+  useEffect(() => {
+    setWordWrap(defaultWordWrap);
+  }, [defaultWordWrap]);
+
+  useEffect(() => {
+    setShowWhitespace(defaultShowWhitespace);
+  }, [defaultShowWhitespace]);
+  const [tailFollow, setTailFollow] = useState(false);
+  const [bookmarkCount, setBookmarkCount] = useState(0);
+  const [rainbowColInfo, setRainbowColInfo] = useState<{ colIndex: number; header: string } | null>(
+    null,
+  );
+  const pendingJumpLineRef = useRef<number | null>(null);
+
+  const [openMenu, setOpenMenu] = useState<"lines" | "bookmarks" | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchTab, setBatchTab] = useState<"affix" | "join-split">("affix");
+  const [prefixDraft, setPrefixDraft] = useState("");
+  const [suffixDraft, setSuffixDraft] = useState("");
+  const [skipEmptyDraft, setSkipEmptyDraft] = useState(true);
+  const [separatorDraft, setSeparatorDraft] = useState(", ");
+
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+
+  const lfValue = useMemo(() => value.replace(/\r\n/g, "\n"), [value]);
+  const lineEndingRef = useRef<"\r\n" | "\n">(value.includes("\r\n") ? "\r\n" : "\n");
+  useEffect(() => {
+    lineEndingRef.current = value.includes("\r\n") ? "\r\n" : "\n";
+  }, [value]);
+  const lfValueRef = useRef(lfValue);
+  lfValueRef.current = lfValue;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const toggleMenuAt = useCallback(
+    (kind: "lines" | "bookmarks", triggerEl: HTMLElement) => {
+      setOpenMenu((prev) => {
+        if (prev === kind) {
+          setMenuPos(null);
+          return null;
+        }
+        const rect = triggerEl.getBoundingClientRect();
+        const menuWidth = 224;
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+        setMenuPos({ top: rect.bottom + 4, left });
+        return kind;
+      });
+    },
+    [],
+  );
+
+  // Reset bookmark count when switching into Analyze view (CodeMirror unmounts)
+  useEffect(() => {
+    if (viewMode === "analyze") {
+      setBookmarkCount(0);
+    }
+  }, [viewMode]);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target as Node)
+      ) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenMenu(null);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenu]);
+
+  const isLargeFile = value.length > LARGE_TEXT_HIGHLIGHT_THRESHOLD;
+
+  const detectedFlavor = useMemo(
+    () => detectTextSyntaxFlavor(filePath, isLargeFile ? undefined : value),
+    [filePath, isLargeFile, value],
+  );
+
+  const activeFlavor: Exclude<TextSyntaxFlavor, "auto"> =
+    syntaxChoice === "auto" ? detectedFlavor : syntaxChoice;
+
+  const flavorLabel = useCallback(
+    (flavor: Exclude<TextSyntaxFlavor, "auto">): string => {
+      if (flavor === "log") return t("日志");
+      if (flavor === "ini") return t("配置 (INI/ENV)");
+      if (flavor === "sql") return "SQL";
+      return t("纯文本");
+    },
+    [t],
+  );
+
+  const toggleWordWrap = useCallback(() => {
+    setWordWrap((prev) => !prev);
+    return true;
+  }, []);
+
+  /**
+   * Apply a full-document edit through CodeMirror's transaction pipeline so every
+   * Notepad++ line operation remains 100% undoable with Ctrl+Z.
+   */
+  const commitWholeDocTransform = useCallback(
+    (nextText: string, feedback?: string) => {
+      if (nextText === value) {
+        if (feedback) onNotify?.(feedback, "info");
+        return;
+      }
+      const nextLf = nextText.replace(/\r\n/g, "\n");
+      const view = resolvedRef.current?.view;
+      if (view) {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: nextLf },
+        });
+        view.focus();
+      } else {
+        onChange(nextText);
+      }
+      if (feedback) onNotify?.(feedback, "success");
+    },
+    [onChange, onNotify, resolvedRef, value],
+  );
+
+  const applyCaseTransform = useCallback(
+    (mode: TextCaseMode) => {
+      setOpenMenu(null);
+      const view = resolvedRef.current?.view;
+      if (view) {
+        const hasNonEmptySelection = view.state.selection.ranges.some((r) => !r.empty);
+        if (hasNonEmptySelection) {
+          const changes = view.state.selection.ranges
+            .filter((r) => !r.empty)
+            .map((r) => ({
+              from: r.from,
+              to: r.to,
+              insert: transformTextCase(view.state.doc.sliceString(r.from, r.to), mode),
+            }));
+          view.dispatch({ changes });
+          view.focus();
+          onNotify?.(t("已转换所选文本格式"), "success");
+          return;
+        }
+      }
+      commitWholeDocTransform(transformTextCase(value, mode), t("已转换全文格式"));
+    },
+    [commitWholeDocTransform, onNotify, resolvedRef, t, value],
+  );
+
+  const handleSort = useCallback(
+    (mode: LineSortMode) => {
+      setOpenMenu(null);
+      const next = sortLines(value, mode);
+      commitWholeDocTransform(
+        next,
+        next === value ? t("行顺序未发生变化") : t("已完成行排序"),
+      );
+    },
+    [commitWholeDocTransform, t, value],
+  );
+
+  const handleMultiCursorNext = useCallback(() => {
+    const view = resolvedRef.current?.view;
+    if (!view) return;
+    selectNextOccurrence(view);
+    view.focus();
+  }, [resolvedRef]);
+
+  const handleCopyBookmarked = useCallback(async () => {
+    setOpenMenu(null);
+    const view = resolvedRef.current?.view;
+    if (!view) return;
+    const nums = getBookmarkedLineNumbers(view);
+    if (nums.length === 0) {
+      onNotify?.(t("当前没有已打书签的行"), "info");
+      return;
+    }
+    const extracted = extractBookmarkedLines(value, new Set(nums));
+    try {
+      await navigator.clipboard.writeText(extracted);
+      onNotify?.(t("已复制 {count} 行书签内容", { count: nums.length }), "success");
+    } catch {
+      onNotify?.(t("剪贴板写入失败"), "warning");
+    }
+  }, [onNotify, resolvedRef, t, value]);
+
+  const handleDeleteBookmarked = useCallback(() => {
+    setOpenMenu(null);
+    const view = resolvedRef.current?.view;
+    if (!view) return;
+    const nums = getBookmarkedLineNumbers(view);
+    if (nums.length === 0) {
+      onNotify?.(t("当前没有已打书签的行"), "info");
+      return;
+    }
+    const res = removeBookmarkedLines(value, new Set(nums));
+    if (res.removed === 0) {
+      onNotify?.(t("当前没有已打书签的行"), "info");
+      return;
+    }
+    clearAllBookmarks(view);
+    commitWholeDocTransform(res.text, t("已删除 {count} 行书签内容", { count: res.removed }));
+  }, [commitWholeDocTransform, onNotify, resolvedRef, t, value]);
+
+  const handleKeepOnlyBookmarked = useCallback(() => {
+    setOpenMenu(null);
+    const view = resolvedRef.current?.view;
+    if (!view) return;
+    const nums = getBookmarkedLineNumbers(view);
+    if (nums.length === 0) {
+      onNotify?.(t("当前没有已打书签的行"), "info");
+      return;
+    }
+    const res = keepOnlyBookmarkedLines(value, new Set(nums));
+    if (res.kept === 0) {
+      onNotify?.(t("当前没有已打书签的行"), "info");
+      return;
+    }
+    clearAllBookmarks(view);
+    commitWholeDocTransform(res.text, t("已仅保留 {count} 行书签内容", { count: res.kept }));
+  }, [commitWholeDocTransform, onNotify, resolvedRef, t, value]);
+
+  const cmBasicSetup = useMemo(
+    () => ({
+      lineNumbers: showLineNumbers,
+      foldGutter: false,
+      highlightActiveLine: true,
+      highlightActiveLineGutter: showLineNumbers,
+      bracketMatching: true,
+      closeBrackets: false,
+      autocompletion: false,
+      searchKeymap: false,
+      defaultKeymap: true,
+      historyKeymap: true,
+      tabSize,
+    }),
+    [showLineNumbers, tabSize],
+  );
+
+  const ariaLabel = t("文件编辑器");
+
+  const bookmarkExtensions = useMemo(
+    () => (hideToolbar || viewMode !== "edit" ? [] : buildBookmarkExtension(setBookmarkCount)),
+    [hideToolbar, viewMode],
+  );
+
+  const cursorExtension = useMemo(
+    () => createCursorPositionExtension(onCursorChangeRef),
+    [],
+  );
+
+  const extensions = useMemo<Extension[]>(() => {
+    const list: Extension[] = [
+      EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
+      ...createSharedEditorExtensions({
+        wordWrap,
+        showWhitespace,
+        tabSize,
+        enableMultiCursor: true,
+      }),
+      cursorExtension,
+      ...bookmarkExtensions,
+      keymap.of([
+        { key: "Mod-d", run: selectNextOccurrence },
+        { key: "Alt-z", run: toggleWordWrap },
+        { key: "Mod-F2", run: (view) => toggleBookmarkAtPos(view) },
+        { key: "F2", run: (view) => jumpBookmark(view, "next") },
+        { key: "Shift-F2", run: (view) => jumpBookmark(view, "prev") },
+      ]),
+    ];
+    if (csvRainbowDelimiter) {
+      list.push(
+        createRainbowCsvExtension(csvRainbowDelimiter),
+        EditorView.updateListener.of((update) => {
+          if (update.selectionSet || update.docChanged) {
+            const doc = update.state.doc;
+            const head = update.state.selection.main.head;
+            const headerLine = doc.lines >= 1 ? doc.line(1).text : "";
+            const curLine = doc.lineAt(head);
+            const next = getCsvCursorColumnInfoFromLines(
+              headerLine,
+              curLine.text,
+              head - curLine.from,
+              csvRainbowDelimiter,
+            );
+            setRainbowColInfo((prev) =>
+              prev && prev.colIndex === next.colIndex && prev.header === next.header ? prev : next,
+            );
+          }
+        }),
+      );
+    } else if (!isLargeFile && activeFlavor !== "plain") {
+      list.push(
+        ...getPlainTextLanguageExtension(activeFlavor),
+        buildPlainTextHighlightExtension(theme),
+      );
+    }
+    return list;
+  }, [
+    activeFlavor,
+    ariaLabel,
+    bookmarkExtensions,
+    csvRainbowDelimiter,
+    cursorExtension,
+    isLargeFile,
+    showWhitespace,
+    tabSize,
+    theme,
+    toggleWordWrap,
+    wordWrap,
+  ]);
+
+  const handleCmChange = useCallback((nextLf: string) => {
+    if (nextLf === lfValueRef.current) return;
+    lfValueRef.current = nextLf;
+    const restored =
+      lineEndingRef.current === "\r\n" ? nextLf.replace(/\n/g, "\r\n") : nextLf;
+    onChangeRef.current(restored);
+  }, []);
+
+  // Tail -f auto-scroll in Edit mode whenever external updates stream in
+  useEffect(() => {
+    if (!tailFollow || viewMode !== "edit") return;
+    const view = resolvedRef.current?.view;
+    if (!view) return;
+    requestAnimationFrame(() => {
+      view.dispatch({
+        effects: EditorView.scrollIntoView(view.state.doc.length, { y: "end" }),
+      });
+    });
+  }, [resolvedRef, tailFollow, value, viewMode]);
+
+  // Execute pending jump after switching from Analyze back to Edit view
+  useEffect(() => {
+    if (viewMode !== "edit" || pendingJumpLineRef.current === null) return;
+    const targetLine = pendingJumpLineRef.current;
+    pendingJumpLineRef.current = null;
+    requestAnimationFrame(() => {
+      const view = resolvedRef.current?.view;
+      if (!view) return;
+      const clamped = Math.min(Math.max(1, targetLine), view.state.doc.lines);
+      const lineObj = view.state.doc.line(clamped);
+      view.dispatch({
+        selection: { anchor: lineObj.from },
+        scrollIntoView: true,
+      });
+      view.focus();
+    });
+  }, [resolvedRef, viewMode]);
+
+  if (!hideToolbar && viewMode === "analyze") {
+    return (
+      <div className="document-stage plain-text-stage">
+        <PlainTextAnalyzeView
           value={value}
-          onChange={(event) => onChange(event.target.value)}
-          placeholder={t("开始输入内容…")}
-          spellCheck={false}
+          detectedFlavor={activeFlavor}
+          tailFollow={tailFollow}
+          onToggleTailFollow={() => setTailFollow((v) => !v)}
+          onJumpToEditLine={(line) => {
+            pendingJumpLineRef.current = line;
+            onChangeViewMode?.("edit");
+          }}
+          onNotify={onNotify}
+          t={t}
         />
       </div>
+    );
+  }
+
+  return (
+    <div className="document-stage plain-text-stage">
+      {hideToolbar && csvRainbowDelimiter && (
+        <div className="text-toolbar csv-rainbow-bar" role="status">
+          <div className="text-toolbar-group">
+            <span className="csv-rainbow-badge">{t("彩虹分列")}</span>
+            <span className="text-toolbar-hint">
+              {rainbowColInfo
+                ? t("当前列：第 {index} 列 · {header}", {
+                    index: rainbowColInfo.colIndex + 1,
+                    header: rainbowColInfo.header,
+                  })
+                : t("移动光标查看当前所在列头")}
+            </span>
+          </div>
+          <div className="text-toolbar-group is-right">
+            <button
+              type="button"
+              className={`md-fmt-btn ${wordWrap ? "is-active" : ""}`}
+              title={`${t("自动换行")} (Alt+Z)`}
+              aria-label={t("自动换行")}
+              onClick={() => setWordWrap((v) => !v)}
+            >
+              <WrapText size={13.5} strokeWidth={1.9} />
+            </button>
+          </div>
+        </div>
+      )}
+      {!hideToolbar && (
+        <div
+          className="text-toolbar"
+          role="toolbar"
+          aria-label={t("文本语法模式")}
+          ref={menuContainerRef}
+        >
+          <div className="text-toolbar-group">
+            <select
+              className="text-syntax-select"
+              aria-label={t("文本语法模式")}
+              value={syntaxChoice}
+              onChange={(event) =>
+                setSyntaxChoice(event.target.value as TextSyntaxFlavor)
+              }
+            >
+              <option value="auto">
+                {t("自动 ({mode})", { mode: flavorLabel(detectedFlavor) })}
+              </option>
+              <option value="plain">{t("纯文本")}</option>
+              <option value="log">{t("日志")}</option>
+              <option value="ini">{t("配置 (INI/ENV)")}</option>
+              <option value="sql">SQL</option>
+            </select>
+
+            <span className="text-toolbar-sep" aria-hidden="true" />
+
+            <button
+              type="button"
+              className={`md-fmt-btn ${showLineNumbers ? "is-active" : ""}`}
+              title={t("显示或隐藏行号")}
+              aria-label={t("显示或隐藏行号")}
+              aria-pressed={showLineNumbers}
+              onClick={() => setShowLineNumbers((v) => !v)}
+            >
+              <Hash size={13.5} strokeWidth={1.9} />
+            </button>
+
+            <button
+              type="button"
+              className={`md-fmt-btn ${wordWrap ? "is-active" : ""}`}
+              title={`${t("自动换行")} (Alt+Z)`}
+              aria-label={t("自动换行")}
+              aria-pressed={wordWrap}
+              onClick={() => setWordWrap((v) => !v)}
+            >
+              <WrapText size={13.5} strokeWidth={1.9} />
+            </button>
+
+            <button
+              type="button"
+              className={`md-fmt-btn ${showWhitespace ? "is-active" : ""}`}
+              title={t("显示空白字符 (空格/Tab)")}
+              aria-label={t("显示空白字符 (空格/Tab)")}
+              aria-pressed={showWhitespace}
+              onClick={() => setShowWhitespace((v) => !v)}
+            >
+              <Pilcrow size={13.5} strokeWidth={1.9} />
+            </button>
+
+            <button
+              type="button"
+              className="md-fmt-btn"
+              title={t("选中下一处相同词 (Ctrl+D)")}
+              aria-label={t("选中下一处相同词 (Ctrl+D)")}
+              onClick={handleMultiCursorNext}
+            >
+              <CopyPlus size={13.5} strokeWidth={1.9} />
+            </button>
+
+            <span className="text-toolbar-sep" aria-hidden="true" />
+
+            <div className="text-menu-wrap">
+              <button
+                type="button"
+                className={`text-menu-trigger ${openMenu === "lines" ? "is-active" : ""}`}
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "lines"}
+                onClick={(e) => toggleMenuAt("lines", e.currentTarget)}
+              >
+                <Wand2 size={13} strokeWidth={1.9} />
+                <span>{t("行操作")}</span>
+                <ChevronDown size={11.5} strokeWidth={2} />
+              </button>
+
+              {openMenu === "lines" && (
+                <div
+                  className="text-dropdown"
+                  role="menu"
+                  style={menuPos ? { top: menuPos.top, left: menuPos.left } : undefined}
+                >
+                  <div className="text-dropdown-section">{t("行清洗")}</div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      const res = removeEmptyLines(value, true);
+                      commitWholeDocTransform(
+                        res.text,
+                        res.removed > 0
+                          ? t("已移除 {count} 个空行", { count: res.removed })
+                          : t("没有可移除的空行"),
+                      );
+                    }}
+                  >
+                    {t("移除全部空行")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      const res = collapseBlankLines(value);
+                      commitWholeDocTransform(
+                        res.text,
+                        res.removed > 0
+                          ? t("已合并 {count} 个连续空行", { count: res.removed })
+                          : t("没有连续空行"),
+                      );
+                    }}
+                  >
+                    {t("合并连续空行")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      const res = trimLineWhitespace(value, "both");
+                      commitWholeDocTransform(
+                        res.text,
+                        res.changed > 0
+                          ? t("已清理 {count} 行的首尾空白", { count: res.changed })
+                          : t("没有需要清理的空白"),
+                      );
+                    }}
+                  >
+                    {t("去除每行首尾空白")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      const res = deduplicateLines(value, "keep-first");
+                      commitWholeDocTransform(
+                        res.text,
+                        res.removed > 0
+                          ? t("已去除 {count} 条重复行", { count: res.removed })
+                          : t("没有重复行"),
+                      );
+                    }}
+                  >
+                    {t("行去重（保留首次）")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      const res = deduplicateLines(value, "only-duplicates");
+                      if (res.uniqueCount === 0) {
+                        onNotify?.(t("没有重复行"), "info");
+                        return;
+                      }
+                      commitWholeDocTransform(
+                        res.text,
+                        t("已提取 {count} 条重复出现的行", { count: res.uniqueCount }),
+                      );
+                    }}
+                  >
+                    {t("仅保留重复行")}
+                  </button>
+
+                  <div className="text-dropdown-divider" />
+                  <div className="text-dropdown-section">{t("行排序")}</div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => handleSort("asc")}
+                  >
+                    {t("字典升序 (A → Z)")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => handleSort("desc")}
+                  >
+                    {t("字典降序 (Z → A)")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => handleSort("natural-asc")}
+                  >
+                    {t("自然数字升序 (1 → 10)")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => handleSort("length-asc")}
+                  >
+                    {t("按行长升序")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => handleSort("reverse")}
+                  >
+                    {t("整篇行倒序")}
+                  </button>
+
+                  <div className="text-dropdown-divider" />
+                  <div className="text-dropdown-section">{t("批处理与大小写")}</div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setBatchTab("affix");
+                      setBatchModalOpen(true);
+                    }}
+                  >
+                    {t("批量前后缀 / 合并拆分行…")}
+                  </button>
+                  <div className="text-dropdown-inline-row">
+                    <button
+                      type="button"
+                      className="text-mini-chip"
+                      onClick={() => applyCaseTransform("upper")}
+                    >
+                      UPPER
+                    </button>
+                    <button
+                      type="button"
+                      className="text-mini-chip"
+                      onClick={() => applyCaseTransform("lower")}
+                    >
+                      lower
+                    </button>
+                    <button
+                      type="button"
+                      className="text-mini-chip"
+                      onClick={() => applyCaseTransform("camel")}
+                    >
+                      camelCase
+                    </button>
+                    <button
+                      type="button"
+                      className="text-mini-chip"
+                      onClick={() => applyCaseTransform("snake")}
+                    >
+                      snake_case
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="text-menu-wrap">
+              <button
+                type="button"
+                className={`text-menu-trigger ${openMenu === "bookmarks" || bookmarkCount > 0 ? "is-active" : ""}`}
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "bookmarks"}
+                onClick={(e) => toggleMenuAt("bookmarks", e.currentTarget)}
+              >
+                <Bookmark size={13} strokeWidth={1.9} />
+                <span>{t("行书签")}</span>
+                {bookmarkCount > 0 && (
+                  <span className="text-menu-count">{bookmarkCount}</span>
+                )}
+                <ChevronDown size={11.5} strokeWidth={2} />
+              </button>
+
+              {openMenu === "bookmarks" && (
+                <div
+                  className="text-dropdown"
+                  role="menu"
+                  style={menuPos ? { top: menuPos.top, left: menuPos.left } : undefined}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      const view = resolvedRef.current?.view;
+                      if (view) {
+                        toggleBookmarkAtPos(view);
+                        view.focus();
+                      }
+                    }}
+                  >
+                    <span>{t("切换当前行书签")}</span>
+                    <kbd>Ctrl+F2</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    disabled={bookmarkCount === 0}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      const view = resolvedRef.current?.view;
+                      if (view) jumpBookmark(view, "next");
+                    }}
+                  >
+                    <span>{t("下一个书签")}</span>
+                    <kbd>F2</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    disabled={bookmarkCount === 0}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      const view = resolvedRef.current?.view;
+                      if (view) jumpBookmark(view, "prev");
+                    }}
+                  >
+                    <span>{t("上一个书签")}</span>
+                    <kbd>Shift+F2</kbd>
+                  </button>
+                  <div className="text-dropdown-divider" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    disabled={bookmarkCount === 0}
+                    onClick={() => void handleCopyBookmarked()}
+                  >
+                    {t("复制全部书签行")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    disabled={bookmarkCount === 0}
+                    onClick={handleKeepOnlyBookmarked}
+                  >
+                    {t("仅保留书签行")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item is-danger"
+                    disabled={bookmarkCount === 0}
+                    onClick={handleDeleteBookmarked}
+                  >
+                    {t("删除全部书签行")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="text-dropdown-item"
+                    disabled={bookmarkCount === 0}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      const view = resolvedRef.current?.view;
+                      if (view) clearAllBookmarks(view);
+                    }}
+                  >
+                    {t("清除全部书签标记")}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {onOpenGoToLine && (
+              <button
+                type="button"
+                className="text-menu-trigger"
+                title={`${t("跳转到行")} (Ctrl+G)`}
+                onClick={onOpenGoToLine}
+              >
+                <ListOrdered size={13} strokeWidth={1.9} />
+                <span>{t("跳行")}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="text-toolbar-group is-right">
+            {(activeFlavor === "log" || tailFollow) && (
+              <button
+                type="button"
+                className={`text-tail-btn ${tailFollow ? "is-active" : ""}`}
+                title={t("开启后外部日志写入时自动滚动到底部")}
+                aria-pressed={tailFollow}
+                onClick={() => setTailFollow((v) => !v)}
+              >
+                <Radio size={12.5} strokeWidth={2} />
+                <span>Tail -f</span>
+              </button>
+            )}
+            {isLargeFile ? (
+              <span className="text-toolbar-badge is-warn">
+                {t("大文件保护模式：已关闭语法着色以保持流畅")}
+              </span>
+            ) : (
+              <span className="text-toolbar-hint">
+                <Columns3 size={12} strokeWidth={1.9} />
+                <span>{t("支持 Alt + 拖拽列块编辑")}</span>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="source-pane plain-text-pane">
+        <CodeMirror
+          ref={resolvedRef}
+          className={`text-cm-editor ${wordWrap ? "is-wrap" : "is-nowrap"}`}
+          value={lfValue}
+          height="100%"
+          theme={theme === "dark" ? "dark" : "light"}
+          placeholder={t("开始输入内容…")}
+          basicSetup={cmBasicSetup}
+          extensions={extensions}
+          onChange={handleCmChange}
+        />
+      </div>
+
+      {batchModalOpen && (
+        <Modal onClose={() => setBatchModalOpen(false)}>
+          <div
+            className="text-affix-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("批量前后缀 / 合并拆分行")}
+          >
+            <div className="text-affix-header">
+              <div className="text-affix-title">
+                <ArrowDownWideNarrow size={15} strokeWidth={2} />
+                <h3>{t("批量前后缀 / 合并拆分行")}</h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                aria-label={t("关闭")}
+                onClick={() => setBatchModalOpen(false)}
+              >
+                <X size={14} strokeWidth={2} />
+              </button>
+            </div>
+
+            <div className="text-affix-tabs">
+              <button
+                type="button"
+                className={`text-affix-tab ${batchTab === "affix" ? "is-active" : ""}`}
+                onClick={() => setBatchTab("affix")}
+              >
+                {t("批量添加前缀 / 后缀")}
+              </button>
+              <button
+                type="button"
+                className={`text-affix-tab ${batchTab === "join-split" ? "is-active" : ""}`}
+                onClick={() => setBatchTab("join-split")}
+              >
+                {t("合并行 / 按分隔符拆行")}
+              </button>
+            </div>
+
+            {batchTab === "affix" ? (
+              <div className="text-affix-body">
+                <div className="text-affix-presets">
+                  <button
+                    type="button"
+                    className="text-mini-chip"
+                    onClick={() => {
+                      setPrefixDraft("'");
+                      setSuffixDraft("',");
+                    }}
+                  >
+                    SQL: &apos;val&apos;,
+                  </button>
+                  <button
+                    type="button"
+                    className="text-mini-chip"
+                    onClick={() => {
+                      setPrefixDraft('"');
+                      setSuffixDraft('",');
+                    }}
+                  >
+                    JSON: &quot;val&quot;,
+                  </button>
+                  <button
+                    type="button"
+                    className="text-mini-chip"
+                    onClick={() => {
+                      setPrefixDraft("- ");
+                      setSuffixDraft("");
+                    }}
+                  >
+                    List: - val
+                  </button>
+                </div>
+
+                <label className="text-affix-field">
+                  <span>{t("行首前缀")}</span>
+                  <input
+                    type="text"
+                    value={prefixDraft}
+                    onChange={(e) => setPrefixDraft(e.target.value)}
+                    placeholder={t("例如 ' 或 - ")}
+                    spellCheck={false}
+                  />
+                </label>
+
+                <label className="text-affix-field">
+                  <span>{t("行尾后缀")}</span>
+                  <input
+                    type="text"
+                    value={suffixDraft}
+                    onChange={(e) => setSuffixDraft(e.target.value)}
+                    placeholder={t("例如 ',")}
+                    spellCheck={false}
+                  />
+                </label>
+
+                <label className="text-affix-check">
+                  <input
+                    type="checkbox"
+                    checked={skipEmptyDraft}
+                    onChange={(e) => setSkipEmptyDraft(e.target.checked)}
+                  />
+                  <span>{t("跳过空行")}</span>
+                </label>
+
+                <div className="text-affix-footer">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setBatchModalOpen(false)}
+                  >
+                    {t("取消")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={!prefixDraft && !suffixDraft}
+                    onClick={() => {
+                      const res = affixLines(value, prefixDraft, suffixDraft, skipEmptyDraft);
+                      commitWholeDocTransform(
+                        res.text,
+                        t("已为 {count} 行添加前后缀", { count: res.affected }),
+                      );
+                      setBatchModalOpen(false);
+                    }}
+                  >
+                    {t("应用更改")}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-affix-body">
+                <label className="text-affix-field">
+                  <span>{t("分隔符（支持 \\t 制表符）")}</span>
+                  <input
+                    type="text"
+                    value={separatorDraft}
+                    onChange={(e) => setSeparatorDraft(e.target.value)}
+                    placeholder=", "
+                    spellCheck={false}
+                  />
+                </label>
+
+                <label className="text-affix-check">
+                  <input
+                    type="checkbox"
+                    checked={skipEmptyDraft}
+                    onChange={(e) => setSkipEmptyDraft(e.target.checked)}
+                  />
+                  <span>{t("合并时跳过空行")}</span>
+                </label>
+
+                <div className="text-affix-footer">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setBatchModalOpen(false)}
+                  >
+                    {t("取消")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const next = splitTextBySeparator(value, separatorDraft);
+                      commitWholeDocTransform(next, t("已按分隔符拆分为多行"));
+                      setBatchModalOpen(false);
+                    }}
+                  >
+                    {t("按分隔符拆行")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      const next = joinLinesWithSeparator(value, separatorDraft, skipEmptyDraft);
+                      commitWholeDocTransform(next, t("已合并全部行"));
+                      setBatchModalOpen(false);
+                    }}
+                  >
+                    {t("合并为一行")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

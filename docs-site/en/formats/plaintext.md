@@ -1,17 +1,50 @@
-# Plain Text Guide
+# Text, Logs & Config Workbench Guide
 
-<span class="format-pill is-txt">.txt</span>
-<span class="format-pill is-txt">Monospace · CJK Spacing · Regex Replace</span>
+<span class="format-pill is-txt">.txt / .log / .ini / .cfg / .conf / .properties / .env / .sql</span>
+<span class="format-pill is-txt">CodeMirror 6 · Notepad++ Line Tools · Log Filter · KV Inspector</span>
 
-For log files, quick meeting notes, prompt drafts, and plain text scratchpads, Folio provides a quiet, zero-clutter monospace environment for both reading and editing.
+Folio upgrades plain text editing into a dedicated **Text, Log & Config Pro Workbench**, combining Notepad++-style batch text operations with a dual **Edit / Analyze & Read** workflow.
 
 ---
 
-## Core Capabilities
+## Expanded Formats & Smart Syntax Highlighting
 
-- **Clean monospace typography**: Choose from `JetBrains Mono`, `Cascadia Code`, `Consolas`, or `Microsoft YaHei Mono` under **Preferences (<kbd>Ctrl+,</kbd>) → Appearance**, with customizable **Font size** and **Line height**.
-- **Three page widths & body-only zoom**: Switch between **Default**, **Wide**, and **Full** in the top-right **`⋯` Document Menu**, and use <kbd>Ctrl+=</kbd> / <kbd>Ctrl+-</kbd> / <kbd>Ctrl+0</kbd> to scale body text independently.
-- **One-click Auto-Space CJK & Latin**: Available in the **`⋯` Document Menu** for plain text files too, neatly spacing CJK characters beside Latin words and numbers.
-- **Floating Find & Regex Replace**: Use <kbd>Ctrl+F</kbd> / <kbd>Ctrl+H</kbd> with Match Case (`Aa`) and Regular Expressions (`.*`), plus <kbd>Ctrl+Shift+F</kbd> for cross-workspace search.
-- **Always on Top & Split View Compare**: Pin the window above other apps via the `⋯` menu, or right-click any tab to compare two documents side by side with synced scrolling.
-- **Auto-Save & live hot reload**: Enable delayed Auto-Save in Preferences, and let external log updates or script edits reload automatically without disturbing unsaved drafts.
+Folio automatically detects syntax flavor from both file extension and content (with manual override in the toolbar):
+
+- **Logs (`.log`)**: Highlights timestamps, `ERROR / FATAL / WARN / INFO / DEBUG` severity tokens, thread names, and Java exception stack frames.
+- **Configs (`.ini`, `.cfg`, `.conf`, `.properties`, `.env`, `.env.*`)**: Highlights `[sections]`, keys, delimiters, comments, and literals.
+- **SQL Scripts (`.sql`)**: Highlights SQL keywords, strings, numbers, and comments.
+- **Multi-Cursor & Column Selection**: Press <kbd>Ctrl+D</kbd> repeatedly to select the next identical occurrence for synchronized editing, or hold <kbd>Alt</kbd> + drag for rectangular column editing.
+
+---
+
+## Notepad++ Line Toolbox & Gutter Bookmarks
+
+Open **Line Tools** or **Bookmarks** in the toolbar — every batch transform runs as a single CodeMirror transaction, keeping <kbd>Ctrl+Z</kbd> undo intact:
+
+- **Clean & Deduplicate**: Remove empty lines, collapse consecutive blank lines, trim leading/trailing whitespace, deduplicate (keep first), or extract duplicate lines only.
+- **Sort Modes**: Lexicographic A→Z / Z→A, natural numeric order (`item2` before `item10`), line length, or full reverse.
+- **Batch Prefix/Suffix & Case**: Add prefixes/suffixes (with built-in `SQL: 'val',`, `JSON: "val",`, `List: - val` presets), join/split lines by delimiter, and convert selection or document to `UPPER` / `lower` / `camelCase` / `snake_case`.
+- **Line Bookmarks**: Toggle bookmarks via <kbd>Ctrl+F2</kbd> or by clicking the gutter; cycle with <kbd>F2</kbd> / <kbd>Shift+F2</kbd>; copy, delete, or keep only bookmarked lines in one click.
+
+---
+
+## Second View: Analyze / Read (Log Filter · Reader · KV Inspector)
+
+Switch to **Analyze / Read** in the top bar for specialized read/inspection workflows:
+
+1. **Log Filter**
+   - Combine include & exclude filters, regex/case toggles, 0–10 context lines, and 1-click severity badges (`ERROR / WARN / INFO / DEBUG`);
+   - Collapse/expand multiline **Java exception stack traces** (`at ...` / `Caused by:`);
+   - Enable **`Tail -f`** to follow live external log appends automatically while keeping the newest tail window visible.
+2. **Long-Form Reader**
+   - Automatically detects chapter headings (`Chapter X` / CJK chapters) to generate a collapsible outline sidebar with clean typography and body-only zoom.
+3. **KV Config Inspector (`.properties` / `.env` / `.ini`)**
+   - Displays all sections and `key=value` entries in a searchable table with 1-click value copy and **automatic Java `\uXXXX` Unicode decoding**; click any row to jump directly to its source line.
+
+---
+
+## Cross-Editor Status Bar & Sandbox
+
+- **Go to Line & EOL Toggle**: Click **`Ln X, Col Y`** in the status bar or press <kbd>Ctrl+G</kbd> (`line` or `line:col`); click **`CRLF / LF`** to convert line endings in one click.
+- **Try Instantly**: Click the **Text / Log** sample tile on the Welcome screen to open in-memory `server.log` and `app.properties` demos without touching local files.

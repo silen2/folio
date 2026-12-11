@@ -16,6 +16,9 @@ export interface FindReplaceBarProps {
   showReplace: boolean;
   caseSensitive: boolean;
   regex: boolean;
+  wholeWord?: boolean;
+  inSelection?: boolean;
+  hasSelection?: boolean;
   regexError?: string;
   matchCount: number;
   activeIndex: number;
@@ -26,6 +29,8 @@ export interface FindReplaceBarProps {
   onToggleReplace: () => void;
   onToggleCaseSensitive: () => void;
   onToggleRegex: () => void;
+  onToggleWholeWord?: () => void;
+  onToggleInSelection?: () => void;
   onPrev: () => void;
   onNext: () => void;
   onReplaceCurrent: () => void;
@@ -41,6 +46,9 @@ export function FindReplaceBar({
   showReplace,
   caseSensitive,
   regex,
+  wholeWord = false,
+  inSelection = false,
+  hasSelection = false,
   regexError,
   matchCount,
   activeIndex,
@@ -51,6 +59,8 @@ export function FindReplaceBar({
   onToggleReplace,
   onToggleCaseSensitive,
   onToggleRegex,
+  onToggleWholeWord,
+  onToggleInSelection,
   onPrev,
   onNext,
   onReplaceCurrent,
@@ -154,6 +164,18 @@ export function FindReplaceBar({
             >
               Aa
             </button>
+            {onToggleWholeWord && (
+              <button
+                type="button"
+                className={`search-flag-btn ${wholeWord ? "is-active" : ""}`}
+                title={t("全词匹配")}
+                aria-label={t("全词匹配")}
+                aria-pressed={wholeWord}
+                onClick={onToggleWholeWord}
+              >
+                ab
+              </button>
+            )}
             <button
               type="button"
               className={`search-flag-btn ${regex ? "is-active" : ""}`}
@@ -239,6 +261,18 @@ export function FindReplaceBar({
             />
           </div>
           <div className="find-bar-replace-actions">
+            {onToggleInSelection && (
+              <button
+                type="button"
+                className={`find-action-btn ${inSelection ? "is-active" : ""}`}
+                title={t("仅在当前选中文本内替换")}
+                aria-pressed={inSelection}
+                disabled={!canReplace || (!hasSelection && !inSelection)}
+                onClick={onToggleInSelection}
+              >
+                <span>{t("仅选区")}</span>
+              </button>
+            )}
             <button
               type="button"
               className="find-action-btn"

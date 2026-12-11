@@ -55,6 +55,10 @@ export interface SettingsModalProps {
   onToggleAutoSave: (enabled: boolean) => void;
   onChangeAutoSaveDelay: (delayMs: number) => void;
   onToggleAllowRemoteSchema?: (enabled: boolean) => void;
+  onToggleEditorWordWrap?: (enabled: boolean) => void;
+  onToggleEditorShowWhitespace?: (enabled: boolean) => void;
+  onChangeEditorTabSize?: (tabSize: 2 | 4) => void;
+  onChangeMarkdownImageDir?: (dir: string) => void;
   onToggleAutoCheckUpdates?: (enabled: boolean) => void;
   onToggleRestoreSession?: (enabled: boolean) => void;
   onChangeShortcut: (key: keyof ShortcutSettings, value: string) => void;
@@ -109,6 +113,10 @@ export function SettingsModal({
   onToggleAutoSave,
   onChangeAutoSaveDelay,
   onToggleAllowRemoteSchema,
+  onToggleEditorWordWrap,
+  onToggleEditorShowWhitespace,
+  onChangeEditorTabSize,
+  onChangeMarkdownImageDir,
   onToggleAutoCheckUpdates,
   onToggleRestoreSession,
   onChangeShortcut,
@@ -616,6 +624,88 @@ export function SettingsModal({
                         <span className="toggle-thumb" />
                       </button>
                     </div>
+                  </section>
+                )}
+
+                {onToggleEditorWordWrap && onToggleEditorShowWhitespace && onChangeEditorTabSize && (
+                  <section className="settings-section">
+                    <h3 className="settings-section-title">{t("源码编辑器通用偏好")}</h3>
+                    <div className="settings-inline-row">
+                      <div>
+                        <div className="field-label">{t("默认自动换行 (Alt+Z)")}</div>
+                        <p className="settings-section-desc">
+                          {t("在 Markdown、JSON 与纯文本源码视图中默认开启软换行")}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={textTypes.editorWordWrap !== false}
+                        aria-label={t("默认自动换行 (Alt+Z)")}
+                        className={`toggle-switch ${textTypes.editorWordWrap !== false ? "is-on" : ""}`}
+                        onClick={() => onToggleEditorWordWrap(textTypes.editorWordWrap === false)}
+                      >
+                        <span className="toggle-thumb" />
+                      </button>
+                    </div>
+
+                    <div className="settings-inline-row" style={{ marginTop: 10 }}>
+                      <div>
+                        <div className="field-label">{t("显示不可见空白字符")}</div>
+                        <p className="settings-section-desc">
+                          {t("在源码编辑区柔和标示空格与制表符，便于对齐缩进")}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(textTypes.editorShowWhitespace)}
+                        aria-label={t("显示不可见空白字符")}
+                        className={`toggle-switch ${textTypes.editorShowWhitespace ? "is-on" : ""}`}
+                        onClick={() => onToggleEditorShowWhitespace(!textTypes.editorShowWhitespace)}
+                      >
+                        <span className="toggle-thumb" />
+                      </button>
+                    </div>
+
+                    <div className="settings-inline-row" style={{ marginTop: 10 }}>
+                      <div>
+                        <div className="field-label">{t("制表符缩进宽度")}</div>
+                      </div>
+                      <div className="segmented" role="group" aria-label={t("制表符缩进宽度")}>
+                        {([2, 4] as const).map((size) => (
+                          <button
+                            key={size}
+                            type="button"
+                            className={`segmented-item ${(textTypes.editorTabSize ?? 2) === size ? "is-selected" : ""}`}
+                            onClick={() => onChangeEditorTabSize(size)}
+                          >
+                            {t("{count} 空格", { count: size })}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {onChangeMarkdownImageDir && (
+                      <div className="settings-inline-row" style={{ marginTop: 12 }}>
+                        <div>
+                          <div className="field-label">{t("Markdown 图片保存子目录")}</div>
+                          <p className="settings-section-desc">
+                            {t("粘贴截图或拖入本地图片时保存至当前文档同级子目录（默认 assets）")}
+                          </p>
+                        </div>
+                        <input
+                          type="text"
+                          className="field-input"
+                          style={{ width: 150 }}
+                          value={textTypes.markdownImageDir ?? "assets"}
+                          onChange={(e) => onChangeMarkdownImageDir(e.target.value)}
+                          placeholder="assets"
+                          aria-label={t("Markdown 图片保存子目录")}
+                          spellCheck={false}
+                        />
+                      </div>
+                    )}
                   </section>
                 )}
               </>
