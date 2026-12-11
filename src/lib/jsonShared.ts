@@ -10,6 +10,41 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 
 export const isPlainRecord = isPlainObject;
 
+export function hasJsoncCommentOutsideString(text: string): boolean {
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isKnownJsoncFilePath(filePath?: string): boolean {
+  if (!filePath) return false;
+  return (
+    /\.jsonc$/i.test(filePath) ||
+    /(?:^|[\\/])(?:tsconfig|jsconfig)(?:\.[^\\/.]+)?\.json$/i.test(filePath) ||
+    /(?:^|[\\/])\.vscode[\\/][^\\/]+\.json$/i.test(filePath)
+  );
+}
+
 export function isValidJson(content: string, filePath?: string): boolean {
   if (!content.trim()) return true;
   if (filePath) {
@@ -26,13 +61,13 @@ export function isValidJson(content: string, filePath?: string): boolean {
       }
       return true;
     }
-    if (lower.endsWith(".jsonc")) {
-      try {
-        JSON.parse(stripJsoncCommentsAndTrailingCommas(content));
-        return true;
-      } catch {
-        return false;
-      }
+  }
+  if (isKnownJsoncFilePath(filePath) || hasJsoncCommentOutsideString(content)) {
+    try {
+      JSON.parse(stripJsoncCommentsAndTrailingCommas(content));
+      return true;
+    } catch {
+      return false;
     }
   }
   try {
@@ -110,14 +145,30 @@ export function stripJsoncCommentsAndTrailingCommas(input: string): string {
       continue;
     }
 
-    // Block comment /* ... */ (preserve newlines to keep line numbers aligned)
+    // Block comment /* ... */ (preserve newlines to keep line numbers aligned, never glue adjacent tokens, and reject unterminated comments)
     if (ch === "/" && next === "*") {
       i += 2;
-      while (i < input.length && !(input[i] === "*" && input[i + 1] === "/")) {
-        if (input[i] === "\n") out += "\n";
+      let sawNewline = false;
+      let closed = false;
+      while (i < input.length) {
+        if (input[i] === "*" && input[i + 1] === "/") {
+          closed = true;
+          i += 2;
+          break;
+        }
+        if (input[i] === "\n") {
+          out += "\n";
+          sawNewline = true;
+        }
         i += 1;
       }
-      i += 2;
+      if (!closed) {
+        // Leave an unclosed comment token so JSON.parse reports a real syntax error
+        out += "/*";
+      } else if (!sawNewline) {
+        // Emit a space so `1/*c*/2` does not silently merge into `12`
+        out += " ";
+      }
       continue;
     }
 
@@ -206,10 +257,32 @@ export function incrementSmartTokenBigInt(
     let nextNum = BigInt(numStr) + step;
     let candidate = `${prefix}${nextNum.toString().padStart(width, "0")}`;
     let guard = 0;
-    while (existing && existing.has(candidate) && guard < 1000) {
+    while (existing && existing.has(candidate) && guard < 128) {
       nextNum += step;
       candidate = `${prefix}${nextNum.toString().padStart(width, "0")}`;
       guard += 1;
+    }
+    if (existing && existing.has(candidate)) {
+      // Jump past the maximum numeric suffix sharing this prefix so >1,000-entry objects never collide
+      let maxNum = nextNum;
+      for (const key of existing) {
+        if (!key.startsWith(prefix)) continue;
+        const tail = key.slice(prefix.length);
+        if (/^\d+$/.test(tail)) {
+          try {
+            const val = BigInt(tail);
+            if (val > maxNum) maxNum = val;
+          } catch {
+            // ignore
+          }
+        }
+      }
+      nextNum = maxNum + step;
+      candidate = `${prefix}${nextNum.toString().padStart(width, "0")}`;
+      while (existing.has(candidate)) {
+        nextNum += 1n;
+        candidate = `${prefix}${nextNum.toString().padStart(width, "0")}`;
+      }
     }
     return candidate;
   }
@@ -220,7 +293,7 @@ export function incrementSmartTokenBigInt(
 
   let candidate = `${raw}_copy`;
   let counter = 2;
-  while (existing.has(candidate) && counter < 1000) {
+  while (existing.has(candidate)) {
     candidate = `${raw}_${counter}`;
     counter += 1;
   }

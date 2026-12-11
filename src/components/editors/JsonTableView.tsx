@@ -231,7 +231,7 @@ export function JsonTableView({
     [fontFamily, fontSize, resolvedTheme],
   );
 
-  const commitNextRoot = (nextRoot: unknown) => {
+  const commitNextRoot = (nextRoot: unknown): "changed" | "unchanged" | "blocked" => {
     if (parsed.ok && parsed.dialect === "jsonl" && parsed.invalidLines && parsed.invalidLines.length > 0) {
       onNotify(
         t("JSONL 检测到 {count} 行格式错误（首处第 {line} 行：{msg}）", {
@@ -240,17 +240,18 @@ export function JsonTableView({
           msg: parsed.invalidLines[0].message,
         }),
       );
-      return;
+      return "blocked";
     }
     if (parsed.dialect === "jsonc" && !jsoncWarnedRef.current) {
       jsoncWarnedRef.current = true;
       onNotify(t("提示：在表格/树形视图保存 JSONC 改动会转为标准 JSON（不含注释）"));
     }
     const nextText = serializeJsonFlexible(value, nextRoot, parsed.dialect);
-    if (nextText === value) return;
+    if (nextText === value) return "unchanged";
     setUndoStack((prev) => [...prev.slice(-49), value]);
     setRedoStack([]);
     onChange(nextText);
+    return "changed";
   };
 
   const handleUndo = () => {
@@ -408,8 +409,9 @@ export function JsonTableView({
 
   const handleAddRow = () => {
     const nextRoot = addJsonTableRow(parsed.data, activeSource);
-    commitNextRoot(nextRoot);
-    onNotify(t("已添加空白行"));
+    if (commitNextRoot(nextRoot) === "changed") {
+      onNotify(t("已添加空白行"));
+    }
   };
 
   const handleDuplicateSelected = () => {
@@ -419,8 +421,9 @@ export function JsonTableView({
       return;
     }
     const nextRoot = duplicateJsonTableRow(parsed.data, activeSource, selected[0].__rowKey);
-    commitNextRoot(nextRoot);
-    onNotify(t("已克隆选中行"));
+    if (commitNextRoot(nextRoot) === "changed") {
+      onNotify(t("已克隆选中行"));
+    }
   };
 
   const handleDeleteSelected = () => {
@@ -434,8 +437,9 @@ export function JsonTableView({
       activeSource,
       selected.map((r) => r.__rowKey),
     );
-    commitNextRoot(nextRoot);
-    onNotify(t("已删除 {count} 行", { count: selected.length }));
+    if (commitNextRoot(nextRoot) === "changed") {
+      onNotify(t("已删除 {count} 行", { count: selected.length }));
+    }
   };
 
   return (
@@ -604,7 +608,7 @@ export function JsonTableView({
                 {t("均值")}: <strong>{formatStatNumber(stats.avg ?? 0)}</strong>
               </span>
               <span className="godot-ctx-pill">
-                Min: <strong>{formatStatNumber(stats.min ?? 0)}</strong> · Max:{" "}
+                {t("最小")}: <strong>{formatStatNumber(stats.min ?? 0)}</strong> · {t("最大")}:{" "}
                 <strong>{formatStatNumber(stats.max ?? 0)}</strong>
               </span>
             </>
@@ -643,9 +647,13 @@ export function JsonTableView({
               nestedTarget.field,
               nextVal,
             );
-            commitNextRoot(res.nextRoot);
-            setNestedTarget(null);
-            onNotify(t("已更新嵌套单元格"));
+            const status = commitNextRoot(res.nextRoot);
+            if (status !== "blocked") {
+              setNestedTarget(null);
+              if (status === "changed") {
+                onNotify(t("已更新嵌套单元格"));
+              }
+            }
           }}
           t={t}
         />

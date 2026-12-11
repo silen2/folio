@@ -156,7 +156,41 @@ export function analyzeLogLines(
   const keepTail = Boolean(options.tailWindow);
   const items: LogDisplayItem[] = [];
   let truncated = false;
-  let i = 0;
+  let startIndex = 0;
+
+  // In Tail -f mode, scan backwards to find the exact starting line for the last `maxItems`
+  // display items so we avoid allocating O(N) LogDisplayItem objects for older log history.
+  if (keepTail) {
+    let tailItemCount = 0;
+    let idx = rawLines.length - 1;
+    let lastWindowStart = rawLines.length;
+    while (idx >= 0) {
+      if (!visible[idx]) {
+        idx -= 1;
+        continue;
+      }
+      if (tailItemCount >= maxItems) {
+        truncated = true;
+        break;
+      }
+      if (options.collapseStacks && classified[idx].isStackFrame) {
+        let groupStart = idx;
+        while (groupStart > 0 && visible[groupStart - 1] && classified[groupStart - 1].isStackFrame) {
+          groupStart -= 1;
+        }
+        lastWindowStart = groupStart;
+        tailItemCount += 1;
+        idx = groupStart - 1;
+        continue;
+      }
+      lastWindowStart = idx;
+      tailItemCount += 1;
+      idx -= 1;
+    }
+    startIndex = lastWindowStart;
+  }
+
+  let i = startIndex;
 
   while (i < rawLines.length) {
     if (!visible[i]) {
@@ -205,14 +239,8 @@ export function analyzeLogLines(
     i += 1;
   }
 
-  let finalItems = items;
-  if (keepTail && items.length > maxItems) {
-    truncated = true;
-    finalItems = items.slice(items.length - maxItems);
-  }
-
   return {
-    items: finalItems,
+    items,
     totalLines: rawLines.length,
     matchedCount,
     truncated,

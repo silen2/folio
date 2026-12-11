@@ -44,6 +44,10 @@ export interface SearchModalProps {
   hasActiveFile: boolean;
   workspaceRoot?: string;
   query: string;
+  /** The exact query string that produced the current `matches` array (used to prevent stale-query bulk replace during debounce). */
+  searchedQuery?: string;
+  /** True while debounced search results are out of date for the current query, flags, or kind filters. */
+  searchStale?: boolean;
   matches: SearchMatch[];
   caseSensitive?: boolean;
   regex?: boolean;
@@ -70,6 +74,8 @@ export function SearchModal({
   hasActiveFile,
   workspaceRoot,
   query,
+  searchedQuery,
+  searchStale,
   matches,
   caseSensitive = false,
   regex = false,
@@ -160,8 +166,11 @@ export function SearchModal({
     setReplaceSummary(null);
   }, [query, replaceValue]);
 
+  const isSearchStale =
+    Boolean(searchStale) || (searchedQuery !== undefined && searchedQuery !== query);
+
   const handleRunReplaceInFiles = async () => {
-    if (!onReplaceInFiles || !query.trim() || searchError || replaceablePaths.length === 0) return;
+    if (!onReplaceInFiles || !query.trim() || searchError || isSearchStale || replaceablePaths.length === 0) return;
     setReplacing(true);
     setReplaceSummary(null);
     try {
@@ -263,6 +272,7 @@ export function SearchModal({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
       if (activeMatch) {
@@ -291,7 +301,7 @@ export function SearchModal({
     !selectedKinds || selectedKinds.length === ALL_FILE_KINDS.length;
 
   return (
-    <Modal onClose={onClose} alignTop>
+    <Modal onClose={onClose} alignTop disableEscape={replacing}>
       <div
         className="search-dialog is-dual"
         role="dialog"
@@ -388,7 +398,13 @@ export function SearchModal({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={replacing || !query.trim() || Boolean(searchError) || replaceablePaths.length === 0}
+              disabled={
+                replacing ||
+                isSearchStale ||
+                !query.trim() ||
+                Boolean(searchError) ||
+                replaceablePaths.length === 0
+              }
               onClick={() => void handleRunReplaceInFiles()}
             >
               <ReplaceAll size={13} strokeWidth={2} />

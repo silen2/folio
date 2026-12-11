@@ -60,7 +60,7 @@ export interface WorkspaceChangeEvent {
 }
 
 export type ExternalChangeState =
-  | { kind: "modified"; diskContent: string }
+  | { kind: "modified"; diskContent: string; diskEncoding?: FileEncoding }
   | { kind: "deleted" };
 
 export interface XlsxWorkbookSheet {

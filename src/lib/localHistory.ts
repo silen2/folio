@@ -35,7 +35,14 @@ let cachedDbPromise: Promise<IDBDatabase> | null = null;
 function openHistoryDb(): Promise<IDBDatabase> {
   if (cachedDbPromise) return cachedDbPromise;
   cachedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    let req: IDBOpenDBRequest;
+    try {
+      req = indexedDB.open(DB_NAME, 1);
+    } catch (err) {
+      cachedDbPromise = null;
+      reject(err);
+      return;
+    }
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -58,6 +65,10 @@ function openHistoryDb(): Promise<IDBDatabase> {
       cachedDbPromise = null;
       reject(req.error ?? new Error("Failed to open IndexedDB"));
     };
+    req.onblocked = () => {
+      cachedDbPromise = null;
+      reject(new Error("IndexedDB open blocked"));
+    };
   });
   return cachedDbPromise;
 }
@@ -74,20 +85,41 @@ async function listFromIdb(fileKey: string): Promise<LocalHistoryEntry[]> {
       resolve(rows);
     };
     req.onerror = () => reject(req.error ?? new Error("Failed to read snapshots"));
+    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB read transaction aborted"));
   });
+}
+
+function mergeSnapshots(
+  primary: LocalHistoryEntry[],
+  fallback: LocalHistoryEntry[],
+): LocalHistoryEntry[] {
+  if (fallback.length === 0) return primary;
+  if (primary.length === 0) {
+    return [...fallback].sort((a, b) => b.createdAt - a.createdAt);
+  }
+  const byId = new Map<string, LocalHistoryEntry>();
+  for (const item of primary) byId.set(item.id, item);
+  for (const item of fallback) {
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+  return [...byId.values()]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, MAX_SNAPSHOTS_PER_FILE);
 }
 
 export async function listLocalSnapshots(filePath: string): Promise<LocalHistoryEntry[]> {
   const fileKey = normalizePathKey(filePath);
   if (!fileKey) return [];
+  const memRows = memoryStore.get(fileKey) ?? [];
   if (hasIndexedDb()) {
     try {
-      return await listFromIdb(fileKey);
+      const idbRows = await listFromIdb(fileKey);
+      return mergeSnapshots(idbRows, memRows);
     } catch {
       // Fall back cleanly to in-memory store
     }
   }
-  return [...(memoryStore.get(fileKey) ?? [])].sort((a, b) => b.createdAt - a.createdAt);
+  return [...memRows].sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export async function recordLocalSnapshot(
@@ -128,10 +160,11 @@ export async function recordLocalSnapshot(
         }
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error("Failed to store snapshot"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB write transaction aborted"));
       });
       return entry;
     } catch {
-      // Fall back cleanly to memory
+      // Fall back cleanly to memory (merged on subsequent listLocalSnapshots reads)
     }
   }
 
@@ -142,6 +175,12 @@ export async function recordLocalSnapshot(
 
 export async function deleteLocalSnapshot(filePath: string, snapshotId: string): Promise<void> {
   const fileKey = normalizePathKey(filePath);
+  const memList = memoryStore.get(fileKey);
+  if (memList) {
+    const filtered = memList.filter((item) => item.id !== snapshotId);
+    if (filtered.length > 0) memoryStore.set(fileKey, filtered);
+    else memoryStore.delete(fileKey);
+  }
   if (hasIndexedDb()) {
     try {
       const db = await openHistoryDb();
@@ -150,21 +189,17 @@ export async function deleteLocalSnapshot(filePath: string, snapshotId: string):
         tx.objectStore(STORE_NAME).delete(snapshotId);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error("Failed to delete snapshot"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB delete transaction aborted"));
       });
-      return;
     } catch {
-      // Fallback
+      // Memory fallback already updated above
     }
   }
-  const list = memoryStore.get(fileKey) ?? [];
-  memoryStore.set(
-    fileKey,
-    list.filter((item) => item.id !== snapshotId),
-  );
 }
 
 export async function clearLocalSnapshots(filePath: string): Promise<void> {
   const fileKey = normalizePathKey(filePath);
+  memoryStore.delete(fileKey);
   if (hasIndexedDb()) {
     try {
       const existing = await listFromIdb(fileKey);
@@ -175,13 +210,12 @@ export async function clearLocalSnapshots(filePath: string): Promise<void> {
         for (const item of existing) store.delete(item.id);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error("Failed to clear snapshots"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB clear transaction aborted"));
       });
-      return;
     } catch {
-      // Fallback
+      // Memory fallback already cleared above
     }
   }
-  memoryStore.delete(fileKey);
 }
 
 export function __resetMemoryLocalHistoryForTests(): void {

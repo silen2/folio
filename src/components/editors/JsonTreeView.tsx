@@ -395,8 +395,16 @@ function InlineValueEditor({
     if (kind === "number") {
       const trimmed = draft.trim();
       const num = Number(trimmed);
-      if (!trimmed || !Number.isFinite(num)) {
-        onNotify(t("请输入有效数字"));
+      if (
+        !trimmed ||
+        !Number.isFinite(num) ||
+        (/^-?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(num))
+      ) {
+        onNotify(
+          /^-?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(num)
+            ? t("超出 JavaScript 安全整数范围（>15 位），请改为字符串类型以防精度丢失")
+            : t("请输入有效数字"),
+        );
         return;
       }
       onSave(num);
@@ -1372,13 +1380,18 @@ export function JsonTreeView({
   useEffect(() => {
     setUndoStack([]);
     setRedoStack([]);
+    setFilter("");
     setEditingValuePath(null);
     setEditingKeyPath(null);
     setAddingFieldPath(null);
     setEmbeddedTarget(null);
     setEditingLoc(null);
+    setPlaytestOpen(false);
+    setCsvBindModalOpen(false);
+    setAnomalyCursor(0);
     setJumpHistory([]);
     setHighlightedPath(undefined);
+    pendingJumpPathRef.current = null;
     setTreeScrollTop(0);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     jsoncWarnedRef.current = false;
@@ -1419,17 +1432,28 @@ export function JsonTreeView({
   >([]);
   const [localReloadTick, setLocalReloadTick] = useState(0);
 
-  const openCsvFingerprint = useMemo(() => {
-    if (!openTabs || boundCsvFiles.length === 0) return "";
+  const openCsvContents = useMemo(() => {
+    if (!openTabs || boundCsvFiles.length === 0) return [] as Array<{ path: string; content: string }>;
     const boundKeys = new Set(boundCsvFiles.map((f) => normalizePathKey(f.path)));
     return openTabs
       .filter((tab) => boundKeys.has(normalizePathKey(tab.node.path)))
-      .map(
-        (tab) =>
-          `${tab.node.path}:${tab.content.length}:${tab.content.slice(0, 64)}:${tab.content.slice(-64)}`,
-      )
-      .join("|");
+      .map((tab) => ({ path: tab.node.path, content: tab.content }));
   }, [boundCsvFiles, openTabs]);
+
+  const openCsvFingerprint = useMemo(() => {
+    return openCsvContents
+      .map((entry) => {
+        let hash = 0x811c9dc5;
+        const s = entry.content;
+        const step = s.length > 65536 ? Math.floor(s.length / 4096) : 1;
+        for (let i = 0; i < s.length; i += step) {
+          hash ^= s.charCodeAt(i);
+          hash = Math.imul(hash, 0x01000193);
+        }
+        return `${entry.path}:${s.length}:${hash >>> 0}`;
+      })
+      .join("|");
+  }, [openCsvContents]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1485,9 +1509,6 @@ export function JsonTreeView({
   }, [csvConfig.activeLang, locIndex]);
 
   const isLargeJson = value.length >= 400 * 1024;
-  const largeParseKey = isLargeJson
-    ? `${filePath ?? ""}:${value.length}:${value.slice(0, 64)}:${value.slice(-64)}`
-    : "";
   const syncParsed = useMemo(() => {
     if (isLargeJson) return null;
     const res = parseJsonFlexible(value, filePath);
@@ -1502,10 +1523,18 @@ export function JsonTreeView({
   }, [filePath, isLargeJson, value]);
 
   const [asyncParsed, setAsyncParsed] = useState<{
-    key: string;
+    filePath?: string;
+    sourceValue: string;
     result: NonNullable<typeof syncParsed>;
   } | null>(null);
   const expandedInitFileRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isLargeJson && syncParsed?.ok && expandedInitFileRef.current !== (filePath ?? "__json__")) {
+      expandedInitFileRef.current = filePath ?? "__json__";
+      setExpanded(collectContainerPaths(syncParsed.data, "$", 2));
+    }
+  }, [filePath, isLargeJson, syncParsed]);
 
   useEffect(() => {
     if (!isLargeJson) {
@@ -1513,8 +1542,9 @@ export function JsonTreeView({
       return;
     }
     let cancelled = false;
-    const reqKey = largeParseKey;
-    void parseJsonFlexibleAsync(value, filePath).then((res) => {
+    const reqValue = value;
+    const reqPath = filePath;
+    void parseJsonFlexibleAsync(reqValue, reqPath).then((res) => {
       if (cancelled) return;
       const result: NonNullable<typeof syncParsed> = !res.ok
         ? { ok: false as const, dialect: res.dialect, error: res.error }
@@ -1525,24 +1555,28 @@ export function JsonTreeView({
             count: countNodes(res.data),
             invalidLines: res.invalidLines,
           };
-      setAsyncParsed({ key: reqKey, result });
-      if (result.ok && expandedInitFileRef.current !== (filePath ?? "__json__")) {
-        expandedInitFileRef.current = filePath ?? "__json__";
+      setAsyncParsed({ filePath: reqPath, sourceValue: reqValue, result });
+      if (result.ok && expandedInitFileRef.current !== (reqPath ?? "__json__")) {
+        expandedInitFileRef.current = reqPath ?? "__json__";
         setExpanded(collectContainerPaths(result.data, "$", 2));
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [filePath, isLargeJson, largeParseKey, value]);
+  }, [filePath, isLargeJson, value]);
 
-  const isAsyncParsing = isLargeJson && (!asyncParsed || asyncParsed.key !== largeParseKey);
+  const isAsyncParsing =
+    isLargeJson &&
+    (!asyncParsed || asyncParsed.sourceValue !== value || asyncParsed.filePath !== filePath);
 
   const parsed = useMemo(() => {
     if (!isLargeJson && syncParsed) return syncParsed;
-    if (asyncParsed && asyncParsed.key === largeParseKey) return asyncParsed.result;
+    if (asyncParsed && asyncParsed.sourceValue === value && asyncParsed.filePath === filePath) {
+      return asyncParsed.result;
+    }
     return { ok: true as const, dialect: "json" as const, data: {}, count: 0, invalidLines: undefined };
-  }, [asyncParsed, isLargeJson, largeParseKey, syncParsed]);
+  }, [asyncParsed, filePath, isLargeJson, syncParsed, value]);
 
   const dialogueGraph = useMemo(
     () => (parsed.ok && !isLargeJson ? buildDialogueNodeGraph(parsed.data) : buildDialogueNodeGraph(null)),
@@ -1748,8 +1782,8 @@ export function JsonTreeView({
     onNotify(t("已复制值"));
   };
 
-  const commitNextRoot = (nextRoot: unknown) => {
-    if (!onChange) return;
+  const commitNextRoot = (nextRoot: unknown): "changed" | "unchanged" | "blocked" => {
+    if (!onChange) return "blocked";
     if (parsed.dialect === "jsonl" && parsed.invalidLines && parsed.invalidLines.length > 0) {
       onNotify(
         t("JSONL 检测到 {count} 行格式错误（首处第 {line} 行：{msg}）", {
@@ -1758,17 +1792,18 @@ export function JsonTreeView({
           msg: parsed.invalidLines[0].message,
         }),
       );
-      return;
+      return "blocked";
     }
     if (parsed.dialect === "jsonc" && !jsoncWarnedRef.current) {
       jsoncWarnedRef.current = true;
       onNotify(t("提示：在表格/树形视图保存 JSONC 改动会转为标准 JSON（不含注释）"));
     }
     const nextText = serializeJsonFlexible(value, nextRoot, parsed.dialect);
-    if (nextText === value) return;
+    if (nextText === value) return "unchanged";
     setUndoStack((prev) => [...prev.slice(-49), value]);
     setRedoStack([]);
     onChange(nextText);
+    return "changed";
   };
 
   const handleUndo = () => {
@@ -1795,8 +1830,11 @@ export function JsonTreeView({
     onNotify(t("已重做"));
   };
 
-  const commitPathUpdate = (segments: readonly (string | number)[], nextVal: unknown) => {
-    commitNextRoot(setJsonValueAtPath(parsed.data, segments, nextVal));
+  const commitPathUpdate = (
+    segments: readonly (string | number)[],
+    nextVal: unknown,
+  ): "changed" | "unchanged" | "blocked" => {
+    return commitNextRoot(setJsonValueAtPath(parsed.data, segments, nextVal));
   };
 
   const handlePickColor = (
@@ -1805,24 +1843,33 @@ export function JsonTreeView({
     pickedHex6: string,
   ) => {
     const nextColor = applyHexColorPick(meta, pickedHex6);
-    commitPathUpdate(segments, nextColor);
-    onNotify(t("已更新颜色：{color}", { color: nextColor }));
+    if (commitPathUpdate(segments, nextColor) === "changed") {
+      onNotify(t("已更新颜色：{color}", { color: nextColor }));
+    }
   };
 
   const handleSaveEmbeddedReEscaped = (editedText: string) => {
     if (!embeddedTarget) return;
     const reEscaped = reEscapeEmbeddedJson(editedText, embeddedTarget.meta.layers);
-    commitPathUpdate(embeddedTarget.pathSegments, reEscaped);
-    setEmbeddedTarget(null);
-    onNotify(t("已将内嵌 JSON 重新转义并写回"));
+    const status = commitPathUpdate(embeddedTarget.pathSegments, reEscaped);
+    if (status !== "blocked") {
+      setEmbeddedTarget(null);
+      if (status === "changed") {
+        onNotify(t("已将内嵌 JSON 重新转义并写回"));
+      }
+    }
   };
 
   const handleUnwrapEmbeddedNative = (editedText: string) => {
     if (!embeddedTarget) return;
     const nextParsed: unknown = JSON.parse(editedText);
-    commitPathUpdate(embeddedTarget.pathSegments, nextParsed);
-    setEmbeddedTarget(null);
-    onNotify(t("已将内嵌字符串展开为原生 JSON 节点"));
+    const status = commitPathUpdate(embeddedTarget.pathSegments, nextParsed);
+    if (status !== "blocked") {
+      setEmbeddedTarget(null);
+      if (status === "changed") {
+        onNotify(t("已将内嵌字符串展开为原生 JSON 节点"));
+      }
+    }
   };
 
   const scrollAndHighlightPath = (
@@ -1901,9 +1948,9 @@ export function JsonTreeView({
       onNotify(t("键名已存在或不能为空"));
       return;
     }
+    if (commitNextRoot(res.nextRoot) !== "changed") return;
     setAddingFieldPath(null);
     setExpanded((prev) => new Set(prev).add(parentPath));
-    commitNextRoot(res.nextRoot);
     const createdPath = formatJsonPath(parentPath, newKey.trim(), false);
     scrollAndHighlightPath(createdPath);
     onNotify(t("已添加字段：{key}", { key: newKey.trim() }));
@@ -1912,6 +1959,7 @@ export function JsonTreeView({
   const handleAppendArrayItem = (arraySegments: (string | number)[], arrayPath: string) => {
     const { nextRoot, newIndex } = appendJsonArrayItem(parsed.data, arraySegments);
     if (newIndex < 0) return;
+    if (commitNextRoot(nextRoot) !== "changed") return;
     const newPath = formatJsonPath(arrayPath, newIndex, true);
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -1919,7 +1967,6 @@ export function JsonTreeView({
       next.add(newPath);
       return next;
     });
-    commitNextRoot(nextRoot);
     scrollAndHighlightPath(newPath);
     onNotify(t("已追加数组元素 [{index}]", { index: newIndex }));
   };
@@ -1934,6 +1981,7 @@ export function JsonTreeView({
       parentSegments,
       keyOrIndex,
     );
+    if (commitNextRoot(nextRoot) !== "changed") return;
     const isArrItem = typeof newKeyOrIndex === "number";
     const newPath = formatJsonPath(parentPath, newKeyOrIndex, isArrItem);
     setExpanded((prev) => {
@@ -1942,7 +1990,6 @@ export function JsonTreeView({
       next.add(newPath);
       return next;
     });
-    commitNextRoot(nextRoot);
     scrollAndHighlightPath(newPath);
     onNotify(
       t("已克隆节点：{target}", {
@@ -1954,8 +2001,9 @@ export function JsonTreeView({
   const handleDeleteNode = (segments: (string | number)[]) => {
     setEditingValuePath(null);
     setEditingKeyPath(null);
-    commitNextRoot(deleteJsonNodeAtPath(parsed.data, segments));
-    onNotify(t("已删除节点"));
+    if (commitNextRoot(deleteJsonNodeAtPath(parsed.data, segments)) === "changed") {
+      onNotify(t("已删除节点"));
+    }
   };
 
   const handleMoveArrayItem = (
@@ -1967,9 +2015,10 @@ export function JsonTreeView({
     if (!parsed.ok) return;
     const nextRoot = moveArrayItemInJson(parsed.data, parentSegments, fromIndex, toIndex);
     if (nextRoot === parsed.data) return;
-    commitNextRoot(nextRoot);
-    scrollAndHighlightPath(formatJsonPath(parentPath, toIndex, true));
-    onNotify(t("已调整数组元素顺序"));
+    if (commitNextRoot(nextRoot) === "changed") {
+      scrollAndHighlightPath(formatJsonPath(parentPath, toIndex, true));
+      onNotify(t("已调整数组元素顺序"));
+    }
   };
 
   const handleJumpToNode = (targetId: string, fromPath?: string) => {
@@ -1993,8 +2042,8 @@ export function JsonTreeView({
     targetFilePath: string,
     updates: Record<string, string>,
     createIfMissing: boolean,
-  ) => {
-    if (!editingLoc || !locIndex) return;
+  ): Promise<boolean> => {
+    if (!editingLoc || !locIndex) return false;
     try {
       const openTab = openTabs?.find(
         (tab) => normalizePathKey(tab.node.path) === normalizePathKey(targetFilePath),
@@ -2021,8 +2070,10 @@ export function JsonTreeView({
           ? t("已向 CSV 新增译文：{code}", { code: editingLoc.code })
           : t("已更新 CSV 译文：{code}", { code: editingLoc.code }),
       );
+      return true;
     } catch (reason) {
       onNotify(t("写回 CSV 失败：{reason}", { reason: String(reason) }));
+      return false;
     }
   };
 

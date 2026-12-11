@@ -2,6 +2,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import Papa from "papaparse";
 import type { CsvGridRow, CsvTable, XlsxWorkbookSheet } from "../types/workspace";
 import { isSnowflakeLikeId } from "./csvWorkbench";
+import { sanitizeWorksheetTitle } from "./csv";
 
 export interface XlsxWorkbookParseResult {
   sheets: XlsxWorkbookSheet[];
@@ -90,11 +91,16 @@ function parseXmlAttr(tag: string, name: string): string | undefined {
   return unescapeXml(match[1] ?? match[2] ?? "");
 }
 
+const XML_NS = "(?:[A-Za-z0-9_-]+:)?";
+
 function extractTextRunsXml(fragment: string): string {
   // Strip Japanese/CJK phonetic ruby runs (<rPh>...</rPh>) so furigana isn't concatenated into cell text
-  const withoutPhonetic = fragment.replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/g, "");
-  // Match both self-closing <t/> and <t ...>text</t> cleanly without bleeding into subsequent XML
-  const tPattern = /<t\b[^>]*?(?:\/>|>([\s\S]*?)<\/t>)/g;
+  const withoutPhonetic = fragment.replace(
+    new RegExp(`<${XML_NS}rPh\\b[^>]*>[\\s\\S]*?<\\/${XML_NS}rPh>`, "g"),
+    "",
+  );
+  // Match both self-closing <t/> and <t ...>text</t> (including namespace-prefixed <x:t>)
+  const tPattern = new RegExp(`<${XML_NS}t\\b[^>]*?(?:\\/>|>([\\s\\S]*?)<\\/${XML_NS}t>)`, "g");
   let combined = "";
   let tMatch: RegExpExecArray | null;
   while ((tMatch = tPattern.exec(withoutPhonetic)) !== null) {
@@ -107,7 +113,7 @@ function extractTextRunsXml(fragment: string): string {
 
 function parseSharedStrings(xml: string): string[] {
   const strings: string[] = [];
-  const siPattern = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+  const siPattern = new RegExp(`<${XML_NS}si\\b[^>]*>([\\s\\S]*?)<\\/${XML_NS}si>`, "g");
   let match: RegExpExecArray | null;
   while ((match = siPattern.exec(xml)) !== null) {
     strings.push(extractTextRunsXml(match[1]));
@@ -116,11 +122,13 @@ function parseSharedStrings(xml: string): string[] {
 }
 
 function isDateFormatCode(rawCode: string): boolean {
-  // Strip [Color]/[Locale] brackets like [Red] or [$-409], quoted text "...", and backslash-escaped literals
+  // Strip [Color]/[Locale] brackets, quoted text "...", backslash-escaped literals,
+  // and Excel width-padding/repeat tokens (_x / *x like `#,##0_s` or `0.00_m`).
   const stripped = rawCode
     .replace(/"[^"]*"/g, "")
     .replace(/\[[^\]]*\]/g, "")
     .replace(/\\./g, "")
+    .replace(/[_*]./g, "")
     .toLowerCase();
   return /[ymdhs]/.test(stripped) && !/^[0#.,%\s+-/()*_@;?]+$/.test(stripped);
 }
@@ -130,7 +138,7 @@ function parseDateStyleIndices(stylesXml?: string): Set<number> {
   if (!stylesXml) return dateStyles;
 
   const customDateIds = new Set<number>();
-  const numFmtPattern = /<numFmt\b([^>]*)\/?>/g;
+  const numFmtPattern = new RegExp(`<${XML_NS}numFmt\\b([^>]*)\\/?>`, "g");
   let m: RegExpExecArray | null;
   while ((m = numFmtPattern.exec(stylesXml)) !== null) {
     const idStr = parseXmlAttr(m[1], "numFmtId");
@@ -141,9 +149,11 @@ function parseDateStyleIndices(stylesXml?: string): Set<number> {
     }
   }
 
-  const cellXfsMatch = stylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/);
+  const cellXfsMatch = stylesXml.match(
+    new RegExp(`<${XML_NS}cellXfs\\b[^>]*>([\\s\\S]*?)<\\/${XML_NS}cellXfs>`),
+  );
   if (!cellXfsMatch) return dateStyles;
-  const xfPattern = /<xf\b([^>]*)(?:\/>|>[\s\S]*?<\/xf>)/g;
+  const xfPattern = new RegExp(`<${XML_NS}xf\\b([^>]*)(?:\\/>|>[\\s\\S]*?<\\/${XML_NS}xf>)`, "g");
   let idx = 0;
   while ((m = xfPattern.exec(cellXfsMatch[1])) !== null) {
     const numFmtId = Number.parseInt(parseXmlAttr(m[1], "numFmtId") ?? "0", 10);
@@ -179,15 +189,30 @@ function parseWorksheetMatrix(
   const rows: string[][] = [];
   let maxCols = 0;
 
-  // Handle both self-closing <row .../> and populated <row ...>...</row> without swallowing the next row
-  const rowPattern = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
+  // Handle both self-closing <row .../> and populated <row ...>...</row> (including namespace prefixes)
+  const rowPattern = new RegExp(`<${XML_NS}row\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${XML_NS}row>)`, "g");
+  const cellPattern = new RegExp(`<${XML_NS}c\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${XML_NS}c>)`, "g");
+  const vPattern = new RegExp(`<${XML_NS}v\\b[^>]*>([\\s\\S]*?)<\\/${XML_NS}v>`);
+  const MAX_SPARSE_BLANK_GAP = 2000;
   let rowMatch: RegExpExecArray | null;
   while ((rowMatch = rowPattern.exec(sheetXml)) !== null) {
+    const rowAttrs = rowMatch[1] ?? "";
+    const rowNumRaw = parseXmlAttr(rowAttrs, "r");
+    const explicitRowNum = rowNumRaw ? Number.parseInt(rowNumRaw, 10) : NaN;
+    if (
+      Number.isFinite(explicitRowNum) &&
+      explicitRowNum > rows.length + 1 &&
+      explicitRowNum - rows.length - 1 <= MAX_SPARSE_BLANK_GAP
+    ) {
+      while (rows.length < explicitRowNum - 1) {
+        rows.push([]);
+      }
+    }
     const rowBody = rowMatch[2] ?? "";
     const rowCells: string[] = [];
     let fallbackCol = 0;
 
-    const cellPattern = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+    cellPattern.lastIndex = 0;
     let cellMatch: RegExpExecArray | null;
     while ((cellMatch = cellPattern.exec(rowBody)) !== null) {
       const attrs = cellMatch[1];
@@ -207,7 +232,7 @@ function parseWorksheetMatrix(
       if (cellType === "inlineStr") {
         val = extractTextRunsXml(body);
       } else {
-        const vMatch = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/);
+        const vMatch = body.match(vPattern);
         const rawV = vMatch ? unescapeXml(vMatch[1]) : "";
         if (cellType === "s") {
           const sIdx = Number.parseInt(rawV, 10);
@@ -268,7 +293,7 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
   };
 
   const relTargets = new Map<string, string>();
-  const relPattern = /<Relationship\b([^>]*)\/?>/g;
+  const relPattern = new RegExp(`<${XML_NS}Relationship\\b([^>]*)\\/?>`, "g");
   let m: RegExpExecArray | null;
   while ((m = relPattern.exec(relsXml)) !== null) {
     const id = parseXmlAttr(m[1], "Id");
@@ -279,7 +304,7 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
   }
 
   const sheets: XlsxWorkbookSheet[] = [];
-  const sheetPattern = /<sheet\b([^>]*)\/?>/g;
+  const sheetPattern = new RegExp(`<${XML_NS}sheet\\b([^>]*)\\/?>`, "g");
   while ((m = sheetPattern.exec(workbookXml)) !== null) {
     const name = parseXmlAttr(m[1], "name") || `Sheet${sheets.length + 1}`;
     const rId = parseXmlAttr(m[1], "r:id") ?? parseXmlAttr(m[1], "id");
@@ -298,15 +323,12 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
 }
 
 function sanitizeSheetName(name: string, index: number, used: Set<string>): string {
-  const cleaned = (name || `Sheet${index + 1}`)
-    .replace(/[:\\/?*[\]]/g, "_")
-    .trim()
-    .slice(0, 31) || `Sheet${index + 1}`;
+  const cleaned = sanitizeWorksheetTitle(name || `Sheet${index + 1}`) || `Sheet${index + 1}`;
   let candidate = cleaned;
   let counter = 2;
   while (used.has(candidate.toLowerCase())) {
     const suffix = `_${counter}`;
-    candidate = `${cleaned.slice(0, 31 - suffix.length)}${suffix}`;
+    candidate = `${cleaned.slice(0, 31 - suffix.length).replace(/'+$/, "")}${suffix}`;
     counter += 1;
   }
   used.add(candidate.toLowerCase());
@@ -325,15 +347,23 @@ function visualWidthUnits(text: string): number {
   return maxLine;
 }
 
+function countSignificantDigits(numStr: string): number {
+  const unsigned = numStr.replace(/^[+-]/, "").replace(".", "");
+  const stripped = unsigned.replace(/^0+/, "").replace(/0+$/, "");
+  return stripped.length;
+}
+
 function isSafeExcelNumeric(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed || trimmed !== raw) return false;
-  // Leading zeros like "00123" or 16-20 digit Snowflake IDs MUST stay text!
-  if (isSnowflakeLikeId(trimmed)) return false;
-  if (/^0\d+/.test(trimmed)) return false;
+  // Leading zeros like "00123", negative/positive >=16-digit IDs, or >15 significant digits MUST stay text
+  // because Excel IEEE-754 numeric cells silently truncate beyond 15 significant digits!
+  if (isSnowflakeLikeId(trimmed) || /^-?\d{16,}$/.test(trimmed)) return false;
+  if (/^-?0\d+/.test(trimmed)) return false;
   if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) return false;
+  if (countSignificantDigits(trimmed) > 15) return false;
   const n = Number(trimmed);
-  return Number.isFinite(n) && (Number.isSafeInteger(n) || !Number.isInteger(n));
+  return Number.isFinite(n);
 }
 
 function buildWorksheetXml(
@@ -379,10 +409,14 @@ function buildWorksheetXml(
           if (isSafeExcelNumeric(cellVal)) {
             return `<c r="${ref}" t="n"><v>${cellVal}</v></c>`;
           }
-          // Style 2 = explicit '@' text format so Snowflake IDs & leading-zero codes never corrupt in Excel
-          const styleAttr = isSnowflakeLikeId(cellVal.trim()) || /^0\d+$/.test(cellVal.trim())
-            ? ' s="2"'
-            : "";
+          // Style 2 = explicit '@' text format so long IDs, >15-digit decimals, and leading-zero codes never corrupt in Excel
+          const trimmedCell = cellVal.trim();
+          const styleAttr =
+            isSnowflakeLikeId(trimmedCell) ||
+            /^-?\d{16,}$/.test(trimmedCell) ||
+            /^-?0\d+$/.test(trimmedCell)
+              ? ' s="2"'
+              : "";
           return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escapeXml(cellVal)}</t></is></c>`;
         })
         .filter(Boolean)
@@ -520,7 +554,9 @@ export function buildXlsxBase64FromCsvTable(
 export function buildXlsxBase64FromWorkbookSheets(sheets: XlsxWorkbookSheet[]): string {
   return buildXlsxBase64(
     sheets.map((s) => {
-      const parsed = Papa.parse<string[]>(s.csv, { skipEmptyLines: false });
+      // Every worksheet is serialized internally using comma `,` by parseXlsxBase64, so force `,` here
+      // to prevent 1-column sheets containing `;`, `|`, or `\t` from splitting into corrupted columns!
+      const parsed = Papa.parse<string[]>(s.csv, { delimiter: ",", skipEmptyLines: false });
       const rows = parsed.data.map((row) => row.map((cell) => cell ?? ""));
       while (rows.length && rows.at(-1)?.every((c) => !c)) rows.pop();
       return { name: s.name, matrix: rows };

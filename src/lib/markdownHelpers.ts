@@ -1,3 +1,5 @@
+import { createFenceState, findFrontmatterEndLine, updateFenceState } from "./markdownCore";
+
 export interface FrontmatterEntry {
   key: string;
   value: string | string[];
@@ -91,27 +93,16 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
   const lineEnding = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
 
-  let startLine = 0;
-  if (lines[0]?.trim() === "---") {
-    for (let i = 1; i < lines.length; i += 1) {
-      if (lines[i].trim() === "---") {
-        startLine = i + 1;
-        break;
-      }
-    }
-  }
-
-  let inFence = false;
+  const startLine = extractFrontmatter(markdown) ? findFrontmatterEndLine(lines) : 0;
+  const fence = createFenceState();
   let count = 0;
-  const taskPattern = /^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\](?:\s|$).*)$/;
+  // Matches standard list tasks, ordered `1)` tasks, and tasks inside blockquotes / GitHub alerts
+  const taskPattern = /^((?:\s*>\s*)*\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\](?:\s|$).*)$/;
 
   for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
+    if (updateFenceState(line, fence)) continue;
+    if (fence.inFence) continue;
 
     const match = taskPattern.exec(line);
     if (!match) continue;
@@ -202,7 +193,7 @@ export function indentMarkdownLines(
   tabSize = 2,
 ): TextEditResult {
   const indentSpaces = " ".repeat(Math.max(1, tabSize));
-  const lineStart = value.lastIndexOf("\n", selectionStart - 1) + 1;
+  const lineStart = selectionStart <= 0 ? 0 : value.lastIndexOf("\n", selectionStart - 1) + 1;
   const lineEndRaw = value.indexOf("\n", selectionEnd);
   const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
 
@@ -247,7 +238,16 @@ export function continueMarkdownListOnEnter(
   selectionEnd: number,
 ): TextEditResult | null {
   if (selectionStart !== selectionEnd) return null;
-  const lineStart = value.lastIndexOf("\n", selectionStart - 1) + 1;
+  const lineStart = selectionStart <= 0 ? 0 : value.lastIndexOf("\n", selectionStart - 1) + 1;
+  // Do not auto-continue list markers inside fenced code blocks
+  if (lineStart > 0) {
+    const priorLines = value.slice(0, lineStart - 1).split(/\r?\n/);
+    const fence = createFenceState();
+    for (const ln of priorLines) {
+      updateFenceState(ln, fence);
+    }
+    if (fence.inFence) return null;
+  }
   const lineEndRaw = value.indexOf("\n", selectionStart);
   const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
 
@@ -357,7 +357,7 @@ export function toggleMarkdownLinePrefix(
   selectionEnd: number,
   prefix: string,
 ): TextEditResult {
-  const lineStart = value.lastIndexOf("\n", selectionStart - 1) + 1;
+  const lineStart = selectionStart <= 0 ? 0 : value.lastIndexOf("\n", selectionStart - 1) + 1;
   const lineEndRaw = value.indexOf("\n", selectionEnd);
   const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
 

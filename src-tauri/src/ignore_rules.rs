@@ -194,10 +194,8 @@ fn parse_gitignore(content: &str) -> Vec<CompiledRule> {
 
         let (negated, rest) = if let Some(after) = trimmed.strip_prefix('!') {
             (true, after)
-        } else if let Some(after) = trimmed.strip_prefix(r"\#") {
-            (false, after)
-        } else if let Some(after) = trimmed.strip_prefix(r"\!") {
-            (false, after)
+        } else if trimmed.starts_with(r"\#") || trimmed.starts_with(r"\!") {
+            (false, &trimmed[1..])
         } else {
             (false, trimmed)
         };
@@ -391,6 +389,18 @@ mod tests {
         assert!(notes_stack.is_gitignored(&root.join("notes/local-1.txt"), false));
         assert!(!root_stack.is_gitignored(&root.join("local-1.txt"), false));
 
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn preserves_escaped_hash_and_bang_gitignore_patterns() {
+        let root = temp_workspace("escaped");
+        fs::write(root.join(".gitignore"), "\\#notes.md\n\\!important.md\n").expect("gi");
+        let stack = IgnoreStack::for_root(&root);
+        assert!(stack.is_gitignored(&root.join("#notes.md"), false));
+        assert!(!stack.is_gitignored(&root.join("notes.md"), false));
+        assert!(stack.is_gitignored(&root.join("!important.md"), false));
+        assert!(!stack.is_gitignored(&root.join("important.md"), false));
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

@@ -1,3 +1,5 @@
+import { createFenceState, findFrontmatterEndLine, updateFenceState } from "./markdownCore";
+
 export interface PanguResult {
   text: string;
   changes: number;
@@ -34,11 +36,12 @@ function spacePlainSegment(segment: string): { text: string; changes: number } {
 // Inline protected constructs in Markdown:
 // 1. Inline code spans (`code` or ``code``)
 // 2. Inline KaTeX math ($...$)
-// 3. Markdown images / links (![alt](url) or [label](url)) -> format label only, protect url
-// 4. Autolinks & bare URLs / emails
-// 5. Raw HTML tags (<tag ...>)
+// 3. WikiLinks ([[Doc#Heading|Alias]]) & GFM Footnote refs/defs ([^id])
+// 4. Markdown images / links (![alt](url) or [label](url)) -> format label only, protect url
+// 5. Autolinks & bare URLs / emails
+// 6. Raw HTML tags (<tag ...>)
 const INLINE_TOKEN_RE =
-  /(`+)([\s\S]*?)\1|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$|(!?)\[([^\]]*)\]\(([^)\n]+)\)|<https?:\/\/[^>\s]+>|https?:\/\/[^\s)>\]]+|mailto:[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>/g;
+  /(`+)([\s\S]*?)\1|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$|\[\[[^[\]\n]+\]\]|\[\^[^\]\s]+\]|(!?)\[([^\]]*)\]\(([^)\n]+)\)|<https?:\/\/[^>\s]+>|https?:\/\/[^\s)>\]]+|mailto:[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>/g;
 
 function spaceMarkdownLine(line: string): { text: string; changes: number } {
   let result = "";
@@ -111,52 +114,30 @@ export function formatPanguSpacing(
 
   let index = 0;
 
-  // 1. Preserve YAML frontmatter at top of document
-  if (lines[0] === "---") {
-    let closeIdx = -1;
-    for (let i = 1; i < lines.length; i += 1) {
-      if (lines[i] === "---" || lines[i] === "...") {
-        closeIdx = i;
-        break;
-      }
+  // 1. Preserve YAML frontmatter at top of document (including trailing-space delimiters)
+  const fmEnd = findFrontmatterEndLine(lines);
+  if (fmEnd > 0) {
+    for (let i = 0; i < fmEnd; i += 1) {
+      outLines.push(lines[i]);
     }
-    if (closeIdx > 0) {
-      for (let i = 0; i <= closeIdx; i += 1) {
-        outLines.push(lines[i]);
-      }
-      index = closeIdx + 1;
-    }
+    index = fmEnd;
   }
 
-  let fenceMarker: string | null = null;
+  const fence = createFenceState();
   let inBlockMath = false;
 
   for (; index < lines.length; index += 1) {
     const line = lines[index];
 
-    // 2. Track fenced code blocks (``` or ~~~)
+    // 2. Track fenced code blocks (``` or ~~~) per CommonMark rules
     if (!inBlockMath) {
-      const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
-      if (fenceMatch) {
-        const marker = fenceMatch[1];
-        if (!fenceMarker) {
-          fenceMarker = marker[0].repeat(marker.length);
-          outLines.push(line);
-          continue;
-        }
-        if (
-          marker[0] === fenceMarker[0] &&
-          marker.length >= fenceMarker.length &&
-          /^\s*(`{3,}|~{3,})\s*$/.test(line)
-        ) {
-          fenceMarker = null;
-          outLines.push(line);
-          continue;
-        }
+      if (updateFenceState(line, fence)) {
+        outLines.push(line);
+        continue;
       }
     }
 
-    if (fenceMarker) {
+    if (fence.inFence) {
       outLines.push(line);
       continue;
     }

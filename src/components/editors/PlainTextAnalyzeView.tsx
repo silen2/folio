@@ -124,9 +124,10 @@ export function PlainTextAnalyzeView({
     if (!tailFollow || subMode !== "log") return;
     const el = logListRef.current;
     if (!el) return;
-    requestAnimationFrame(() => {
+    const rafId = requestAnimationFrame(() => {
       el.scrollTop = el.scrollHeight;
     });
+    return () => cancelAnimationFrame(rafId);
   }, [subMode, tailFollow, value]);
 
   const readerDoc = useMemo(() => {
@@ -419,7 +420,9 @@ export function PlainTextAnalyzeView({
             )}
             {logResult.truncated && (
               <div className="text-log-truncated">
-                {t("结果过多，已截断显示前 2,500 条，请缩小关键词范围")}
+                {tailFollow
+                  ? t("日志较长，Tail -f 已自动聚焦展示最新 2,500 条")
+                  : t("结果过多，已截断显示前 2,500 条，请缩小关键词范围")}
               </div>
             )}
           </div>

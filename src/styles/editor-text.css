@@ -355,7 +355,7 @@
   border-radius: 14px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-xl);
+  box-shadow: var(--shadow-dialog);
   overflow: hidden;
 }
 
@@ -461,7 +461,7 @@
   border-radius: 12px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-xl);
+  box-shadow: var(--shadow-dialog);
 }
 
 .goto-line-input-row {

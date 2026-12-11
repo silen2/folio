@@ -25,38 +25,102 @@ type RawOp =
 
 const MAX_DP_CELLS = 1_500_000;
 
-function computeRawLineOps(leftLines: string[], rightLines: string[]): RawOp[] {
-  let prefix = 0;
-  const minLen = Math.min(leftLines.length, rightLines.length);
-  while (prefix < minLen && leftLines[prefix] === rightLines[prefix]) {
-    prefix += 1;
+function findUniqueLineAnchors(
+  leftLines: string[],
+  l0: number,
+  l1: number,
+  rightLines: string[],
+  r0: number,
+  r1: number,
+): Array<[number, number]> {
+  const leftPos = new Map<string, number>();
+  for (let i = l0; i < l1; i += 1) {
+    const line = leftLines[i];
+    leftPos.set(line, leftPos.has(line) ? -1 : i);
+  }
+  const rightPos = new Map<string, number>();
+  for (let j = r0; j < r1; j += 1) {
+    const line = rightLines[j];
+    const lp = leftPos.get(line);
+    if (lp !== undefined && lp >= 0) {
+      rightPos.set(line, rightPos.has(line) ? -1 : j);
+    }
+  }
+  const pairs: Array<[number, number]> = [];
+  for (let i = l0; i < l1; i += 1) {
+    const line = leftLines[i];
+    if (leftPos.get(line) !== i) continue;
+    const rp = rightPos.get(line);
+    if (rp !== undefined && rp >= 0) {
+      pairs.push([i, rp]);
+    }
+  }
+  if (pairs.length === 0) return [];
+
+  // Longest Increasing Subsequence by right index (O(K log K))
+  const tails: number[] = [];
+  const prev = new Int32Array(pairs.length).fill(-1);
+  for (let idx = 0; idx < pairs.length; idx += 1) {
+    const rVal = pairs[idx][1];
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pairs[tails[mid]][1] < rVal) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[idx] = tails[lo - 1];
+    tails[lo] = idx;
+  }
+  const lis: Array<[number, number]> = [];
+  let cur = tails[tails.length - 1];
+  while (cur >= 0) {
+    lis.push(pairs[cur]);
+    cur = prev[cur];
+  }
+  lis.reverse();
+  return lis;
+}
+
+function diffLineRange(
+  leftLines: string[],
+  leftStart: number,
+  leftEnd: number,
+  rightLines: string[],
+  rightStart: number,
+  rightEnd: number,
+  ops: RawOp[],
+  depth = 0,
+): void {
+  let l0 = leftStart;
+  let r0 = rightStart;
+  while (l0 < leftEnd && r0 < rightEnd && leftLines[l0] === rightLines[r0]) {
+    ops.push({ type: "equal", leftLine: l0 + 1, rightLine: r0 + 1, text: leftLines[l0] });
+    l0 += 1;
+    r0 += 1;
   }
 
   let suffix = 0;
   while (
-    suffix < minLen - prefix &&
-    leftLines[leftLines.length - 1 - suffix] === rightLines[rightLines.length - 1 - suffix]
+    leftEnd - suffix > l0 &&
+    rightEnd - suffix > r0 &&
+    leftLines[leftEnd - 1 - suffix] === rightLines[rightEnd - 1 - suffix]
   ) {
     suffix += 1;
   }
 
-  const ops: RawOp[] = [];
-  for (let i = 0; i < prefix; i += 1) {
-    ops.push({ type: "equal", leftLine: i + 1, rightLine: i + 1, text: leftLines[i] });
-  }
-
-  const midLeft = leftLines.slice(prefix, leftLines.length - suffix);
-  const midRight = rightLines.slice(prefix, rightLines.length - suffix);
-  const m = midLeft.length;
-  const n = midRight.length;
+  const midL1 = leftEnd - suffix;
+  const midR1 = rightEnd - suffix;
+  const m = midL1 - l0;
+  const n = midR1 - r0;
 
   if (m === 0 && n > 0) {
-    for (let j = 0; j < n; j += 1) {
-      ops.push({ type: "insert", rightLine: prefix + j + 1, text: midRight[j] });
+    for (let j = r0; j < midR1; j += 1) {
+      ops.push({ type: "insert", rightLine: j + 1, text: rightLines[j] });
     }
   } else if (n === 0 && m > 0) {
-    for (let i = 0; i < m; i += 1) {
-      ops.push({ type: "delete", leftLine: prefix + i + 1, text: midLeft[i] });
+    for (let i = l0; i < midL1; i += 1) {
+      ops.push({ type: "delete", leftLine: i + 1, text: leftLines[i] });
     }
   } else if (m > 0 && n > 0) {
     if (m * n <= MAX_DP_CELLS) {
@@ -67,7 +131,7 @@ function computeRawLineOps(leftLines: string[], rightLines: string[]): RawOp[] {
         const rowOff = i * cols;
         const nextRowOff = (i + 1) * cols;
         for (let j = n - 1; j >= 0; j -= 1) {
-          if (midLeft[i] === midRight[j]) {
+          if (leftLines[l0 + i] === rightLines[r0 + j]) {
             dp[rowOff + j] = dp[nextRowOff + j + 1] + 1;
           } else {
             const down = dp[nextRowOff + j];
@@ -80,48 +144,81 @@ function computeRawLineOps(leftLines: string[], rightLines: string[]): RawOp[] {
       let i = 0;
       let j = 0;
       while (i < m && j < n) {
-        if (midLeft[i] === midRight[j]) {
+        if (leftLines[l0 + i] === rightLines[r0 + j]) {
           ops.push({
             type: "equal",
-            leftLine: prefix + i + 1,
-            rightLine: prefix + j + 1,
-            text: midLeft[i],
+            leftLine: l0 + i + 1,
+            rightLine: r0 + j + 1,
+            text: leftLines[l0 + i],
           });
           i += 1;
           j += 1;
         } else if (dp[(i + 1) * cols + j] >= dp[i * cols + j + 1]) {
-          ops.push({ type: "delete", leftLine: prefix + i + 1, text: midLeft[i] });
+          ops.push({ type: "delete", leftLine: l0 + i + 1, text: leftLines[l0 + i] });
           i += 1;
         } else {
-          ops.push({ type: "insert", rightLine: prefix + j + 1, text: midRight[j] });
+          ops.push({ type: "insert", rightLine: r0 + j + 1, text: rightLines[r0 + j] });
           j += 1;
         }
       }
       while (i < m) {
-        ops.push({ type: "delete", leftLine: prefix + i + 1, text: midLeft[i] });
+        ops.push({ type: "delete", leftLine: l0 + i + 1, text: leftLines[l0 + i] });
         i += 1;
       }
       while (j < n) {
-        ops.push({ type: "insert", rightLine: prefix + j + 1, text: midRight[j] });
+        ops.push({ type: "insert", rightLine: r0 + j + 1, text: rightLines[r0 + j] });
         j += 1;
       }
     } else {
-      // Fast linear fallback for enormous files (>1,200 x 1,200 changed lines)
-      for (let i = 0; i < m; i += 1) {
-        ops.push({ type: "delete", leftLine: prefix + i + 1, text: midLeft[i] });
-      }
-      for (let j = 0; j < n; j += 1) {
-        ops.push({ type: "insert", rightLine: prefix + j + 1, text: midRight[j] });
+      // Patience-style unique-line anchors break large diffs into small exact-DP slices
+      const anchors =
+        depth < 8 ? findUniqueLineAnchors(leftLines, l0, midL1, rightLines, r0, midR1) : [];
+      if (anchors.length > 0) {
+        let curL = l0;
+        let curR = r0;
+        for (const [al, ar] of anchors) {
+          diffLineRange(leftLines, curL, al, rightLines, curR, ar, ops, depth + 1);
+          ops.push({ type: "equal", leftLine: al + 1, rightLine: ar + 1, text: leftLines[al] });
+          curL = al + 1;
+          curR = ar + 1;
+        }
+        diffLineRange(leftLines, curL, midL1, rightLines, curR, midR1, ops, depth + 1);
+      } else {
+        // Fallback for non-unique large files: preserve equal aligned lines instead of marking all modified
+        const common = Math.min(m, n);
+        for (let k = 0; k < common; k += 1) {
+          if (leftLines[l0 + k] === rightLines[r0 + k]) {
+            ops.push({
+              type: "equal",
+              leftLine: l0 + k + 1,
+              rightLine: r0 + k + 1,
+              text: leftLines[l0 + k],
+            });
+          } else {
+            ops.push({ type: "delete", leftLine: l0 + k + 1, text: leftLines[l0 + k] });
+            ops.push({ type: "insert", rightLine: r0 + k + 1, text: rightLines[r0 + k] });
+          }
+        }
+        for (let k = common; k < m; k += 1) {
+          ops.push({ type: "delete", leftLine: l0 + k + 1, text: leftLines[l0 + k] });
+        }
+        for (let k = common; k < n; k += 1) {
+          ops.push({ type: "insert", rightLine: r0 + k + 1, text: rightLines[r0 + k] });
+        }
       }
     }
   }
 
   for (let k = 0; k < suffix; k += 1) {
-    const lIdx = leftLines.length - suffix + k;
-    const rIdx = rightLines.length - suffix + k;
+    const lIdx = midL1 + k;
+    const rIdx = midR1 + k;
     ops.push({ type: "equal", leftLine: lIdx + 1, rightLine: rIdx + 1, text: leftLines[lIdx] });
   }
+}
 
+function computeRawLineOps(leftLines: string[], rightLines: string[]): RawOp[] {
+  const ops: RawOp[] = [];
+  diffLineRange(leftLines, 0, leftLines.length, rightLines, 0, rightLines.length, ops, 0);
   return ops;
 }
 

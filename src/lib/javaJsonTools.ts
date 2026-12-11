@@ -53,12 +53,14 @@ function toJavaFieldName(rawKey: string, convertCamel: boolean): string {
           .slice(1)
           .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
           .join("");
+    } else {
+      name = name.replace(/[^A-Za-z0-9_$]/g, "_");
     }
   } else {
     name = name.replace(/[^A-Za-z0-9_$]/g, "_");
   }
-  if (!name || /^\d/.test(name)) {
-    name = `field_${name || "value"}`;
+  if (!name || /^_+$/.test(name) || /^\d/.test(name)) {
+    name = `field_${!name || /^_+$/.test(name) ? "value" : name}`;
   }
   if (JAVA_KEYWORDS.has(name)) {
     name = `${name}Value`;

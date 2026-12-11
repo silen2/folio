@@ -315,9 +315,10 @@ export function updateCsvLocalizationCell(
   }
   if (keyIdx < 0) keyIdx = 0;
 
-  // Ensure any updated language columns exist in header row
-  for (const lang of Object.keys(options.updates)) {
-    if (!headers.includes(lang)) {
+  // Only append missing language columns when the user actually entered a non-empty value,
+  // preventing multi-CSV bindings with different schemas from polluting sibling CSV files.
+  for (const [lang, val] of Object.entries(options.updates)) {
+    if (!headers.includes(lang) && val.length > 0) {
       headers.push(lang);
       rows[0].push(lang);
     }

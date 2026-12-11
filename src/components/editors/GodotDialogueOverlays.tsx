@@ -279,7 +279,11 @@ export function CsvBindingModal({
                 <select
                   id="godot-csv-key-col"
                   className="godot-select"
-                  value={config.keyColumn ?? locIndex.keyColumn}
+                  value={
+                    config.keyColumn && locIndex.availableColumns.includes(config.keyColumn)
+                      ? config.keyColumn
+                      : locIndex.keyColumn
+                  }
                   onChange={(e) => onChangeConfig({ ...config, keyColumn: e.target.value })}
                 >
                   {locIndex.availableColumns.map((col) => (
@@ -326,6 +330,8 @@ export function CsvBindingModal({
                 ...config,
                 files: [],
                 folders: [],
+                keyColumn: undefined,
+                activeLang: undefined,
               })
             }
           >
@@ -349,7 +355,11 @@ export interface CsvTranslationEditModalProps {
   entry?: LocalizationEntry;
   langColumns: string[];
   boundFiles: FileNode[];
-  onSave: (targetFilePath: string, updates: Record<string, string>, createIfMissing: boolean) => Promise<void>;
+  onSave: (
+    targetFilePath: string,
+    updates: Record<string, string>,
+    createIfMissing: boolean,
+  ) => Promise<boolean | void>;
   onOpenInCsv?: (filePath: string, line: number) => void;
   onClose: () => void;
   t: Translator;
@@ -380,15 +390,17 @@ export function CsvTranslationEditModal({
     if (!targetPath || saving) return;
     setSaving(true);
     try {
-      await onSave(targetPath, values, isNew);
-      onClose();
+      const ok = await onSave(targetPath, values, isNew);
+      if (ok !== false) {
+        onClose();
+      }
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <Modal onClose={onClose}>
+    <Modal onClose={onClose} disableEscape={saving}>
       <div
         className="dialog-card godot-edit-dialog"
         role="dialog"
@@ -604,7 +616,9 @@ export function DialoguePlaythroughModal({
             <button
               type="button"
               className="tool-btn"
+              disabled={!target}
               onClick={() => {
+                if (!target) return;
                 onLocateNode(currentId);
                 onClose();
               }}
@@ -615,7 +629,7 @@ export function DialoguePlaythroughModal({
           </div>
         </div>
 
-        {step && (
+        {step ? (
           <div className="godot-playtest-stage">
             {step.speaker && <div className="godot-playtest-speaker">{step.speaker}</div>}
             <div className="godot-playtest-box">
@@ -666,9 +680,21 @@ export function DialoguePlaythroughModal({
                   <ArrowRight size={13} strokeWidth={2} />
                 </button>
               </div>
+            ) : step.nextId ? (
+              <div className="godot-playtest-end is-broken" role="alert">
+                <AlertTriangle size={13} strokeWidth={2} />
+                <span>{t("目标节点不存在：{id}", { id: step.nextId })}</span>
+              </div>
             ) : (
               <div className="godot-playtest-end">{t("对话结束")}</div>
             )}
+          </div>
+        ) : (
+          <div className="godot-playtest-stage">
+            <div className="godot-playtest-end is-broken" role="alert">
+              <AlertTriangle size={13} strokeWidth={2} />
+              <span>{t("当前对话节点已不存在，请返回上一步或重头开始")}</span>
+            </div>
           </div>
         )}
       </div>

@@ -147,6 +147,17 @@ const rainbowBracketsPlugin = ViewPlugin.fromClass(
           else if (ch === '"') inString = false;
           continue;
         }
+        if (ch === "/" && text[i + 1] === "/") {
+          i += 2;
+          while (i < text.length && text[i] !== "\n") i += 1;
+          continue;
+        }
+        if (ch === "/" && text[i + 1] === "*") {
+          i += 2;
+          while (i + 1 < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+          i = Math.min(text.length, i + 1);
+          continue;
+        }
         if (ch === '"') {
           inString = true;
           continue;
@@ -326,6 +337,17 @@ export function foldJsonToDepth(view: EditorView, targetDepth: number): void {
       else if (ch === '"') inString = false;
       continue;
     }
+    if (ch === "/" && text[i + 1] === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+      i = Math.min(text.length, i + 1);
+      continue;
+    }
     if (ch === '"') {
       inString = true;
       continue;
@@ -394,11 +416,13 @@ export function JsonEditor({
     return true;
   }, []);
 
-  const lfValue = useMemo(() => value.replace(/\r\n/g, "\n"), [value]);
+  const lfValue = useMemo(() => (value.includes("\r\n") ? value.replace(/\r\n/g, "\n") : value), [value]);
   const lineEndingRef = useRef<"\r\n" | "\n">(value.includes("\r\n") ? "\r\n" : "\n");
-  useEffect(() => {
-    lineEndingRef.current = value.includes("\r\n") ? "\r\n" : "\n";
-  }, [value]);
+  if (value.includes("\r\n")) {
+    lineEndingRef.current = "\r\n";
+  } else if (value.includes("\n") && !value.includes("\r\n")) {
+    lineEndingRef.current = "\n";
+  }
   const lfValueRef = useRef(lfValue);
   lfValueRef.current = lfValue;
   const onChangeRef = useRef(onChange);
@@ -413,9 +437,9 @@ export function JsonEditor({
   const [queryBarOpen, setQueryBarOpen] = useState(false);
   const [jsonPathQuery, setJsonPathQuery] = useState("");
   const [copiedPath, setCopiedPath] = useState(false);
-  const flexibleParsed = useMemo(() => parseJsonFlexible(value, filePath), [filePath, value]);
+  const flexibleParsed = useMemo(() => parseJsonFlexible(lfValue, filePath), [filePath, lfValue]);
   const [diagnostic, setDiagnostic] = useState<JsonDiagnostic | null>(() =>
-    flexibleParsed.dialect !== "jsonl" ? diagnoseJsonSyntax(value, filePath) : null,
+    flexibleParsed.dialect !== "jsonl" ? diagnoseJsonSyntax(lfValue, filePath) : null,
   );
   const [manualSchemaPath, setManualSchemaPath] = useState<string | null>(() =>
     loadStoredSchemaBinding(filePath),
@@ -435,12 +459,27 @@ export function JsonEditor({
   const tRef = useRef(t);
   tRef.current = t;
 
+  const prevFilePathRef = useRef(filePath);
   useEffect(() => {
+    lineEndingRef.current = value.includes("\r\n") ? "\r\n" : "\n";
+    const fileChanged = prevFilePathRef.current !== filePath;
+    prevFilePathRef.current = filePath;
+    if (!fileChanged) return;
     setManualSchemaPath(loadStoredSchemaBinding(filePath));
     setLoadedSchema(null);
     setSchemaLoadError(null);
     setSchemaIssues([]);
     setActiveIssueIdx(0);
+    setConvertModalOpen(false);
+    setYamlInput("");
+    setQueryInput("");
+    setJavaModalOpen(false);
+    setQueryBarOpen(false);
+    setJsonPathQuery("");
+    setToolsMenuOpen(false);
+    setSchemaMenuOpen(false);
+    setDiagnostic(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filePath]);
 
   const declaredSchemaRef = useMemo(() => extractDeclaredSchemaRef(value), [value]);
@@ -523,16 +562,16 @@ export function JsonEditor({
     workspaceRoot,
   ]);
 
-  // Debounced live syntax & JSON Schema diagnostic
+  // Debounced live syntax & JSON Schema diagnostic (always run on LF-normalized text so offsets match CM6 doc)
   useEffect(() => {
     const delayMs = fastMode ? 500 : 140;
     const timer = window.setTimeout(() => {
       const syntaxDiag =
-        flexibleParsed.dialect !== "jsonl" ? diagnoseJsonSyntax(value, filePath) : null;
+        flexibleParsed.dialect !== "jsonl" ? diagnoseJsonSyntax(lfValue, filePath) : null;
       setDiagnostic(syntaxDiag);
       if (!fastMode && !syntaxDiag && loadedSchema?.schema && flexibleParsed.ok) {
         try {
-          const issues = validateJsonAgainstSchema(value, flexibleParsed.data, loadedSchema.schema);
+          const issues = validateJsonAgainstSchema(lfValue, flexibleParsed.data, loadedSchema.schema);
           setSchemaIssues(issues);
           setActiveIssueIdx((prev) => (issues.length === 0 ? 0 : Math.min(prev, issues.length - 1)));
         } catch {
@@ -543,7 +582,7 @@ export function JsonEditor({
       }
     }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [fastMode, filePath, flexibleParsed, loadedSchema, value]);
+  }, [fastMode, filePath, flexibleParsed, lfValue, loadedSchema]);
 
   const jsonPathEval = useMemo(() => {
     if (!queryBarOpen || !flexibleParsed.ok || !jsonPathQuery.trim()) {
@@ -577,26 +616,29 @@ export function JsonEditor({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (document.querySelector(".modal-backdrop")) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
         setToolsMenuOpen(false);
         setSchemaMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [schemaMenuOpen, toolsMenuOpen]);
 
   const escapedPayloadDetected = useMemo(
-    () => !diagnostic && isEscapedJsonStringPayload(value),
-    [diagnostic, value],
+    () => !diagnostic && isEscapedJsonStringPayload(lfValue),
+    [diagnostic, lfValue],
   );
 
   const breadcrumbs = useMemo(
-    () => jsonPathAtOffset(value, cursorOffset),
-    [cursorOffset, value],
+    () => jsonPathAtOffset(lfValue, cursorOffset),
+    [cursorOffset, lfValue],
   );
   const fullPath = breadcrumbs.at(-1)?.path ?? "$";
 

@@ -18,6 +18,12 @@
   padding: 0 14px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.csv-filter-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .csv-filter-icon {
@@ -593,7 +599,7 @@
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-muted);
-  background: var(--bg-subtle);
+  background: var(--bg-surface-subtle);
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
   padding: 1px 5px;
@@ -611,7 +617,7 @@
   align-items: center;
   gap: 4px;
   padding: 4px 10px;
-  background: var(--bg-subtle);
+  background: var(--bg-surface-subtle);
   border-top: 1px solid var(--border-subtle);
   overflow-x: auto;
   flex-shrink: 0;
@@ -687,6 +693,7 @@
 
 .csv-ref-popover {
   width: min(440px, 90vw);
+  max-width: none;
   max-height: 70vh;
   display: flex;
   flex-direction: column;

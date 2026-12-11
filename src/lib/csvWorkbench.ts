@@ -428,7 +428,7 @@ export function analyzeLocalizationCsv(
 
       filledCounts.set(langKey, (filledCounts.get(langKey) ?? 0) + 1);
 
-      if (options.baseLangKey && langKey !== options.baseLangKey && basePlaceholders.length > 0) {
+      if (options.baseLangKey && langKey !== options.baseLangKey && baseText.trim().length > 0) {
         const targetPlaceholders = extractPlaceholders(cellText);
         const missingPh = basePlaceholders.filter((p) => !targetPlaceholders.includes(p));
         const extraPh = targetPlaceholders.filter((p) => !basePlaceholders.includes(p));
@@ -640,7 +640,9 @@ export function batchReplaceCsvCells(
         }
       } else if (matcher) {
         matcher.lastIndex = 0;
-        const nextVal = currentVal.replace(matcher, options.replace);
+        const nextVal = options.regex
+          ? currentVal.replace(matcher, options.replace)
+          : currentVal.replace(matcher, () => options.replace);
         if (nextVal !== currentVal) {
           next[k] = nextVal;
           mutated = true;
@@ -735,15 +737,38 @@ function formatSqlIdentifier(name: string): string {
   return `\`${cleaned.replace(/`/g, "``")}\``;
 }
 
+function isSqlSafeNumericLiteral(trimmed: string): boolean {
+  if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) return false;
+  if (trimmed.includes(".")) {
+    return Number.isFinite(Number(trimmed));
+  }
+  // Signed 64-bit BIGINT bounds: [-9223372036854775808, 9223372036854775807]
+  if (trimmed.length > 20) return false;
+  try {
+    const val = BigInt(trimmed);
+    return val >= -9223372036854775808n && val <= 9223372036854775807n;
+  } catch {
+    return false;
+  }
+}
+
+function escapeSqlStringValue(raw: string): string {
+  return raw
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "''")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n");
+}
+
 function formatSqlLiteral(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed || isSqlNullCell(trimmed)) return "NULL";
   if (trimmed === "true" || trimmed === "false") return trimmed.toUpperCase();
-  // Safe integers/decimals (including 18-19 digit Snowflake IDs as exact unquoted SQL BIGINT literals)
-  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) {
+  // Safe integers/decimals (including 18-19 digit Snowflake IDs within signed 64-bit BIGINT range)
+  if (isSqlSafeNumericLiteral(trimmed)) {
     return trimmed;
   }
-  return `'${raw.replace(/'/g, "''")}'`;
+  return `'${escapeSqlStringValue(raw)}'`;
 }
 
 export function exportCsvToSqlInsert(
@@ -806,7 +831,8 @@ export function exportCsvToSqlUpdate(
         })
         .join(", ");
       const pkLiteral = formatSqlLiteral(row[pkCol] ?? "");
-      return `UPDATE ${tbl} SET ${assignments} WHERE ${pkSql} = ${pkLiteral};`;
+      const whereClause = pkLiteral === "NULL" ? `${pkSql} IS NULL` : `${pkSql} = ${pkLiteral}`;
+      return `UPDATE ${tbl} SET ${assignments} WHERE ${whereClause};`;
     })
     .join("\n");
 }
@@ -828,6 +854,24 @@ function inferJsonCellValue(raw: string): unknown {
   return raw;
 }
 
+function disambiguateHeaders(rawHeaders: readonly string[]): string[] {
+  const used = new Set<string>();
+  return rawHeaders.map((raw) => {
+    if (!used.has(raw)) {
+      used.add(raw);
+      return raw;
+    }
+    let suffix = 2;
+    let candidate = `${raw} (${suffix})`;
+    while (used.has(candidate)) {
+      suffix += 1;
+      candidate = `${raw} (${suffix})`;
+    }
+    used.add(candidate);
+    return candidate;
+  });
+}
+
 export function exportCsvToJson(
   table: CsvTable,
   rows: CsvGridRow[],
@@ -840,9 +884,10 @@ export function exportCsvToJson(
 ): string {
   const keys =
     options.includeKeys && options.includeKeys.length > 0 ? options.includeKeys : table.keys;
+  const uniqueHeaders = disambiguateHeaders(table.headers);
   const headerOf = (k: string) => {
     const idx = table.keys.indexOf(k);
-    return idx >= 0 ? table.headers[idx] : k;
+    return idx >= 0 ? uniqueHeaders[idx] : k;
   };
   const cellValue = (raw: string) => (options.inferTypes ? inferJsonCellValue(raw) : raw);
 
@@ -931,27 +976,29 @@ export function computeCsvTableDiff(
   rightTable: CsvTable,
   keyColumnHeader?: string | null,
 ): CsvTableDiffResult {
+  const leftHeaders = disambiguateHeaders(leftTable.headers);
+  const rightHeaders = disambiguateHeaders(rightTable.headers);
   const leftHeaderMap = new Map<string, string>();
-  leftTable.headers.forEach((h, idx) => leftHeaderMap.set(h, leftTable.keys[idx]));
+  leftHeaders.forEach((h, idx) => leftHeaderMap.set(h, leftTable.keys[idx]));
   const rightHeaderMap = new Map<string, string>();
-  rightTable.headers.forEach((h, idx) => rightHeaderMap.set(h, rightTable.keys[idx]));
+  rightHeaders.forEach((h, idx) => rightHeaderMap.set(h, rightTable.keys[idx]));
 
-  const headers: string[] = [...leftTable.headers];
+  const headers: string[] = [...leftHeaders];
   const addedCols: string[] = [];
   const removedCols: string[] = [];
-  for (const h of rightTable.headers) {
+  for (const h of rightHeaders) {
     if (!leftHeaderMap.has(h)) {
       headers.push(h);
       addedCols.push(h);
     }
   }
-  for (const h of leftTable.headers) {
+  for (const h of leftHeaders) {
     if (!rightHeaderMap.has(h)) {
       removedCols.push(h);
     }
   }
 
-  const sharedKeyCandidates = leftTable.headers.filter((h) => rightHeaderMap.has(h));
+  const sharedKeyCandidates = leftHeaders.filter((h) => rightHeaderMap.has(h));
   let activeKeyHeader: string | null = null;
   if (keyColumnHeader === undefined) {
     // Auto-select obvious primary key column if present and mostly unique
@@ -1168,10 +1215,9 @@ export function formatColumnAsSqlInClause(
     return { sql: "", count: 0, isNumeric: false };
   }
 
-  // Numeric unless a value has leading zeros like "00123" or non-numeric chars;
-  // 16-20 digit Snowflake BIGINT IDs stay unquoted exact SQL numeric literals!
-  const allNumeric = values.every((v) => /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(v));
-  const formatted = values.map((v) => (allNumeric ? v : `'${v.replace(/'/g, "''")}'`));
+  // Numeric unless a value has leading zeros like "00123", non-numeric chars, or overflows 64-bit BIGINT
+  const allNumeric = values.every((v) => isSqlSafeNumericLiteral(v));
+  const formatted = values.map((v) => (allNumeric ? v : `'${escapeSqlStringValue(v)}'`));
   const clause = `IN (${formatted.join(", ")})`;
   const prefix = options?.columnName?.trim()
     ? `${formatSqlIdentifier(options.columnName.trim())} `

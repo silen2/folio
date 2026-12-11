@@ -8,7 +8,7 @@ export interface EntryModalProps {
   mode: "create" | "rename";
   initialName?: string;
   initialKind?: EntryKind;
-  onConfirm: (name: string, kind: EntryKind) => void;
+  onConfirm: (name: string, kind: EntryKind) => void | Promise<void>;
   onCancel: () => void;
   t: Translator;
 }
@@ -31,16 +31,22 @@ export function EntryModal({
 }: EntryModalProps) {
   const [name, setName] = useState(initialName);
   const [kind, setKind] = useState<EntryKind>(initialKind);
+  const [submitting, setSubmitting] = useState(false);
   const isCreate = mode === "create";
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim()) return;
-    onConfirm(name.trim(), kind);
+    if (!name.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      await onConfirm(name.trim(), kind);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
-    <Modal onClose={onCancel}>
+    <Modal onClose={onCancel} disableEscape={submitting}>
       <form
         className="dialog-card dialog-form"
         role="dialog"
@@ -96,10 +102,10 @@ export function EntryModal({
         )}
 
         <div className="dialog-actions">
-          <button type="button" className="btn" onClick={onCancel}>
+          <button type="button" className="btn" disabled={submitting} onClick={onCancel}>
             {t("取消")}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!name.trim()}>
+          <button type="submit" className="btn btn-primary" disabled={!name.trim() || submitting}>
             {t(isCreate ? "新建" : "重命名")}
           </button>
         </div>

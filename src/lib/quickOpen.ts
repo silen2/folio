@@ -1,6 +1,6 @@
 import { match as matchPinyin } from "pinyin-pro";
 import type { FileKind, FileNode } from "../types/workspace";
-import { relativePath } from "./paths";
+import { normalizePathKey, relativePath, samePath } from "./paths";
 
 export interface QuickOpenFile {
   node: FileNode;
@@ -151,12 +151,21 @@ export function rankQuickOpenFiles(
   const { activePath, openPaths, recentOrder, limit = 80 } = options;
   const tokens = query.trim().split(/\s+/).filter(Boolean);
 
+  const normalizedOpenPaths = new Set<string>();
+  openPaths.forEach((p) => normalizedOpenPaths.add(normalizePathKey(p)));
+  const normalizedRecentOrder = new Map<string, number>();
+  recentOrder.forEach((rank, p) => {
+    const key = normalizePathKey(p);
+    if (!normalizedRecentOrder.has(key)) normalizedRecentOrder.set(key, rank);
+  });
+
   if (tokens.length === 0) {
     return [...files]
       .map((file) => {
-        const isActive = activePath === file.node.path;
-        const isOpen = openPaths.has(file.node.path);
-        const recentRank = recentOrder.get(file.node.path);
+        const key = normalizePathKey(file.node.path);
+        const isActive = samePath(activePath, file.node.path);
+        const isOpen = normalizedOpenPaths.has(key);
+        const recentRank = normalizedRecentOrder.get(key);
         // Active & recently visited / open tabs float right to the top
         let score = 0;
         if (isActive) score += 200;
@@ -217,9 +226,10 @@ export function rankQuickOpenFiles(
 
     if (!allTokensMatched) continue;
 
-    const isActive = activePath === file.node.path;
-    const isOpen = openPaths.has(file.node.path);
-    const recentRank = recentOrder.get(file.node.path);
+    const key = normalizePathKey(file.node.path);
+    const isActive = samePath(activePath, file.node.path);
+    const isOpen = normalizedOpenPaths.has(key);
+    const recentRank = normalizedRecentOrder.get(key);
     if (isOpen) totalScore += 14;
     if (recentRank !== undefined) {
       totalScore += Math.max(2, 16 - recentRank);

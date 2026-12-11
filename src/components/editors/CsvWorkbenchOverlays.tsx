@@ -379,6 +379,7 @@ export interface CsvCleaningModalProps {
   displayedRows: CsvGridRow[];
   initialColKey: string;
   onApplyTable: (next: CsvTable, feedback: string) => void;
+  onNotify?: (message: string, tone?: "info" | "success" | "warning") => void;
   onClose: () => void;
   t: Translator;
 }
@@ -388,6 +389,7 @@ export function CsvCleaningModal({
   displayedRows,
   initialColKey,
   onApplyTable,
+  onNotify,
   onClose,
   t,
 }: CsvCleaningModalProps) {
@@ -432,6 +434,10 @@ export function CsvCleaningModal({
     });
     if (res.error) {
       setErrorMsg(res.error);
+      return;
+    }
+    if (res.replacedCount === 0) {
+      onNotify?.(t("已更新 {count} 个单元格", { count: 0 }), "info");
       return;
     }
     onApplyTable(res.table, t("已更新 {count} 个单元格", { count: res.replacedCount }));
@@ -585,7 +591,7 @@ export function CsvCleaningModal({
                   onClick={() => {
                     const res = deduplicateCsvByColumn(table, cleanCol);
                     if (res.removedCount === 0) {
-                      onApplyTable(table, t("没有发现重复行"));
+                      onNotify?.(t("没有发现重复行"), "info");
                     } else {
                       onApplyTable(
                         res.table,
@@ -603,10 +609,14 @@ export function CsvCleaningModal({
                   className="btn btn-sm"
                   onClick={() => {
                     const res = trimCsvWhitespace(table);
-                    onApplyTable(
-                      res.table,
-                      t("已清理 {count} 个单元格的空白", { count: res.changedCells }),
-                    );
+                    if (res.changedCells === 0) {
+                      onNotify?.(t("已清理 {count} 个单元格的空白", { count: 0 }), "info");
+                    } else {
+                      onApplyTable(
+                        res.table,
+                        t("已清理 {count} 个单元格的空白", { count: res.changedCells }),
+                      );
+                    }
                   }}
                 >
                   <span>{t("清理首尾空白 (Trim)")}</span>
@@ -616,10 +626,14 @@ export function CsvCleaningModal({
                   className="btn btn-sm"
                   onClick={() => {
                     const res = removeEmptyCsvRows(table);
-                    onApplyTable(
-                      res.table,
-                      t("已删除 {count} 个空行", { count: res.removedCount }),
-                    );
+                    if (res.removedCount === 0) {
+                      onNotify?.(t("已删除 {count} 个空行", { count: 0 }), "info");
+                    } else {
+                      onApplyTable(
+                        res.table,
+                        t("已删除 {count} 个空行", { count: res.removedCount }),
+                      );
+                    }
                   }}
                 >
                   <span>{t("删除全空行")}</span>
@@ -634,7 +648,11 @@ export function CsvCleaningModal({
                     className="btn btn-sm"
                     onClick={() => {
                       const res = transformCsvColumnValues(table, cleanCol, "upper", "", visibleRowIdSet);
-                      onApplyTable(res.table, t("已更新 {count} 个单元格", { count: res.changedCells }));
+                      if (res.changedCells === 0) {
+                        onNotify?.(t("已更新 {count} 个单元格", { count: 0 }), "info");
+                      } else {
+                        onApplyTable(res.table, t("已更新 {count} 个单元格", { count: res.changedCells }));
+                      }
                     }}
                   >
                     {t("转大写")}
@@ -644,7 +662,11 @@ export function CsvCleaningModal({
                     className="btn btn-sm"
                     onClick={() => {
                       const res = transformCsvColumnValues(table, cleanCol, "lower", "", visibleRowIdSet);
-                      onApplyTable(res.table, t("已更新 {count} 个单元格", { count: res.changedCells }));
+                      if (res.changedCells === 0) {
+                        onNotify?.(t("已更新 {count} 个单元格", { count: 0 }), "info");
+                      } else {
+                        onApplyTable(res.table, t("已更新 {count} 个单元格", { count: res.changedCells }));
+                      }
                     }}
                   >
                     {t("转小写")}
@@ -662,7 +684,11 @@ export function CsvCleaningModal({
                     disabled={!affixText}
                     onClick={() => {
                       const res = transformCsvColumnValues(table, cleanCol, "prefix", affixText, visibleRowIdSet);
-                      onApplyTable(res.table, t("已更新 {count} 个单元格", { count: res.changedCells }));
+                      if (res.changedCells === 0) {
+                        onNotify?.(t("已更新 {count} 个单元格", { count: 0 }), "info");
+                      } else {
+                        onApplyTable(res.table, t("已更新 {count} 个单元格", { count: res.changedCells }));
+                      }
                     }}
                   >
                     {t("添加前缀")}
@@ -673,7 +699,11 @@ export function CsvCleaningModal({
                     disabled={!affixText}
                     onClick={() => {
                       const res = transformCsvColumnValues(table, cleanCol, "suffix", affixText, visibleRowIdSet);
-                      onApplyTable(res.table, t("已更新 {count} 个单元格", { count: res.changedCells }));
+                      if (res.changedCells === 0) {
+                        onNotify?.(t("已更新 {count} 个单元格", { count: 0 }), "info");
+                      } else {
+                        onApplyTable(res.table, t("已更新 {count} 个单元格", { count: res.changedCells }));
+                      }
                     }}
                   >
                     {t("添加后缀")}

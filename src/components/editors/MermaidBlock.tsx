@@ -123,10 +123,26 @@ function namespaceSvgIds(svgMarkup: string, prefix: string): string {
     const nextId = `${prefix}${oldId}`;
     const escaped = oldId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     out = out
-      .replace(new RegExp(`\\bid="${escaped}"`, "g"), `id="${nextId}"`)
-      .replace(new RegExp(`url\\(#${escaped}\\)`, "g"), `url(#${nextId})`)
-      .replace(new RegExp(`(xlink:)?href="#${escaped}"`, "g"), `$1href="#${nextId}"`);
+      .replace(new RegExp(`\\bid="${escaped}"`, "g"), () => `id="${nextId}"`)
+      .replace(new RegExp(`url\\(#${escaped}\\)`, "g"), () => `url(#${nextId})`)
+      .replace(
+        new RegExp(`(xlink:)?href="#${escaped}"`, "g"),
+        (_whole, xlinkPrefix?: string) => `${xlinkPrefix ?? ""}href="#${nextId}"`,
+      );
   }
+  // Rewrite Mermaid v12 scoped CSS ID selectors inside <style> blocks (e.g. `#folio-mermaid-N ...`)
+  out = out.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_whole, attrs: string, css: string) => {
+    let rewritten = css;
+    for (const oldId of ids) {
+      const nextId = `${prefix}${oldId}`;
+      const escaped = oldId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      rewritten = rewritten.replace(
+        new RegExp(`#${escaped}(?=[\\s{:.,>+~\\[])`, "g"),
+        () => `#${nextId}`,
+      );
+    }
+    return `<style${attrs}>${rewritten}</style>`;
+  });
   return out;
 }
 
@@ -266,7 +282,9 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
     if (!lightboxOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();
+        event.stopImmediatePropagation();
         setLightboxOpen(false);
       } else if (event.key === "+" || event.key === "=") {
         event.preventDefault();
@@ -280,8 +298,8 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
         setOffset({ x: 0, y: 0 });
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [lightboxOpen]);
 
   const handleCopy = async () => {
@@ -488,7 +506,7 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
           <div className="mermaid-lightbox-toolbar">
             <button
               type="button"
-              className="btn ghost sm"
+              className="btn btn-ghost btn-sm"
               aria-label={t("缩小")}
               onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
             >
@@ -497,7 +515,7 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
             <span className="mermaid-lightbox-zoom">{Math.round(zoom * 100)}%</span>
             <button
               type="button"
-              className="btn ghost sm"
+              className="btn btn-ghost btn-sm"
               aria-label={t("放大")}
               onClick={() => setZoom((z) => Math.min(5, Number((z + 0.25).toFixed(2))))}
             >
@@ -505,7 +523,7 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
             </button>
             <button
               type="button"
-              className="btn ghost sm"
+              className="btn btn-ghost btn-sm"
               title={t("复位视图")}
               onClick={() => {
                 setZoom(1);
@@ -518,7 +536,7 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
             <span className="topbar-divider" aria-hidden="true" />
             <button
               type="button"
-              className="btn ghost sm"
+              className="btn btn-ghost btn-sm"
               onClick={() => void handleExportSvg()}
             >
               <Download size={13.5} strokeWidth={1.9} />
@@ -526,7 +544,7 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
             </button>
             <button
               type="button"
-              className="btn ghost sm"
+              className="btn btn-ghost btn-sm"
               onClick={() => void handleExportPng()}
             >
               <ImageIcon size={13.5} strokeWidth={1.9} />

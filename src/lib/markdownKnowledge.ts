@@ -12,6 +12,7 @@ import {
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
   slugifyHeading,
+  stripMarkdownHeadingInline,
   updateFenceState,
   type MarkdownHeadingItem,
 } from "./markdownCore";
@@ -105,31 +106,47 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
   const minLevel = Math.min(...effective.map((h) => h.level));
   const tocLines = effective.map((h) => {
     const indent = "  ".repeat(Math.max(0, h.level - minLevel));
-    const anchor = h.slug || encodeURIComponent(h.text);
-    return `${indent}- [${h.text}](#${anchor})`;
+    const safeLabel = stripMarkdownHeadingInline(h.text).replace(/([[\]])/g, "\\$1");
+    const anchor = h.slug || encodeURIComponent(safeLabel);
+    return `${indent}- [${safeLabel}](#${anchor})`;
   });
   const block = `${TOC_START_MARKER}${eol}${tocLines.join(eol)}${eol}${TOC_END_MARKER}`;
 
-  const startIdx = markdown.indexOf(TOC_START_MARKER);
-  const endIdx = markdown.indexOf(TOC_END_MARKER);
-  if (startIdx >= 0 && endIdx > startIdx) {
-    const updated =
-      markdown.slice(0, startIdx) + block + markdown.slice(endIdx + TOC_END_MARKER.length);
-    return { text: updated, headingCount: effective.length };
+  // Scan lines skipping fenced code blocks for existing TOC markers or [[TOC]] placeholder
+  const lines = markdown.split(/\r?\n/);
+  const fmEnd = findFrontmatterEndLine(lines);
+  const fence = createFenceState();
+  let tocStartLine = -1;
+  let tocEndLine = -1;
+  let placeholderLine = -1;
+
+  for (let i = fmEnd; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (updateFenceState(line, fence)) continue;
+    if (fence.inFence) continue;
+    if (tocStartLine < 0 && line.includes(TOC_START_MARKER)) {
+      tocStartLine = i;
+    } else if (tocStartLine >= 0 && tocEndLine < 0 && line.includes(TOC_END_MARKER)) {
+      tocEndLine = i;
+      break;
+    }
+    if (placeholderLine < 0 && /^[ \t]*\[\[TOC\]\][ \t]*$/i.test(line)) {
+      placeholderLine = i;
+    }
   }
 
-  // Replace standalone [[TOC]] placeholder cleanly without swallowing surrounding \r\n newlines
-  const tocPlaceholderRe = /^[ \t]*\[\[TOC\]\][ \t]*$/im;
-  if (tocPlaceholderRe.test(markdown)) {
-    return {
-      text: markdown.replace(tocPlaceholderRe, block),
-      headingCount: effective.length,
-    };
+  if (tocStartLine >= 0 && tocEndLine >= tocStartLine) {
+    const nextLines = [...lines.slice(0, tocStartLine), block, ...lines.slice(tocEndLine + 1)];
+    return { text: nextLines.join(eol), headingCount: effective.length };
+  }
+
+  if (placeholderLine >= 0) {
+    const nextLines = [...lines.slice(0, placeholderLine), block, ...lines.slice(placeholderLine + 1)];
+    return { text: nextLines.join(eol), headingCount: effective.length };
   }
 
   // Otherwise insert right after frontmatter & first H1 (if any)
-  const lines = markdown.split(/\r?\n/);
-  let insertLine = findFrontmatterEndLine(lines);
+  let insertLine = fmEnd;
   while (insertLine < lines.length && lines[insertLine].trim() === "") {
     insertLine += 1;
   }
@@ -151,49 +168,57 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
 export function preprocessWikiLinks(markdown: string): string {
   if (!markdown) return "";
   const lines = markdown.split("\n");
-  let inFence = false;
-  let fenceChar = "";
+  const fence = createFenceState();
 
   return lines
     .map((line) => {
-      const trimmed = line.trim();
-      const fence = trimmed.match(/^(`{3,}|~{3,})/);
-      if (fence) {
-        if (!inFence) {
-          inFence = true;
-          fenceChar = fence[1][0];
-        } else if (fence[1][0] === fenceChar) {
-          inFence = false;
-          fenceChar = "";
-        }
-        return line;
-      }
-      if (inFence || !line.includes("[[")) return line;
+      if (updateFenceState(line, fence)) return line;
+      if (fence.inFence || !line.includes("[[")) return line;
 
-      // Split by inline code spans so `[[foo]]` stays untouched
-      const segments = line.split(/(`[^`]*`)/g);
-      return segments
-        .map((seg, idx) => {
-          if (idx % 2 === 1) return seg;
-          return seg.replace(/\[\[([^[\]\r\n]+)\]\]/g, (whole, body: string) => {
-            const clean = body.trim();
-            if (!clean || clean.toUpperCase() === "TOC") return whole;
-            const pipeIdx = clean.indexOf("|");
-            const targetPart = (pipeIdx >= 0 ? clean.slice(0, pipeIdx) : clean).trim();
-            const aliasPart = (pipeIdx >= 0 ? clean.slice(pipeIdx + 1) : "").trim();
-            if (!targetPart) return whole;
-            const display = aliasPart || targetPart;
-            return `[${display}](${WIKILINK_PROTOCOL}${encodeURIComponent(targetPart)})`;
-          });
-        })
-        .join("");
+      // Split by multi-backtick inline code spans so ``[[foo]]`` stays untouched
+      const codeSpanRe = /(`+)[\s\S]*?\1/g;
+      let out = "";
+      let cursor = 0;
+      let match: RegExpExecArray | null;
+      const rewriteSegment = (seg: string) =>
+        seg.replace(/\[\[([^[\]\r\n]+)\]\]/g, (whole, body: string) => {
+          const clean = body.trim();
+          if (!clean || clean.toUpperCase() === "TOC") return whole;
+          const pipeIdx = clean.indexOf("|");
+          const targetPart = (pipeIdx >= 0 ? clean.slice(0, pipeIdx) : clean).trim();
+          const aliasPart = (pipeIdx >= 0 ? clean.slice(pipeIdx + 1) : "").trim();
+          if (!targetPart) return whole;
+          const display = aliasPart || targetPart;
+          const encodedTarget = encodeURIComponent(targetPart)
+            .replace(/\(/g, "%28")
+            .replace(/\)/g, "%29");
+          return `[${display}](${WIKILINK_PROTOCOL}${encodedTarget})`;
+        });
+      while ((match = codeSpanRe.exec(line)) !== null) {
+        if (match.index > cursor) {
+          out += rewriteSegment(line.slice(cursor, match.index));
+        }
+        out += match[0];
+        cursor = match.index + match[0].length;
+      }
+      if (cursor < line.length) {
+        out += rewriteSegment(line.slice(cursor));
+      }
+      return out;
     })
     .join("\n");
 }
 
 export function parseWikiLinkHref(href: string): { target: string; heading?: string } | null {
   if (!href.startsWith(WIKILINK_PROTOCOL)) return null;
-  const decoded = decodeURIComponent(href.slice(WIKILINK_PROTOCOL.length)).trim();
+  const raw = href.slice(WIKILINK_PROTOCOL.length);
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    // Keep raw target when percent-encoding is malformed
+  }
+  decoded = decoded.trim();
   if (!decoded) return null;
   const hashIdx = decoded.indexOf("#");
   if (hashIdx >= 0) {

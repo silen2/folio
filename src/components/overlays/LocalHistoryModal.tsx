@@ -10,6 +10,7 @@ import {
   type LocalHistoryEntry,
   type LocalSnapshotReason,
 } from "../../lib/localHistory";
+import { Modal } from "./Modal";
 
 export interface LocalHistoryModalProps {
   filePath: string;
@@ -106,15 +107,9 @@ export function LocalHistoryModal({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <Modal onClose={onClose}>
       <div
-        className="modal-card local-history-modal"
+        className="dialog-card local-history-modal"
         role="dialog"
         aria-modal="true"
         aria-label={t("本地修改历史")}
@@ -129,7 +124,7 @@ export function LocalHistoryModal({
             {entries.length > 0 && (
               <button
                 type="button"
-                className="btn ghost sm"
+                className="btn btn-ghost btn-sm"
                 onClick={() => void handleClear()}
               >
                 <Trash2 size={13} strokeWidth={1.85} />
@@ -223,7 +218,7 @@ export function LocalHistoryModal({
                     </label>
                     <button
                       type="button"
-                      className="btn primary sm"
+                      className="btn btn-primary btn-sm"
                       disabled={diff.identical}
                       onClick={() => {
                         onRestore(selected.content);
@@ -261,6 +256,6 @@ export function LocalHistoryModal({
           </section>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

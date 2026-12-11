@@ -42,32 +42,35 @@ export function MainMenu({
 }: MainMenuProps) {
   const [recentOpen, setRecentOpen] = useState(false);
 
+  const closeRecent = () => setRecentOpen(false);
+
   return (
-    <div className="menu-popover" role="menu">
+    <div className="menu-popover" role="menu" onMouseLeave={closeRecent}>
       <button
         type="button"
         className="menu-item"
         role="menuitem"
         disabled={!hasWorkspace}
+        onMouseEnter={closeRecent}
         onClick={onNewEntry}
       >
         <span className="menu-item-icon"><FilePlus2 size={15} strokeWidth={1.85} /></span>
         <span className="menu-item-label">{t("新建文件或文件夹")}</span>
       </button>
 
-      <button type="button" className="menu-item" role="menuitem" onClick={onOpenFolder}>
+      <button type="button" className="menu-item" role="menuitem" onMouseEnter={closeRecent} onClick={onOpenFolder}>
         <span className="menu-item-icon"><FolderOpen size={15} strokeWidth={1.85} /></span>
         <span className="menu-item-label">{t("打开文件夹…")}</span>
       </button>
 
       {onOpenFile && (
-        <button type="button" className="menu-item" role="menuitem" onClick={onOpenFile}>
+        <button type="button" className="menu-item" role="menuitem" onMouseEnter={closeRecent} onClick={onOpenFile}>
           <span className="menu-item-icon"><File size={15} strokeWidth={1.85} /></span>
           <span className="menu-item-label">{t("打开文件…")}</span>
         </button>
       )}
 
-      <button type="button" className="menu-item" role="menuitem" onClick={onOpenFolderNewWindow}>
+      <button type="button" className="menu-item" role="menuitem" onMouseEnter={closeRecent} onClick={onOpenFolderNewWindow}>
         <span className="menu-item-icon"><ExternalLink size={15} strokeWidth={1.85} /></span>
         <span className="menu-item-label">{t("在新窗口中打开文件夹…")}</span>
       </button>
@@ -110,7 +113,7 @@ export function MainMenu({
       {hasWorkspace && (
         <>
           <div className="menu-separator" role="separator" />
-          <button type="button" className="menu-item" role="menuitem" onClick={onReturnWelcome}>
+          <button type="button" className="menu-item" role="menuitem" onMouseEnter={closeRecent} onClick={onReturnWelcome}>
             <span className="menu-item-icon"><Home size={15} strokeWidth={1.85} /></span>
             <span className="menu-item-label">{t("返回欢迎页")}</span>
           </button>
@@ -120,14 +123,14 @@ export function MainMenu({
       <div className="menu-separator" role="separator" />
 
       {onOpenManual && (
-        <button type="button" className="menu-item" role="menuitem" onClick={onOpenManual}>
+        <button type="button" className="menu-item" role="menuitem" onMouseEnter={closeRecent} onClick={onOpenManual}>
           <span className="menu-item-icon"><BookOpen size={15} strokeWidth={1.85} /></span>
           <span className="menu-item-label">{t("使用手册")}</span>
           <ExternalLink size={12.5} strokeWidth={1.85} style={{ opacity: 0.6 }} />
         </button>
       )}
 
-      <button type="button" className="menu-item" role="menuitem" onClick={onOpenSettings}>
+      <button type="button" className="menu-item" role="menuitem" onMouseEnter={closeRecent} onClick={onOpenSettings}>
         <span className="menu-item-icon"><Settings size={15} strokeWidth={1.85} /></span>
         <span className="menu-item-label">{t("偏好设置")}</span>
         <kbd className="keycap">Ctrl+,</kbd>

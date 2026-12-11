@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { AlignLeft, Braces, FileSearch, FileText, Table, X } from "lucide-react";
 import type { FileKind, FileNode } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import { normalizePathKey } from "../../lib/paths";
 import {
   flattenWorkspaceFiles,
   rankQuickOpenFiles,
@@ -47,11 +48,15 @@ export function QuickOpenModal({
     [tree, workspaceRoot],
   );
 
-  const openPathSet = useMemo(() => new Set(openPaths), [openPaths]);
+  const openPathSet = useMemo(
+    () => new Set(openPaths.map((path) => normalizePathKey(path))),
+    [openPaths],
+  );
   const recentOrder = useMemo(() => {
     const map = new Map<string, number>();
     recentPaths.forEach((path, idx) => {
-      if (!map.has(path)) map.set(path, idx);
+      const key = normalizePathKey(path);
+      if (!map.has(key)) map.set(key, idx);
     });
     return map;
   }, [recentPaths]);
@@ -82,6 +87,7 @@ export function QuickOpenModal({
   }, [selectedIndex]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setSelectedIndex((idx) =>

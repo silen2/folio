@@ -313,8 +313,11 @@ export function indexJsonSourceLocations(rawJson: string): Map<string, JsonSourc
       return true;
     }
 
-    // Primitive: number, boolean, null
+    // Primitive: number, boolean, null (stop cleanly before JSONC inline comments too)
     while (idx < len && !/[\s,\]}]/.test(rawJson[idx])) {
+      if (rawJson[idx] === "/" && (rawJson[idx + 1] === "/" || rawJson[idx + 1] === "*")) {
+        break;
+      }
       idx += 1;
     }
     const pos = offsetToLineCol(rawJson, valueFrom);
@@ -885,23 +888,29 @@ export function resolveSchemaAtPath(
     const expanded = expandComposite(current);
     const next: JsonSchemaObject[] = [];
     for (const candidate of expanded) {
+      let matchedArray = false;
       if (typeof seg === "number") {
         if (Array.isArray(candidate.prefixItems) && candidate.prefixItems[seg]) {
           next.push(resolveSchemaRef(candidate.prefixItems[seg], rootSchema));
+          matchedArray = true;
         } else if (Array.isArray(candidate.items) && candidate.items[seg]) {
           next.push(resolveSchemaRef(candidate.items[seg], rootSchema));
+          matchedArray = true;
         } else if (isPlainObject(candidate.items)) {
           next.push(resolveSchemaRef(candidate.items as JsonSchemaObject, rootSchema));
+          matchedArray = true;
         }
-      } else {
-        if (candidate.properties && Object.prototype.hasOwnProperty.call(candidate.properties, seg)) {
-          next.push(resolveSchemaRef(candidate.properties[seg], rootSchema));
+      }
+      if (!matchedArray) {
+        const keyStr = String(seg);
+        if (candidate.properties && Object.prototype.hasOwnProperty.call(candidate.properties, keyStr)) {
+          next.push(resolveSchemaRef(candidate.properties[keyStr], rootSchema));
         } else {
           let matchedPattern = false;
           if (candidate.patternProperties) {
             for (const [pat, sub] of Object.entries(candidate.patternProperties)) {
               try {
-                if (new RegExp(pat).test(seg)) {
+                if (new RegExp(pat).test(keyStr)) {
                   next.push(resolveSchemaRef(sub, rootSchema));
                   matchedPattern = true;
                 }
@@ -977,6 +986,18 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
         }
       }
       i += 1;
+      continue;
+    }
+
+    if (ch === "/" && rawJson[i + 1] === "/") {
+      i += 2;
+      while (i < limit && rawJson[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && rawJson[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < limit && !(rawJson[i] === "*" && rawJson[i + 1] === "/")) i += 1;
+      i = Math.min(limit, i + 2);
       continue;
     }
 

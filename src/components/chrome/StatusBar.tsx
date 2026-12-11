@@ -54,6 +54,7 @@ const ENCODING_OPTIONS: Array<{ value: FileEncoding; shortLabel: string; label: 
   { value: "shift-jis", shortLabel: "Shift-JIS", label: "Shift-JIS" },
   { value: "euc-kr", shortLabel: "EUC-KR", label: "EUC-KR" },
   { value: "utf-16le", shortLabel: "UTF-16 LE", label: "UTF-16 LE" },
+  { value: "utf-16be", shortLabel: "UTF-16 BE", label: "UTF-16 BE" },
 ];
 
 export function formatEncodingShortLabel(encoding: FileEncoding = "utf-8"): string {
@@ -182,15 +183,18 @@ export function StatusBar({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (document.querySelector(".modal-backdrop")) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
         setZoomPopoverOpen(false);
         setEncodingMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [encodingMenuOpen, zoomPopoverOpen]);
 
@@ -296,7 +300,7 @@ export function StatusBar({
             {eolLabel}
           </button>
         )}
-        {fileKind && onChangeEncoding && (
+        {fileKind && onChangeEncoding && !isXlsxPath(filePath ?? "") && (
           <div className="statusbar-zoom-wrap" ref={encodingWrapRef}>
             <button
               type="button"
@@ -351,6 +355,7 @@ export function StatusBar({
               aria-expanded={onChangeZoom ? zoomPopoverOpen : undefined}
               aria-haspopup={onChangeZoom ? "dialog" : undefined}
               onClick={() => {
+                setEncodingMenuOpen(false);
                 if (onChangeZoom) {
                   setZoomPopoverOpen((open) => !open);
                 } else {

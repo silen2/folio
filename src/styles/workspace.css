@@ -1180,6 +1180,9 @@
   right: 0;
   z-index: 50;
   width: 274px;
+  max-height: calc(100vh - 76px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
@@ -1187,6 +1190,14 @@
   box-shadow: var(--shadow-popover);
   transform-origin: top right;
   animation: popoverDrop 145ms var(--ease-out);
+}
+
+.menu-section-label {
+  padding: 6px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
 }
 
 .doc-menu-section {

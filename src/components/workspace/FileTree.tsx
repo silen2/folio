@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { FileKind, FileNode } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import { samePath } from "../../lib/paths";
 
 export interface VisibleTreeItem {
   node: FileNode;
@@ -148,13 +149,15 @@ export function FileTree({
       return;
     }
 
-    if (event.key === "F2" && onRenameNode) {
+    const noModifier = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+
+    if (event.key === "F2" && noModifier && onRenameNode) {
       event.preventDefault();
       onRenameNode(current.node);
       return;
     }
 
-    if (event.key === "Delete" && onDeleteNode) {
+    if (event.key === "Delete" && noModifier && onDeleteNode) {
       event.preventDefault();
       onDeleteNode(current.node);
     }
@@ -180,8 +183,8 @@ export function FileTree({
     >
       {nodes.map((node) => {
         const isOpen = node.is_dir && expanded.has(node.path);
-        const isActive = !node.is_dir && activePath === node.path;
-        const isMenuOpen = contextNodePath === node.path;
+        const isActive = !node.is_dir && samePath(activePath, node.path);
+        const isMenuOpen = samePath(contextNodePath, node.path);
 
         return (
           <li key={node.path} role="none">

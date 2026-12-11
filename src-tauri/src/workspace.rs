@@ -1,6 +1,7 @@
 use crate::ignore_rules::IgnoreStack;
 use serde::Serialize;
 use std::{
+    collections::HashSet,
     env,
     fs::{self, File},
     io::Write,
@@ -8,6 +9,8 @@ use std::{
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+const MAX_TRAVERSAL_DEPTH: usize = 64;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct FileNode {
@@ -162,15 +165,24 @@ pub fn encode_text_bytes(content: &str, encoding: Option<&str>) -> Result<Vec<u8
             Ok(out)
         }
         "gb18030" | "gbk" => {
-            let (cow, _, _) = encoding_rs::GB18030.encode(content);
+            let (cow, _, had_unmappable) = encoding_rs::GB18030.encode(content);
+            if had_unmappable {
+                return Err("Content contains characters that cannot be represented in GB18030. Please switch encoding to UTF-8 before saving.".into());
+            }
             Ok(cow.into_owned())
         }
         "shift-jis" | "shift_jis" | "sjis" => {
-            let (cow, _, _) = encoding_rs::SHIFT_JIS.encode(content);
+            let (cow, _, had_unmappable) = encoding_rs::SHIFT_JIS.encode(content);
+            if had_unmappable {
+                return Err("Content contains characters that cannot be represented in Shift-JIS. Please switch encoding to UTF-8 before saving.".into());
+            }
             Ok(cow.into_owned())
         }
         "euc-kr" | "euc_kr" => {
-            let (cow, _, _) = encoding_rs::EUC_KR.encode(content);
+            let (cow, _, had_unmappable) = encoding_rs::EUC_KR.encode(content);
+            if had_unmappable {
+                return Err("Content contains characters that cannot be represented in EUC-KR. Please switch encoding to UTF-8 before saving.".into());
+            }
             Ok(cow.into_owned())
         }
         "utf-16le" | "utf16le" => {
@@ -457,12 +469,33 @@ pub fn copy_image_to_workspace_assets(
     )
 }
 
+fn can_descend_workspace_dir(
+    item: &Path,
+    canonical_root: &Path,
+    visited: &mut HashSet<PathBuf>,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_TRAVERSAL_DEPTH {
+        return false;
+    }
+    let Ok(canonical_item) = item.canonicalize() else {
+        return false;
+    };
+    if canonical_item != canonical_root && !canonical_item.starts_with(canonical_root) {
+        return false;
+    }
+    visited.insert(canonical_item)
+}
+
 fn collect_images_recursive(
     dir: &Path,
+    canonical_root: &Path,
     ignore: &IgnoreStack,
+    visited: &mut HashSet<PathBuf>,
+    depth: usize,
     results: &mut Vec<String>,
 ) {
-    if results.len() >= MAX_LISTED_ASSETS {
+    if results.len() >= MAX_LISTED_ASSETS || depth > MAX_TRAVERSAL_DEPTH {
         return;
     }
     let Ok(read_dir) = fs::read_dir(dir) else {
@@ -472,16 +505,24 @@ fn collect_images_recursive(
         if results.len() >= MAX_LISTED_ASSETS {
             break;
         }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_dir = path.is_dir();
+        let is_dir = file_type.is_dir();
         if ignore.should_ignore(dir, &path, &name, is_dir) {
             continue;
         }
         if is_dir {
-            let child_ignore = ignore.enter_dir(&path);
-            collect_images_recursive(&path, &child_ignore, results);
-        } else if path.is_file() && image_mime_type(&path).is_some() {
+            if can_descend_workspace_dir(&path, canonical_root, visited, depth) {
+                let child_ignore = ignore.enter_dir(&path);
+                collect_images_recursive(&path, canonical_root, &child_ignore, visited, depth + 1, results);
+            }
+        } else if file_type.is_file() && image_mime_type(&path).is_some() {
             results.push(strip_verbatim_prefix(&path).to_string_lossy().into_owned());
         }
     }
@@ -497,8 +538,10 @@ pub fn list_workspace_assets_in_workspace(root: &Path, dir: &Path) -> Result<Vec
         return Err("Asset directory must belong to the current workspace.".into());
     }
     let ignore = IgnoreStack::for_root(&canonical_dir);
+    let mut visited = HashSet::new();
+    visited.insert(canonical_dir.clone());
     let mut results = Vec::new();
-    collect_images_recursive(&canonical_dir, &ignore, &mut results);
+    collect_images_recursive(&canonical_dir, &canonical_root, &ignore, &mut visited, 0, &mut results);
     results.sort_by_key(|item| item.to_lowercase());
     Ok(results)
 }
@@ -746,29 +789,53 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
-fn scan_with_ignore(path: &Path, extensions: &[String], ignore: &IgnoreStack) -> Vec<FileNode> {
+fn scan_with_ignore(
+    path: &Path,
+    canonical_root: &Path,
+    extensions: &[String],
+    ignore: &IgnoreStack,
+    visited: &mut HashSet<PathBuf>,
+    depth: usize,
+) -> Vec<FileNode> {
+    if depth > MAX_TRAVERSAL_DEPTH {
+        return Vec::new();
+    }
     let mut nodes = fs::read_dir(path)
         .ok()
         .into_iter()
         .flatten()
         .filter_map(|entry| {
             let entry = entry.ok()?;
+            let file_type = entry.file_type().ok()?;
+            if file_type.is_symlink() {
+                return None;
+            }
             let item = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            let is_dir = item.is_dir();
+            let is_dir = file_type.is_dir();
             if ignore.should_ignore(path, &item, &name, is_dir) {
                 return None;
             }
             if is_dir {
+                if !can_descend_workspace_dir(&item, canonical_root, visited, depth) {
+                    return None;
+                }
                 let child_ignore = ignore.enter_dir(&item);
                 Some(FileNode {
                     name,
                     path: item.to_string_lossy().into_owned(),
                     is_dir: true,
                     extension: None,
-                    children: Some(scan_with_ignore(&item, extensions, &child_ignore)),
+                    children: Some(scan_with_ignore(
+                        &item,
+                        canonical_root,
+                        extensions,
+                        &child_ignore,
+                        visited,
+                        depth + 1,
+                    )),
                 })
-            } else {
+            } else if file_type.is_file() {
                 supported(&item, extensions).map(|extension| FileNode {
                     name,
                     path: item.to_string_lossy().into_owned(),
@@ -776,6 +843,8 @@ fn scan_with_ignore(path: &Path, extensions: &[String], ignore: &IgnoreStack) ->
                     extension: Some(extension),
                     children: None,
                 })
+            } else {
+                None
             }
         })
         .collect::<Vec<_>>();
@@ -784,8 +853,13 @@ fn scan_with_ignore(path: &Path, extensions: &[String], ignore: &IgnoreStack) ->
 }
 
 pub fn scan(path: &Path, extensions: &[String]) -> Vec<FileNode> {
+    let Ok(canonical_root) = path.canonicalize() else {
+        return Vec::new();
+    };
     let ignore = IgnoreStack::for_root(path);
-    scan_with_ignore(path, extensions, &ignore)
+    let mut visited = HashSet::new();
+    visited.insert(canonical_root.clone());
+    scan_with_ignore(path, &canonical_root, extensions, &ignore, &mut visited, 0)
 }
 pub fn scan_root(path: &Path, extensions: &[String]) -> Result<Vec<FileNode>, String> {
     if !path.exists() {
@@ -940,6 +1014,13 @@ pub fn create_workspace_entry_in_workspace(
     path: &Path,
     is_dir: bool,
 ) -> Result<(), String> {
+    let entry_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("The name must not contain a path or invalid characters.")?;
+    if !valid_entry_name(entry_name) {
+        return Err("The name must not contain a path or invalid characters.".into());
+    }
     let (_, path) = resolve_workspace_path(root, path)?;
     if path.exists() {
         return Err("A file or folder with this name already exists.".into());
@@ -1065,6 +1146,16 @@ pub fn startup_file() -> Option<StartupFile> {
         })
     })
 }
+#[tauri::command]
+pub fn startup_targets() -> Vec<DropTarget> {
+    let args: Vec<String> = env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let cwd = env::current_dir()
+        .ok()
+        .map(|dir| dir.to_string_lossy().into_owned());
+    resolve_cli_targets(&args, cwd.as_deref())
+}
 enum LineMatcher {
     PlainInsensitive(String),
     PlainSensitive(String),
@@ -1073,20 +1164,19 @@ enum LineMatcher {
 
 impl LineMatcher {
     fn build(query: &str, case_sensitive: bool, is_regex: bool) -> Result<Option<Self>, String> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
+        if query.trim().is_empty() {
             return Ok(None);
         }
         if is_regex {
-            let compiled = regex::RegexBuilder::new(trimmed)
+            let compiled = regex::RegexBuilder::new(query)
                 .case_insensitive(!case_sensitive)
                 .build()
                 .map_err(|error| format!("Invalid regular expression: {error}"))?;
             Ok(Some(Self::Regex(compiled)))
         } else if case_sensitive {
-            Ok(Some(Self::PlainSensitive(trimmed.to_string())))
+            Ok(Some(Self::PlainSensitive(query.to_string())))
         } else {
-            Ok(Some(Self::PlainInsensitive(trimmed.to_lowercase())))
+            Ok(Some(Self::PlainInsensitive(query.to_lowercase())))
         }
     }
 
@@ -1099,14 +1189,21 @@ impl LineMatcher {
     }
 }
 
+struct SearchWalkContext<'a> {
+    canonical_root: &'a Path,
+    extensions: &'a [String],
+    matcher: &'a LineMatcher,
+    visited: HashSet<PathBuf>,
+    results: &'a mut Vec<SearchResult>,
+}
+
 fn collect_files_with_matcher(
     path: &Path,
-    extensions: &[String],
-    matcher: &LineMatcher,
     ignore: &IgnoreStack,
-    results: &mut Vec<SearchResult>,
+    depth: usize,
+    ctx: &mut SearchWalkContext<'_>,
 ) {
-    if results.len() >= MAX_SEARCH_RESULTS {
+    if ctx.results.len() >= MAX_SEARCH_RESULTS || depth > MAX_TRAVERSAL_DEPTH {
         return;
     }
     let Ok(read_dir) = fs::read_dir(path) else {
@@ -1114,8 +1211,8 @@ fn collect_files_with_matcher(
     };
     let mut entries: Vec<_> = read_dir.flatten().collect();
     entries.sort_by(|left, right| {
-        let left_is_dir = left.path().is_dir();
-        let right_is_dir = right.path().is_dir();
+        let left_is_dir = left.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let right_is_dir = right.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
         left_is_dir
             .cmp(&right_is_dir)
             .then_with(|| {
@@ -1126,19 +1223,27 @@ fn collect_files_with_matcher(
             })
     });
     for entry in entries {
-        if results.len() >= MAX_SEARCH_RESULTS {
+        if ctx.results.len() >= MAX_SEARCH_RESULTS {
             break;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
         }
         let item = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_dir = item.is_dir();
+        let is_dir = file_type.is_dir();
         if ignore.should_ignore(path, &item, &name, is_dir) {
             continue;
         }
         if is_dir {
-            let child_ignore = ignore.enter_dir(&item);
-            collect_files_with_matcher(&item, extensions, matcher, &child_ignore, results);
-        } else if supported(&item, extensions).is_some() {
+            if can_descend_workspace_dir(&item, ctx.canonical_root, &mut ctx.visited, depth) {
+                let child_ignore = ignore.enter_dir(&item);
+                collect_files_with_matcher(&item, &child_ignore, depth + 1, ctx);
+            }
+        } else if file_type.is_file() && supported(&item, ctx.extensions).is_some() {
             let is_binary_sheet = item
                 .extension()
                 .map(|e| e.to_string_lossy().eq_ignore_ascii_case("xlsx"))
@@ -1155,13 +1260,13 @@ fn collect_files_with_matcher(
             }
             if let Ok(decoded) = read_text_file_decoded(&item) {
                 for (index, line) in decoded.content.lines().enumerate() {
-                    if matcher.is_match(line) {
-                        results.push(SearchResult {
+                    if ctx.matcher.is_match(line) {
+                        ctx.results.push(SearchResult {
                             path: item.to_string_lossy().into_owned(),
                             line: index + 1,
                             text: line.to_string(),
                         });
-                        if results.len() >= MAX_SEARCH_RESULTS {
+                        if ctx.results.len() >= MAX_SEARCH_RESULTS {
                             break;
                         }
                     }
@@ -1182,8 +1287,20 @@ pub fn collect_files_with_options(
     let Some(matcher) = LineMatcher::build(query, case_sensitive, is_regex)? else {
         return Ok(());
     };
+    let Ok(canonical_root) = path.canonicalize() else {
+        return Ok(());
+    };
     let ignore = IgnoreStack::for_root(path);
-    collect_files_with_matcher(path, extensions, &matcher, &ignore, results);
+    let mut visited = HashSet::new();
+    visited.insert(canonical_root.clone());
+    let mut ctx = SearchWalkContext {
+        canonical_root: &canonical_root,
+        extensions,
+        matcher: &matcher,
+        visited,
+        results,
+    };
+    collect_files_with_matcher(path, &ignore, 0, &mut ctx);
     Ok(())
 }
 
@@ -1735,6 +1852,31 @@ mod tests {
         collect_files(&root, &all, "星河编年史", &mut hits);
         assert_eq!(hits.len(), 1);
         assert!(hits[0].path.ends_with("legacy_gbk.csv"));
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn rejects_unmappable_legacy_encoding_preserves_search_spaces_and_validates_create_name() {
+        // Legacy encodings must refuse unmappable characters instead of silently writing &#NNNNN; entities
+        assert!(encode_text_bytes("hello 🚀", Some("shift-jis")).is_err());
+        assert!(encode_text_bytes("hello 🚀", Some("euc-kr")).is_err());
+        assert!(encode_text_bytes("hello 🚀", Some("utf-8")).is_ok());
+
+        // Creating an entry with invalid NTFS/Windows name must be rejected
+        let root = fixture();
+        assert!(
+            create_workspace_entry_in_workspace(&root, &root.join("bad:stream.md"), false).is_err()
+        );
+
+        // Project search preserves leading/trailing whitespace in non-blank queries
+        let spaced = root.join("spaced.md");
+        fs::write(&spaced, "width=10\nlet id = 1\n").expect("spaced");
+        let mut exact_hits = Vec::new();
+        collect_files_with_options(&root, &["md".into()], " id ", false, false, &mut exact_hits)
+            .expect("spaced search");
+        assert_eq!(exact_hits.len(), 1);
+        assert_eq!(exact_hits[0].line, 2);
 
         fs::remove_dir_all(root).expect("cleanup");
     }

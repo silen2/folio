@@ -113,11 +113,25 @@ export function baseName(path: string): string {
 }
 
 export function parentDir(path: string): string {
-  const separator = path.includes("\\") || /^[A-Za-z]:/.test(path) ? "\\" : "/";
-  const isPosixRooted = path.startsWith("/") && !path.startsWith("//");
+  const isUnc = path.startsWith("\\\\") || path.startsWith("//");
+  const separator = isUnc
+    ? path.startsWith("\\\\")
+      ? "\\"
+      : "/"
+    : path.includes("\\") || /^[A-Za-z]:/.test(path)
+      ? "\\"
+      : "/";
+  const isPosixRooted = !isUnc && path.startsWith("/");
   const trimmed = path.replace(/[\\/]+$/, "");
   if (!trimmed) return isPosixRooted ? "/" : "";
   if (/^[A-Za-z]:$/.test(trimmed)) return `${trimmed}${separator}`;
+  if (isUnc) {
+    const uncParts = trimmed.slice(2).split(/[\\/]+/).filter(Boolean);
+    if (uncParts.length <= 2) {
+      return `${separator}${separator}${uncParts.join(separator)}`;
+    }
+    return `${separator}${separator}${uncParts.slice(0, -1).join(separator)}`;
+  }
   const parts = trimmed.split(/[\\/]+/);
   if (parts.length <= 1) return trimmed;
   const parent = parts.slice(0, -1).join(separator);
@@ -157,6 +171,7 @@ export function relativePath(root: string | undefined, target: string): string {
 
 export function normalizePathKey(path: string): string {
   return path
+    .replace(/^\\\\\?\\UNC\\/i, "//")
     .replace(/^\\\\\?\\/, "")
     .replace(/\\/g, "/")
     .replace(/\/+$/, "")
@@ -179,8 +194,12 @@ export function isPathAffectedByChanges(tabPath: string, changedPaths: string[])
 
 export function isPathInsideWorkspace(root: string | undefined, target: string): boolean {
   if (!root) return false;
-  const normRoot = root.replace(/[\\/]+$/, "").replaceAll("\\", "/").toLowerCase();
-  const normTarget = target.replaceAll("\\", "/").toLowerCase();
+  const normRoot = normalizePathKey(root);
+  const normTarget = normalizePathKey(target);
+  if (!normRoot) {
+    // POSIX root "/"
+    return root.startsWith("/") && normTarget.startsWith("/") && normTarget.length > 1;
+  }
   return normTarget.startsWith(`${normRoot}/`);
 }
 
@@ -206,10 +225,18 @@ export function resolveWorkspaceLink(currentPath: string, href: string): string 
   if (/^[A-Za-z]:[\\/]/.test(rawPath)) {
     return rawPath.replaceAll("/", "\\");
   }
-  const isPosixAbs = currentPath.startsWith("/") && !currentPath.startsWith("//");
   const baseDir = parentDir(currentPath).replace(/[\\/]+$/, "");
-  const parts = baseDir.split(/[\\/]+/).filter((part, idx) => part.length > 0 || (isPosixAbs && idx === 0));
-  const minDepth = isPosixAbs || (parts.length > 0 && /^[A-Za-z]:$/.test(parts[0])) ? 1 : 0;
+  const isUnc = baseDir.startsWith("\\\\") || baseDir.startsWith("//");
+  const isPosixAbs = !isUnc && currentPath.startsWith("/");
+  const strippedBase = isUnc ? baseDir.slice(2) : baseDir;
+  const parts = strippedBase
+    .split(/[\\/]+/)
+    .filter((part) => part.length > 0);
+  const minDepth = isUnc
+    ? Math.min(2, parts.length)
+    : !isPosixAbs && parts.length > 0 && /^[A-Za-z]:$/.test(parts[0])
+      ? 1
+      : 0;
   for (const part of rawPath.split(/[\\/]+/)) {
     if (!part || part === ".") continue;
     if (part === "..") {
@@ -218,9 +245,14 @@ export function resolveWorkspaceLink(currentPath: string, href: string): string 
       parts.push(part);
     }
   }
+  if (isUnc) {
+    return `${separator}${separator}${parts.join(separator)}`;
+  }
+  if (isPosixAbs) {
+    return `/${parts.join("/")}`;
+  }
   const joined = parts.join(separator);
   if (/^[A-Za-z]:$/.test(joined)) return `${joined}${separator}`;
-  if (!joined && isPosixAbs) return "/";
   return joined;
 }
 
@@ -284,6 +316,31 @@ export function resolveWorkspaceAssetPath(
   }
 
   const separator = workspaceRoot.includes("\\") ? "\\" : "/";
+  const resolveFromBase = (base: string, rel: string): string => {
+    const cleanBase = base.replace(/[\\/]+$/, "");
+    const isUnc = cleanBase.startsWith("\\\\") || cleanBase.startsWith("//");
+    const isPosixAbs = !isUnc && cleanBase.startsWith("/");
+    const parts = (isUnc ? cleanBase.slice(2) : cleanBase)
+      .split(/[\\/]+/)
+      .filter(Boolean);
+    const minDepth = isUnc
+      ? Math.min(2, parts.length)
+      : !isPosixAbs && parts.length > 0 && /^[A-Za-z]:$/.test(parts[0])
+        ? 1
+        : 0;
+    for (const part of rel.split(/[\\/]+/)) {
+      if (!part || part === ".") continue;
+      if (part === "..") {
+        if (parts.length > minDepth) parts.pop();
+      } else {
+        parts.push(part);
+      }
+    }
+    if (isUnc) return `${separator}${separator}${parts.join(separator)}`;
+    if (isPosixAbs) return `/${parts.join("/")}`;
+    return parts.join(separator);
+  };
+
   let resolved: string;
   if (/^file:\/\//i.test(decoded)) {
     resolved = decoded
@@ -293,21 +350,9 @@ export function resolveWorkspaceAssetPath(
   } else if (/^[A-Za-z]:[\\/]/.test(decoded)) {
     resolved = decoded.replaceAll("/", separator);
   } else if (decoded.startsWith("/")) {
-    const baseParts = workspaceRoot.replace(/[\\/]+$/, "").split(/[\\/]+/);
-    for (const part of decoded.split(/[\\/]+/)) {
-      if (!part || part === ".") continue;
-      if (part === "..") baseParts.pop();
-      else baseParts.push(part);
-    }
-    resolved = baseParts.join(separator);
+    resolved = resolveFromBase(workspaceRoot, decoded);
   } else {
-    const baseParts = currentFilePath.split(/[\\/]+/).slice(0, -1);
-    for (const part of decoded.split(/[\\/]+/)) {
-      if (!part || part === ".") continue;
-      if (part === "..") baseParts.pop();
-      else baseParts.push(part);
-    }
-    resolved = baseParts.join(separator);
+    resolved = resolveFromBase(parentDir(currentFilePath), decoded);
   }
 
   return isPathInsideWorkspace(workspaceRoot, resolved) ? resolved : null;
@@ -325,12 +370,29 @@ export function findNodeByPath(nodes: FileNode[], path: string): FileNode | unde
 }
 
 export function expandedPathsForFile(path: string): Set<string> {
-  const separator = path.includes("\\") ? "\\" : "/";
-  const parts = path.split(/[\\/]+/);
+  const isUnc = path.startsWith("\\\\") || path.startsWith("//");
+  const separator = isUnc
+    ? path.startsWith("\\\\")
+      ? "\\"
+      : "/"
+    : path.includes("\\")
+      ? "\\"
+      : "/";
+  const isPosixAbs = !isUnc && path.startsWith("/");
+  const stripped = isUnc ? path.slice(2) : path;
+  const parts = stripped.split(/[\\/]+/).filter(Boolean);
   const result = new Set<string>();
   let current = "";
   for (const part of parts.slice(0, -1)) {
-    current = current ? `${current}${separator}${part}` : part;
+    if (!current) {
+      current = isUnc
+        ? `${separator}${separator}${part}`
+        : isPosixAbs
+          ? `/${part}`
+          : part;
+    } else {
+      current = `${current}${separator}${part}`;
+    }
     result.add(current);
   }
   return result;

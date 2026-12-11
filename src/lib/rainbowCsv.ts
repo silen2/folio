@@ -1,8 +1,9 @@
-import { RangeSetBuilder, type Extension } from "@codemirror/state";
+import { RangeSetBuilder, type Extension, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 
 const RAINBOW_COLUMN_COUNT = 8;
 const MAX_LINE_LEN_FOR_RAINBOW = 20_000;
+const MAX_DOC_LEN_FOR_MULTILINE_SCAN = 2_000_000;
 
 export interface CsvLineSpan {
   from: number;
@@ -10,49 +11,120 @@ export interface CsvLineSpan {
   colIndex: number;
 }
 
+export interface CsvLineScanState {
+  inQuotes: boolean;
+  colIndex: number;
+}
+
+const DEFAULT_LINE_STATE: CsvLineScanState = { inQuotes: false, colIndex: 0 };
+
 /**
- * RFC 4180 quote-aware field span tokenizer for a single CSV/TSV line.
+ * RFC 4180 quote-aware field span tokenizer for a single physical CSV/TSV line,
+ * supporting multiline quoted field continuation via `startState` and avoiding
+ * false quote entry on mid-field quotes (e.g. `12" monitor,299`).
  */
-export function parseCsvLineFieldSpans(line: string, delimiter: string): CsvLineSpan[] {
+export function scanCsvLineWithState(
+  line: string,
+  delimiter: string,
+  startState: CsvLineScanState = DEFAULT_LINE_STATE,
+): { spans: CsvLineSpan[]; endState: CsvLineScanState } {
   const delim = delimiter || ",";
   const spans: CsvLineSpan[] = [];
-  let colIndex = 0;
+  let colIndex = startState.colIndex;
   let fieldStart = 0;
-  let inQuotes = false;
+  let inQuotes = startState.inQuotes;
+  let atFieldStart = !inQuotes;
 
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        i += 1; // escaped double quote
-      } else {
-        inQuotes = !inQuotes;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          i += 1; // escaped double quote inside quoted field
+        } else {
+          inQuotes = false;
+        }
       }
       continue;
     }
-    if (!inQuotes && ch === delim) {
+
+    if (ch === delim) {
       if (i > fieldStart) {
         spans.push({ from: fieldStart, to: i, colIndex });
       }
       colIndex += 1;
       fieldStart = i + 1;
+      atFieldStart = true;
+      continue;
+    }
+
+    if (ch === '"' && atFieldStart) {
+      inQuotes = true;
+      atFieldStart = false;
+      continue;
+    }
+
+    if (atFieldStart && ch !== " " && ch !== "\t") {
+      atFieldStart = false;
     }
   }
+
   if (line.length > fieldStart) {
     spans.push({ from: fieldStart, to: line.length, colIndex });
   }
-  return spans;
+
+  return {
+    spans,
+    endState: inQuotes ? { inQuotes: true, colIndex } : { inQuotes: false, colIndex: 0 },
+  };
+}
+
+/**
+ * RFC 4180 quote-aware field span tokenizer for a single CSV/TSV line.
+ */
+export function parseCsvLineFieldSpans(
+  line: string,
+  delimiter: string,
+  startState: CsvLineScanState = DEFAULT_LINE_STATE,
+): CsvLineSpan[] {
+  return scanCsvLineWithState(line, delimiter, startState).spans;
+}
+
+/**
+ * Computes the quote/column continuation state at the start of each line up to `targetLine`
+ * (1-based) in a CodeMirror Text document.
+ */
+export function getCsvLineStartStateInDoc(
+  doc: Text,
+  targetLine: number,
+  delimiter: string,
+): CsvLineScanState {
+  if (targetLine <= 1 || doc.length > MAX_DOC_LEN_FOR_MULTILINE_SCAN) {
+    return DEFAULT_LINE_STATE;
+  }
+  const limit = Math.min(targetLine, doc.lines);
+  let state: CsvLineScanState = DEFAULT_LINE_STATE;
+  for (let ln = 1; ln < limit; ln += 1) {
+    const lineText = doc.line(ln).text;
+    if (!state.inQuotes && !lineText.includes('"')) {
+      continue;
+    }
+    state = scanCsvLineWithState(lineText, delimiter, state).endState;
+  }
+  return state;
 }
 
 /**
  * Counts quote-aware CSV column index at `colPos` within a single line,
- * handling empty fields (`,,c`, `a,,,d`) accurately.
+ * handling empty fields (`,,c`, `a,,,d`), mid-field quotes (`12" monitor,299`),
+ * and multiline quoted continuation (`startState`) accurately.
  */
 export function getCsvCursorColumnInfoFromLines(
   headerLine: string,
   currentLine: string,
   colPos: number,
   delimiter: string,
+  startState: CsvLineScanState = DEFAULT_LINE_STATE,
 ): { colIndex: number; header: string } {
   const delim = delimiter || ",";
   const cleanHeader = headerLine.replace(/\r$/, "");
@@ -68,20 +140,33 @@ export function getCsvCursorColumnInfoFromLines(
 
   const cleanCurrent = currentLine.replace(/\r$/, "");
   const limit = Math.max(0, Math.min(colPos, cleanCurrent.length));
-  let colIndex = 0;
-  let inQuotes = false;
+  let colIndex = startState.colIndex;
+  let inQuotes = startState.inQuotes;
+  let atFieldStart = !inQuotes;
   for (let i = 0; i < limit; i += 1) {
     const ch = cleanCurrent[i];
-    if (ch === '"') {
-      if (inQuotes && cleanCurrent[i + 1] === '"') {
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (cleanCurrent[i + 1] === '"') {
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
       }
       continue;
     }
-    if (!inQuotes && ch === delim) {
+    if (ch === delim) {
       colIndex += 1;
+      atFieldStart = true;
+      continue;
+    }
+    if (ch === '"' && atFieldStart) {
+      inQuotes = true;
+      atFieldStart = false;
+      continue;
+    }
+    if (atFieldStart && ch !== " " && ch !== "\t") {
+      atFieldStart = false;
     }
   }
 
@@ -106,7 +191,17 @@ export function getCsvCursorColumnInfo(
   const currentLine = docText.slice(lineStart, lineEnd);
   const colPos = clamped - lineStart;
 
-  return getCsvCursorColumnInfoFromLines(headerLine, currentLine, colPos, delimiter);
+  let startState: CsvLineScanState = DEFAULT_LINE_STATE;
+  if (lineStart > 0 && docText.length <= MAX_DOC_LEN_FOR_MULTILINE_SCAN) {
+    const beforeLines = docText.slice(0, lineStart - 1).split("\n");
+    for (const rawLine of beforeLines) {
+      const clean = rawLine.replace(/\r$/, "");
+      if (!startState.inQuotes && !clean.includes('"')) continue;
+      startState = scanCsvLineWithState(clean, delimiter, startState).endState;
+    }
+  }
+
+  return getCsvCursorColumnInfoFromLines(headerLine, currentLine, colPos, delimiter, startState);
 }
 
 export function createRainbowCsvExtension(delimiter: string): Extension {
@@ -114,15 +209,43 @@ export function createRainbowCsvExtension(delimiter: string): Extension {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      private lineStartStates: CsvLineScanState[] | null = null;
 
       constructor(view: EditorView) {
+        this.recomputeLineStates(view);
         this.decorations = this.build(view);
       }
 
       update(update: ViewUpdate) {
-        if (update.docChanged || update.viewportChanged) {
+        if (update.docChanged) {
+          this.recomputeLineStates(update.view);
+          this.decorations = this.build(update.view);
+        } else if (update.viewportChanged) {
           this.decorations = this.build(update.view);
         }
+      }
+
+      private recomputeLineStates(view: EditorView): void {
+        const doc = view.state.doc;
+        if (doc.length > MAX_DOC_LEN_FOR_MULTILINE_SCAN) {
+          this.lineStartStates = null;
+          return;
+        }
+        const states: CsvLineScanState[] = new Array(doc.lines + 1);
+        let cur: CsvLineScanState = DEFAULT_LINE_STATE;
+        for (let ln = 1; ln <= doc.lines; ln += 1) {
+          states[ln] = cur;
+          const text = doc.line(ln).text;
+          if (!cur.inQuotes && !text.includes('"')) {
+            continue;
+          }
+          if (text.length <= MAX_LINE_LEN_FOR_RAINBOW) {
+            cur = scanCsvLineWithState(text, delim, cur).endState;
+          } else {
+            cur = DEFAULT_LINE_STATE;
+          }
+        }
+        this.lineStartStates = states;
       }
 
       private build(view: EditorView): DecorationSet {
@@ -136,7 +259,8 @@ export function createRainbowCsvExtension(delimiter: string): Extension {
             if (!visitedLines.has(line.number)) {
               visitedLines.add(line.number);
               if (line.length > 0 && line.length <= MAX_LINE_LEN_FOR_RAINBOW) {
-                const spans = parseCsvLineFieldSpans(line.text, delim);
+                const startState = this.lineStartStates?.[line.number] ?? DEFAULT_LINE_STATE;
+                const spans = parseCsvLineFieldSpans(line.text, delim, startState);
                 for (const span of spans) {
                   const colorIdx = span.colIndex % RAINBOW_COLUMN_COUNT;
                   builder.add(

@@ -12,7 +12,8 @@ use workspace::{
     list_workspace_assets, open_external_url, read_binary_file_base64, read_text_file,
     read_text_file_with_encoding, read_workspace_image, rename_workspace_entry,
     resolve_cli_targets, resolve_drop_target, reveal_in_explorer, save_workspace_image,
-    scan_workspace, search_workspace, startup_file, write_binary_file_base64, write_text_file,
+    scan_workspace, search_workspace, startup_file, startup_targets, write_binary_file_base64,
+    write_text_file,
 };
 
 fn main() {
@@ -21,10 +22,11 @@ fn main() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            if let Some(window) = app
+            let target_window = app
                 .get_webview_window("navigator")
-                .or_else(|| app.webview_windows().values().next().cloned())
-            {
+                .or_else(|| app.webview_windows().values().next().cloned());
+
+            if let Some(window) = target_window.as_ref() {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -37,7 +39,11 @@ fn main() {
             };
             let targets = resolve_cli_targets(&args, cwd_opt);
             if !targets.is_empty() {
-                let _ = app.emit("single-instance-open", &targets);
+                if let Some(window) = target_window.as_ref() {
+                    let _ = app.emit_to(window.label(), "single-instance-open", &targets);
+                } else {
+                    let _ = app.emit("single-instance-open", &targets);
+                }
             }
         }));
     }
@@ -73,6 +79,7 @@ fn main() {
             delete_workspace_entry,
             search_workspace,
             startup_file,
+            startup_targets,
             resolve_drop_target,
             reveal_in_explorer,
             open_external_url
@@ -131,5 +138,10 @@ mod capability_tests {
                 "missing file association for .{required}"
             );
         }
+        let csp = parsed["app"]["security"]["csp"]
+            .as_str()
+            .expect("production app.security.csp must be configured");
+        assert!(csp.contains("script-src 'self'"), "CSP must lock down script-src");
+        assert!(csp.contains("object-src 'none'"), "CSP must disallow object-src");
     }
 }

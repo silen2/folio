@@ -250,15 +250,13 @@ export function buildJsonTableModel(
         }
       }
       const row: JsonTableRow = {
+        ...src,
         __rowId: `es-${index}`,
         __rowKey: index,
         __rawObject: src,
       };
       for (const m of metaFields) {
         row[`__es_${m}`] = item[m];
-      }
-      for (const [k, v] of Object.entries(src)) {
-        row[k] = v;
       }
       rows.push(row);
     });
@@ -294,10 +292,10 @@ export function buildJsonTableModel(
         }
       }
       rows.push({
+        ...item,
         __rowId: `arr-${index}`,
         __rowKey: index,
         __rawObject: item,
-        ...item,
       });
     });
 
@@ -324,11 +322,11 @@ export function buildJsonTableModel(
         }
       }
       rows.push({
+        ...item,
         __rowId: `dict-${key}`,
         __rowKey: key,
         __rawObject: item,
         __key: key,
-        ...item,
       });
     }
 
@@ -370,6 +368,10 @@ export function coerceEditedTableValue(
     if (!Number.isFinite(parsed)) {
       return { ok: false, error: "number" };
     }
+    // Never silently round 64-bit Snowflake/BigInt IDs beyond JS safe integer precision
+    if (/^-?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(parsed)) {
+      return { ok: true, value: trimmed };
+    }
     return { ok: true, value: parsed };
   }
 
@@ -396,7 +398,10 @@ export function coerceEditedTableValue(
   if (trimmed === "false") return { ok: true, value: false };
   if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) {
     const num = Number(trimmed);
-    if (Number.isFinite(num)) return { ok: true, value: num };
+    const isLongInt = /^-?\d{16,}$/.test(trimmed);
+    if (Number.isFinite(num) && (!isLongInt || Number.isSafeInteger(num))) {
+      return { ok: true, value: num };
+    }
   }
   return { ok: true, value: rawInput };
 }

@@ -18,9 +18,32 @@ const SECTION_ICON: Record<ChangelogSectionKind, typeof Sparkles> = {
   other: FileText,
 };
 
+function renderInlineCodeOnly(text: string, keyPrefix: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const codePattern = /`([^`]+)`/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  while ((match = codePattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    parts.push(
+      <code key={`${keyPrefix}-c-${key++}`} className="whats-new-code">
+        {match[1]}
+      </code>,
+    );
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
 function renderInlineMarkdown(text: string): ReactNode[] {
   const tokens: ReactNode[] = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const pattern = /(\*\*(?:(?!\*\*).)+\*\*|`[^`]+`)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -31,7 +54,12 @@ function renderInlineMarkdown(text: string): ReactNode[] {
     }
     const token = match[0];
     if (token.startsWith("**") && token.endsWith("**")) {
-      tokens.push(<strong key={`b-${key++}`}>{token.slice(2, -2)}</strong>);
+      const idx = key++;
+      tokens.push(
+        <strong key={`b-${idx}`}>
+          {renderInlineCodeOnly(token.slice(2, -2), `b-${idx}`)}
+        </strong>,
+      );
     } else if (token.startsWith("`") && token.endsWith("`")) {
       tokens.push(
         <code key={`c-${key++}`} className="whats-new-code">

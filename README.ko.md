@@ -81,7 +81,7 @@ Tauri v2 + React + TypeScript 기반 · 즉각 실행 · 정교한 타이포그�
 ## 다운로드 및 설치
 
 - **최신 릴리스 페이지(권장)**: https://github.com/silen2/folio/releases/latest
-- **Windows x64 설치 파일(v0.13.0)**: [`Folio_0.13.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.0/Folio_0.13.0_x64-setup.exe)
+- **Windows x64 설치 파일(v0.13.1)**: [`Folio_0.13.1_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.1/Folio_0.13.1_x64-setup.exe)
 - 관리자 권한 창 없이 빠르게 설치되는 `currentUser` 모드를 사용하며 `.md`, `.json`, `.csv`, `.txt` 파일 연결 및 단일 인스턴스 새 탭 바로 열기를 지원합니다.
 
 > 네트워크 환경상 GitHub 접근에 프록시가 필요하다면 앱의 **환경설정(`Ctrl+,`) → 일반 → 앱 업데이트**에서 「업데이트 프록시(선택 사항)」(예: `http://127.0.0.1:7890`)를 입력하세요.

@@ -80,9 +80,15 @@ export function FindReplaceBar({
 
   useEffect(() => {
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // Do not intercept Escape if a modal dialog is open on top of the find bar
-      if (document.querySelector(".modal-backdrop")) return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Do not intercept Escape if a modal dialog or floating menu/popover is open above the find bar
+      if (
+        document.querySelector(
+          ".modal-backdrop, .context-menu, .doc-menu-popover, .menu-popover, .filter-popover",
+        )
+      ) {
+        return;
+      }
       event.preventDefault();
       onClose();
     };

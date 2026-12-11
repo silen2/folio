@@ -6,9 +6,24 @@ const YAML_SPECIAL_SCALAR =
 function formatYamlString(str: string, indent: number): string {
   if (str.length === 0) return '""';
   if (str.includes("\n")) {
+    const normalized = str.replace(/\r\n/g, "\n");
+    if (/^\n+$/.test(normalized)) {
+      return JSON.stringify(normalized);
+    }
     const pad = " ".repeat(indent + 2);
-    const lines = str.replace(/\r\n/g, "\n").split("\n");
-    return `|\n${lines.map((l) => `${pad}${l}`).join("\n")}`;
+    let chomp = "-";
+    let body = normalized;
+    if (normalized.endsWith("\n\n")) {
+      chomp = "+";
+      body = normalized.slice(0, -1);
+    } else if (normalized.endsWith("\n")) {
+      chomp = "";
+      body = normalized.slice(0, -1);
+    }
+    const lines = body.split("\n");
+    const firstNonEmpty = lines.find((l) => l.length > 0);
+    const indentIndicator = firstNonEmpty && /^\s/.test(firstNonEmpty) ? "2" : "";
+    return `|${chomp}${indentIndicator}\n${lines.map((l) => (l.length > 0 ? `${pad}${l}` : "")).join("\n")}`;
   }
   const needsQuote =
     YAML_SPECIAL_SCALAR.test(str) ||
@@ -103,6 +118,46 @@ function stripYamlInlineComment(raw: string): string {
   return raw.trimEnd();
 }
 
+function splitYamlFlowItems(inner: string): string[] {
+  const parts: string[] = [];
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let start = 0;
+
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'" && inner[i + 1] === "'") {
+        i += 1;
+      } else if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === '"') inDouble = true;
+    else if (ch === "'") inSingle = true;
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === "{") braceDepth += 1;
+    else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === "," && bracketDepth === 0 && braceDepth === 0) {
+      parts.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start));
+  return parts;
+}
+
 function parseYamlScalar(raw: string): unknown {
   const cleaned = stripYamlInlineComment(raw).trim();
   if (cleaned === "" || cleaned === "null" || cleaned === "~") return null;
@@ -118,11 +173,24 @@ function parseYamlScalar(raw: string): unknown {
     try {
       return JSON.parse(cleaned);
     } catch {
-      // Fallback for YAML flow arrays with unquoted items: [a, b, 3]
+      // Fallback for YAML flow arrays with unquoted or single-quoted items: ['a, b', c, 3]
       if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
         const inner = cleaned.slice(1, -1).trim();
         if (!inner) return [];
-        return inner.split(",").map((part) => parseYamlScalar(part));
+        return splitYamlFlowItems(inner).map((part) => parseYamlScalar(part));
+      }
+      // Fallback for YAML flow objects: {a: 1, b: 'x, y'}
+      if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
+        const inner = cleaned.slice(1, -1).trim();
+        if (!inner) return {};
+        const obj: Record<string, unknown> = {};
+        for (const entry of splitYamlFlowItems(inner)) {
+          const colon = findYamlKeyColon(entry);
+          if (colon > 0) {
+            obj[unquoteYamlKey(entry.slice(0, colon))] = parseYamlScalar(entry.slice(colon + 1));
+          }
+        }
+        return obj;
       }
     }
   }
@@ -131,7 +199,7 @@ function parseYamlScalar(raw: string): unknown {
   }
   if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(cleaned)) {
     const num = Number(cleaned);
-    if (Number.isSafeInteger(num) || !/^\d{16,}$/.test(cleaned)) {
+    if (Number.isFinite(num) && (Number.isSafeInteger(num) || !/^-?\d{16,}$/.test(cleaned))) {
       return num;
     }
   }
@@ -142,6 +210,8 @@ function findYamlKeyColon(text: string): number {
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
+  let bracketDepth = 0;
+  let braceDepth = 0;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     if (inDouble) {
@@ -151,12 +221,25 @@ function findYamlKeyColon(text: string): number {
       continue;
     }
     if (inSingle) {
-      if (ch === "'") inSingle = false;
+      if (ch === "'" && text[i + 1] === "'") {
+        i += 1;
+      } else if (ch === "'") {
+        inSingle = false;
+      }
       continue;
     }
     if (ch === '"') inDouble = true;
     else if (ch === "'") inSingle = true;
-    else if (ch === ":" && (i + 1 === text.length || text[i + 1] === " " || text[i + 1] === "\t")) {
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === "{") braceDepth += 1;
+    else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (
+      bracketDepth === 0 &&
+      braceDepth === 0 &&
+      ch === ":" &&
+      (i + 1 === text.length || text[i + 1] === " " || text[i + 1] === "\t")
+    ) {
       return i;
     }
   }
@@ -178,25 +261,150 @@ function unquoteYamlKey(raw: string): string {
   return trimmed;
 }
 
-interface YamlLine {
+interface YamlRawLine {
+  raw: string;
   indent: number;
   content: string;
+  isBlank: boolean;
+  isIgnored: boolean;
+}
+
+interface BlockScalarHeader {
+  style: "|" | ">";
+  chomp: "" | "-" | "+";
+  explicitIndent?: number;
+}
+
+function parseBlockScalarHeader(val: string): BlockScalarHeader | null {
+  const cleaned = stripYamlInlineComment(val).trim();
+  const m = /^([|>])([+-])?([1-9])?$|^([|>])([1-9])([+-])?$/.exec(cleaned);
+  if (!m) return null;
+  if (m[1]) {
+    return {
+      style: m[1] as "|" | ">",
+      chomp: (m[2] ?? "") as "" | "-" | "+",
+      explicitIndent: m[3] ? Number(m[3]) : undefined,
+    };
+  }
+  return {
+    style: m[4] as "|" | ">",
+    chomp: (m[6] ?? "") as "" | "-" | "+",
+    explicitIndent: Number(m[5]),
+  };
 }
 
 export function yamlToJson(yamlText: string): unknown {
   const rawLines = yamlText.replace(/\r\n/g, "\n").split("\n");
-  const lines: YamlLine[] = [];
-  for (const raw of rawLines) {
+  const lines: YamlRawLine[] = rawLines.map((raw) => {
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("#") || trimmed === "---" || trimmed === "...") continue;
+    const isBlank = trimmed.length === 0;
+    const isIgnored = isBlank || trimmed.startsWith("#") || trimmed === "---" || trimmed === "...";
     const indent = raw.length - raw.trimStart().length;
-    lines.push({ indent, content: raw.trimStart() });
-  }
-  if (lines.length === 0) return {};
+    return { raw, indent, content: raw.trimStart(), isBlank, isIgnored };
+  });
 
   let idx = 0;
+  const skipIgnored = () => {
+    while (idx < lines.length && lines[idx].isIgnored) {
+      idx += 1;
+    }
+  };
+
+  skipIgnored();
+  if (idx >= lines.length) return {};
+
+  const readBlockScalar = (parentIndent: number, header: BlockScalarHeader): string => {
+    const collected: Array<{ raw: string; isBlank: boolean; indent: number }> = [];
+    let contentIndent: number | null = header.explicitIndent
+      ? parentIndent + header.explicitIndent
+      : null;
+
+    while (idx < lines.length) {
+      const line = lines[idx];
+      if (line.isBlank) {
+        collected.push({ raw: line.raw, isBlank: true, indent: line.raw.length });
+        idx += 1;
+        continue;
+      }
+      if (contentIndent === null) {
+        if (line.indent <= parentIndent) break;
+        contentIndent = line.indent;
+      } else if (line.indent < contentIndent) {
+        break;
+      }
+      collected.push({ raw: line.raw, isBlank: false, indent: line.indent });
+      idx += 1;
+    }
+
+    // Separate trailing blank lines for chomping rules
+    let trailingBlankCount = 0;
+    while (collected.length > 0 && collected[collected.length - 1].isBlank) {
+      collected.pop();
+      trailingBlankCount += 1;
+    }
+
+    if (collected.length === 0) {
+      return header.chomp === "+" ? "\n".repeat(trailingBlankCount) : "";
+    }
+
+    const baseIndent = contentIndent ?? parentIndent + 2;
+    const stripped = collected.map((entry) =>
+      entry.isBlank ? "" : entry.raw.slice(Math.min(baseIndent, entry.raw.length)),
+    );
+
+    let result: string;
+    if (header.style === "|") {
+      result = stripped.join("\n");
+    } else {
+      // Folded scalar (>): join adjacent non-empty non-indented lines with spaces, preserve blank lines
+      const folded: string[] = [];
+      for (let i = 0; i < stripped.length; i += 1) {
+        const cur = stripped[i];
+        if (i === 0) {
+          folded.push(cur);
+          continue;
+        }
+        const prev = stripped[i - 1];
+        if (cur === "" || prev === "" || /^\s/.test(cur) || /^\s/.test(prev)) {
+          folded.push("\n" + cur);
+        } else {
+          folded.push(" " + cur);
+        }
+      }
+      result = folded.join("");
+    }
+
+    if (header.chomp === "-") {
+      return result;
+    }
+    if (header.chomp === "+") {
+      return `${result}\n${"\n".repeat(trailingBlankCount)}`;
+    }
+    // YAML 1.2 clip chomping always keeps a single final newline for non-empty content
+    return `${result}\n`;
+  };
+
+  const parseValueAfterKey = (ownerIndent: number, valRaw: string): unknown => {
+    const blockHeader = parseBlockScalarHeader(valRaw);
+    if (blockHeader) {
+      return readBlockScalar(ownerIndent, blockHeader);
+    }
+    if (!valRaw) {
+      skipIgnored();
+      const nextLine = idx < lines.length ? lines[idx] : undefined;
+      const isZeroIndentedSeq =
+        nextLine &&
+        nextLine.indent === ownerIndent &&
+        (nextLine.content === "-" || nextLine.content.startsWith("- "));
+      return nextLine && (nextLine.indent > ownerIndent || isZeroIndentedSeq)
+        ? parseBlock(nextLine.indent)
+        : null;
+    }
+    return parseYamlScalar(valRaw);
+  };
 
   const parseBlock = (minIndent: number): unknown => {
+    skipIgnored();
     if (idx >= lines.length) return null;
     const first = lines[idx];
     if (first.indent < minIndent) return null;
@@ -205,56 +413,48 @@ export function yamlToJson(yamlText: string): unknown {
     if (isSeq) {
       const arr: unknown[] = [];
       const seqIndent = first.indent;
-      while (idx < lines.length && lines[idx].indent === seqIndent) {
+      while (idx < lines.length) {
+        skipIgnored();
+        if (idx >= lines.length || lines[idx].indent !== seqIndent) break;
         const cur = lines[idx];
         if (cur.content !== "-" && !cur.content.startsWith("- ")) break;
-        const rest = cur.content.slice(1).trim();
+        const afterDash = cur.content.slice(1);
+        const leadingAfterDash = afterDash.length - afterDash.trimStart().length;
+        const rest = afterDash.trim();
         idx += 1;
         if (!rest) {
-          arr.push(idx < lines.length && lines[idx].indent > seqIndent ? parseBlock(lines[idx].indent) : null);
+          skipIgnored();
+          arr.push(
+            idx < lines.length && lines[idx].indent > seqIndent
+              ? parseBlock(lines[idx].indent)
+              : null,
+          );
+          continue;
+        }
+        const seqBlockHeader = parseBlockScalarHeader(rest);
+        if (seqBlockHeader) {
+          arr.push(readBlockScalar(seqIndent, seqBlockHeader));
           continue;
         }
         const colonIdx = findYamlKeyColon(rest);
         if (colonIdx > 0) {
-          // Inline object start inside sequence item: `- id: 1`
+          // Inline object start inside sequence item: `- id: 1` (supports `-   id: 1` too)
           const obj: Record<string, unknown> = {};
           const k = unquoteYamlKey(rest.slice(0, colonIdx));
           const valRaw = rest.slice(colonIdx + 1).trim();
-          const itemIndent = seqIndent + 2;
-          if (valRaw === "|" || valRaw === ">") {
-            const blockParts: string[] = [];
-            while (idx < lines.length && lines[idx].indent > itemIndent) {
-              blockParts.push(lines[idx].content);
-              idx += 1;
-            }
-            obj[k] = blockParts.join(valRaw === "|" ? "\n" : " ");
-          } else if (!valRaw) {
-            obj[k] = idx < lines.length && lines[idx].indent > itemIndent ? parseBlock(lines[idx].indent) : null;
-          } else {
-            obj[k] = parseYamlScalar(valRaw);
-          }
-          while (idx < lines.length && lines[idx].indent >= itemIndent) {
+          const itemIndent = seqIndent + 1 + Math.max(1, leadingAfterDash);
+          obj[k] = parseValueAfterKey(itemIndent, valRaw);
+          while (idx < lines.length) {
+            skipIgnored();
+            if (idx >= lines.length || lines[idx].indent !== itemIndent) break;
             const sub = lines[idx];
-            if (sub.indent > itemIndent) break;
+            if (sub.content === "-" || sub.content.startsWith("- ")) break;
             const subColon = findYamlKeyColon(sub.content);
             if (subColon <= 0) break;
             const sk = unquoteYamlKey(sub.content.slice(0, subColon));
             const sv = sub.content.slice(subColon + 1).trim();
             idx += 1;
-            if (!sv || sv === "|" || sv === ">") {
-              if (sv === "|" || sv === ">") {
-                const blockParts: string[] = [];
-                while (idx < lines.length && lines[idx].indent > itemIndent) {
-                  blockParts.push(lines[idx].content);
-                  idx += 1;
-                }
-                obj[sk] = blockParts.join(sv === "|" ? "\n" : " ");
-              } else {
-                obj[sk] = idx < lines.length && lines[idx].indent > itemIndent ? parseBlock(lines[idx].indent) : null;
-              }
-            } else {
-              obj[sk] = parseYamlScalar(sv);
-            }
+            obj[sk] = parseValueAfterKey(itemIndent, sv);
           }
           arr.push(obj);
         } else {
@@ -266,7 +466,9 @@ export function yamlToJson(yamlText: string): unknown {
 
     const obj: Record<string, unknown> = {};
     const mapIndent = first.indent;
-    while (idx < lines.length && lines[idx].indent === mapIndent) {
+    while (idx < lines.length) {
+      skipIgnored();
+      if (idx >= lines.length || lines[idx].indent !== mapIndent) break;
       const cur = lines[idx];
       if (cur.content === "-" || cur.content.startsWith("- ")) break;
       const colonIdx = findYamlKeyColon(cur.content);
@@ -280,31 +482,12 @@ export function yamlToJson(yamlText: string): unknown {
       const key = unquoteYamlKey(cur.content.slice(0, colonIdx));
       const valRaw = cur.content.slice(colonIdx + 1).trim();
       idx += 1;
-      if (valRaw === "|" || valRaw === ">") {
-        const blockLines: string[] = [];
-        while (idx < lines.length && lines[idx].indent > mapIndent) {
-          blockLines.push(lines[idx].content);
-          idx += 1;
-        }
-        obj[key] = blockLines.join(valRaw === "|" ? "\n" : " ");
-      } else if (!valRaw) {
-        const nextLine = idx < lines.length ? lines[idx] : undefined;
-        const isZeroIndentedSeq =
-          nextLine &&
-          nextLine.indent === mapIndent &&
-          (nextLine.content === "-" || nextLine.content.startsWith("- "));
-        obj[key] =
-          nextLine && (nextLine.indent > mapIndent || isZeroIndentedSeq)
-            ? parseBlock(nextLine.indent)
-            : null;
-      } else {
-        obj[key] = parseYamlScalar(valRaw);
-      }
+      obj[key] = parseValueAfterKey(mapIndent, valRaw);
     }
     return obj;
   };
 
-  return parseBlock(lines[0].indent);
+  return parseBlock(lines[idx].indent);
 }
 
 export function jsonToQueryString(value: unknown): string {

@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { useData } from "vitepress";
 import { resolveDocLang, type DocLang } from "../i18n";
 import { FOLIO_VERSION } from "../version";
+import { evaluateJsonPath as evaluateFolioJsonPath } from "../../../../src/lib/jsonPath";
 
 interface Token {
   kind: "key" | "str" | "num" | "bool" | "null" | "plain";
@@ -189,72 +190,18 @@ const sampleData = computed(() => SAMPLE_BY_LANG[docLang.value]);
 const expression = ref("$.items[*].title");
 const copied = ref(false);
 
-function isPlainRecord(val: unknown): val is Record<string, unknown> {
-  return val !== null && typeof val === "object" && !Array.isArray(val);
-}
-
 function evaluateJsonPath(data: unknown, rawExpr: string) {
-  const trimmed = rawExpr.trim();
-  if (!trimmed.startsWith("$.") && !trimmed.startsWith("$[") && trimmed !== "$") {
+  const res = evaluateFolioJsonPath(data, rawExpr);
+  if (!res.active) {
     return { status: "idle" as const, message: t.value.idleMsg };
   }
-  if (trimmed === "$") {
-    return { status: "ok" as const, value: data, count: 1 };
-  }
-
-  const tokenPattern = /\.([A-Za-z0-9_$\-\u4e00-\u9fa5]+)|\[(\*|\d+|"[^"]*"|'[^']*')\]/g;
-  type Segment = { kind: "key"; key: string } | { kind: "index"; index: number } | { kind: "wildcard" };
-  const segments: Segment[] = [];
-  let cursor = 1;
-  let match: RegExpExecArray | null;
-  tokenPattern.lastIndex = 1;
-
-  while ((match = tokenPattern.exec(trimmed)) !== null) {
-    if (match.index !== cursor) {
-      return { status: "error" as const, message: t.value.errMsg };
-    }
-    if (match[1] !== undefined) {
-      segments.push({ kind: "key", key: match[1] });
-    } else if (match[2] === "*") {
-      segments.push({ kind: "wildcard" });
-    } else if (/^\d+$/.test(match[2])) {
-      segments.push({ kind: "index", index: Number.parseInt(match[2], 10) });
-    } else {
-      segments.push({ kind: "key", key: match[2].slice(1, -1) });
-    }
-    cursor = match.index + match[0].length;
-  }
-
-  if (cursor !== trimmed.length || segments.length === 0) {
+  if (res.error) {
     return { status: "error" as const, message: t.value.errMsg };
   }
-
-  let current: unknown[] = [data];
-  let usedWildcard = false;
-
-  for (const seg of segments) {
-    const next: unknown[] = [];
-    for (const node of current) {
-      if (seg.kind === "wildcard") {
-        usedWildcard = true;
-        if (Array.isArray(node)) next.push(...node);
-        else if (isPlainRecord(node)) next.push(...Object.values(node));
-      } else if (seg.kind === "index") {
-        if (Array.isArray(node) && seg.index >= 0 && seg.index < node.length) {
-          next.push(node[seg.index]);
-        }
-      } else if (isPlainRecord(node) && Object.prototype.hasOwnProperty.call(node, seg.key)) {
-        next.push(node[seg.key]);
-      }
-    }
-    current = next;
-    if (current.length === 0) {
-      return { status: "empty" as const, message: t.value.emptyMsg };
-    }
+  if (!res.found) {
+    return { status: "empty" as const, message: t.value.emptyMsg };
   }
-
-  const value = usedWildcard ? current : current[0];
-  return { status: "ok" as const, value, count: current.length };
+  return { status: "ok" as const, value: res.value, count: res.matchCount ?? 1 };
 }
 
 function tokenizeJson(jsonText: string): Token[] {
@@ -328,8 +275,11 @@ async function copyResult() {
       <span v-else-if="result.status === 'error'" class="jp-status is-error">
         <span class="jp-dot" />{{ t.syntaxError }}
       </span>
-      <span v-else class="jp-status is-empty">
+      <span v-else-if="result.status === 'empty'" class="jp-status is-empty">
         <span class="jp-dot" />{{ t.noMatch }}
+      </span>
+      <span v-else class="jp-status is-empty">
+        <span class="jp-dot" />{{ t.badge }}
       </span>
     </div>
 

@@ -291,9 +291,9 @@ describe("EditorHeader and MarkdownEditor", () => {
   it("extracts headings ignoring code fences and renders code card + outline", () => {
     const md = "# Title\n\n```md\n# Not A Heading\n```\n\n## Section One\n\n### Detail";
     expect(extractMarkdownHeadings(md)).toEqual([
-      { index: 0, level: 1, text: "Title" },
-      { index: 1, level: 2, text: "Section One" },
-      { index: 2, level: 3, text: "Detail" },
+      { index: 0, level: 1, text: "Title", line: 1, slug: "title" },
+      { index: 1, level: 2, text: "Section One", line: 7, slug: "section-one" },
+      { index: 2, level: 3, text: "Detail", line: 9, slug: "detail" },
     ]);
 
     render(

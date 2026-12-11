@@ -76,6 +76,15 @@ function collectKatexStylesIfNeeded(html: string): string {
   return rules.join("\n");
 }
 
+function decodeBasicHtmlEntities(value: string): string {
+  return value
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 function injectHtmlHeadingIdsAndToc(articleHtml: string): {
   htmlWithIds: string;
   tocNavHtml: string;
@@ -86,7 +95,7 @@ function injectHtmlHeadingIdsAndToc(articleHtml: string): {
   const htmlWithIds = articleHtml.replace(
     /<h([1-6])([^>]*)>([\s\S]*?)<\/h\1>/gi,
     (match, levelStr: string, attrs: string, inner: string) => {
-      const plain = inner.replace(/<[^>]+>/g, "").trim();
+      const plain = decodeBasicHtmlEntities(inner.replace(/<[^>]+>/g, "").trim());
       if (!plain) return match;
       const existingId = attrs.match(/\sid\s*=\s*["']([^"']+)["']/i)?.[1];
       const id = existingId || allocSlug(plain);

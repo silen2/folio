@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   ChevronDown,
@@ -25,7 +25,6 @@ import type {
 } from "../../types/workspace";
 import { localeShortLabel, type Translator } from "../../lib/i18n";
 import { ALL_FILE_KINDS, samePath } from "../../lib/paths";
-import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
 import { SegmentedTrack } from "../chrome/SegmentedTrack";
 import { FileTree } from "./FileTree";
 
@@ -129,36 +128,26 @@ export function Sidebar({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setFiltersOpen(false);
+      if (event.key === "Escape") {
+        if (document.querySelector(".modal-backdrop")) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setFiltersOpen(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [filtersOpen]);
-
-  const handleHeaderDrag = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (
-      event.button === 0 &&
-      event.detail === 1 &&
-      event.target === event.currentTarget &&
-      isDesktopRuntime()
-    ) {
-      void currentDesktopWindow().startDragging();
-    }
-  };
 
   const isFiltered = kinds.size < ALL_FILE_KINDS.length;
 
   return (
     <aside className="sidebar" style={{ width }}>
-      <div
-        className="sidebar-top"
-        data-tauri-drag-region
-        onMouseDown={handleHeaderDrag}
-      >
+      <div className="sidebar-top" data-tauri-drag-region>
         <button
           type="button"
           className={`sidebar-workspace-btn ${menuOpen ? "is-active" : ""}`}

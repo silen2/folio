@@ -19,10 +19,8 @@ import {
   watchWorkspace,
 } from "../lib/desktop";
 import { isVirtualSandboxPath } from "../lib/sampleSandbox";
-import { LARGE_FILE_WARN_BYTES, estimateUtf8Bytes } from "../lib/largeFile";
+import { estimateUtf8Bytes } from "../lib/largeFile";
 import {
-  isJsoncPath,
-  isJsonlPath,
   isPathAffectedByChanges,
   isXlsxPath,
   normalizePathKey,
@@ -30,12 +28,18 @@ import {
 } from "../lib/paths";
 import { areXlsxSheetsEqual, isPathInComparePair, isTabDirty } from "../lib/tabs";
 
-function prettyJsonOrRaw(raw: string): string {
-  try {
-    return JSON.stringify(JSON.parse(raw), null, 2);
-  } catch {
-    return raw;
-  }
+function isLikelyMissingFileError(reason: unknown): boolean {
+  const msg = (reason instanceof Error ? reason.message : String(reason)).toLowerCase();
+  return (
+    msg.includes("not found") ||
+    msg.includes("enoent") ||
+    msg.includes("cannot find the file") ||
+    msg.includes("cannot find the path") ||
+    msg.includes("no such file") ||
+    msg.includes("does not exist") ||
+    msg.includes("os error 2") ||
+    msg.includes("os error 3")
+  );
 }
 
 export interface UseWorkspaceWatcherOptions {
@@ -97,14 +101,19 @@ export function useWorkspaceWatcher({
       let reloadedVisible = false;
 
       for (const tab of candidateTabs) {
+        const isSelfSavingNow = (path: string): boolean => {
+          if (savingPathsRef.current.has(path)) return true;
+          const ts = recentSelfSavesRef.current.get(normalizePathKey(path));
+          return Boolean(ts && Date.now() - ts < 1200);
+        };
         try {
           // Binary .xlsx workbooks MUST reload via base64 + OOXML parser (never readTextFile!)
           if (isXlsxPath(tab.node.path)) {
             const base64 = await readBinaryFileBase64(tab.node.path);
             const { parseXlsxBase64 } = await import("../lib/excelWorkbook");
             const parsedWb = parseXlsxBase64(base64);
-            const latest = tabsRef.current.find((item) => item.node.path === tab.node.path);
-            if (!latest) continue;
+            const latest = tabsRef.current.find((item) => samePath(item.node.path, tab.node.path));
+            if (!latest || isSelfSavingNow(latest.node.path)) continue;
 
             const savedSheets = latest.savedXlsxWorkbook?.sheets ?? [];
             if (areXlsxSheetsEqual(parsedWb.sheets, savedSheets)) {
@@ -139,7 +148,7 @@ export function useWorkspaceWatcher({
                 externalChange: undefined,
               }));
               if (
-                latest.node.path === activeTabPath ||
+                samePath(latest.node.path, activeTabPath) ||
                 isPathInComparePair(comparePair, latest.node.path)
               ) {
                 reloadedVisible = true;
@@ -160,16 +169,11 @@ export function useWorkspaceWatcher({
                 encoding: "utf-8" as FileEncoding,
                 byteSize: estimateUtf8Bytes(text),
               }));
-          const raw = decoded.content;
-          const byteSize = decoded.byteSize ?? estimateUtf8Bytes(raw);
-          const shouldAutoPretty =
-            tab.node.extension === "json" &&
-            !isJsonlPath(tab.node.path) &&
-            !isJsoncPath(tab.node.path) &&
-            byteSize < LARGE_FILE_WARN_BYTES;
-          const nextNormalized = shouldAutoPretty ? prettyJsonOrRaw(raw) : raw;
-          const latest = tabsRef.current.find((item) => item.node.path === tab.node.path);
-          if (!latest) continue;
+          // Preserve raw text verbatim (never JSON.parse/stringify on reload so 64-bit Snowflake IDs & CRLF stay intact)
+          const nextNormalized = decoded.content;
+          const byteSize = decoded.byteSize ?? estimateUtf8Bytes(nextNormalized);
+          const latest = tabsRef.current.find((item) => samePath(item.node.path, tab.node.path));
+          if (!latest || isSelfSavingNow(latest.node.path)) continue;
 
           if (
             nextNormalized === latest.savedContent &&
@@ -195,7 +199,7 @@ export function useWorkspaceWatcher({
               externalChange: undefined,
             }));
             if (
-              latest.node.path === activeTabPath ||
+              samePath(latest.node.path, activeTabPath) ||
               isPathInComparePair(comparePair, latest.node.path)
             ) {
               reloadedVisible = true;
@@ -203,12 +207,17 @@ export function useWorkspaceWatcher({
           } else {
             updateTabByPath(latest.node.path, (item) => ({
               ...item,
-              externalChange: { kind: "modified", diskContent: nextNormalized },
+              externalChange: {
+                kind: "modified",
+                diskContent: nextNormalized,
+                diskEncoding: decoded.encoding,
+              },
             }));
           }
-        } catch {
-          const latest = tabsRef.current.find((item) => item.node.path === tab.node.path);
-          if (!latest) continue;
+        } catch (reason) {
+          if (!isLikelyMissingFileError(reason)) continue;
+          const latest = tabsRef.current.find((item) => samePath(item.node.path, tab.node.path));
+          if (!latest || isSelfSavingNow(latest.node.path)) continue;
           updateTabByPath(latest.node.path, (item) => ({
             ...item,
             externalChange: { kind: "deleted" },
@@ -239,7 +248,11 @@ export function useWorkspaceWatcher({
   handleWorkspaceChangedRef.current = handleWorkspaceChanged;
 
   useEffect(() => {
-    if (!root || !isDesktopRuntime() || isVirtualSandboxPath(root)) return;
+    if (!isDesktopRuntime()) return;
+    if (!root || isVirtualSandboxPath(root)) {
+      void unwatchWorkspace().catch(() => {});
+      return;
+    }
     let active = true;
     let unlisten: (() => void) | undefined;
 
@@ -264,7 +277,14 @@ export function useWorkspaceWatcher({
       active = false;
       window.removeEventListener("focus", onWindowFocus);
       unlisten?.();
-      void unwatchWorkspace().catch(() => {});
     };
   }, [root, rootRef]);
+
+  useEffect(() => {
+    return () => {
+      if (isDesktopRuntime()) {
+        void unwatchWorkspace().catch(() => {});
+      }
+    };
+  }, []);
 }

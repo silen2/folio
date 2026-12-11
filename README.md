@@ -81,7 +81,7 @@ Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式�
 ## 下载与安装
 
 - **最新版本发布页（推荐）**：https://github.com/silen2/folio/releases/latest
-- **Windows x64 安装包（v0.13.0）**：[`Folio_0.13.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.0/Folio_0.13.0_x64-setup.exe)
+- **Windows x64 安装包（v0.13.1）**：[`Folio_0.13.1_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.1/Folio_0.13.1_x64-setup.exe)
 - 安装包采用 `currentUser` 用户级安装，无需管理员弹窗，自动注册 `.md`、`.json`、`.csv`、`.txt` 文件关联，且支持 Windows 单实例唤醒并在现有窗口的新标签页打开关联文件。
 
 > 若所在网络访问 GitHub 受限，可在客户端 **偏好设置（`Ctrl+,`）→ 通用 → 应用更新** 中填写「更新代理（可选）」（例如 `http://127.0.0.1:7890`）。

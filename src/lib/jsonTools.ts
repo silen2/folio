@@ -1,6 +1,8 @@
 import {
   formatJsonPathSegment as formatSegmentPath,
+  hasJsoncCommentOutsideString,
   incrementSmartTokenBigInt,
+  isKnownJsoncFilePath,
   isPlainObject,
   stripJsoncCommentsAndTrailingCommas,
 } from "./jsonShared";
@@ -350,8 +352,11 @@ export function diagnoseJsonSyntax(text: string, filePath?: string): JsonDiagnos
     return null;
   }
 
-  const isJsonc = Boolean(filePath && isJsoncPath(filePath));
-  const parseTarget = isJsonc ? stripJsoncCommentsAndTrailingCommas(text) : text;
+  const isExplicitJsonc = Boolean(filePath && (isJsoncPath(filePath) || isKnownJsoncFilePath(filePath)));
+  const allowJsoncFallback = isExplicitJsonc || hasJsoncCommentOutsideString(text);
+  const strippedTarget = allowJsoncFallback ? stripJsoncCommentsAndTrailingCommas(text) : text;
+  const isJsonc = allowJsoncFallback;
+  const parseTarget = isJsonc ? strippedTarget : text;
 
   try {
     JSON.parse(parseTarget);
@@ -422,6 +427,19 @@ export function jsonPathAtOffset(text: string, offset: number): JsonPathSegment[
 
     if (/\s/.test(ch)) {
       i += 1;
+      continue;
+    }
+
+    // Skip JSONC line & block comments outside strings
+    if (ch === "/" && text[i + 1] === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+      i = Math.min(text.length, i + 2);
       continue;
     }
 
@@ -1080,15 +1098,17 @@ function smartIncrementObjectIds(
   for (const [key, val] of Object.entries(cloned)) {
     if (!SMART_INCREMENT_ID_KEYS.has(key.toLowerCase())) continue;
 
-    if (typeof val === "number" && Number.isInteger(val)) {
+    if (typeof val === "number" && Number.isSafeInteger(val)) {
       let maxVal = val;
       for (const sib of siblingObjects) {
         const sv = sib[key];
-        if (typeof sv === "number" && Number.isInteger(sv) && sv > maxVal) {
+        if (typeof sv === "number" && Number.isSafeInteger(sv) && sv > maxVal) {
           maxVal = sv;
         }
       }
-      cloned[key] = maxVal + 1;
+      if (maxVal < Number.MAX_SAFE_INTEGER) {
+        cloned[key] = maxVal + 1;
+      }
     } else if (typeof val === "string" && /\d+$/.test(val)) {
       const existing = new Set<string>([val]);
       for (const sib of siblingObjects) {

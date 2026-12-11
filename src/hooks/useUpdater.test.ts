@@ -156,4 +156,54 @@ describe("useUpdater", () => {
     expect(result.current.status).toBe("available");
     expect(result.current.version).toBe("0.7.1");
   });
+
+  it("never lets a silent background check clobber an active manual check or pending update", async () => {
+    const onError = vi.fn();
+    let resolveManual: ((val: unknown) => void) | undefined;
+    const manualClose = vi.fn().mockResolvedValue(undefined);
+    const manualInstall = vi.fn().mockResolvedValue(undefined);
+    mockCheck.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveManual = resolve;
+        }),
+    );
+
+    const { result } = renderHook(() => useUpdater(t, onError));
+    let manualPromise: Promise<void>;
+    act(() => {
+      manualPromise = result.current.checkForUpdates();
+    });
+    expect(result.current.status).toBe("checking");
+
+    // Silent startup check while manual check is in flight must be a no-op
+    await act(async () => {
+      await result.current.checkForUpdates({ silent: true });
+    });
+    expect(mockCheck).toHaveBeenCalledTimes(1);
+
+    // Resolve manual check to an available update
+    await act(async () => {
+      resolveManual?.({
+        version: "0.13.1",
+        body: "fixes",
+        close: manualClose,
+        downloadAndInstall: manualInstall,
+      });
+      await manualPromise!;
+    });
+    expect(result.current.status).toBe("available");
+
+    // Another silent check while an update is already available must NOT close/clear pendingUpdate
+    await act(async () => {
+      await result.current.checkForUpdates({ silent: true });
+    });
+    expect(mockCheck).toHaveBeenCalledTimes(1);
+    expect(manualClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.installUpdate();
+    });
+    expect(manualInstall).toHaveBeenCalledTimes(1);
+  });
 });

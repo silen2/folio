@@ -1,3 +1,5 @@
+import { createFenceState, findFrontmatterEndLine, updateFenceState } from "./markdownCore";
+
 export type MdTableAlign = "none" | "left" | "center" | "right";
 
 export interface ParsedMdTable {
@@ -99,12 +101,12 @@ function isSeparatorLine(line: string, headerCellCount?: number, headerLine?: st
   const cells = splitMdTableRow(trimmed);
   if (cells.length === 0) return false;
   if (!cells.every((cell) => /^:?-{1,}:?$/.test(cell))) return false;
-  // Prevent Setext H2 headings containing '|' (e.g. "Option A | B\n---") from being treated as tables
+  // Prevent Setext H2 headings or YAML block-scalar keys (`description: |\n---`) from being treated as tables
   if (!hasPipe) {
     if (headerCellCount !== undefined && headerCellCount !== cells.length) return false;
     if (headerLine !== undefined) {
       const ht = headerLine.trim();
-      if (!ht.startsWith("|") && !ht.endsWith("|")) return false;
+      if (!(ht.startsWith("|") && ht.endsWith("|"))) return false;
     }
   }
   return true;
@@ -248,35 +250,39 @@ function getLineSpans(doc: string): LineSpan[] {
   return spans;
 }
 
+function isBlockInterruptingLine(line: string): boolean {
+  if (/^\s{0,3}(?:`{3,}|~{3,})/.test(line)) return true;
+  if (/^\s{0,3}#{1,6}(?:\s|$)/.test(line)) return true;
+  if (/^\s{0,3}>/.test(line)) return true;
+  if (/^\s{0,3}(?:[-*+]|\d+[.)])\s+/.test(line)) return true;
+  if (/^\s{0,3}(?:-\s*){3,}$|^\s{0,3}(?:\*\s*){3,}$|^\s{0,3}(?:_\s*){3,}$/.test(line)) return true;
+  return false;
+}
+
 function findAllTableBlocks(
   spans: LineSpan[],
 ): Array<{ startLine: number; endLine: number; table: ParsedMdTable }> {
   const blocks: Array<{ startLine: number; endLine: number; table: ParsedMdTable }> = [];
-  let inFence = false;
-  let fenceChar = "";
+  const startLine = findFrontmatterEndLine(spans.map((s) => s.text));
+  const fence = createFenceState();
 
-  for (let i = 0; i < spans.length; i += 1) {
-    const trimmed = spans[i].text.trim();
-    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
-    if (fenceMatch) {
-      if (!inFence) {
-        inFence = true;
-        fenceChar = fenceMatch[1][0];
-      } else if (fenceMatch[1][0] === fenceChar) {
-        inFence = false;
-        fenceChar = "";
-      }
-      continue;
-    }
-    if (inFence) continue;
+  for (let i = startLine; i < spans.length; i += 1) {
+    const raw = spans[i].text;
+    if (updateFenceState(raw, fence)) continue;
+    if (fence.inFence) continue;
+    if (isBlockInterruptingLine(raw)) continue;
 
     if (
       i + 1 < spans.length &&
-      isLikelyTableRow(spans[i].text) &&
-      isSeparatorLine(spans[i + 1].text, splitMdTableRow(spans[i].text).length, spans[i].text)
+      isLikelyTableRow(raw) &&
+      isSeparatorLine(spans[i + 1].text, splitMdTableRow(raw).length, raw)
     ) {
       let endLine = i + 1;
-      while (endLine + 1 < spans.length && isLikelyTableRow(spans[endLine + 1].text)) {
+      while (
+        endLine + 1 < spans.length &&
+        !isBlockInterruptingLine(spans[endLine + 1].text) &&
+        isLikelyTableRow(spans[endLine + 1].text)
+      ) {
         endLine += 1;
       }
       const parsed = parseMarkdownTableLines(
@@ -356,6 +362,7 @@ export function formatAllMarkdownTables(doc: string): { text: string; formattedC
   const blocks = findAllTableBlocks(spans);
   if (blocks.length === 0) return { text: doc, formattedCount: 0 };
 
+  const eol = doc.includes("\r\n") ? "\r\n" : "\n";
   let out = "";
   let cursor = 0;
   let formattedCount = 0;
@@ -364,7 +371,7 @@ export function formatAllMarkdownTables(doc: string): { text: string; formattedC
     const startOffset = spans[block.startLine].start;
     const endOffset = spans[block.endLine].end;
     const original = doc.slice(startOffset, endOffset);
-    const formatted = formatMarkdownTable(block.table);
+    const formatted = formatMarkdownTable(block.table).replace(/\n/g, eol);
     out += doc.slice(cursor, startOffset) + formatted;
     if (formatted !== original) formattedCount += 1;
     cursor = endOffset;

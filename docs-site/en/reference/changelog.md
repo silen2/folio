@@ -2,6 +2,30 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.1 (2026-12-12)
+
+### 🎨 Experience & Polish
+- **Desktop Security & Startup Hardening**: Added a strict Content Security Policy (CSP) to production Tauri builds; added cold-launch CLI support for folders and multiple files, targeted single-instance routing to surviving `editor-*` windows, and prevented fresh desktop installs from falsely showing the post-update What's New dialog.
+- **Modal Focus, Input & Compact-Window Polish**: Modals now take focus on mount so background tree/editor shortcuts never fire behind dialogs; font size & line height inputs in Settings allow free typing before clamping on blur/Enter; the `⋯` document menu scrolls cleanly on compact windows (`540–740px`); fixed nested inline code inside bold text in `WhatsNewModal` and undefined CSS tokens/button classes.
+- **Docs Interactive Components Sync**: `JsonPathPlayground` now shares Folio's zero-dependency JSONPath engine directly (supporting `$..field`, `[0:2]`, `[?(...)]`, and Unicode keys), and `ThemeWidthPreview` uses scoped theme syntax tokens for reliable contrast across site light/dark modes.
+
+### 🐛 Bug Fixes
+- **Data Safety & Core Editors**:
+  - Removed automatic `JSON.parse/stringify` on file open, session restore, and hot reload to preserve 64-bit Snowflake IDs and CRLF line endings verbatim; enforced safe-integer guards in JSON Table & Tree editors.
+  - Decoupled CodeMirror external sync in Markdown & Plain Text editors to prevent typing rollback/cursor jumps, and raised Markdown `Ctrl+I`, `Tab`, and list Enter continuation to `Prec.high`.
+  - Fixed `RangeError` stack overflow on ≥130k-row CSVs in `parseCsvTable` and uncaught fallback hangs in `csvAsync`; fixed ≥200 KB CSV optimistic cache invalidation on header/delimiter/locale changes & Text-to-Table switches; fixed Formula Bar blur overwriting newly focused cells and premature blur on multiline expand.
+  - Fixed `saveTabByPath` 3+ concurrent save races and swallowed errors when `Ctrl+S` waited on a failed silent auto-save; preserved dirty tabs opened during async session restore; prevented silent startup update checks from clobbering active manual checks or closing discovered updates; removed the 1,000-key collision cap in `incrementSmartTokenBigInt`.
+- **Rust Backend, Encodings & Cross-Platform Paths**:
+  - Guarded workspace scans, global search, and image discovery with max depth (`64`), canonicalized visited-set cycle detection, root boundary checks, and symlink skipping.
+  - Legacy encodings (`GB18030`, `Shift_JIS`, `EUC-KR`) now report unmappable characters clearly instead of silently writing `&#NNNNN;` entities; added `UTF-16BE` to the Status Bar encoding switcher.
+  - Fixed Windows watcher UTF-8 slice panics on case-length-changing Unicode (`İ` / `K`), escaped `.gitignore` `\#` / `\!` rules, and Windows UNC (`\\server\share`, `\\?\UNC\`) / POSIX prefix preservation plus case-insensitive deduplication.
+- **Search, Diff, Format Workbenches & Overlays**:
+  - Supported zero-length regex anchors (`^`, `$`, `^$`) cleanly across LF and CRLF without phantom `\r|\n` matches; fixed selection-scoped boundary matching, in-memory Replace-in-Files for dirty tabs, and full option/filter staleness checks in `SearchModal`.
+  - Upgraded large-file side-by-side Diff (>1,227 lines) with Patience unique-line anchoring so unchanged middle lines are never misclassified as modified.
+  - Fixed YAML block-scalar round-trips (`|`, `|-`, `|+`, `>`, `- |-`, leading-space indent indicators), JSONC unterminated block comments & `tsconfig.json` status validation, multiline/mid-field Rainbow CSV quotes, Markdown 4-backtick fences/tables/Pangu/TOC/Mermaid `<style>` scoping, OOXML namespace prefixes & SQL escaping (`\\`, `IS NULL`), Godot BBCode parity & failed CSV translation modal preservation, IndexedDB `tx.onabort` handling, Windows double-click maximize cancellation on drag regions, popover capture `Escape` yielding to foreground modals, `Ctrl+P` IME composition guard, and shortcut recorder filtering for `AltGraph`/`Process`/`Dead`.
+
+---
+
 ## v0.13.0 (2026-12-11)
 
 ### ✨ New Features

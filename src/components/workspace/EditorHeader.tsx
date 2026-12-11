@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowUpCircle,
   BookOpen,
@@ -38,7 +38,6 @@ import type {
 } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { breadcrumbSegments } from "../../lib/paths";
-import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
 import {
   CONTENT_ZOOM_SLIDER_STEP,
   DEFAULT_CONTENT_ZOOM,
@@ -167,27 +166,20 @@ export function EditorHeader({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setDocMenuOpen(false);
+      if (event.key === "Escape") {
+        if (document.querySelector(".modal-backdrop")) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setDocMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [docMenuOpen]);
-
-  const handleDragMouseDown = (event: MouseEvent<HTMLDivElement>) => {
-    if (event.button === 0 && event.detail === 1 && isDesktopRuntime()) {
-      void currentDesktopWindow().startDragging();
-    }
-  };
-
-  const handleDragDoubleClick = () => {
-    if (isDesktopRuntime()) {
-      void currentDesktopWindow().toggleMaximize();
-    }
-  };
 
   return (
     <header className="canvas-topbar">
@@ -196,7 +188,7 @@ export function EditorHeader({
           <>
             <button
               type="button"
-              className={`icon-btn ${menuOpen ? "is-active" : ""}`}
+              className={`icon-btn topbar-menu-btn ${menuOpen ? "is-active" : ""}`}
               title={t("主菜单")}
               aria-label={t("主菜单")}
               onClick={onToggleMenu}
@@ -242,12 +234,7 @@ export function EditorHeader({
         </div>
       </div>
 
-      <div
-        className="canvas-drag-spacer"
-        data-tauri-drag-region
-        onMouseDown={handleDragMouseDown}
-        onDoubleClick={handleDragDoubleClick}
-      />
+      <div className="canvas-drag-spacer" data-tauri-drag-region />
 
       <div className="canvas-topbar-right">
         {toolFeedback && <span className="tool-feedback">{toolFeedback}</span>}

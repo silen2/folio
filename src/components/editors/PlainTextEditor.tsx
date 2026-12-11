@@ -70,7 +70,9 @@ import {
 import {
   createRainbowCsvExtension,
   getCsvCursorColumnInfoFromLines,
+  getCsvLineStartStateInDoc,
 } from "../../lib/rainbowCsv";
+import { computeMinimalTextDiff } from "../../lib/markdownHelpers";
 
 const LARGE_TEXT_HIGHLIGHT_THRESHOLD = 2 * 1024 * 1024;
 
@@ -147,35 +149,56 @@ export function PlainTextEditor({
 
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
-  const lfValue = useMemo(() => value.replace(/\r\n/g, "\n"), [value]);
+  const lfValue = useMemo(() => (value.includes("\r\n") ? value.replace(/\r\n/g, "\n") : value), [value]);
   const lineEndingRef = useRef<"\r\n" | "\n">(value.includes("\r\n") ? "\r\n" : "\n");
+  if (value.includes("\r\n")) {
+    lineEndingRef.current = "\r\n";
+  } else if (value.includes("\n") && !value.includes("\r\n")) {
+    lineEndingRef.current = "\n";
+  }
   useEffect(() => {
     lineEndingRef.current = value.includes("\r\n") ? "\r\n" : "\n";
-  }, [value]);
+    setOpenMenu(null);
+    setMenuPos(null);
+    setBatchModalOpen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filePath]);
+
   const lfValueRef = useRef(lfValue);
   lfValueRef.current = lfValue;
+  const lastLocalDocRef = useRef(lfValue);
+  const suppressExternalEmitRef = useRef(false);
+  const [cmReadyTick, setCmReadyTick] = useState(0);
+  const isEditMounted = hideToolbar || viewMode === "edit";
+  const initialCmDoc = useMemo(
+    () => lfValueRef.current,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filePath, isEditMounted],
+  );
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
   const toggleMenuAt = useCallback(
     (kind: "lines" | "bookmarks", triggerEl: HTMLElement) => {
-      setOpenMenu((prev) => {
-        if (prev === kind) {
-          setMenuPos(null);
-          return null;
-        }
-        const rect = triggerEl.getBoundingClientRect();
-        const menuWidth = 224;
-        const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
-        setMenuPos({ top: rect.bottom + 4, left });
-        return kind;
-      });
+      if (openMenu === kind) {
+        setOpenMenu(null);
+        setMenuPos(null);
+        return;
+      }
+      const rect = triggerEl.getBoundingClientRect();
+      const menuWidth = 224;
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+      setMenuPos({ top: rect.bottom + 4, left });
+      setOpenMenu(kind);
     },
-    [],
+    [openMenu],
   );
 
-  // Reset bookmark count when switching into Analyze view (CodeMirror unmounts)
+  // Reset transient overlays and bookmark badge when switching between Edit and Analyze views
   useEffect(() => {
+    setOpenMenu(null);
+    setMenuPos(null);
+    setBatchModalOpen(false);
     if (viewMode === "analyze") {
       setBookmarkCount(0);
     }
@@ -192,13 +215,18 @@ export function PlainTextEditor({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpenMenu(null);
+      if (event.key === "Escape") {
+        if (document.querySelector(".modal-backdrop")) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setOpenMenu(null);
+      }
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [openMenu]);
 
@@ -407,11 +435,13 @@ export function PlainTextEditor({
             const head = update.state.selection.main.head;
             const headerLine = doc.lines >= 1 ? doc.line(1).text : "";
             const curLine = doc.lineAt(head);
+            const startState = getCsvLineStartStateInDoc(doc, curLine.number, csvRainbowDelimiter);
             const next = getCsvCursorColumnInfoFromLines(
               headerLine,
               curLine.text,
               head - curLine.from,
               csvRainbowDelimiter,
+              startState,
             );
             setRainbowColInfo((prev) =>
               prev && prev.colIndex === next.colIndex && prev.header === next.header ? prev : next,
@@ -440,34 +470,65 @@ export function PlainTextEditor({
     wordWrap,
   ]);
 
+  const handleCmCreateEditor = useCallback((view: EditorView) => {
+    lastLocalDocRef.current = view.state.doc.toString();
+    setCmReadyTick((n) => n + 1);
+  }, []);
+
   const handleCmChange = useCallback((nextLf: string) => {
-    if (nextLf === lfValueRef.current) return;
+    if (suppressExternalEmitRef.current) return;
+    if (nextLf === lastLocalDocRef.current && nextLf === lfValueRef.current) return;
+    lastLocalDocRef.current = nextLf;
     lfValueRef.current = nextLf;
     const restored =
       lineEndingRef.current === "\r\n" ? nextLf.replace(/\n/g, "\r\n") : nextLf;
     onChangeRef.current(restored);
   }, []);
 
-  // Tail -f auto-scroll in Edit mode whenever external updates stream in
+  // Sole external-change dispatcher (minimal diff preserves cursor & line bookmarks)
+  // plus Tail -f auto-scroll strictly on EXTERNAL updates (never yanking scroll while user types).
   useEffect(() => {
-    if (!tailFollow || viewMode !== "edit") return;
     const view = resolvedRef.current?.view;
-    if (!view) return;
-    requestAnimationFrame(() => {
-      view.dispatch({
-        effects: EditorView.scrollIntoView(view.state.doc.length, { y: "end" }),
-      });
-    });
-  }, [resolvedRef, tailFollow, value, viewMode]);
+    if (!view) {
+      lastLocalDocRef.current = lfValue;
+      return;
+    }
+    const currentDoc = view.state.doc.toString();
+    if (lfValue !== currentDoc && lfValue !== lastLocalDocRef.current) {
+      lastLocalDocRef.current = lfValue;
+      const diff = computeMinimalTextDiff(currentDoc, lfValue);
+      suppressExternalEmitRef.current = true;
+      try {
+        view.dispatch({
+          changes: { from: diff.start, to: diff.end, insert: diff.inserted },
+        });
+      } finally {
+        suppressExternalEmitRef.current = false;
+      }
+      if (tailFollow && isEditMounted) {
+        const rafId = requestAnimationFrame(() => {
+          const liveView = resolvedRef.current?.view;
+          if (!liveView) return;
+          liveView.dispatch({
+            effects: EditorView.scrollIntoView(liveView.state.doc.length, { y: "end" }),
+          });
+        });
+        return () => cancelAnimationFrame(rafId);
+      }
+    }
+    return undefined;
+  }, [cmReadyTick, isEditMounted, lfValue, resolvedRef, tailFollow]);
 
   // Execute pending jump after switching from Analyze back to Edit view
   useEffect(() => {
     if (viewMode !== "edit" || pendingJumpLineRef.current === null) return;
     const targetLine = pendingJumpLineRef.current;
-    pendingJumpLineRef.current = null;
-    requestAnimationFrame(() => {
+    let cancelled = false;
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled) return;
       const view = resolvedRef.current?.view;
       if (!view) return;
+      pendingJumpLineRef.current = null;
       const clamped = Math.min(Math.max(1, targetLine), view.state.doc.lines);
       const lineObj = view.state.doc.line(clamped);
       view.dispatch({
@@ -476,7 +537,11 @@ export function PlainTextEditor({
       });
       view.focus();
     });
-  }, [resolvedRef, viewMode]);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [cmReadyTick, resolvedRef, viewMode]);
 
   if (!hideToolbar && viewMode === "analyze") {
     return (
@@ -949,14 +1014,16 @@ export function PlainTextEditor({
 
       <div className="source-pane plain-text-pane">
         <CodeMirror
+          key={filePath ?? "plain-text-doc"}
           ref={resolvedRef}
           className={`text-cm-editor ${wordWrap ? "is-wrap" : "is-nowrap"}`}
-          value={lfValue}
+          value={initialCmDoc}
           height="100%"
           theme={theme === "dark" ? "dark" : "light"}
           placeholder={t("开始输入内容…")}
           basicSetup={cmBasicSetup}
           extensions={extensions}
+          onCreateEditor={handleCmCreateEditor}
           onChange={handleCmChange}
         />
       </div>

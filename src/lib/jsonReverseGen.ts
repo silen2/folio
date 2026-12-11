@@ -460,10 +460,19 @@ export function generateSqlDdlFromJson(
 
   const fields = mergeObjectShapes(rows.slice(0, 500));
   const colLines: string[] = [];
+  const usedCols = new Set<string>();
   let pkCol: string | undefined;
 
   for (const f of fields) {
-    const colName = toSnakeCase(f.key) || toSafeIdentifier(f.key);
+    const rawCol = toSnakeCase(f.key) || toSafeIdentifier(f.key);
+    const baseCol = /^_+$/.test(rawCol) ? "col" : rawCol;
+    let colName = baseCol;
+    let suffix = 2;
+    while (usedCols.has(colName.toLowerCase())) {
+      colName = `${baseCol}_${suffix}`;
+      suffix += 1;
+    }
+    usedCols.add(colName.toLowerCase());
     if (!pkCol && (colName === "id" || colName === "key" || colName === "code")) {
       pkCol = colName;
     }

@@ -57,14 +57,21 @@ export function updateFenceState(line: string, state: FenceState): boolean {
 }
 
 /**
- * Returns the 0-based line index immediately after YAML frontmatter if present, else 0.
+ * Returns the 0-based line index immediately after valid YAML frontmatter if present, else 0.
+ * Validates that at least one YAML `key:` line exists before closing `---`/`...` so leading
+ * horizontal rules (`---\n- [ ] task\n---`) are not mistakenly treated as frontmatter.
  */
 export function findFrontmatterEndLine(lines: readonly string[]): number {
   if (lines[0]?.trim() !== "---") return 0;
+  let hasYamlKey = false;
   for (let i = 1; i < lines.length; i += 1) {
     const t = lines[i].trim();
     if (t === "---" || t === "...") {
-      return i + 1;
+      return hasYamlKey ? i + 1 : 0;
+    }
+    if (!t || t.startsWith("#")) continue;
+    if (/^[A-Za-z0-9_.\-\u4e00-\u9fa5]+\s*:/.test(t)) {
+      hasYamlKey = true;
     }
   }
   return 0;

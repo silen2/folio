@@ -26,6 +26,7 @@ function getJsonWorker(): Worker | null {
     worker.onmessage = (
       event: MessageEvent<{ id: number; ok: boolean; parsed?: ParsedJsonFlexible; error?: string }>,
     ) => {
+      if (!event.data) return;
       const { id, ok, parsed, error } = event.data;
       const entry = pendingRequests.get(id);
       if (!entry) return;
@@ -66,6 +67,11 @@ export async function parseJsonFlexibleAsync(
   const id = nextRequestId++;
   return new Promise<ParsedJsonFlexible>((resolve, reject) => {
     pendingRequests.set(id, { resolve, reject });
-    worker.postMessage({ id, text, filePath });
+    try {
+      worker.postMessage({ id, text, filePath });
+    } catch (err) {
+      pendingRequests.delete(id);
+      reject(err);
+    }
   }).catch(() => parseJsonFlexible(text, filePath));
 }

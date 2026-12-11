@@ -40,6 +40,16 @@ function readSystemDark(): boolean {
 
 const THEME_CYCLE: ThemePreference[] = ["light", "paper", "dark", "system"];
 
+function usePersistOnChange<T>(key: string, value: T): void {
+  const prevRef = useRef<T>(value);
+  useEffect(() => {
+    if (!Object.is(prevRef.current, value)) {
+      prevRef.current = value;
+      savePreference(key, value);
+    }
+  }, [key, value]);
+}
+
 export function usePreferences() {
   const [locale, setLocale] = useState<Locale>(() => loadStoredLocale());
   const [appearance, setAppearance] = useState<AppearanceSettings>(loadStoredAppearance);
@@ -65,6 +75,8 @@ export function usePreferences() {
   favoriteFilesRef.current = favoriteFiles;
   const [sidebarWidth, setSidebarWidthState] = useState<number>(loadStoredSidebarWidth);
   const [contentZoom, setContentZoomState] = useState<number>(loadStoredContentZoom);
+  const contentZoomRef = useRef<number>(contentZoom);
+  contentZoomRef.current = contentZoom;
   const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
 
   useEffect(() => {
@@ -107,44 +119,18 @@ export function usePreferences() {
 
   useEffect(() => {
     document.documentElement.lang = locale;
-    savePreference(preferenceKeys.locale, locale);
   }, [locale]);
 
-  useEffect(() => {
-    savePreference(preferenceKeys.appearance, appearance);
-  }, [appearance]);
-
-  useEffect(() => {
-    savePreference(preferenceKeys.shortcuts, shortcuts);
-  }, [shortcuts]);
-
-  useEffect(() => {
-    savePreference(preferenceKeys.textTypes, textTypes);
-  }, [textTypes]);
-
-  useEffect(() => {
-    savePreference(preferenceKeys.general, general);
-  }, [general]);
-
-  useEffect(() => {
-    savePreference(preferenceKeys.recentFolders, recentFolders);
-  }, [recentFolders]);
-
-  useEffect(() => {
-    savePreference(preferenceKeys.recentFiles, recentFiles);
-  }, [recentFiles]);
-
-  useEffect(() => {
-    savePreference(preferenceKeys.favoriteFiles, favoriteFiles);
-  }, [favoriteFiles]);
-
-  useEffect(() => {
-    savePreference(preferenceKeys.sidebarWidth, sidebarWidth);
-  }, [sidebarWidth]);
-
-  useEffect(() => {
-    savePreference(preferenceKeys.contentZoom, contentZoom);
-  }, [contentZoom]);
+  usePersistOnChange(preferenceKeys.locale, locale);
+  usePersistOnChange(preferenceKeys.appearance, appearance);
+  usePersistOnChange(preferenceKeys.shortcuts, shortcuts);
+  usePersistOnChange(preferenceKeys.textTypes, textTypes);
+  usePersistOnChange(preferenceKeys.general, general);
+  usePersistOnChange(preferenceKeys.recentFolders, recentFolders);
+  usePersistOnChange(preferenceKeys.recentFiles, recentFiles);
+  usePersistOnChange(preferenceKeys.favoriteFiles, favoriteFiles);
+  usePersistOnChange(preferenceKeys.sidebarWidth, sidebarWidth);
+  usePersistOnChange(preferenceKeys.contentZoom, contentZoom);
 
   const t = useCallback(
     (key: string, values?: Record<string, string | number>) =>
@@ -185,44 +171,44 @@ export function usePreferences() {
   }, []);
 
   const setContentZoom = useCallback((zoom: number) => {
-    setContentZoomState(clampContentZoom(zoom));
+    const clamped = clampContentZoom(zoom);
+    contentZoomRef.current = clamped;
+    setContentZoomState(clamped);
   }, []);
 
   const zoomInContent = useCallback(() => {
-    let nextZoom = DEFAULT_CONTENT_ZOOM;
-    setContentZoomState((prev) => {
-      nextZoom = clampContentZoom(prev + CONTENT_ZOOM_STEP);
-      return nextZoom;
-    });
+    const nextZoom = clampContentZoom(contentZoomRef.current + CONTENT_ZOOM_STEP);
+    contentZoomRef.current = nextZoom;
+    setContentZoomState(nextZoom);
     return nextZoom;
   }, []);
 
   const zoomOutContent = useCallback(() => {
-    let nextZoom = DEFAULT_CONTENT_ZOOM;
-    setContentZoomState((prev) => {
-      nextZoom = clampContentZoom(prev - CONTENT_ZOOM_STEP);
-      return nextZoom;
-    });
+    const nextZoom = clampContentZoom(contentZoomRef.current - CONTENT_ZOOM_STEP);
+    contentZoomRef.current = nextZoom;
+    setContentZoomState(nextZoom);
     return nextZoom;
   }, []);
 
   const resetContentZoom = useCallback(() => {
+    contentZoomRef.current = DEFAULT_CONTENT_ZOOM;
     setContentZoomState(DEFAULT_CONTENT_ZOOM);
     return DEFAULT_CONTENT_ZOOM;
   }, []);
 
   const recordRecentFolder = useCallback((folder: string) => {
-    setRecentFolders((prev) => [folder, ...prev.filter((item) => item !== folder)].slice(0, 8));
+    setRecentFolders((prev) =>
+      [folder, ...prev.filter((item) => !samePath(item, folder))].slice(0, 8),
+    );
   }, []);
 
   const removeRecentFolder = useCallback((folder: string) => {
-    setRecentFolders((prev) => prev.filter((item) => item !== folder));
+    setRecentFolders((prev) => prev.filter((item) => !samePath(item, folder)));
   }, []);
 
   const keepExistingRecentFolders = useCallback((existing: string[]) => {
-    const existingSet = new Set(existing);
     setRecentFolders((prev) => {
-      const next = prev.filter((item) => existingSet.has(item));
+      const next = prev.filter((item) => existing.some((entry) => samePath(entry, item)));
       return next.length === prev.length ? prev : next;
     });
   }, []);

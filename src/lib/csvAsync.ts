@@ -7,14 +7,68 @@ let workerInstance: Worker | null = null;
 let workerFailed = false;
 let reqSeq = 0;
 
+const pendingRequests = new Map<
+  number,
+  {
+    resolve: (table: CsvTable) => void;
+    reject: (reason: unknown) => void;
+    fallback: () => CsvTable;
+  }
+>();
+
+function settleWithFallback(entry: {
+  resolve: (table: CsvTable) => void;
+  reject: (reason: unknown) => void;
+  fallback: () => CsvTable;
+}): void {
+  try {
+    entry.resolve(entry.fallback());
+  } catch (err) {
+    entry.reject(err);
+  }
+}
+
 function getCsvWorker(): Worker | null {
   if (workerFailed || typeof Worker === "undefined") return null;
   if (workerInstance) return workerInstance;
   try {
-    workerInstance = new Worker(new URL("../workers/csvWorker.ts", import.meta.url), {
+    const worker = new Worker(new URL("../workers/csvWorker.ts", import.meta.url), {
       type: "module",
     });
-    return workerInstance;
+    worker.onmessage = (
+      event: MessageEvent<{ id: number; ok: boolean; table?: CsvTable; error?: string }>,
+    ) => {
+      if (!event.data) return;
+      const { id, ok, table } = event.data;
+      const entry = pendingRequests.get(id);
+      if (!entry) return;
+      pendingRequests.delete(id);
+      if (ok && table) {
+        entry.resolve(table);
+      } else {
+        settleWithFallback(entry);
+      }
+    };
+    const failAllAndDisable = () => {
+      workerFailed = true;
+      try {
+        worker.terminate();
+      } catch {
+        // ignore termination error
+      }
+      if (workerInstance === worker) {
+        workerInstance = null;
+      }
+      const queued = [...pendingRequests.values()];
+      pendingRequests.clear();
+      for (const entry of queued) {
+        settleWithFallback(entry);
+      }
+    };
+    worker.onerror = failAllAndDisable;
+    worker.onmessageerror = failAllAndDisable;
+    workerInstance = worker;
+    return worker;
   } catch {
     workerFailed = true;
     return null;
@@ -27,53 +81,32 @@ export async function parseCsvTableAsync(
   locale: Locale = "zh-CN",
   delimiterOverride?: string,
 ): Promise<CsvTable> {
+  const fallback = () => parseCsvTable(content, hasHeader, locale, delimiterOverride);
   if (content.length < CSV_WORKER_THRESHOLD_BYTES) {
-    return parseCsvTable(content, hasHeader, locale, delimiterOverride);
+    return fallback();
   }
   const worker = getCsvWorker();
   if (!worker) {
-    return parseCsvTable(content, hasHeader, locale, delimiterOverride);
+    return fallback();
   }
 
   const id = ++reqSeq;
-  return new Promise<CsvTable>((resolve) => {
-    const handleMessage = (
-      event: MessageEvent<{ id: number; ok: boolean; table?: CsvTable; error?: string }>,
-    ) => {
-      if (event.data?.id !== id) return;
-      cleanup();
-      if (event.data.ok && event.data.table) {
-        resolve(event.data.table);
-      } else {
-        resolve(parseCsvTable(content, hasHeader, locale, delimiterOverride));
+  return new Promise<CsvTable>((resolve, reject) => {
+    pendingRequests.set(id, { resolve, reject, fallback });
+    try {
+      worker.postMessage({
+        id,
+        content,
+        hasHeader,
+        locale,
+        delimiterOverride,
+      });
+    } catch {
+      const entry = pendingRequests.get(id);
+      pendingRequests.delete(id);
+      if (entry) {
+        settleWithFallback(entry);
       }
-    };
-    const handleError = () => {
-      cleanup();
-      workerFailed = true;
-      try {
-        worker.terminate();
-      } catch {
-        // ignore termination error
-      }
-      if (workerInstance === worker) {
-        workerInstance = null;
-      }
-      resolve(parseCsvTable(content, hasHeader, locale, delimiterOverride));
-    };
-    const cleanup = () => {
-      worker.removeEventListener("message", handleMessage);
-      worker.removeEventListener("error", handleError);
-    };
-
-    worker.addEventListener("message", handleMessage);
-    worker.addEventListener("error", handleError);
-    worker.postMessage({
-      id,
-      content,
-      hasHeader,
-      locale,
-      delimiterOverride,
-    });
+    }
   });
 }

@@ -1129,6 +1129,12 @@ const enUS: Record<string, string> = {
   "纯文本与日志工作台": "Text & Log Workbench",
   "添加下一处相同选区（多光标）": "Select Next Occurrence (Multi-Cursor)",
   "上 / 下一个书签": "Previous / Next Bookmark",
+  "日志较长，Tail -f 已自动聚焦展示最新 2,500 条": "Log is large; Tail -f automatically focuses on the latest 2,500 lines",
+  "超出 JavaScript 安全整数范围（>15 位），请改为字符串类型以防精度丢失": "Exceeds JavaScript safe integer range (>15 digits); switch to string type to avoid precision loss",
+  "最小": "Min",
+  "最大": "Max",
+  "目标节点不存在：{id}": "Target node not found: {id}",
+  "当前对话节点已不存在，请返回上一步或重头开始": "Current dialogue node no longer exists; go back or restart",
 };
 
 export const LOCALE_DICTIONARIES: Record<Exclude<Locale, "zh-CN">, Record<string, string>> = {

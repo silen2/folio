@@ -7,6 +7,7 @@ import type {
 } from "../types/workspace";
 import {
   isPathInsideWorkspace,
+  isXlsxPath,
   normalizePathKey,
   samePath,
   supportedFileKind,
@@ -447,9 +448,15 @@ const modifiedSandboxKeys = new Set<string>();
  */
 export function initSandboxWorkspace(
   locale: Locale,
-  options?: { forceReset?: boolean },
+  options?: { forceReset?: boolean; skipPaths?: Iterable<string> },
 ): string[] {
   const forceReset = Boolean(options?.forceReset);
+  const skipKeys = new Set<string>();
+  if (options?.skipPaths) {
+    for (const item of options.skipPaths) {
+      skipKeys.add(normalizePathKey(item));
+    }
+  }
   const blueprint = buildBlueprintMap(locale);
   const updatedPaths: string[] = [];
 
@@ -467,7 +474,7 @@ export function initSandboxWorkspace(
 
   for (const [path, nextContent] of blueprint.entries()) {
     const key = normalizePathKey(path);
-    if (modifiedSandboxKeys.has(key)) continue;
+    if (modifiedSandboxKeys.has(key) || skipKeys.has(key)) continue;
     const prev = sandboxFiles.get(path);
     if (prev !== nextContent) {
       sandboxFiles.set(path, nextContent);
@@ -576,8 +583,29 @@ export function sandboxWriteFile(path: string, content: string): void {
   modifiedSandboxKeys.add(normalizePathKey(existingKey));
 }
 
+function isValidSandboxEntryName(name: string): boolean {
+  const trimmed = name.trim();
+  if (
+    !trimmed ||
+    trimmed !== name ||
+    name === "." ||
+    name === ".." ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    name.includes(":") ||
+    /[<>:"|?*\x00-\x1f]/.test(name)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function sandboxCreateEntry(path: string, isDir: boolean): void {
   const normalized = path.replaceAll("\\", "/");
+  const entryName = normalized.split("/").at(-1) ?? "";
+  if (!isValidSandboxEntryName(entryName)) {
+    throw new Error("The name must not contain a path or invalid characters.");
+  }
   const normKey = normalizePathKey(normalized);
   if (
     findSandboxKey(normalized) ||
@@ -588,7 +616,7 @@ export function sandboxCreateEntry(path: string, isDir: boolean): void {
   if (isDir) {
     sandboxDirs.add(normalized);
   } else {
-    if (!supportedFileKind(normalized)) {
+    if (isXlsxPath(normalized) || !supportedFileKind(normalized)) {
       throw new Error("Unsupported file format in sample sandbox.");
     }
     sandboxFiles.set(normalized, "");
@@ -597,6 +625,9 @@ export function sandboxCreateEntry(path: string, isDir: boolean): void {
 }
 
 export function sandboxRenameEntry(path: string, newName: string): string {
+  if (!isValidSandboxEntryName(newName)) {
+    throw new Error("The new name must not contain a path or invalid characters.");
+  }
   const normalized = path.replaceAll("\\", "/");
   const parent = normalized.split("/").slice(0, -1).join("/");
   const nextPath = `${parent}/${newName}`;
@@ -606,7 +637,7 @@ export function sandboxRenameEntry(path: string, newName: string): string {
   const isCaseOnly = oldNorm === nextNorm;
 
   if (existingFileKey) {
-    if (!supportedFileKind(nextPath)) {
+    if (isXlsxPath(nextPath) || !supportedFileKind(nextPath)) {
       throw new Error("Unsupported file format in sample sandbox.");
     }
     if (!isCaseOnly && (findSandboxKey(nextPath) || [...sandboxDirs].some((d) => normalizePathKey(d) === nextNorm))) {

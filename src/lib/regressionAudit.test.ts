@@ -2,32 +2,100 @@ import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import type { FileNode, OpenTab } from "../types/workspace";
 import {
+  expandedPathsForFile,
+  isPathInsideWorkspace,
   joinEntryPath,
+  normalizePathKey,
   parentDir,
   relativePosixPath,
+  resolveWorkspaceAssetPath,
   resolveWorkspaceLink,
 } from "./paths";
 import { isTabDirty } from "./tabs";
-import { validateGodotBbcodeTags } from "./bbcode";
-import { incrementSmartToken, diagnoseJsonSyntax } from "./jsonTools";
-import { evaluateJsonPath, isMultiMatchJsonPath, transformJson } from "./json";
+import { parseGodotBbcode, validateGodotBbcodeTags } from "./bbcode";
+import {
+  incrementSmartTokenBigInt,
+  isValidJson,
+  stripJsoncCommentsAndTrailingCommas,
+} from "./jsonShared";
+import { computeSideBySideDiff } from "./textDiff";
+import { canRecordShortcut, normaliseShortcut } from "./shortcuts";
+import { flattenWorkspaceFiles, rankQuickOpenFiles } from "./quickOpen";
+import {
+  diagnoseJsonSyntax,
+  duplicateJsonNodeAtPath,
+  incrementSmartToken,
+  jsonPathAtOffset,
+} from "./jsonTools";
+import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv, transformJson } from "./json";
+import { jsonToYaml, yamlToJson } from "./jsonConversions";
+import { coerceEditedTableValue } from "./jsonTable";
+import { generateJavaFromJson } from "./javaJsonTools";
 import {
   indexJsonSourceLocations,
   resolveSchemaAtPath,
   type JsonSchemaObject,
 } from "./jsonSchema";
-import { generateGdscriptFromJson, generateJsonSchemaFromSample } from "./jsonReverseGen";
-import { buildXlsxBase64, parseXlsxBase64 } from "./excelWorkbook";
+import {
+  generateGdscriptFromJson,
+  generateJsonSchemaFromSample,
+  generateSqlDdlFromJson,
+} from "./jsonReverseGen";
+import {
+  buildXlsxBase64,
+  buildXlsxBase64FromWorkbookSheets,
+  parseXlsxBase64,
+} from "./excelWorkbook";
 import {
   auditMarkdownDocumentHealth,
   extractMarkdownHeadings,
   insertOrUpdateMarkdownToc,
+  parseWikiLinkHref,
 } from "./markdownKnowledge";
 import {
+  continueMarkdownListOnEnter,
+  indentMarkdownLines,
+  toggleTaskListCheckbox,
+} from "./markdownHelpers";
+import {
   findMarkdownTableAtOffset,
+  formatAllMarkdownTables,
   formatMarkdownTable,
   parseMarkdownTableLines,
 } from "./markdownTable";
+import { formatPanguSpacing } from "./pangu";
+import {
+  findAllMatchesInText,
+  replaceAllInRange,
+  replaceAllInText,
+} from "./search";
+import {
+  SANDBOX_SAMPLE_PATHS,
+  SANDBOX_WORKSPACE_ROOT,
+  initSandboxWorkspace,
+  sandboxCreateEntry,
+  sandboxReadFile,
+  sandboxRenameEntry,
+  sandboxWriteFile,
+} from "./sampleSandbox";
+import {
+  getCsvCursorColumnInfoFromLines,
+  scanCsvLineWithState,
+} from "./rainbowCsv";
+import {
+  keepOnlyBookmarkedLines,
+  removeBookmarkedLines,
+  splitTextBySeparator,
+} from "./plainTextTools";
+import { computeCsvColumnStats, parseCsvTable, sanitizeWorksheetTitle } from "./csv";
+import {
+  analyzeLocalizationCsv,
+  batchReplaceCsvCells,
+  computeCsvTableDiff,
+  exportCsvToJson,
+  exportCsvToSqlInsert,
+  exportCsvToSqlUpdate,
+} from "./csvWorkbench";
 import {
   applyRichTextPresetHtml,
   buildStandaloneHtmlDocument,
@@ -240,5 +308,358 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(standalone).toContain(".md-alert {");
     expect(standalone).not.toContain(".md-github-alert");
     expect(standalone).toContain('id="c-guide"');
+  });
+
+  it("preserves Windows UNC and POSIX prefixes across path helpers", () => {
+    expect(parentDir("\\\\fileserver\\share\\docs\\a.md")).toBe("\\\\fileserver\\share\\docs");
+    expect(parentDir("\\\\fileserver\\share\\a.md")).toBe("\\\\fileserver\\share");
+    expect(parentDir("/Users/alice/docs/a.md")).toBe("/Users/alice/docs");
+    expect(
+      expandedPathsForFile("\\\\fileserver\\share\\docs\\sub\\a.md").has(
+        "\\\\fileserver\\share\\docs\\sub",
+      ),
+    ).toBe(true);
+    expect(expandedPathsForFile("/Users/alice/ws/docs/sub/a.md").has("/Users/alice/ws/docs")).toBe(
+      true,
+    );
+    expect(resolveWorkspaceLink("\\\\fileserver\\share\\docs\\a.md", "../b.md")).toBe(
+      "\\\\fileserver\\share\\b.md",
+    );
+    expect(
+      resolveWorkspaceAssetPath("/Users/alice/ws", "/Users/alice/ws/docs/a.md", "./img.png"),
+    ).toBe("/Users/alice/ws/docs/img.png");
+    expect(normalizePathKey("\\\\?\\UNC\\Server\\Share\\Docs\\A.md")).toBe(
+      "//server/share/docs/a.md",
+    );
+    expect(isPathInsideWorkspace("\\\\?\\UNC\\Server\\Share", "\\\\server\\share\\a.md")).toBe(true);
+  });
+
+  it("handles zero-length regex anchors and selection-scoped boundary checks safely", () => {
+    const lfHits = findAllMatchesInText("alpha\nbeta", "^", { regex: true });
+    expect(lfHits.matches.map((m) => m.start)).toEqual([0, 6]);
+
+    const crlfPrefix = replaceAllInText("a\r\nb", "^", "> ", { regex: true });
+    expect(crlfPrefix.content).toBe("> a\r\n> b");
+
+    const crlfSuffix = replaceAllInText("a\r\nb", "$", "!", { regex: true });
+    expect(crlfSuffix.content).toBe("a!\r\nb!");
+    expect(findAllMatchesInText("a\r\nb", "^$", { regex: true }).matches).toHaveLength(0);
+    expect(findAllMatchesInText("a\r\n\r\nb", "^$", { regex: true }).matches.map((m) => m.start)).toEqual([3]);
+
+    // Selection-scoped replace respects wholeWord against surrounding document text
+    const rangeRes = replaceAllInRange("foobar foo bar", 0, 6, "foo", "X", { wholeWord: true });
+    expect(rangeRes.count).toBe(0);
+    expect(rangeRes.content).toBe("foobar foo bar");
+
+    const rangeWhole = replaceAllInRange("foobar foo bar", 6, 11, "foo", "X", { wholeWord: true });
+    expect(rangeWhole.count).toBe(1);
+    expect(rangeWhole.content).toBe("foobar X bar");
+  });
+
+  it("validates sandbox entry names, blocks .xlsx, and preserves dirty files on locale switch", () => {
+    initSandboxWorkspace("zh-CN");
+    expect(() => sandboxCreateEntry(`${SANDBOX_WORKSPACE_ROOT}/bad:name.md`, false)).toThrow();
+    expect(() => sandboxCreateEntry(`${SANDBOX_WORKSPACE_ROOT}/sheet.xlsx`, false)).toThrow();
+    expect(() => sandboxRenameEntry(SANDBOX_SAMPLE_PATHS.csv, "evil.xlsx")).toThrow();
+
+    const mdPath = SANDBOX_SAMPLE_PATHS.md;
+    sandboxWriteFile(mdPath, "# Custom Unsaved Draft");
+    initSandboxWorkspace("en-US", { skipPaths: new Set([mdPath]) });
+    expect(sandboxReadFile(mdPath)).toBe("# Custom Unsaved Draft");
+    initSandboxWorkspace("zh-CN");
+  });
+
+  it("hardens Markdown helpers, tables, Pangu spacing, TOC, and WikiLinks edge cases", () => {
+    // selectionStart === 0 on leading newline must indent line 1, not the end of the file
+    const indented = indentMarkdownLines("\nfoo", 0, 0, false);
+    expect(indented.value).toBe("  \nfoo");
+
+    // Task toggle ignores 4-backtick fences, allows leading --- HR, and handles blockquoted tasks
+    const taskDoc = "---\n> - [ ] Quoted\n````md\n- [ ] Fenced\n````\n- [ ] Real\n";
+    expect(toggleTaskListCheckbox(taskDoc, 0)).toContain("> - [x] Quoted");
+    expect(toggleTaskListCheckbox(taskDoc, 1)).toContain("- [x] Real");
+    expect(toggleTaskListCheckbox(taskDoc, 1)).toContain("````md\n- [ ] Fenced\n````");
+
+    // Continue list does not trigger inside a fenced code block
+    const fencedList = "```md\n- item";
+    expect(continueMarkdownListOnEnter(fencedList, fencedList.length, fencedList.length)).toBeNull();
+
+    // Format tables preserves YAML frontmatter, stops before headings, and preserves CRLF
+    const crlfTbl = "---\r\ntitle: demo\r\n---\r\n\r\n| A | B |\r\n| - | - |\r\n| 1 | 2 |\r\n## Next | Heading\r\n";
+    const fmtTbl = formatAllMarkdownTables(crlfTbl);
+    expect(fmtTbl.text).toContain("\r\n");
+    expect(fmtTbl.text).toContain("## Next | Heading");
+    expect(fmtTbl.formattedCount).toBe(1);
+
+    // Pangu protects WikiLinks and footnotes
+    expect(formatPanguSpacing("参考[[文档2026]]和注释[^注1]与Rust语言").text).toBe(
+      "参考[[文档2026]]和注释[^注1]与 Rust 语言",
+    );
+
+    // TOC ignores [[TOC]] inside code blocks and handles $& literally in heading labels
+    const tocTricky = "```md\n[[TOC]]\n```\n\n[[TOC]]\n\n## Price $& Tax\n";
+    const tocOut = insertOrUpdateMarkdownToc(tocTricky);
+    expect(tocOut.text).toContain("```md\n[[TOC]]\n```");
+    expect(tocOut.text).toContain("- [Price $& Tax](#price-tax)");
+
+    // Malformed % in WikiLink href never throws
+    expect(() => parseWikiLinkHref("folio-wikilink://100%report#sec%2")).not.toThrow();
+
+    // HTML export decodes HTML entities before slugifying TOC
+    const htmlWithEntity = buildStandaloneHtmlDocument("Doc", "<h2>Q&amp;A Guide</h2>");
+    expect(htmlWithEntity).toContain('id="qa-guide"');
+  });
+
+  it("handles Rainbow CSV quotes/multiline fields and PlainText CRLF/bookmark edge cases", () => {
+    // Mid-field quote does not swallow delimiter
+    const midQuote = scanCsvLineWithState('12" monitor,299', ",", { inQuotes: false, colIndex: 0 });
+    expect(midQuote.spans).toHaveLength(2);
+    expect(midQuote.spans[1].colIndex).toBe(1);
+
+    // Multiline quoted field carries column index to subsequent lines
+    const line1State = scanCsvLineWithState('widget,"line one', ",", {
+      inQuotes: false,
+      colIndex: 0,
+    }).endState;
+    expect(line1State.inQuotes).toBe(true);
+    const info = getCsvCursorColumnInfoFromLines(
+      "name,desc,price",
+      'line two",42',
+      3,
+      ",",
+      line1State,
+    );
+    expect(info.colIndex).toBe(1);
+    expect(info.header).toBe("desc");
+
+    // splitTextBySeparator on CRLF with separator containing \n must not produce \r\r\n
+    expect(splitTextBySeparator("a;\r\nb;\r\nc", ";\\n")).toBe("a\r\nb\r\nc");
+
+    // Trailing empty line bookmark operations respect exact line index
+    expect(removeBookmarkedLines("a\nb\n", new Set([3])).text).toBe("a\nb");
+    expect(keepOnlyBookmarkedLines("a\nb\n", new Set([1, 3])).text).toBe("a\n");
+  });
+
+  it("hardens YAML block scalars, JSONC/Snowflake safety, Schema numeric keys, and codegen", () => {
+    // YAML array item block scalar, chomping, comments inside block scalar, flow objects, negative Snowflake
+    const yaml = [
+      "items:",
+      "  - |-",
+      "    line 1 # not a comment",
+      "    line 2",
+      "meta: {a: 1, b: 'hello:world'}",
+      "neg_id: -7351982345678901234",
+    ].join("\n");
+    const parsedYaml = yamlToJson(yaml) as Record<string, unknown>;
+    expect(parsedYaml.items).toEqual(["line 1 # not a comment\nline 2"]);
+    expect(parsedYaml.meta).toEqual({ a: 1, b: "hello:world" });
+    expect(parsedYaml.neg_id).toBe("-7351982345678901234");
+    expect(jsonToYaml({ note: "a\nb\n" })).toContain("note: |");
+
+    // Snowflake 64-bit integer protection in table editing & smart increment
+    expect(coerceEditedTableValue("7351982345678901234", 1, "number")).toEqual({
+      ok: true,
+      value: "7351982345678901234",
+    });
+    expect(coerceEditedTableValue("7351982345678901234", null, "mixed")).toEqual({
+      ok: true,
+      value: "7351982345678901234",
+    });
+    const dup = duplicateJsonNodeAtPath([{ id: 9007199254740991 }], [], 0)
+      .nextRoot as Array<{ id: number }>;
+    expect(dup[1].id).toBe(9007199254740991);
+
+    // JSONC auto-detection for tsconfig.json & commented files vs strict .json trailing comma
+    expect(diagnoseJsonSyntax('{\n  // strict\n  "a": 1,\n}', "tsconfig.json")).toBeNull();
+    expect(diagnoseJsonSyntax('{\n  "a": 1,\n}', "data.json")).not.toBeNull();
+    expect(jsonToCsv('{"a":1}\n{"a":2}', "events.jsonl").csv.replace(/\r\n/g, "\n")).toContain(
+      "a\n1\n2",
+    );
+
+    // jsonPathAtOffset skips comments
+    const jsoncText = '{\n  // "fake": 1\n  "real": 42\n}';
+    const crumbs = jsonPathAtOffset(jsoncText, jsoncText.indexOf("42"));
+    expect(crumbs.at(-1)?.path).toBe("$.real");
+
+    // Schema resolves numeric-string keys on objects (e.g. OpenAPI "200")
+    const apiSchema: JsonSchemaObject = {
+      type: "object",
+      properties: {
+        responses: {
+          type: "object",
+          properties: { "200": { type: "object", description: "OK response" } },
+        },
+      },
+    };
+    expect(resolveSchemaAtPath(apiSchema, ["responses", "200"])[0]?.description).toBe("OK response");
+
+    // Java non-ASCII field fallback & SQL DDL duplicate column deduplication
+    const javaCode = generateJavaFromJson('{"价格": 10}', {
+      rootClassName: "Item",
+      style: "lombok",
+      annotation: "fastjson2",
+      camelCase: true,
+      useBigDecimalForDecimals: false,
+    });
+    expect(javaCode).toContain("private Integer field_value;");
+    const ddl = generateSqlDdlFromJson([{ userId: 1, user_id: 2 }], { tableName: "users" });
+    expect(ddl).toContain("`user_id`");
+    expect(ddl).toContain("`user_id_2`");
+  });
+
+  it("hardens Excel namespaces/Snowflake IDs, SQL escaping, non-regex $ replacement, and CSV stats", () => {
+    // Namespace-prefixed OOXML (<x:worksheet>, <x:row r="3">), leading-zero/Snowflake protection, padding _s format
+    const nsFiles: Record<string, Uint8Array> = {
+      "xl/workbook.xml": strToU8(
+        `<x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:sheets><x:sheet name="NS" sheetId="1" r:id="rId1"/></x:sheets></x:workbook>`,
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      ),
+      "xl/styles.xml": strToU8(
+        `<x:styleSheet><x:numFmts><x:numFmt numFmtId="165" formatCode="#,##0_s"/></x:numFmts><x:cellXfs><x:xf numFmtId="0"/><x:xf numFmtId="165"/></x:cellXfs></x:styleSheet>`,
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        `<x:worksheet><x:sheetData><x:row r="1"><x:c r="A1" s="1"><x:v>45000</x:v></x:c></x:row><x:row r="3"><x:c r="A3" t="inlineStr"><x:is><x:t>row3</x:t></x:is></x:c></x:row></x:sheetData></x:worksheet>`,
+      ),
+    };
+    const nsParsed = parseXlsxBase64(bytesToB64(zipSync(nsFiles)));
+    expect(nsParsed.sheets[0].csv.split(/\r?\n/)).toEqual(["45000", "", "row3"]);
+
+    // 1-column sheet containing semicolons round-trips intact & negative Snowflake stays string (s="2")
+    const roundTripB64 = buildXlsxBase64FromWorkbookSheets([
+      { name: "'Edge'", csv: 'expr\n"a;b"\n-7351982345678901234' },
+    ]);
+    const roundTripped = parseXlsxBase64(roundTripB64);
+    expect(roundTripped.sheets[0].name).toBe("Edge");
+    const parsedRoundTrip = parseCsvTable(roundTripped.sheets[0].csv, true, "zh-CN", ",");
+    expect(parsedRoundTrip.headers).toEqual(["expr"]);
+    expect(parsedRoundTrip.rows[0].column_0).toBe("a;b");
+    expect(parsedRoundTrip.rows[1].column_0).toBe("-7351982345678901234");
+    expect(sanitizeWorksheetTitle("'Sheet:1'")).toBe("Sheet_1");
+
+    // SQL escaping (backslash, newlines, >64-bit integer, IS NULL PK) & non-regex $ replacement
+    const sqlTbl = parseCsvTable("id,note,big\n,C:\\tmp\\'x'\n1,ok,99999999999999999999", true, "zh-CN");
+    const ins = exportCsvToSqlInsert(sqlTbl, sqlTbl.rows, { tableName: "t", batchSize: 10 });
+    expect(ins).toContain("'C:\\\\tmp\\\\''x'''");
+    expect(ins).toContain("'99999999999999999999'");
+    const upd = exportCsvToSqlUpdate(sqlTbl, sqlTbl.rows, {
+      tableName: "t",
+      primaryKeyCol: "column_0",
+    });
+    expect(upd).toContain("WHERE `id` IS NULL;");
+
+    const repTbl = parseCsvTable("price\n10", true, "zh-CN");
+    const repRes = batchReplaceCsvCells(repTbl, {
+      find: "10",
+      replace: "$100 $& $$",
+      regex: false,
+      caseSensitive: false,
+      colKey: "__all__",
+    });
+    expect(repRes.table.rows[0].column_0).toBe("$100 $& $$");
+
+    // Snowflake IDs excluded from numeric stats, duplicate headers disambiguated, L10n stray placeholder detected
+    const statsTbl = parseCsvTable("id\n7351982345678901234\n7351982345678901235", true, "zh-CN");
+    expect(computeCsvColumnStats(statsTbl.rows, "column_0", "id").numericCount).toBe(0);
+
+    const dupTbl = parseCsvTable("id,val,val\n1,a,b", true, "zh-CN");
+    const exportedJson = JSON.parse(
+      exportCsvToJson(dupTbl, dupTbl.rows, { mode: "array" }),
+    ) as Array<Record<string, string>>;
+    expect(Object.keys(exportedJson[0])).toEqual(["id", "val", "val (2)"]);
+    const dupTbl2 = parseCsvTable("id,val,val\n1,a,CHANGED", true, "zh-CN");
+    const diff = computeCsvTableDiff(dupTbl, dupTbl2, "id");
+    expect(diff.headers).toEqual(["id", "val", "val (2)"]);
+    expect(diff.modifiedCells).toBe(1);
+
+    const l10nTbl = parseCsvTable("keys,en,zh\nUI_OK,Hello,你好 {0}", true, "zh-CN");
+    const qa = analyzeLocalizationCsv(l10nTbl, {
+      keyColKey: "column_0",
+      baseLangKey: "column_1",
+      langColKeys: ["column_1", "column_2"],
+    });
+    expect(qa.placeholderErrorCount).toBe(1);
+  });
+
+  it("handles Round-3 fixes: 135k CSV rows, YAML clip/indent, >1000 keys, JSONC edge cases, large Diff, BBCode, shortcuts, QuickOpen", () => {
+    // 1. 135,000-row CSV does not trigger RangeError stack overflow in parseCsvTable
+    const hugeCsv = `a,b\n${"1,2\n".repeat(135_000)}`;
+    const hugeTbl = parseCsvTable(hugeCsv, true, "zh-CN");
+    expect(hugeTbl.rows.length).toBe(135_000);
+
+    // 2. YAML block-scalar clip newline, pure newline, and leading-space first line round-trip
+    expect(yamlToJson(jsonToYaml({ note: "a\nb\n" }))).toEqual({ note: "a\nb\n" });
+    expect(yamlToJson(jsonToYaml({ note: "\n" }))).toEqual({ note: "\n" });
+    expect(yamlToJson(jsonToYaml({ note: "  indented\nplain" }))).toEqual({
+      note: "  indented\nplain",
+    });
+
+    // 3. incrementSmartTokenBigInt never collides even on >1,000 sequential keys
+    const bigKeys = new Set<string>();
+    for (let i = 1; i <= 1050; i += 1) {
+      bigKeys.add(`item_${String(i).padStart(4, "0")}`);
+    }
+    const nextBigKey = incrementSmartTokenBigInt("item_0001", bigKeys);
+    expect(bigKeys.has(nextBigKey)).toBe(false);
+    expect(nextBigKey).toBe("item_1051");
+
+    // 4. JSONC rejects unterminated block comments & glued tokens, and aligns tsconfig.json validity
+    expect(isValidJson('{"a": 1} /* unclosed', "a.jsonc")).toBe(false);
+    expect(isValidJson('{"a": 1/*comment*/2}', "a.jsonc")).toBe(false);
+    expect(stripJsoncCommentsAndTrailingCommas('{"a": 1/*c*/2}')).toContain("1 2");
+    expect(isValidJson('{\n  // compiler opts\n  "strict": true,\n}', "tsconfig.json")).toBe(true);
+
+    // 5. Large file diff (>1,227 lines) uses Patience anchors and reports only the 2 edited lines
+    const leftLines = Array.from({ length: 1400 }, (_, i) => `line-${i + 1}: payload`);
+    const rightLines = [...leftLines];
+    rightLines[1] = "line-2: UPDATED";
+    rightLines[1398] = "line-1399: UPDATED";
+    const largeDiff = computeSideBySideDiff(leftLines.join("\n"), rightLines.join("\n"));
+    expect(largeDiff.modified).toBe(2);
+    expect(largeDiff.added).toBe(0);
+    expect(largeDiff.removed).toBe(0);
+
+    // 6. Godot BBCode parser & validator agree on malformed tags, [/br], and paired [img]
+    expect(validateGodotBbcodeTags("[color=]hi[/color]")).not.toBeNull();
+    expect(parseGodotBbcode("[color=]hi[/color]").errors.length).toBeGreaterThan(0);
+    expect(validateGodotBbcodeTags("[color=red]hi[/color=red]")).not.toBeNull();
+    expect(parseGodotBbcode("[color=red]hi[/color=red]").errors.length).toBeGreaterThan(0);
+    expect(validateGodotBbcodeTags("Hello[/br]World")).toBe("[/br]");
+    expect(parseGodotBbcode("Hello[/br]World").errors.length).toBeGreaterThan(0);
+    expect(validateGodotBbcodeTags("[img]res://icon.png")).toBe("[img]");
+    expect(validateGodotBbcodeTags("[img]res://icon.png[/img]")).toBeNull();
+
+    // 7. Shortcut recorder rejects AltGraph/Process/Dead/CapsLock and normalizes Space
+    expect(canRecordShortcut({ key: "AltGraph", ctrlKey: true, metaKey: false, shiftKey: false, altKey: true })).toBe(false);
+    expect(canRecordShortcut({ key: "Process", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false })).toBe(false);
+    expect(canRecordShortcut({ key: "Dead", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false })).toBe(false);
+    expect(normaliseShortcut({ key: " ", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false })).toBe("Ctrl+Space");
+
+    // 8. Duplicate header disambiguation never collides with pre-existing "val (2)" header
+    const collisionTbl = parseCsvTable("val,val (2),val\n1,2,3", true, "zh-CN");
+    const collisionJson = JSON.parse(
+      exportCsvToJson(collisionTbl, collisionTbl.rows, { mode: "array" }),
+    ) as Array<Record<string, string>>;
+    expect(Object.keys(collisionJson[0])).toEqual(["val", "val (2)", "val (3)"]);
+
+    // 9. QuickOpen matches Windows paths case-insensitively
+    const tree: FileNode[] = [
+      { name: "Guide.md", path: "D:\\Docs\\Guide.md", is_dir: false, extension: "md" },
+    ];
+    const flat = flattenWorkspaceFiles(tree, "D:\\Docs");
+    const ranked = rankQuickOpenFiles(flat, "", {
+      activePath: "d:/docs/guide.md",
+      openPaths: new Set(["d:\\docs\\guide.md"]),
+      recentOrder: new Map([["d:/docs/guide.md", 0]]),
+    });
+    expect(ranked[0].isActive).toBe(true);
+    expect(ranked[0].isOpen).toBe(true);
+
+    // 10. JSONPath supports Unicode (Japanese/Korean) dot-keys and returns matchCount
+    const jpUnicode = evaluateJsonPath({ タイトル: "Folio", 제목: "폴리오" }, "$.タイトル");
+    expect(jpUnicode.found).toBe(true);
+    expect(jpUnicode.value).toBe("Folio");
+    expect(jpUnicode.matchCount).toBe(1);
   });
 });

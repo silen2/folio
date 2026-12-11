@@ -526,6 +526,10 @@ function stepZoom(delta: number) {
   --sim-accent: #2563eb;
   --sim-accent-soft: rgba(37, 99, 235, 0.1);
   --sim-code-bg: #f3f6fb;
+  --sim-syn-key: #1d4ed8;
+  --sim-syn-str: #047857;
+  --sim-syn-num: #b45309;
+  --sim-syn-bool: #7c3aed;
 }
 
 .sim-window.is-paper {
@@ -538,6 +542,10 @@ function stepZoom(delta: number) {
   --sim-accent: #b45309;
   --sim-accent-soft: rgba(180, 83, 9, 0.12);
   --sim-code-bg: #f1eadb;
+  --sim-syn-key: #1e40af;
+  --sim-syn-str: #065f46;
+  --sim-syn-num: #9a3412;
+  --sim-syn-bool: #6d28d9;
 }
 
 .sim-window.is-dark {
@@ -550,6 +558,10 @@ function stepZoom(delta: number) {
   --sim-accent: #60a5fa;
   --sim-accent-soft: rgba(96, 165, 250, 0.16);
   --sim-code-bg: #1e2535;
+  --sim-syn-key: #93c5fd;
+  --sim-syn-str: #6ee7b7;
+  --sim-syn-num: #fcd34d;
+  --sim-syn-bool: #c4b5fd;
 }
 
 .sim-titlebar {
@@ -1014,20 +1026,20 @@ function stepZoom(delta: number) {
 }
 
 .sim-jline .jk {
-  color: var(--folio-syn-key);
+  color: var(--sim-syn-key);
   font-weight: 600;
 }
 
 .sim-jline .js {
-  color: var(--folio-syn-str);
+  color: var(--sim-syn-str);
 }
 
 .sim-jline .jn {
-  color: var(--folio-syn-num);
+  color: var(--sim-syn-num);
 }
 
 .sim-jline .jb {
-  color: var(--folio-syn-bool);
+  color: var(--sim-syn-bool);
   font-weight: 600;
 }
 

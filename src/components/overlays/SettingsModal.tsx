@@ -132,6 +132,38 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [recording, setRecording] = useState<keyof ShortcutSettings>();
+  const [fontSizeDraft, setFontSizeDraft] = useState(String(appearance.fontSize));
+  const [lineHeightDraft, setLineHeightDraft] = useState(String(appearance.lineHeight));
+
+  useEffect(() => {
+    setFontSizeDraft(String(appearance.fontSize));
+  }, [appearance.fontSize]);
+
+  useEffect(() => {
+    setLineHeightDraft(String(appearance.lineHeight));
+  }, [appearance.lineHeight]);
+
+  const commitFontSizeDraft = () => {
+    const parsed = Number(fontSizeDraft);
+    if (!fontSizeDraft.trim() || !Number.isFinite(parsed)) {
+      setFontSizeDraft(String(appearance.fontSize));
+      return;
+    }
+    const clamped = Math.min(24, Math.max(11, Math.round(parsed)));
+    onChangeFontSize(clamped);
+    setFontSizeDraft(String(clamped));
+  };
+
+  const commitLineHeightDraft = () => {
+    const parsed = Number(lineHeightDraft);
+    if (!lineHeightDraft.trim() || !Number.isFinite(parsed)) {
+      setLineHeightDraft(String(appearance.lineHeight));
+      return;
+    }
+    const clamped = Math.round(Math.min(2.4, Math.max(1.2, parsed)) * 100) / 100;
+    onChangeLineHeight(clamped);
+    setLineHeightDraft(String(clamped));
+  };
 
   useEffect(() => {
     if (!recording) return;
@@ -291,8 +323,22 @@ export function SettingsModal({
                         className="field-input"
                         min={11}
                         max={24}
-                        value={appearance.fontSize}
-                        onChange={(event) => onChangeFontSize(Number(event.target.value))}
+                        value={fontSizeDraft}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          setFontSizeDraft(raw);
+                          const parsed = Number(raw);
+                          if (raw.trim() && Number.isFinite(parsed) && parsed >= 11 && parsed <= 24) {
+                            onChangeFontSize(parsed);
+                          }
+                        }}
+                        onBlur={commitFontSizeDraft}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            commitFontSizeDraft();
+                          }
+                        }}
                       />
                     </label>
                     <label className="field-group">
@@ -303,8 +349,22 @@ export function SettingsModal({
                         min={1.2}
                         max={2.4}
                         step={0.05}
-                        value={appearance.lineHeight}
-                        onChange={(event) => onChangeLineHeight(Number(event.target.value))}
+                        value={lineHeightDraft}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          setLineHeightDraft(raw);
+                          const parsed = Number(raw);
+                          if (raw.trim() && Number.isFinite(parsed) && parsed >= 1.2 && parsed <= 2.4) {
+                            onChangeLineHeight(parsed);
+                          }
+                        }}
+                        onBlur={commitLineHeightDraft}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            commitLineHeightDraft();
+                          }
+                        }}
                       />
                     </label>
                   </div>

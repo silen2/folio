@@ -36,8 +36,6 @@ import {
   expandedPathsForFile,
   findNodeByPath,
   isImageFilePath,
-  isJsoncPath,
-  isJsonlPath,
   isPathInsideWorkspace,
   isTsvPath,
   isXlsxPath,
@@ -50,7 +48,6 @@ import {
   supportedFileKind,
 } from "./lib/paths";
 import {
-  LARGE_FILE_WARN_BYTES,
   estimateUtf8Bytes,
   evaluateLargeFileGuard,
 } from "./lib/largeFile";
@@ -63,17 +60,9 @@ import {
 import { sanitizeImageSubdir } from "./lib/markdownCore";
 import type { CursorPosition } from "./lib/cmShared";
 import { recordLocalSnapshot } from "./lib/localHistory";
-import { serializeCsv } from "./lib/csv";
+import { sanitizeWorksheetTitle, serializeCsv } from "./lib/csv";
 import { formatPanguSpacing } from "./lib/pangu";
 import { slugifyHeading } from "./lib/markdownCore";
-
-function prettyJsonOrRaw(raw: string): string {
-  try {
-    return JSON.stringify(JSON.parse(raw), null, 2);
-  } catch {
-    return raw;
-  }
-}
 import {
   compileSearchRegex,
   findAllMatchesInText,
@@ -130,6 +119,7 @@ import {
   directoryExists,
   filterExistingDirectories,
   getStartupFile,
+  getStartupTargets,
   hasNativeTauriInvoke,
   isDesktopRuntime,
   onSingleInstanceOpen,
@@ -153,7 +143,7 @@ import {
 import { usePreferences } from "./hooks/usePreferences";
 import { useUpdater } from "./hooks/useUpdater";
 import { useToasts } from "./hooks/useToasts";
-import { useCsvTableAsync } from "./hooks/useCsvTableAsync";
+import { registerOptimisticCsvTable, useCsvTableAsync } from "./hooks/useCsvTableAsync";
 import { useWorkspaceWatcher } from "./hooks/useWorkspaceWatcher";
 import { MainMenu } from "./components/chrome/MainMenu";
 import { StatusBar } from "./components/chrome/StatusBar";
@@ -370,6 +360,7 @@ export function App() {
   const [projectCaseSensitive, setProjectCaseSensitive] = useState(false);
   const [projectRegex, setProjectRegex] = useState(false);
   const [projectSearchKinds, setProjectSearchKinds] = useState<FileKind[]>(() => [...ALL_FILE_KINDS]);
+  const [projectSearchedSignature, setProjectSearchedSignature] = useState("");
   const [projectSearchMatches, setProjectSearchMatches] = useState<SearchMatch[]>([]);
   const [projectSearchError, setProjectSearchError] = useState<string>();
 
@@ -386,6 +377,7 @@ export function App() {
   const [findSelectionRange, setFindSelectionRange] = useState<{ from: number; to: number } | null>(
     null,
   );
+  const [findSelectionProbeTick, setFindSelectionProbeTick] = useState(0);
   const [findActiveIndex, setFindActiveIndex] = useState(0);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
   const [previewMatchCount, setPreviewMatchCount] = useState<number | null>(null);
@@ -424,7 +416,7 @@ export function App() {
   const projectSearchSeqRef = useRef(0);
 
   const activeTab = useMemo(
-    () => tabs.find((tab) => tab.node.path === activeTabPath),
+    () => tabs.find((tab) => samePath(tab.node.path, activeTabPath)),
     [activeTabPath, tabs],
   );
   const compareTabs = useMemo(
@@ -448,6 +440,9 @@ export function App() {
   const allowNativeClose = useRef(false);
   const didCheckStartup = useRef(false);
   const savingPathsRef = useRef<Set<string>>(new Set());
+  const inFlightSavesRef = useRef<Map<string, Promise<boolean>>>(new Map());
+  const saveStateTimerRef = useRef<number | undefined>(undefined);
+  const sidebarResizeCleanupRef = useRef<(() => void) | null>(null);
   const recentSelfSavesRef = useRef<Map<string, number>>(new Map());
   const recentFoldersRef = useRef<string[]>(prefs.recentFolders);
   recentFoldersRef.current = prefs.recentFolders;
@@ -550,9 +545,11 @@ export function App() {
 
   const updateTabByPath = useCallback(
     (path: string, updaterFn: (tab: OpenTab) => OpenTab) => {
-      setTabs((prev) =>
-        prev.map((tab) => (tab.node.path === path ? updaterFn(tab) : tab)),
-      );
+      setTabs((prev) => {
+        const next = prev.map((tab) => (samePath(tab.node.path, path) ? updaterFn(tab) : tab));
+        tabsRef.current = next;
+        return next;
+      });
     },
     [],
   );
@@ -726,22 +723,39 @@ export function App() {
       const target = event.target as Element;
       if (
         !target.closest(
-          ".menu-popover, .welcome-brand-trigger, .sidebar-workspace-btn, .canvas-topbar-left",
+          ".menu-popover, .welcome-brand-trigger, .sidebar-workspace-btn, .topbar-menu-btn",
         )
       ) {
         setMenuOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenuOpen(false);
+      if (event.key === "Escape") {
+        if (document.querySelector(".modal-backdrop")) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [menuOpen]);
+
+  // Refresh FindReplaceBar "In Selection" enablement when the user selects text after opening Replace
+  useEffect(() => {
+    if (!findBarOpen || !findBarReplaceOpen) return;
+    const bump = () => setFindSelectionProbeTick((n) => n + 1);
+    document.addEventListener("selectionchange", bump);
+    window.addEventListener("mouseup", bump);
+    return () => {
+      document.removeEventListener("selectionchange", bump);
+      window.removeEventListener("mouseup", bump);
+    };
+  }, [findBarOpen, findBarReplaceOpen]);
 
   // Open or activate a document tab (never discards unsaved edits in other tabs!)
   const openFileInTab = useCallback(
@@ -764,14 +778,14 @@ export function App() {
         setFileHistoryIndex(nextHistoryIndex);
       }
 
-      const existing = tabsRef.current.find((tab) => tab.node.path === node.path);
+      const existing = tabsRef.current.find((tab) => samePath(tab.node.path, node.path));
       if (existing) {
         if (!isVirtualSandboxPath(existing.node.path)) {
           prefs.recordRecentFile(existing.node.path);
         }
         setActiveTabPath(existing.node.path);
         setCsvSearchCell(undefined);
-        pushHistory(node);
+        pushHistory(existing.node);
         return;
       }
 
@@ -806,15 +820,24 @@ export function App() {
             jsonViewMode: "code",
             csvViewMode: "table",
             csvHasHeader: true,
+            csvDelimiterOverride: ",",
           };
-          setTabs((prev) =>
-            prev.some((tab) => tab.node.path === node.path) ? prev : [...prev, newTab],
-          );
+          let canonicalNode = node;
+          setTabs((prev) => {
+            const existingTab = prev.find((tab) => samePath(tab.node.path, node.path));
+            if (existingTab) {
+              canonicalNode = existingTab.node;
+              return prev;
+            }
+            const next = [...prev, newTab];
+            tabsRef.current = next;
+            return next;
+          });
           if (seq === openFileSeqRef.current) {
-            setActiveTabPath(node.path);
+            setActiveTabPath(canonicalNode.path);
             setSaveState("idle");
             setCsvSearchCell(undefined);
-            pushHistory(node);
+            pushHistory(canonicalNode);
           }
           return;
         }
@@ -825,22 +848,17 @@ export function App() {
               encoding: "utf-8" as FileEncoding,
               byteSize: estimateUtf8Bytes(text),
             }));
+        // Preserve raw text verbatim (never run JSON.parse/stringify on open so 64-bit Snowflake IDs & CRLF stay intact)
         const raw = decoded.content;
         const byteSize = decoded.byteSize ?? estimateUtf8Bytes(raw);
         if (targetRoot !== rootRef.current) return;
         if (!isVirtualSandboxPath(node.path)) {
           prefs.recordRecentFile(node.path);
         }
-        const shouldAutoPretty =
-          node.extension === "json" &&
-          !isJsonlPath(node.path) &&
-          !isJsoncPath(node.path) &&
-          byteSize < LARGE_FILE_WARN_BYTES;
-        const normalized = shouldAutoPretty ? prettyJsonOrRaw(raw) : raw;
         const newTab: OpenTab = {
           node,
-          content: normalized,
-          savedContent: normalized,
+          content: raw,
+          savedContent: raw,
           encoding: decoded.encoding,
           savedEncoding: decoded.encoding,
           byteSize,
@@ -850,14 +868,22 @@ export function App() {
           csvHasHeader: true,
           ...(isTsvPath(node.path) ? { csvDelimiterOverride: "\t" } : {}),
         };
-        setTabs((prev) =>
-          prev.some((tab) => tab.node.path === node.path) ? prev : [...prev, newTab],
-        );
+        let canonicalNode = node;
+        setTabs((prev) => {
+          const existingTab = prev.find((tab) => samePath(tab.node.path, node.path));
+          if (existingTab) {
+            canonicalNode = existingTab.node;
+            return prev;
+          }
+          const next = [...prev, newTab];
+          tabsRef.current = next;
+          return next;
+        });
         if (seq === openFileSeqRef.current) {
-          setActiveTabPath(node.path);
+          setActiveTabPath(canonicalNode.path);
           setSaveState("idle");
           setCsvSearchCell(undefined);
-          pushHistory(node);
+          pushHistory(canonicalNode);
         }
       } catch (reason) {
         setErrorMessage(t("无法打开文件：{reason}", { reason: String(reason) }));
@@ -868,18 +894,19 @@ export function App() {
 
   const removeTabsNow = useCallback((paths: string[], recordClosed = true) => {
     if (paths.length === 0) return;
-    const removeSet = new Set(paths);
+    const removeKeySet = new Set(paths.map((item) => normalizePathKey(item)));
+    const isRemoving = (candidate: string) => removeKeySet.has(normalizePathKey(candidate));
     const prevTabs = tabsRef.current;
-    const firstRemovedIdx = prevTabs.findIndex((tab) => removeSet.has(tab.node.path));
+    const firstRemovedIdx = prevTabs.findIndex((tab) => isRemoving(tab.node.path));
     if (firstRemovedIdx < 0) return;
 
     if (recordClosed) {
       const closingNodes = prevTabs
-        .filter((tab) => removeSet.has(tab.node.path))
+        .filter((tab) => isRemoving(tab.node.path))
         .map((tab) => tab.node);
       if (closingNodes.length > 0) {
         const nextClosed = [
-          ...closedTabsRef.current.filter((item) => !removeSet.has(item.path)),
+          ...closedTabsRef.current.filter((item) => !isRemoving(item.path)),
           ...closingNodes,
         ].slice(-20);
         closedTabsRef.current = nextClosed;
@@ -887,20 +914,20 @@ export function App() {
       }
     }
 
-    const nextTabs = prevTabs.filter((tab) => !removeSet.has(tab.node.path));
+    const nextTabs = prevTabs.filter((tab) => !isRemoving(tab.node.path));
     tabsRef.current = nextTabs;
     setTabs(nextTabs);
 
     const currActive = activeTabPathRef.current;
-    if (!currActive || removeSet.has(currActive)) {
+    if (!currActive || isRemoving(currActive)) {
       const fallback = nextTabs[Math.min(firstRemovedIdx, nextTabs.length - 1)];
       setActiveTabPath(fallback?.node.path);
     }
 
     setComparePair((prev) =>
-      prev && (removeSet.has(prev[0]) || removeSet.has(prev[1])) ? null : prev,
+      prev && (isRemoving(prev[0]) || isRemoving(prev[1])) ? null : prev,
     );
-    setTabMenu((prev) => (prev && removeSet.has(prev.path) ? undefined : prev));
+    setTabMenu((prev) => (prev && isRemoving(prev.path) ? undefined : prev));
     setCsvSearchCell(undefined);
   }, []);
 
@@ -998,9 +1025,13 @@ export function App() {
     const [leftPath, rightPath] = prev;
     setComparePair([rightPath, leftPath]);
     setTabs((currTabs) => {
-      const leftIdx = currTabs.findIndex((tab) => tab.node.path === leftPath);
-      const rightIdx = currTabs.findIndex((tab) => tab.node.path === rightPath);
+      const leftIdx = currTabs.findIndex((tab) => samePath(tab.node.path, leftPath));
+      const rightIdx = currTabs.findIndex((tab) => samePath(tab.node.path, rightPath));
       if (leftIdx < 0 || rightIdx < 0) return currTabs;
+      // Preserve pinned-tabs-first invariant when swapping compare panes
+      if (Boolean(currTabs[leftIdx].pinned) !== Boolean(currTabs[rightIdx].pinned)) {
+        return currTabs;
+      }
       const copy = [...currTabs];
       [copy[leftIdx], copy[rightIdx]] = [copy[rightIdx], copy[leftIdx]];
       return copy;
@@ -1013,6 +1044,10 @@ export function App() {
         recordRecentFolder(folder);
       }
       rootRef.current = folder;
+      tabsRef.current = [];
+      activeTabPathRef.current = undefined;
+      fileHistoryRef.current = [];
+      fileHistoryIndexRef.current = -1;
       setRoot(folder);
       setTabs([]);
       setActiveTabPath(undefined);
@@ -1030,6 +1065,12 @@ export function App() {
       setShortcutsOpen(false);
       setQuickOpenVisible(false);
       setContextMenu(undefined);
+      setEntryModal(undefined);
+      setDeleteTarget(undefined);
+      setLocalHistoryOpen(false);
+      setMdHealthOpen(false);
+      setGoToLineOpen(false);
+      setLightboxImage(null);
     },
     [recordRecentFolder],
   );
@@ -1094,6 +1135,7 @@ export function App() {
               jsonViewMode: "code",
               csvViewMode: "table",
               csvHasHeader: true,
+              csvDelimiterOverride: ",",
               ...(isPinned ? { pinned: true } : {}),
             });
             expandedPathsForFile(filePath).forEach((dir) => expandedDirs.add(dir));
@@ -1106,15 +1148,10 @@ export function App() {
                 encoding: "utf-8" as FileEncoding,
                 byteSize: estimateUtf8Bytes(text),
               }));
+          // Preserve raw text verbatim (never run JSON.parse/stringify on restore)
           const raw = decoded.content;
           const byteSize = decoded.byteSize ?? estimateUtf8Bytes(raw);
           if (rootRef.current !== sessionRoot) return;
-          const shouldAutoPretty =
-            ext === "json" &&
-            !isJsonlPath(filePath) &&
-            !isJsoncPath(filePath) &&
-            byteSize < LARGE_FILE_WARN_BYTES;
-          const normalized = shouldAutoPretty ? prettyJsonOrRaw(raw) : raw;
           const isPinned = pinnedCandidates.some((item) => samePath(item, filePath));
           restoredTabs.push({
             node: {
@@ -1123,8 +1160,8 @@ export function App() {
               is_dir: false,
               extension: ext,
             },
-            content: normalized,
-            savedContent: normalized,
+            content: raw,
+            savedContent: raw,
             encoding: decoded.encoding,
             savedEncoding: decoded.encoding,
             byteSize,
@@ -1142,18 +1179,34 @@ export function App() {
       }
 
       if (rootRef.current !== sessionRoot) return;
+      const existingTabs = tabsRef.current;
       if (restoredTabs.length === 0) {
-        saveStoredSession({ root: sessionRoot, tabPaths: [], activeTabPath: undefined });
+        if (existingTabs.length === 0) {
+          saveStoredSession({ root: sessionRoot, tabPaths: [], activeTabPath: undefined });
+        }
         return;
       }
+      // Merge with any tabs the user already opened/edited during async session restore,
+      // always preferring the live in-memory tab so unsaved edits are never overwritten.
+      const mergedList = restoredTabs.map((restored) => {
+        const liveMatch = existingTabs.find((tab) => samePath(tab.node.path, restored.node.path));
+        return liveMatch ?? restored;
+      });
+      for (const existingTab of existingTabs) {
+        if (!mergedList.some((tab) => samePath(tab.node.path, existingTab.node.path))) {
+          mergedList.push(existingTab);
+        }
+      }
       const orderedTabs = [
-        ...restoredTabs.filter((tab) => tab.pinned),
-        ...restoredTabs.filter((tab) => !tab.pinned),
+        ...mergedList.filter((tab) => tab.pinned),
+        ...mergedList.filter((tab) => !tab.pinned),
       ];
       tabsRef.current = orderedTabs;
       setTabs(orderedTabs);
       setExpanded((prev) => new Set([...prev, ...expandedDirs]));
       const resolvedActive =
+        (activeTabPathRef.current &&
+          orderedTabs.find((tab) => samePath(tab.node.path, activeTabPathRef.current))?.node.path) ||
         (activePath && orderedTabs.find((tab) => samePath(tab.node.path, activePath))?.node.path) ||
         orderedTabs[orderedTabs.length - 1].node.path;
       setActiveTabPath(resolvedActive);
@@ -1183,6 +1236,16 @@ export function App() {
 
     const runStartup = async () => {
       if (isDesktopRuntime()) {
+        const targets = await getStartupTargets().catch(() => []);
+        if (rootRef.current) {
+          sessionHydratedRef.current = true;
+          return;
+        }
+        if (targets.length > 0) {
+          sessionHydratedRef.current = true;
+          handleSingleInstanceRef.current(targets);
+          return;
+        }
         const file = await getStartupFile().catch(() => null);
         if (rootRef.current) {
           sessionHydratedRef.current = true;
@@ -1227,7 +1290,10 @@ export function App() {
   // Keep unmodified built-in sandbox sample files in sync when the user switches UI language
   useEffect(() => {
     if (!isSandboxWorkspace) return;
-    const updatedPaths = initSandboxWorkspace(prefs.locale);
+    const dirtySandboxPaths = tabsRef.current
+      .filter((tab) => isVirtualSandboxPath(tab.node.path) && isTabDirty(tab))
+      .map((tab) => tab.node.path);
+    const updatedPaths = initSandboxWorkspace(prefs.locale, { skipPaths: dirtySandboxPaths });
     if (updatedPaths.length === 0) return;
     const updatedKeys = new Set(updatedPaths.map((p) => normalizePathKey(p)));
     setTabs((prev) =>
@@ -1272,7 +1338,7 @@ export function App() {
   const requestSwitchWorkspace = useCallback(
     async (folder: string, fileToOpen?: string) => {
       if (!(await ensureFolderExists(folder))) return;
-      if (hasAnyDirtyRef.current && !isVirtualSandboxPath(rootRef.current)) {
+      if (hasAnyDirtyRef.current) {
         setPendingAction({ type: "switch-workspace", folder, fileToOpen });
         return;
       }
@@ -1290,8 +1356,9 @@ export function App() {
   );
 
   const handleResetSandbox = useCallback(() => {
-    initSandboxWorkspace(prefs.locale, { forceReset: true });
+    const restoredPaths = initSandboxWorkspace(prefs.locale, { forceReset: true });
     void rescan(SANDBOX_WORKSPACE_ROOT);
+    const allSandboxKeys = new Set(restoredPaths.map((p) => normalizePathKey(p)));
     const nextTabs: OpenTab[] = [];
     for (const tab of tabsRef.current) {
       try {
@@ -1309,24 +1376,26 @@ export function App() {
         // Drop custom user-created sandbox tabs removed by reset
       }
     }
-    const validPaths = new Set(nextTabs.map((t) => normalizePathKey(t.node.path)));
+    const openTabKeys = new Set(nextTabs.map((t) => normalizePathKey(t.node.path)));
+    tabsRef.current = nextTabs;
     setTabs(nextTabs);
     setComparePair((prev) =>
-      prev && validPaths.has(normalizePathKey(prev[0])) && validPaths.has(normalizePathKey(prev[1]))
+      prev && openTabKeys.has(normalizePathKey(prev[0])) && openTabKeys.has(normalizePathKey(prev[1]))
         ? prev
         : null,
     );
-    setFileHistory((prev) => {
-      const filtered = prev.filter((n) => validPaths.has(normalizePathKey(n.path)));
-      fileHistoryIndexRef.current = filtered.length - 1;
-      setFileHistoryIndex(filtered.length - 1);
-      return filtered;
-    });
+    const filteredHistory = fileHistoryRef.current.filter((n) =>
+      allSandboxKeys.has(normalizePathKey(n.path)),
+    );
+    fileHistoryRef.current = filteredHistory;
+    fileHistoryIndexRef.current = filteredHistory.length - 1;
+    setFileHistory(filteredHistory);
+    setFileHistoryIndex(filteredHistory.length - 1);
     closedTabsRef.current = closedTabsRef.current.filter((n) =>
-      validPaths.has(normalizePathKey(n.path)),
+      allSandboxKeys.has(normalizePathKey(n.path)),
     );
     setClosedTabsCount(closedTabsRef.current.length);
-    if (activeTabPath && !nextTabs.some((tab) => tab.node.path === activeTabPath)) {
+    if (activeTabPath && !nextTabs.some((tab) => samePath(tab.node.path, activeTabPath))) {
       setActiveTabPath(nextTabs[0]?.node.path);
     }
     showToolFeedback(t("示例沙盒已重置"), "success", "sandbox-reset");
@@ -1338,7 +1407,7 @@ export function App() {
     if (!firstPath) return;
 
     // Intercept local image drops onto an open Markdown document -> auto-copy into ./assets/ & insert
-    const activeDoc = tabsRef.current.find((tab) => tab.node.path === activeTabPathRef.current);
+    const activeDoc = tabsRef.current.find((tab) => samePath(tab.node.path, activeTabPathRef.current));
     const currentRoot = rootRef.current;
     const isComparingDoc = Boolean(
       activeDoc && isPathInComparePair(comparePairRef.current, activeDoc.node.path),
@@ -1482,7 +1551,7 @@ export function App() {
   };
 
   useEffect(() => {
-    if (!isDesktopRuntime() || !isPrimaryWindow) return;
+    if (!isDesktopRuntime()) return;
     let active = true;
     let unlisten: (() => void) | undefined;
 
@@ -1497,7 +1566,7 @@ export function App() {
       active = false;
       unlisten?.();
     };
-  }, [isPrimaryWindow]);
+  }, []);
 
   // Native OS Drag-and-Drop (folders or supported files) — registered once per window lifecycle
   useEffect(() => {
@@ -1663,7 +1732,7 @@ export function App() {
   }, []);
 
   const requestCloseWindow = useCallback(() => {
-    if (hasAnyDirtyRef.current && !isVirtualSandboxPath(rootRef.current)) {
+    if (hasAnyDirtyRef.current) {
       setPendingAction({ type: "close-window" });
       return;
     }
@@ -1672,11 +1741,15 @@ export function App() {
 
   const requestReturnWelcome = useCallback(() => {
     const wasSandbox = isVirtualSandboxPath(rootRef.current);
-    if (hasAnyDirtyRef.current && !wasSandbox) {
+    if (hasAnyDirtyRef.current) {
       setPendingAction({ type: "return-welcome" });
       return;
     }
     rootRef.current = undefined;
+    tabsRef.current = [];
+    activeTabPathRef.current = undefined;
+    fileHistoryRef.current = [];
+    fileHistoryIndexRef.current = -1;
     setRoot(undefined);
     setTree([]);
     setTabs([]);
@@ -1691,6 +1764,12 @@ export function App() {
     setFindBarOpen(false);
     setShortcutsOpen(false);
     setQuickOpenVisible(false);
+    setEntryModal(undefined);
+    setDeleteTarget(undefined);
+    setLocalHistoryOpen(false);
+    setMdHealthOpen(false);
+    setGoToLineOpen(false);
+    setLightboxImage(null);
     if (zenModeRef.current) {
       setZenMode(false);
       void setDesktopFullscreen(false);
@@ -1698,76 +1777,125 @@ export function App() {
     if (isPrimaryWindow && !wasSandbox) saveStoredSession(null);
   }, [isPrimaryWindow]);
 
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(saveStateTimerRef.current);
+      sidebarResizeCleanupRef.current?.();
+    };
+  }, []);
+
+  const scheduleSaveStateIdle = useCallback(() => {
+    window.clearTimeout(saveStateTimerRef.current);
+    saveStateTimerRef.current = window.setTimeout(() => {
+      saveStateTimerRef.current = undefined;
+      setSaveState("idle");
+    }, 1500);
+  }, []);
+
   const saveTabByPath = useCallback(
     async (path: string, silent = false): Promise<boolean> => {
+      const pathKey = normalizePathKey(path);
+      // Serialize concurrent saves on the same file with a loop so 3+ callers never overlap
+      while (inFlightSavesRef.current.has(pathKey)) {
+        const existingInFlight = inFlightSavesRef.current.get(pathKey);
+        if (!existingInFlight) break;
+        const prevOk = await existingInFlight;
+        if (!prevOk) {
+          // If this caller is silent, propagate failure; if explicit (Ctrl+S), proceed to retry & surface the error!
+          if (silent) return false;
+          continue;
+        }
+        const afterTab = tabsRef.current.find((tab) => samePath(tab.node.path, path));
+        if (!afterTab || !isTabDirty(afterTab)) return true;
+      }
+
       const currentRoot = rootRef.current;
-      const target = tabsRef.current.find((tab) => tab.node.path === path);
+      const target = tabsRef.current.find((tab) => samePath(tab.node.path, path));
       if (!currentRoot || !target) return true;
       const targetEncoding = target.encoding ?? "utf-8";
-      const savedEncoding = target.savedEncoding ?? "utf-8";
       if (!isTabDirty(target)) return true;
-      if (savingPathsRef.current.has(path)) return false;
 
-      const snapshot = target.content;
-      const pathKey = normalizePathKey(path);
-      savingPathsRef.current.add(path);
-      recentSelfSavesRef.current.set(pathKey, Date.now());
-      setSaveState("saving");
-      try {
-        const saveRoot = isPathInsideWorkspace(currentRoot, path) ? currentRoot : parentDir(path);
-        if (isXlsxPath(path) && target.xlsxWorkbook) {
-          const mergedSheets = mergeActiveXlsxSheets(target);
-          const { buildXlsxBase64FromWorkbookSheets } = await import("./lib/excelWorkbook");
-          const base64 = buildXlsxBase64FromWorkbookSheets(mergedSheets);
-          await writeWorkspaceBinaryFileBase64(saveRoot, path, base64);
-          recentSelfSavesRef.current.set(pathKey, Date.now());
-          const savedSheetsCopy = mergedSheets.map((s) => ({ ...s }));
-          updateTabByPath(path, (tab) => {
-            const activeSheetName = tab.xlsxWorkbook?.activeSheet ?? target.xlsxWorkbook!.activeSheet;
-            const savedActiveCsv =
-              savedSheetsCopy.find((s) => s.name === activeSheetName)?.csv ?? snapshot;
-            return {
-              ...tab,
-              savedContent: savedActiveCsv,
-              savedXlsxWorkbook: {
-                sheets: savedSheetsCopy,
-                activeSheet: activeSheetName,
-              },
-              externalChange: undefined,
-            };
-          });
-          setSaveState("saved");
-          window.setTimeout(() => setSaveState("idle"), 1500);
-          return true;
-        }
-        await writeWorkspaceTextFile(saveRoot, path, snapshot, targetEncoding);
+      const runSave = async (): Promise<boolean> => {
+        const snapshot = target.content;
+        savingPathsRef.current.add(target.node.path);
         recentSelfSavesRef.current.set(pathKey, Date.now());
-        void recordLocalSnapshot(path, snapshot, silent ? "autosave" : "save");
-        updateTabByPath(path, (tab) => ({
-          ...tab,
-          savedContent: snapshot,
-          savedEncoding: targetEncoding,
-          byteSize: estimateUtf8Bytes(snapshot),
-          externalChange: undefined,
-        }));
-        setSaveState("saved");
-        window.setTimeout(() => setSaveState("idle"), 1500);
-        return true;
-      } catch (reason) {
-        setSaveState("idle");
-        if (!silent) {
-          setErrorMessage(t("保存失败：{reason}", { reason: String(reason) }));
+        window.clearTimeout(saveStateTimerRef.current);
+        setSaveState("saving");
+        try {
+          const saveRoot = isPathInsideWorkspace(currentRoot, target.node.path)
+            ? currentRoot
+            : parentDir(target.node.path);
+          if (isXlsxPath(target.node.path) && target.xlsxWorkbook) {
+            const mergedSheets = mergeActiveXlsxSheets(target);
+            const { buildXlsxBase64FromWorkbookSheets } = await import("./lib/excelWorkbook");
+            const base64 = buildXlsxBase64FromWorkbookSheets(mergedSheets);
+            await writeWorkspaceBinaryFileBase64(saveRoot, target.node.path, base64);
+            recentSelfSavesRef.current.set(pathKey, Date.now());
+            const savedSheetsCopy = mergedSheets.map((s) => ({ ...s }));
+            updateTabByPath(target.node.path, (tab) => {
+              const activeSheetName =
+                tab.xlsxWorkbook?.activeSheet ?? target.xlsxWorkbook!.activeSheet;
+              const savedActiveCsv =
+                savedSheetsCopy.find((s) => s.name === activeSheetName)?.csv ?? snapshot;
+              return {
+                ...tab,
+                savedContent: savedActiveCsv,
+                savedXlsxWorkbook: {
+                  sheets: savedSheetsCopy,
+                  activeSheet: activeSheetName,
+                },
+                externalChange: undefined,
+              };
+            });
+            setSaveState("saved");
+            scheduleSaveStateIdle();
+            return true;
+          }
+          await writeWorkspaceTextFile(saveRoot, target.node.path, snapshot, targetEncoding);
+          recentSelfSavesRef.current.set(pathKey, Date.now());
+          if (!isVirtualSandboxPath(target.node.path)) {
+            void recordLocalSnapshot(target.node.path, snapshot, silent ? "autosave" : "save");
+          }
+          updateTabByPath(target.node.path, (tab) => ({
+            ...tab,
+            savedContent: snapshot,
+            savedEncoding: targetEncoding,
+            byteSize: estimateUtf8Bytes(snapshot),
+            externalChange: undefined,
+          }));
+          setSaveState("saved");
+          scheduleSaveStateIdle();
+          return true;
+        } catch (reason) {
+          setSaveState("idle");
+          if (!silent) {
+            setErrorMessage(t("保存失败：{reason}", { reason: String(reason) }));
+          }
+          return false;
+        } finally {
+          savingPathsRef.current.delete(target.node.path);
         }
-        return false;
+      };
+
+      const promise = runSave();
+      inFlightSavesRef.current.set(pathKey, promise);
+      try {
+        return await promise;
       } finally {
-        savingPathsRef.current.delete(path);
+        if (inFlightSavesRef.current.get(pathKey) === promise) {
+          inFlightSavesRef.current.delete(pathKey);
+        }
       }
     },
-    [t, updateTabByPath],
+    [scheduleSaveStateIdle, t, updateTabByPath],
   );
 
   const saveCurrent = useCallback(async (): Promise<boolean> => {
     if (!activeTabPath) return true;
+    // Commit any active CSV inline cell edit or Formula Bar draft before saving
+    csvGridRef.current?.api?.stopEditing(false);
+    window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
+    await Promise.resolve();
     return saveTabByPath(activeTabPath);
   }, [activeTabPath, saveTabByPath]);
 
@@ -1825,7 +1953,12 @@ export function App() {
     } else if (action.type === "switch-workspace") {
       enterWorkspace(action.folder, action.fileToOpen);
     } else if (action.type === "return-welcome") {
+      const wasSandbox = isVirtualSandboxPath(rootRef.current);
       rootRef.current = undefined;
+      tabsRef.current = [];
+      activeTabPathRef.current = undefined;
+      fileHistoryRef.current = [];
+      fileHistoryIndexRef.current = -1;
       setRoot(undefined);
       setTree([]);
       setTabs([]);
@@ -1840,11 +1973,18 @@ export function App() {
       setFindBarOpen(false);
       setShortcutsOpen(false);
       setQuickOpenVisible(false);
+      setEntryModal(undefined);
+      setDeleteTarget(undefined);
+      setLocalHistoryOpen(false);
+      setMdHealthOpen(false);
+      setGoToLineOpen(false);
+      setLightboxImage(null);
       if (zenModeRef.current) {
+        zenModeRef.current = false;
         setZenMode(false);
         void setDesktopFullscreen(false);
       }
-      if (isPrimaryWindow) saveStoredSession(null);
+      if (isPrimaryWindow && !wasSandbox) saveStoredSession(null);
     } else if (action.type === "close-window") {
       finishCloseWindow();
     } else if (action.type === "install-update") {
@@ -1881,6 +2021,39 @@ export function App() {
     [showToolFeedback, t],
   );
 
+  const viewMode: ViewMode = activeTab?.viewMode ?? prefs.textTypes.markdownView;
+
+  const getCurrentEditorSelectionRange = useCallback((): { from: number; to: number } | null => {
+    const latestTab = tabsRef.current.find((tab) =>
+      samePath(tab.node.path, activeTabPathRef.current),
+    );
+    const latestContent = latestTab?.content ?? "";
+    const ext = latestTab?.node.extension;
+    const view =
+      ext === "md"
+        ? markdownEditorRef.current?.view
+        : ext === "json"
+          ? jsonEditorRef.current?.view
+          : plainTextEditorRef.current?.view;
+    if (view) {
+      const main = view.state.selection.main;
+      if (main.to > main.from) {
+        return {
+          from: lfOffsetToRawOffset(latestContent, main.from),
+          to: lfOffsetToRawOffset(latestContent, main.to),
+        };
+      }
+    }
+    const ta = textareaRef.current;
+    if (ta && ta.selectionEnd > ta.selectionStart) {
+      return {
+        from: lfOffsetToRawOffset(latestContent, ta.selectionStart),
+        to: lfOffsetToRawOffset(latestContent, ta.selectionEnd),
+      };
+    }
+    return null;
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -1898,16 +2071,11 @@ export function App() {
         return;
       }
 
-      if (root && event.key === "F11" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        event.preventDefault();
-        toggleZenMode();
-        return;
-      }
-
       if (
         root &&
         zenMode &&
         event.key === "Escape" &&
+        !event.defaultPrevented &&
         !menuOpen &&
         !shortcutsOpen &&
         !quickOpenVisible &&
@@ -1922,6 +2090,62 @@ export function App() {
       }
 
       const key = normaliseShortcut(event);
+      const navModalOpen = quickOpenVisible || projectSearchOpen || shortcutsOpen;
+
+      if (root && key === "Ctrl+P") {
+        event.preventDefault();
+        setMenuOpen(false);
+        setProjectSearchOpen(false);
+        setFindBarOpen(false);
+        setShortcutsOpen(false);
+        setQuickOpenVisible((open) => !open);
+        return;
+      }
+
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        (event.key === "/" || event.code === "Slash")
+      ) {
+        event.preventDefault();
+        setMenuOpen(false);
+        setProjectSearchOpen(false);
+        setQuickOpenVisible(false);
+        setShortcutsOpen((open) => !open);
+        return;
+      }
+
+      if (key === "Ctrl+," || key === "Ctrl+Alt+S") {
+        event.preventDefault();
+        setMenuOpen(false);
+        setProjectSearchOpen(false);
+        setQuickOpenVisible(false);
+        setShortcutsOpen(false);
+        setSettingsInitialTab("appearance");
+        setSettingsOpen(true);
+        return;
+      }
+
+      if (root && prefs.shortcuts.projectFind && key === prefs.shortcuts.projectFind) {
+        event.preventDefault();
+        setMenuOpen(false);
+        setFindBarOpen(false);
+        setQuickOpenVisible(false);
+        setShortcutsOpen(false);
+        setProjectSearchOpen(true);
+        return;
+      }
+
+      // Block workspace shortcuts from firing behind Quick Open / Project Search / Shortcuts modals
+      if (navModalOpen) {
+        return;
+      }
+
+      if (root && event.key === "F11" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        toggleZenMode();
+        return;
+      }
 
       if (activeTabPath && key === "Ctrl+S") {
         event.preventDefault();
@@ -1962,47 +2186,13 @@ export function App() {
         return;
       }
 
-      if (root && key === "Ctrl+P") {
-        event.preventDefault();
-        setMenuOpen(false);
-        setProjectSearchOpen(false);
-        setFindBarOpen(false);
-        setShortcutsOpen(false);
-        setQuickOpenVisible((open) => !open);
-        return;
-      }
-
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        (event.key === "/" || event.code === "Slash")
-      ) {
-        event.preventDefault();
-        setMenuOpen(false);
-        setProjectSearchOpen(false);
-        setQuickOpenVisible(false);
-        setShortcutsOpen((open) => !open);
-        return;
-      }
-
       if (tabsRef.current.length > 1 && (key === "Ctrl+Tab" || key === "Ctrl+Shift+Tab")) {
         event.preventDefault();
         const list = tabsRef.current;
-        const currIdx = list.findIndex((tab) => tab.node.path === activeTabPath);
+        const currIdx = list.findIndex((tab) => samePath(tab.node.path, activeTabPath));
         const step = key === "Ctrl+Shift+Tab" ? -1 : 1;
         const nextTab = list[(currIdx + step + list.length) % list.length];
         if (nextTab) setActiveTabPath(nextTab.node.path);
-        return;
-      }
-
-      if (key === "Ctrl+," || key === "Ctrl+Alt+S") {
-        event.preventDefault();
-        setMenuOpen(false);
-        setProjectSearchOpen(false);
-        setQuickOpenVisible(false);
-        setShortcutsOpen(false);
-        setSettingsInitialTab("appearance");
-        setSettingsOpen(true);
         return;
       }
 
@@ -2091,6 +2281,9 @@ export function App() {
         } else if (selectedText && selectedText.length <= 120) {
           setFindQuery(selectedText);
         }
+        if (current.extension === "md" && viewMode === "preview" && !isComparingActive) {
+          updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
+        }
         setMenuOpen(false);
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
@@ -2110,15 +2303,6 @@ export function App() {
         setGoToLineOpen(true);
         return;
       }
-
-      if (root && prefs.shortcuts.projectFind && key === prefs.shortcuts.projectFind) {
-        event.preventDefault();
-        setMenuOpen(false);
-        setFindBarOpen(false);
-        setQuickOpenVisible(false);
-        setShortcutsOpen(false);
-        setProjectSearchOpen(true);
-      }
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -2131,6 +2315,7 @@ export function App() {
     entryModal,
     errorMessage,
     findBarOpen,
+    getCurrentEditorSelectionRange,
     goToLineOpen,
     isComparingActive,
     localHistoryOpen,
@@ -2151,6 +2336,8 @@ export function App() {
     shortcutsOpen,
     tabMenu,
     toggleZenMode,
+    updateActiveTab,
+    viewMode,
     whatsNewNotice,
     lightboxImage,
     showToolFeedback,
@@ -2232,7 +2419,6 @@ export function App() {
     whatsNewNotice,
   ]);
 
-  const viewMode: ViewMode = activeTab?.viewMode ?? prefs.textTypes.markdownView;
   const jsonViewMode: JsonViewMode = activeTab?.jsonViewMode ?? "code";
   const csvViewMode: CsvViewMode = activeTab?.csvViewMode ?? "table";
   const csvHasHeader = activeTab?.csvHasHeader ?? true;
@@ -2259,9 +2445,23 @@ export function App() {
 
   const writeCsv = useCallback(
     (table: CsvTable, rows = table.rows, header = csvHasHeader, delimiterOverride?: string) => {
-      setActiveContent(serializeCsv(table, rows, header, delimiterOverride));
+      const serialized = serializeCsv(table, rows, header, delimiterOverride);
+      registerOptimisticCsvTable(
+        serialized,
+        {
+          ...table,
+          rows,
+          ...(delimiterOverride ? { delimiter: delimiterOverride } : {}),
+        },
+        {
+          csvHasHeader: header,
+          delimiterOverride: delimiterOverride ?? csvDelimiterOverride,
+          locale: prefs.locale,
+        },
+      );
+      setActiveContent(serialized);
     },
-    [csvHasHeader, setActiveContent],
+    [csvDelimiterOverride, csvHasHeader, prefs.locale, setActiveContent],
   );
 
   const handleChangeActiveEncoding = useCallback(
@@ -2435,9 +2635,26 @@ export function App() {
         (item) => !isSameOrDescendantPath(targetPath, item.path, isDir),
       );
       setClosedTabsCount(closedTabsRef.current.length);
-      setFileHistory((items) =>
-        items.filter((item) => !isSameOrDescendantPath(targetPath, item.path, isDir)),
-      );
+      {
+        const prevHistory = fileHistoryRef.current;
+        const prevIndex = fileHistoryIndexRef.current;
+        let removedAtOrBefore = 0;
+        const nextHistory = prevHistory.filter((item, idx) => {
+          const removed = isSameOrDescendantPath(targetPath, item.path, isDir);
+          if (removed && idx <= prevIndex) {
+            removedAtOrBefore += 1;
+          }
+          return !removed;
+        });
+        const nextIndex =
+          nextHistory.length === 0
+            ? -1
+            : Math.max(0, Math.min(nextHistory.length - 1, prevIndex - removedAtOrBefore));
+        fileHistoryRef.current = nextHistory;
+        fileHistoryIndexRef.current = nextIndex;
+        setFileHistory(nextHistory);
+        setFileHistoryIndex(nextIndex);
+      }
       prefs.updateFavoritePaths((paths) =>
         paths.filter((item) => !isSameOrDescendantPath(targetPath, item, isDir)),
       );
@@ -2449,11 +2666,15 @@ export function App() {
     }
   };
 
+  const projectSearchSignature = `${projectSearchQuery}\0${projectCaseSensitive ? 1 : 0}\0${projectRegex ? 1 : 0}\0${[...projectSearchKinds].sort().join(",")}`;
+
   const runProjectSearch = useCallback(async () => {
     const seq = ++projectSearchSeqRef.current;
+    const signature = projectSearchSignature;
     if (!projectSearchOpen || !root || !projectSearchQuery.trim()) {
       setProjectSearchMatches([]);
       setProjectSearchError(undefined);
+      setProjectSearchedSignature(signature);
       return;
     }
     if (projectRegex) {
@@ -2464,6 +2685,7 @@ export function App() {
       if (error) {
         setProjectSearchMatches([]);
         setProjectSearchError(error);
+        setProjectSearchedSignature(signature);
         return;
       }
     }
@@ -2475,10 +2697,12 @@ export function App() {
       if (seq !== projectSearchSeqRef.current) return;
       setProjectSearchError(undefined);
       setProjectSearchMatches(matches);
+      setProjectSearchedSignature(signature);
     } catch (reason) {
       if (seq !== projectSearchSeqRef.current) return;
       setProjectSearchMatches([]);
       setProjectSearchError(String(reason));
+      setProjectSearchedSignature(signature);
     }
   }, [
     projectCaseSensitive,
@@ -2486,6 +2710,7 @@ export function App() {
     projectSearchKinds,
     projectSearchOpen,
     projectSearchQuery,
+    projectSearchSignature,
     root,
   ]);
 
@@ -2515,41 +2740,15 @@ export function App() {
     return readTextFile(path);
   }, []);
 
-  const getCurrentEditorSelectionRange = useCallback((): { from: number; to: number } | null => {
-    const view =
-      current?.extension === "md"
-        ? markdownEditorRef.current?.view
-        : current?.extension === "json"
-          ? jsonEditorRef.current?.view
-          : plainTextEditorRef.current?.view;
-    if (view) {
-      const main = view.state.selection.main;
-      if (main.to > main.from) {
-        return {
-          from: lfOffsetToRawOffset(content, main.from),
-          to: lfOffsetToRawOffset(content, main.to),
-        };
-      }
-    }
-    const ta = textareaRef.current;
-    if (ta && ta.selectionEnd > ta.selectionStart) {
-      return {
-        from: lfOffsetToRawOffset(content, ta.selectionStart),
-        to: lfOffsetToRawOffset(content, ta.selectionEnd),
-      };
-    }
-    return null;
-  }, [content, current?.extension]);
-
   const handleReplaceInFiles = useCallback(
     async (
       paths: string[],
       replacement: string,
     ): Promise<{ filesUpdated: number; totalReplacements: number }> => {
-      const effectiveQuery = projectSearchQuery.trim();
-      if (!root || !effectiveQuery || paths.length === 0) {
+      if (!root || !projectSearchQuery.trim() || paths.length === 0) {
         return { filesUpdated: 0, totalReplacements: 0 };
       }
+      const effectiveQuery = projectSearchQuery;
       let filesUpdated = 0;
       let totalReplacements = 0;
       const opts = { caseSensitive: projectCaseSensitive, regex: projectRegex };
@@ -2559,6 +2758,7 @@ export function App() {
         const pathKey = normalizePathKey(filePath);
         try {
           const openTab = tabsRef.current.find((tab) => samePath(tab.node.path, filePath));
+          const isDirtyOpen = Boolean(openTab && isTabDirty(openTab));
           let sourceText: string;
           let targetEncoding: FileEncoding = openTab?.encoding ?? "utf-8";
           if (openTab) {
@@ -2574,24 +2774,37 @@ export function App() {
           const replaced = replaceAllInText(sourceText, effectiveQuery, replacement, opts);
           if (replaced.error || replaced.count === 0) continue;
 
-          void recordLocalSnapshot(filePath, sourceText, "save");
-          savingPathsRef.current.add(filePath);
-          recentSelfSavesRef.current.set(pathKey, Date.now());
-          try {
-            await writeWorkspaceTextFile(root, filePath, replaced.content, targetEncoding);
-            recentSelfSavesRef.current.set(pathKey, Date.now());
-          } finally {
-            savingPathsRef.current.delete(filePath);
-          }
-          if (openTab) {
+          if (openTab && isDirtyOpen) {
+            // Do not silently commit unrelated unsaved edits in a dirty open tab to disk:
+            // apply replacements in memory while keeping savedContent untouched so the user decides when to save.
             updateTabByPath(openTab.node.path, (tab) => ({
               ...tab,
               content: replaced.content,
-              savedContent: replaced.content,
-              savedEncoding: tab.encoding ?? targetEncoding,
               byteSize: estimateUtf8Bytes(replaced.content),
-              externalChange: undefined,
             }));
+          } else {
+            if (!isVirtualSandboxPath(filePath)) {
+              void recordLocalSnapshot(filePath, sourceText, "save");
+            }
+            const saveRoot = isPathInsideWorkspace(root, filePath) ? root : parentDir(filePath);
+            savingPathsRef.current.add(filePath);
+            recentSelfSavesRef.current.set(pathKey, Date.now());
+            try {
+              await writeWorkspaceTextFile(saveRoot, filePath, replaced.content, targetEncoding);
+              recentSelfSavesRef.current.set(pathKey, Date.now());
+            } finally {
+              savingPathsRef.current.delete(filePath);
+            }
+            if (openTab) {
+              updateTabByPath(openTab.node.path, (tab) => ({
+                ...tab,
+                content: replaced.content,
+                savedContent: replaced.content,
+                savedEncoding: tab.encoding ?? targetEncoding,
+                byteSize: estimateUtf8Bytes(replaced.content),
+                externalChange: undefined,
+              }));
+            }
           }
           filesUpdated += 1;
           totalReplacements += replaced.count;
@@ -2682,6 +2895,41 @@ export function App() {
     setFindActiveIndex(0);
   }, [findQuery, findCaseSensitive, findRegex, findWholeWord, findInSelection]);
 
+  // Convert raw CRLF match offsets to CodeMirror LF offsets in a single O(N) forward pass
+  // instead of O(M * N) rescanning per match on every keystroke / Next-Prev step.
+  const findMatchLfRanges = useMemo(() => {
+    if (
+      !findBarOpen ||
+      !findQuery.trim() ||
+      Boolean(fileFindResult.error) ||
+      fileFindResult.matches.length === 0
+    ) {
+      return [] as Array<{ from: number; to: number }>;
+    }
+    if (!content.includes("\r\n")) {
+      return fileFindResult.matches.map((m) => ({ from: m.start, to: m.end }));
+    }
+    const ranges: Array<{ from: number; to: number }> = [];
+    let scanPos = 0;
+    let crCount = 0;
+    const advanceTo = (target: number): number => {
+      const clamped = Math.max(0, Math.min(target, content.length));
+      while (scanPos < clamped) {
+        if (content.charCodeAt(scanPos) === 13 && content.charCodeAt(scanPos + 1) === 10) {
+          crCount += 1;
+        }
+        scanPos += 1;
+      }
+      return clamped - crCount;
+    };
+    for (const m of fileFindResult.matches) {
+      const from = advanceTo(m.start);
+      const to = advanceTo(m.end);
+      ranges.push({ from, to });
+    }
+    return ranges;
+  }, [content, fileFindResult.error, fileFindResult.matches, findBarOpen, findQuery]);
+
   // Persistent CodeMirror All-Match Highlight across Markdown, JSON, and Plain Text
   useEffect(() => {
     let cancelled = false;
@@ -2700,24 +2948,16 @@ export function App() {
       ].filter((v): v is NonNullable<typeof v> => Boolean(v));
       if (views.length === 0) return;
 
-      const shouldClear =
-        !findBarOpen ||
-        !findQuery.trim() ||
-        Boolean(fileFindResult.error) ||
-        fileFindResult.matches.length === 0;
-      const ranges = shouldClear
-        ? []
-        : fileFindResult.matches.map((m) => ({
-            from: rawOffsetToLfOffset(content, m.start),
-            to: rawOffsetToLfOffset(content, m.end),
-          }));
-      const clampedActive = shouldClear ? -1 : Math.max(0, Math.min(findActiveIndex, ranges.length - 1));
+      const shouldClear = findMatchLfRanges.length === 0;
+      const clampedActive = shouldClear
+        ? -1
+        : Math.max(0, Math.min(findActiveIndex, findMatchLfRanges.length - 1));
 
       void import("./lib/cmShared").then(({ dispatchSearchHighlights }) => {
         if (cancelled) return;
         for (const view of views) {
           if (!shouldClear && view === activeView) {
-            dispatchSearchHighlights(view, ranges, clampedActive);
+            dispatchSearchHighlights(view, findMatchLfRanges, clampedActive);
           } else {
             dispatchSearchHighlights(view, [], -1);
           }
@@ -2733,15 +2973,11 @@ export function App() {
     };
   }, [
     activeTab?.textViewMode,
-    content,
     csvViewMode,
     current?.extension,
     current?.path,
-    fileFindResult.error,
-    fileFindResult.matches,
     findActiveIndex,
-    findBarOpen,
-    findQuery,
+    findMatchLfRanges,
     isComparingActive,
     jsonViewMode,
     viewMode,
@@ -2846,7 +3082,7 @@ export function App() {
   );
 
   useEffect(() => {
-    if (!findBarOpen || isMarkdownPreviewOnly || fileFindResult.matches.length === 0) return;
+    if (!findBarOpen || isMarkdownPreviewOnly || isComparingActive || fileFindResult.matches.length === 0) return;
     if (findInSelection) return;
     const clampedIdx = Math.max(0, Math.min(findActiveIndex, fileFindResult.matches.length - 1));
     const match = fileFindResult.matches[clampedIdx];
@@ -2860,6 +3096,7 @@ export function App() {
     findFocusNonce,
     findInSelection,
     focusMatchInEditor,
+    isComparingActive,
     isMarkdownPreviewOnly,
   ]);
 
@@ -2874,6 +3111,10 @@ export function App() {
 
   const handleReplaceCurrent = useCallback(() => {
     if (isComparingActive || !current || fileFindResult.error) return;
+    if (isMarkdownPreviewOnly) {
+      updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
+      return;
+    }
     if (fileFindResult.matches.length === 0) return;
     const idx = Math.max(0, Math.min(findActiveIndex, fileFindResult.matches.length - 1));
     const target = fileFindResult.matches[idx];
@@ -2910,10 +3151,12 @@ export function App() {
     findSelectionRange,
     findWholeWord,
     isComparingActive,
+    isMarkdownPreviewOnly,
     replaceQuery,
     setActiveContent,
     showToolFeedback,
     t,
+    updateActiveTab,
   ]);
 
   const handleReplaceAll = useCallback(() => {
@@ -2947,10 +3190,12 @@ export function App() {
     findSelectionRange,
     findWholeWord,
     isComparingActive,
+    isMarkdownPreviewOnly,
     replaceQuery,
     setActiveContent,
     showToolFeedback,
     t,
+    updateActiveTab,
   ]);
 
   const handleSelectSearchMatch = (match: SearchMatch) => {
@@ -3099,6 +3344,7 @@ export function App() {
 
   const handleStartSidebarResize = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
+    sidebarResizeCleanupRef.current?.();
     setDraggingSidebar(true);
     const startX = event.clientX;
     const startWidth = prefs.sidebarWidth;
@@ -3106,13 +3352,17 @@ export function App() {
     const onMove = (moveEvent: MouseEvent) => {
       prefs.setSidebarWidth(startWidth + (moveEvent.clientX - startX));
     };
-    const onUp = () => {
+    const cleanup = () => {
       setDraggingSidebar(false);
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", cleanup);
+      window.removeEventListener("blur", cleanup);
+      sidebarResizeCleanupRef.current = null;
     };
+    sidebarResizeCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", cleanup);
+    window.addEventListener("blur", cleanup);
   };
 
   const handleOpenMarkdownLinkFrom = (sourcePath: string, href: string) => {
@@ -3156,6 +3406,12 @@ export function App() {
     }
 
     const targetPath = resolveWorkspaceLink(sourcePath, href);
+    const existingNode = findNodeByPath(tree, targetPath);
+    if (existingNode && !existingNode.is_dir) {
+      setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(existingNode.path)]));
+      void openFileInTab(existingNode);
+      return;
+    }
     const ext = supportedFileKind(targetPath);
     if (!ext) return;
     setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(targetPath)]));
@@ -3331,12 +3587,13 @@ export function App() {
       const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
       const suffix = Math.random().toString(16).slice(2, 6);
       const fileName = `image-${stamp}-${suffix}.${ext}`;
-      const separator = root.includes("\\") ? "\\" : "/";
       const docDir = parentDir(current.path);
+      const targetRoot = isPathInsideWorkspace(root, current.path) ? root : docDir;
+      const separator = targetRoot.includes("\\") ? "\\" : "/";
       const imgSubdir = sanitizeImageSubdir(prefs.textTypes.markdownImageDir);
       const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}${imgSubdir.replace(/\//g, separator)}`;
       try {
-        await saveWorkspaceImage(root, assetsDir, fileName, base64Data);
+        await saveWorkspaceImage(targetRoot, assetsDir, fileName, base64Data);
         const relSrc = `./${imgSubdir}/${fileName}`;
         showToolFeedback(t("已保存图片至 {path}", { path: relSrc }), "success", "paste-image");
         return relSrc;
@@ -3393,14 +3650,35 @@ export function App() {
     async (path: string, nextContent: string) => {
       const currentRoot = rootRef.current;
       if (!currentRoot) return;
+      const openTab = tabsRef.current.find((tab) => samePath(tab.node.path, path));
+      let targetEncoding: FileEncoding = openTab?.encoding ?? "utf-8";
+      if (!openTab && hasNativeTauriInvoke() && !isVirtualSandboxPath(path)) {
+        try {
+          const decoded = await readTextFileWithEncoding(path);
+          targetEncoding = decoded.encoding;
+        } catch {
+          // fallback to utf-8
+        }
+      }
+      const saveRoot = isPathInsideWorkspace(currentRoot, path) ? currentRoot : parentDir(path);
       const key = normalizePathKey(path);
+      if (!isVirtualSandboxPath(path)) {
+        void recordLocalSnapshot(path, openTab?.content ?? nextContent, "save");
+      }
+      savingPathsRef.current.add(path);
       recentSelfSavesRef.current.set(key, Date.now());
-      await writeWorkspaceTextFile(currentRoot, path, nextContent);
-      recentSelfSavesRef.current.set(key, Date.now());
+      try {
+        await writeWorkspaceTextFile(saveRoot, path, nextContent, targetEncoding);
+        recentSelfSavesRef.current.set(key, Date.now());
+      } finally {
+        savingPathsRef.current.delete(path);
+      }
       updateTabByPath(path, (tab) => ({
         ...tab,
         content: nextContent,
         savedContent: nextContent,
+        savedEncoding: tab.encoding ?? targetEncoding,
+        byteSize: estimateUtf8Bytes(nextContent),
         externalChange: undefined,
       }));
       setWorkspaceChangeTick((v) => v + 1);
@@ -3422,8 +3700,8 @@ export function App() {
     if (!current || current.extension !== "json") return;
     try {
       const { jsonToCsv } = await import("./lib/json");
-      const { csv, rowCount } = jsonToCsv(content);
-      const baseTitle = current.name.replace(/\.json$/i, "");
+      const { csv, rowCount } = jsonToCsv(content, current.path);
+      const baseTitle = current.name.replace(/\.(?:json|jsonc|jsonl|ndjson)$/i, "");
       const savedPath = await saveExportedTextFile({
         title: t("导出 CSV"),
         defaultPath: `${baseTitle}.csv`,
@@ -3798,11 +4076,16 @@ export function App() {
                       })();
                       return;
                     }
-                    void recordLocalSnapshot(activeTab.node.path, activeTab.content, "before-reload");
+                    if (!isVirtualSandboxPath(activeTab.node.path)) {
+                      void recordLocalSnapshot(activeTab.node.path, activeTab.content, "before-reload");
+                    }
                     updateTabByPath(activeTab.node.path, (item) => ({
                       ...item,
                       content: change.diskContent,
                       savedContent: change.diskContent,
+                      ...(change.diskEncoding
+                        ? { encoding: change.diskEncoding, savedEncoding: change.diskEncoding }
+                        : {}),
                       byteSize: estimateUtf8Bytes(change.diskContent),
                       externalChange: undefined,
                     }));
@@ -3838,7 +4121,7 @@ export function App() {
                     </span>
                     <button
                       type="button"
-                      className="btn ghost sm"
+                      className="btn btn-ghost btn-sm"
                       onClick={() =>
                         updateActiveTab((tab) => ({
                           ...tab,
@@ -3862,7 +4145,10 @@ export function App() {
                     regex={findRegex}
                     wholeWord={findWholeWord}
                     inSelection={findInSelection}
-                    hasSelection={Boolean(findSelectionRange || getCurrentEditorSelectionRange())}
+                    hasSelection={
+                      findSelectionProbeTick >= 0 &&
+                      Boolean(findSelectionRange || getCurrentEditorSelectionRange())
+                    }
                     regexError={fileFindResult.error}
                     matchCount={activeFileMatchCount}
                     activeIndex={findActiveIndex}
@@ -3870,7 +4156,15 @@ export function App() {
                     openSignal={findBarOpenSignal}
                     onQueryChange={setFindQuery}
                     onReplaceChange={setReplaceQuery}
-                    onToggleReplace={() => setFindBarReplaceOpen((v) => !v)}
+                    onToggleReplace={() => {
+                      setFindBarReplaceOpen((v) => {
+                        const next = !v;
+                        if (next && isMarkdownPreviewOnly && !isComparingActive) {
+                          updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
+                        }
+                        return next;
+                      });
+                    }}
                     onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
                     onToggleRegex={() => setFindRegex((v) => !v)}
                     onToggleWholeWord={() => setFindWholeWord((v) => !v)}
@@ -4074,7 +4368,7 @@ export function App() {
                 ) : current.extension === "csv" && csvViewMode === "table" && csvTable ? (
                   <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
                     <LazyCsvEditor
-                      key={`${current.path}::${activeTab?.xlsxWorkbook?.activeSheet ?? ""}`}
+                      key={current.path}
                       table={csvTable}
                       fileName={current.name}
                       filePath={current.path}
@@ -4106,8 +4400,8 @@ export function App() {
                         });
                       }}
                       onAddXlsxSheet={() => {
-                        const currentTab = tabsRef.current.find(
-                          (tab) => tab.node.path === activeTabPathRef.current,
+                        const currentTab = tabsRef.current.find((tab) =>
+                          samePath(tab.node.path, activeTabPathRef.current),
                         );
                         if (!currentTab?.xlsxWorkbook) return;
                         const updatedSheets = mergeActiveXlsxSheets(currentTab);
@@ -4131,10 +4425,10 @@ export function App() {
                         showToolFeedback(t("已新建工作表：{name}", { name: createdName }), "success");
                       }}
                       onRenameXlsxSheet={(oldName, newName) => {
-                        const clean = newName.trim().replace(/[:\\/?*[\]]/g, "_").slice(0, 31);
+                        const clean = sanitizeWorksheetTitle(newName);
                         if (!clean || clean === oldName) return;
-                        const currentTab = tabsRef.current.find(
-                          (tab) => tab.node.path === activeTabPathRef.current,
+                        const currentTab = tabsRef.current.find((tab) =>
+                          samePath(tab.node.path, activeTabPathRef.current),
                         );
                         if (!currentTab?.xlsxWorkbook) return;
                         const updatedSheets = mergeActiveXlsxSheets(currentTab);
@@ -4168,8 +4462,8 @@ export function App() {
                         showToolFeedback(t("已重命名工作表：{name}", { name: clean }), "success");
                       }}
                       onDuplicateXlsxSheet={(sourceName) => {
-                        const currentTab = tabsRef.current.find(
-                          (tab) => tab.node.path === activeTabPathRef.current,
+                        const currentTab = tabsRef.current.find((tab) =>
+                          samePath(tab.node.path, activeTabPathRef.current),
                         );
                         if (!currentTab?.xlsxWorkbook) return;
                         const updatedSheets = mergeActiveXlsxSheets(currentTab);
@@ -4198,8 +4492,8 @@ export function App() {
                         showToolFeedback(t("已复制工作表：{name}", { name: dupName }), "success");
                       }}
                       onDeleteXlsxSheet={(targetName) => {
-                        const currentTab = tabsRef.current.find(
-                          (tab) => tab.node.path === activeTabPathRef.current,
+                        const currentTab = tabsRef.current.find((tab) =>
+                          samePath(tab.node.path, activeTabPathRef.current),
                         );
                         if (!currentTab?.xlsxWorkbook) return;
                         const updatedSheets = mergeActiveXlsxSheets(currentTab);
@@ -4724,6 +5018,7 @@ export function App() {
             hasActiveFile={Boolean(current)}
             workspaceRoot={root}
             query={projectSearchQuery}
+            searchStale={projectSearchedSignature !== projectSearchSignature}
             matches={projectSearchMatches}
             caseSensitive={projectCaseSensitive}
             regex={projectRegex}

@@ -169,15 +169,19 @@ describe("new Folio productivity enhancements", () => {
     expect(csvOut.csv).toContain("Folio");
 
     const sampleData = { items: [{ id: 10, name: "Alpha" }, { id: 20, name: "Beta" }] };
-    expect(evaluateJsonPath(sampleData, "$.items[1].name")).toEqual({
+    expect(evaluateJsonPath(sampleData, "$.items[1].name")).toMatchObject({
       active: true,
       found: true,
       value: "Beta",
+      matchCount: 1,
+      isMulti: false,
     });
-    expect(evaluateJsonPath(sampleData, "$.items[*].id")).toEqual({
+    expect(evaluateJsonPath(sampleData, "$.items[*].id")).toMatchObject({
       active: true,
       found: true,
       value: [10, 20],
+      matchCount: 2,
+      isMulti: true,
     });
     expect(evaluateJsonPath(sampleData, "$.bad...syntax").error).toBe("JSONPath 语法无效");
     expect(evaluateJsonPath(sampleData, "plain keyword").active).toBe(false);

@@ -115,7 +115,8 @@ export function TabBar({
         onContextMenu={(event) => handleContextMenu(event, tab.node.path)}
         onDragStart={(event) => handleDragStart(event, tab.node.path)}
         onDragOver={(event) => handleDragOver(event, tab.node.path)}
-        onDragLeave={() => {
+        onDragLeave={(event) => {
+          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
           if (dragOverPath === tab.node.path) setDragOverPath(null);
         }}
         onDrop={(event) => handleDrop(event, tab.node.path)}
@@ -181,8 +182,8 @@ export function TabBar({
     const isMergedPairStart = Boolean(
       comparePair &&
         next &&
-        tab.node.path === comparePair[0] &&
-        next.node.path === comparePair[1],
+        ((tab.node.path === comparePair[0] && next.node.path === comparePair[1]) ||
+          (tab.node.path === comparePair[1] && next.node.path === comparePair[0])),
     );
 
     if (isMergedPairStart && next) {

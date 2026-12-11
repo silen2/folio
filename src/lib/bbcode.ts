@@ -44,10 +44,10 @@ export const SUPPORTED_BBCODE_TAGS = new Set([
   "p",
   "dropcap",
   "lang",
+  "img",
 ]);
 
 export const BBCODE_SELF_CLOSING_TAGS = new Set([
-  "img",
   "lb",
   "rb",
   "br",
@@ -116,30 +116,34 @@ export function parseGodotBbcode(input: string): BbcodeParseResult {
     target.push(...tokenizeInlineText(chunk));
   };
 
-  const tagRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=([^\]]+)|(\s+[^\]]+))?\]/g;
+  const tagRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=([^\]]*)|(\s+[^\]]*))?\]/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
 
   while ((match = tagRe.exec(input)) !== null) {
     const [full, slash, rawName, eqArg, spaceAttrs] = match;
     const tag = rawName.toLowerCase();
+    const hasTrailingArgs = eqArg !== undefined || spaceAttrs !== undefined;
 
-    if (tag === "lb" && !slash) {
-      pushText(input.slice(lastIdx, match.index));
-      pushText("[");
-      lastIdx = match.index + full.length;
-      hasBbcode = true;
-      continue;
-    }
-    if (tag === "rb" && !slash) {
-      pushText(input.slice(lastIdx, match.index));
-      pushText("]");
-      lastIdx = match.index + full.length;
-      hasBbcode = true;
-      continue;
-    }
     if (BBCODE_SELF_CLOSING_TAGS.has(tag)) {
-      if (tag === "br") {
+      if (slash) {
+        hasBbcode = true;
+        pushText(input.slice(lastIdx, match.index));
+        lastIdx = match.index + full.length;
+        errors.push(`Invalid closing tag [/${tag}]`);
+        continue;
+      }
+      if (tag === "lb") {
+        pushText(input.slice(lastIdx, match.index));
+        pushText("[");
+        lastIdx = match.index + full.length;
+        hasBbcode = true;
+      } else if (tag === "rb") {
+        pushText(input.slice(lastIdx, match.index));
+        pushText("]");
+        lastIdx = match.index + full.length;
+        hasBbcode = true;
+      } else if (tag === "br") {
         pushText(input.slice(lastIdx, match.index));
         const target = stack.length > 0 ? stack[stack.length - 1].node.children : root;
         target.push({ type: "linebreak" });
@@ -156,6 +160,15 @@ export function parseGodotBbcode(input: string): BbcodeParseResult {
     hasBbcode = true;
     pushText(input.slice(lastIdx, match.index));
     lastIdx = match.index + full.length;
+
+    if (slash && hasTrailingArgs) {
+      errors.push(`Invalid closing tag ${full}`);
+      continue;
+    }
+    if (!slash && eqArg !== undefined && !eqArg.trim()) {
+      errors.push(`Empty argument in tag ${full}`);
+      continue;
+    }
 
     if (!slash) {
       const tagNode: Extract<BbcodeNode, { type: "tag" }> = {
@@ -206,13 +219,25 @@ export function parseGodotBbcode(input: string): BbcodeParseResult {
 export function validateGodotBbcodeTags(text: string): string | null {
   if (!text.includes("[")) return null;
   const stack: string[] = [];
-  const tokenRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=[^\]]*|\s+[^\]]*)?\]/g;
+  const tokenRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=([^\]]*)|(\s+[^\]]*))?\]/g;
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(text)) !== null) {
-    const isClose = match[1] === "/";
-    const tag = match[2].toLowerCase();
-    if (BBCODE_SELF_CLOSING_TAGS.has(tag)) continue;
+    const [full, slash, rawName, eqArg, spaceAttrs] = match;
+    const isClose = slash === "/";
+    const tag = rawName.toLowerCase();
+    const hasTrailingArgs = eqArg !== undefined || spaceAttrs !== undefined;
+    if (BBCODE_SELF_CLOSING_TAGS.has(tag)) {
+      if (isClose) return `[/${tag}]`;
+      continue;
+    }
     if (!SUPPORTED_BBCODE_TAGS.has(tag)) continue;
+
+    if (isClose && hasTrailingArgs) {
+      return full;
+    }
+    if (!isClose && eqArg !== undefined && !eqArg.trim()) {
+      return full;
+    }
 
     if (!isClose) {
       stack.push(tag);

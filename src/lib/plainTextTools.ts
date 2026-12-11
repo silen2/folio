@@ -226,7 +226,9 @@ export function splitTextBySeparator(text: string, rawSeparator: string): string
   const eol = detectEol(text);
   const sep = unescapeDelimiterInput(rawSeparator);
   if (!sep) return text;
-  return text.split(sep).join(eol);
+  // Normalize CRLF to LF before splitting when separator contains `\n` so `\r\n` never becomes `\r\r\n`
+  const source = sep.includes("\n") ? text.replace(/\r\n/g, "\n") : text;
+  return source.split(sep).join(eol);
 }
 
 function toCamelCaseWord(token: string): string {
@@ -269,8 +271,9 @@ export function transformTextCase(text: string, mode: TextCaseMode): string {
 }
 
 export function extractBookmarkedLines(text: string, bookmarkedLines: Set<number>): string {
-  const { lines, eol } = splitPreservingEol(text);
-  return lines.filter((_, idx) => bookmarkedLines.has(idx + 1)).join(eol);
+  const eol = detectEol(text);
+  const rawLines = text.split(/\r?\n/);
+  return rawLines.filter((_, idx) => bookmarkedLines.has(idx + 1)).join(eol);
 }
 
 export function removeBookmarkedLines(
@@ -279,9 +282,16 @@ export function removeBookmarkedLines(
 ): { text: string; removed: number } {
   const { lines, eol, trailingNewline } = splitPreservingEol(text);
   const kept = lines.filter((_, idx) => !bookmarkedLines.has(idx + 1));
+  let removed = lines.length - kept.length;
+  let nextTrailing = trailingNewline;
+  // CodeMirror exposes a trailing empty line (lines.length + 1) when text ends with a newline
+  if (trailingNewline && bookmarkedLines.has(lines.length + 1)) {
+    nextTrailing = false;
+    removed += 1;
+  }
   return {
-    text: joinPreservingEol(kept, eol, trailingNewline),
-    removed: lines.length - kept.length,
+    text: joinPreservingEol(kept, eol, nextTrailing),
+    removed,
   };
 }
 
@@ -291,9 +301,14 @@ export function keepOnlyBookmarkedLines(
 ): { text: string; kept: number } {
   const { lines, eol, trailingNewline } = splitPreservingEol(text);
   const kept = lines.filter((_, idx) => bookmarkedLines.has(idx + 1));
+  const keepTrailingEmpty = trailingNewline && bookmarkedLines.has(lines.length + 1);
+  const keptCount = kept.length + (keepTrailingEmpty ? 1 : 0);
+  if (kept.length === 0 && keepTrailingEmpty) {
+    return { text: "", kept: 1 };
+  }
   return {
     text: joinPreservingEol(kept, eol, trailingNewline),
-    kept: kept.length,
+    kept: keptCount,
   };
 }
 

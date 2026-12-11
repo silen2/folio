@@ -309,6 +309,16 @@ export async function getStartupFile(): Promise<StartupFile | null> {
   return invoke<StartupFile | null>("startup_file");
 }
 
+export async function getStartupTargets(): Promise<DropTarget[]> {
+  if (!isDesktopRuntime()) return [];
+  try {
+    const targets = await invoke<DropTarget[]>("startup_targets");
+    return Array.isArray(targets) ? targets : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function resolveDropTarget(path: string): Promise<DropTarget> {
   return invoke<DropTarget>("resolve_drop_target", { path });
 }
@@ -352,6 +362,14 @@ export async function onSingleInstanceOpen(
 ): Promise<() => void> {
   if (!isDesktopRuntime()) return () => {};
   try {
+    const win = currentDesktopWindow();
+    if (typeof win.listen === "function") {
+      return await win.listen<DropTarget[]>("single-instance-open", (event) => {
+        if (Array.isArray(event.payload)) {
+          handler(event.payload);
+        }
+      });
+    }
     return await listen<DropTarget[]>("single-instance-open", (event) => {
       if (Array.isArray(event.payload)) {
         handler(event.payload);

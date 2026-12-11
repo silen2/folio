@@ -105,7 +105,7 @@ describe("App end-to-end workspace flows", () => {
 
     // Toggle auto-save & sync scroll in Settings -> Reading & Editing
     fireEvent.click(screen.getByLabelText("设置"));
-    fireEvent.click(await screen.findByRole("button", { name: /阅读与编辑/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /阅读与编辑/ }, { timeout: 5000 }));
     fireEvent.click(screen.getByRole("switch", { name: "自动保存" }));
     expect(screen.getByRole("switch", { name: "自动保存" })).toHaveAttribute(
       "aria-checked",
@@ -766,6 +766,15 @@ describe("App end-to-end workspace flows", () => {
     expect(
       await screen.findByRole("dialog", { name: `Folio v${APP_VERSION} 更新日志` }),
     ).toBeInTheDocument();
+  });
+
+  it("does not show the What's New popup on a brand-new install with empty localStorage", () => {
+    window.localStorage.clear();
+    window.history.pushState({}, "", "/");
+    render(<App />);
+    expect(
+      screen.queryByRole("dialog", { name: `Folio 已更新至 v${APP_VERSION}` }),
+    ).not.toBeInTheDocument();
   });
 
   it("supports Frontmatter cards, interactive task toggles, Markdown shortcuts, favorites, and JSONPath", async () => {

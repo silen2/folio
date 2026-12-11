@@ -1,6 +1,16 @@
 import Papa from "papaparse";
 import type { CsvGridRow, CsvTable, Locale } from "../types/workspace";
 
+/** Sanitize an Excel worksheet title per OOXML rules (<=31 chars, no invalid chars or edge apostrophes). */
+export function sanitizeWorksheetTitle(name: string): string {
+  return name
+    .replace(/[:\\/?*[\]]/g, "_")
+    .trim()
+    .replace(/^'+|'+$/g, "")
+    .slice(0, 31)
+    .replace(/^'+|'+$/g, "");
+}
+
 export function parseCsvTable(
   text: string,
   hasHeader: boolean,
@@ -15,7 +25,10 @@ export function parseCsvTable(
   while (sourceRows.length && sourceRows.at(-1)?.every((cell) => !cell)) {
     sourceRows.pop();
   }
-  const width = Math.max(1, ...sourceRows.map((row) => row.length));
+  let width = 1;
+  for (let i = 0; i < sourceRows.length; i += 1) {
+    if (sourceRows[i].length > width) width = sourceRows[i].length;
+  }
   const firstRow = hasHeader ? sourceRows.shift() ?? [] : [];
   const keys = Array.from({ length: width }, (_, index) => `column_${index}`);
   const headers = keys.map(
@@ -69,6 +82,10 @@ export interface CsvColumnStats {
 function parseLooseNumber(raw: string): number | null {
   const cleaned = raw.trim().replaceAll(",", "");
   if (!cleaned || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned)) {
+    return null;
+  }
+  // Exclude 16+ digit Snowflake / order IDs from numeric stats to avoid IEEE-754 precision loss
+  if (/^[+-]?\d{16,}$/.test(cleaned)) {
     return null;
   }
   const num = Number(cleaned);

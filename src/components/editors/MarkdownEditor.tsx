@@ -23,7 +23,9 @@ import {
   syntaxHighlighting,
   unfoldAll,
 } from "@codemirror/language";
+import { Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { Modal } from "../overlays/Modal";
 import {
   createCursorPositionExtension,
   createSharedEditorExtensions,
@@ -104,6 +106,7 @@ import {
   resolveWorkspaceAssetPath,
 } from "../../lib/paths";
 import {
+  createFenceState,
   createSlugAllocator,
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
@@ -111,6 +114,7 @@ import {
   interpolateScrollAnchor,
   slugifyHeading,
   stripMarkdownHeadingInline,
+  updateFenceState,
   type ScrollLineAnchor,
 } from "../../lib/markdownCore";
 import { splitHighlightSegments } from "../../lib/search";
@@ -378,6 +382,8 @@ export interface OutlineHeading {
   index: number;
   level: 1 | 2 | 3;
   text: string;
+  line: number;
+  slug: string;
 }
 
 export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
@@ -387,6 +393,8 @@ export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
       index: idx,
       level: h.level as 1 | 2 | 3,
       text: stripMarkdownHeadingInline(h.text),
+      line: h.line,
+      slug: h.slug,
     }));
 }
 
@@ -992,6 +1000,15 @@ export function MarkdownEditor({
   const lfValueRef = useRef(lfValue);
   lfValueRef.current = lfValue;
   const lastLocalDocRef = useRef(lfValue);
+  const suppressExternalEmitRef = useRef(false);
+  const isSourceMounted = viewMode !== "preview";
+  // Pass only an initial doc snapshot per file/mount so @uiw/react-codemirror's internal
+  // 200ms typingLatch never collides with our minimal-diff external sync dispatcher.
+  const initialCmDoc = useMemo(
+    () => lfValueRef.current,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filePath, isSourceMounted],
+  );
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const openTabsRef = useRef(openTabs);
@@ -1053,18 +1070,20 @@ export function MarkdownEditor({
     lineEndingRef.current = valueRef.current.includes("\r\n") ? "\r\n" : "\n";
   }, [filePath]);
 
-  // Close table modal on Escape
+  // Dismiss Bubble Menu on Escape without leaking to Zen Mode
   useEffect(() => {
-    if (!tableModalDraft) return;
+    if (!bubblePos) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();
-        setTableModalDraft(null);
+        event.stopImmediatePropagation();
+        setBubblePos(null);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [tableModalDraft]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [bubblePos]);
 
   // Fingerprint ONLY OTHER open Markdown tabs so typing in the active file NEVER triggers disk scans!
   const otherOpenMdFingerprint = useMemo(() => {
@@ -1125,19 +1144,37 @@ export function MarkdownEditor({
 
   const headings = useMemo(() => extractMarkdownHeadings(value), [value]);
 
+  const resolveHeadingElements = useCallback(
+    (container: HTMLElement): Array<HTMLElement | null> => {
+      const fallbackNodes = Array.from(
+        container.querySelectorAll<HTMLElement>("h1, h2, h3"),
+      ).filter((el) => !el.closest(".footnotes"));
+      return headings.map((h, idx) => {
+        const byLine = container.querySelector<HTMLElement>(
+          `h${h.level}[data-source-line="${h.line}"]`,
+        );
+        if (byLine && !byLine.closest(".footnotes")) return byLine;
+        return fallbackNodes[idx] ?? null;
+      });
+    },
+    [headings],
+  );
+
   const updateActiveHeading = useCallback(() => {
     const container = previewRef.current;
     if (!container || headings.length === 0) {
       setActiveHeadingIndex(-1);
       return;
     }
-    const targets = Array.from(container.querySelectorAll<HTMLElement>("h1, h2, h3"));
-    if (targets.length === 0) {
+    const targets = resolveHeadingElements(container);
+    if (!targets.some(Boolean)) {
       setActiveHeadingIndex(-1);
       return;
     }
     const containerTop = container.getBoundingClientRect().top;
-    const relativeTops = targets.map((el) => el.getBoundingClientRect().top - containerTop);
+    const relativeTops = targets.map((el) =>
+      el ? el.getBoundingClientRect().top - containerTop : Number.POSITIVE_INFINITY,
+    );
     const nextIdx = computeActiveHeadingIndex(
       relativeTops,
       container.scrollTop,
@@ -1145,7 +1182,7 @@ export function MarkdownEditor({
       container.scrollHeight,
     );
     setActiveHeadingIndex((prev) => (prev === nextIdx ? prev : nextIdx));
-  }, [headings.length]);
+  }, [headings.length, resolveHeadingElements]);
 
   const updateReadingProgress = useCallback(() => {
     const container = previewRef.current;
@@ -1352,7 +1389,7 @@ export function MarkdownEditor({
     clickLockUntilRef.current = Date.now() + 450;
     const container = previewRef.current;
     if (!container) return;
-    const targets = container.querySelectorAll("h1, h2, h3");
+    const targets = resolveHeadingElements(container);
     const el = targets[headingIndex];
     if (el && typeof el.scrollIntoView === "function") {
       el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1376,9 +1413,14 @@ export function MarkdownEditor({
     if (lfValue !== currentDoc && lfValue !== lastLocalDocRef.current) {
       lastLocalDocRef.current = lfValue;
       const diff = computeMinimalTextDiff(currentDoc, lfValue);
-      view.dispatch({
-        changes: { from: diff.start, to: diff.end, insert: diff.inserted },
-      });
+      suppressExternalEmitRef.current = true;
+      try {
+        view.dispatch({
+          changes: { from: diff.start, to: diff.end, insert: diff.inserted },
+        });
+      } finally {
+        suppressExternalEmitRef.current = false;
+      }
     }
   }, [activeEditorRef, cmReadyTick, lfValue]);
 
@@ -1507,84 +1549,113 @@ export function MarkdownEditor({
 
   const cmExtensions = useMemo(() => {
     const editorLabel = t("文件编辑器");
-    const domHandlers = EditorView.domEventHandlers({
-      keydown: (event, view) => {
-        if (event.isComposing || event.keyCode === 229) return false;
-        const doc = view.state.doc.toString();
-        const start = view.state.selection.main.from;
-        const end = view.state.selection.main.to;
-        const mod = event.ctrlKey || event.metaKey;
-        const translateFn = tRef.current;
-
-        if (mod && !event.altKey && !event.shiftKey) {
-          const lower = event.key.toLowerCase();
-          if (lower === "b") {
-            event.preventDefault();
-            event.stopPropagation();
+    // Register Markdown writing shortcuts via Prec.high(keymap.of(...)) BEFORE markdown()
+    // so Mod-i overrides defaultKeymap's selectParentSyntax, Tab overrides indentWithTab,
+    // and Enter overrides markdownKeymap's insertNewlineContinueMarkup (preserving `- [ ] `),
+    // while @codemirror/autocomplete (Prec.highest) still accepts Slash/WikiLink completions first.
+    const markdownWritingKeymap = Prec.high(
+      keymap.of([
+        {
+          key: "Mod-b",
+          run: (view) => {
+            if (view.composing) return false;
+            const doc = view.state.doc.toString();
+            const { from, to } = view.state.selection.main;
             applyTextEditRef.current(
-              wrapMarkdownSelection(doc, start, end, "**", "**", translateFn("粗体")),
+              wrapMarkdownSelection(doc, from, to, "**", "**", tRef.current("粗体")),
               view,
             );
             return true;
-          }
-          if (lower === "i") {
-            event.preventDefault();
-            event.stopPropagation();
+          },
+        },
+        {
+          key: "Mod-i",
+          run: (view) => {
+            if (view.composing) return false;
+            const doc = view.state.doc.toString();
+            const { from, to } = view.state.selection.main;
             applyTextEditRef.current(
-              wrapMarkdownSelection(doc, start, end, "*", "*", translateFn("斜体")),
+              wrapMarkdownSelection(doc, from, to, "*", "*", tRef.current("斜体")),
               view,
             );
             return true;
-          }
-          if (lower === "k") {
-            event.preventDefault();
-            event.stopPropagation();
-            applyTextEditRef.current(insertMarkdownLink(doc, start, end), view);
+          },
+        },
+        {
+          key: "Mod-k",
+          run: (view) => {
+            if (view.composing) return false;
+            const doc = view.state.doc.toString();
+            const { from, to } = view.state.selection.main;
+            applyTextEditRef.current(insertMarkdownLink(doc, from, to), view);
             return true;
-          }
-          if (event.key === "`") {
-            event.preventDefault();
-            event.stopPropagation();
+          },
+        },
+        {
+          key: "Mod-`",
+          run: (view) => {
+            if (view.composing) return false;
+            const doc = view.state.doc.toString();
+            const { from, to } = view.state.selection.main;
+            applyTextEditRef.current(wrapMarkdownSelection(doc, from, to, "`", "`", "code"), view);
+            return true;
+          },
+        },
+        {
+          key: "Mod-Shift-x",
+          run: (view) => {
+            if (view.composing) return false;
+            const doc = view.state.doc.toString();
+            const { from, to } = view.state.selection.main;
             applyTextEditRef.current(
-              wrapMarkdownSelection(doc, start, end, "`", "`", "code"),
+              wrapMarkdownSelection(doc, from, to, "~~", "~~", tRef.current("删除线")),
               view,
             );
             return true;
-          }
-        }
-
-        if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "x") {
-          event.preventDefault();
-          event.stopPropagation();
-          applyTextEditRef.current(
-            wrapMarkdownSelection(doc, start, end, "~~", "~~", translateFn("删除线")),
-            view,
-          );
-          return true;
-        }
-
-        if (event.key === "Tab" && !mod && !event.altKey) {
-          event.preventDefault();
-          event.stopPropagation();
-          applyTextEditRef.current(
-            indentMarkdownLines(doc, start, end, event.shiftKey, tabSizeRef.current),
-            view,
-          );
-          return true;
-        }
-
-        if (event.key === "Enter" && !mod && !event.altKey && !event.shiftKey) {
-          const continued = continueMarkdownListOnEnter(doc, start, end);
-          if (continued) {
-            event.preventDefault();
-            event.stopPropagation();
+          },
+        },
+        {
+          key: "Tab",
+          run: (view) => {
+            if (view.composing) return false;
+            const doc = view.state.doc.toString();
+            const { from, to } = view.state.selection.main;
+            applyTextEditRef.current(
+              indentMarkdownLines(doc, from, to, false, tabSizeRef.current),
+              view,
+            );
+            return true;
+          },
+        },
+        {
+          key: "Shift-Tab",
+          run: (view) => {
+            if (view.composing) return false;
+            const doc = view.state.doc.toString();
+            const { from, to } = view.state.selection.main;
+            applyTextEditRef.current(
+              indentMarkdownLines(doc, from, to, true, tabSizeRef.current),
+              view,
+            );
+            return true;
+          },
+        },
+        {
+          key: "Enter",
+          run: (view) => {
+            if (view.composing) return false;
+            const doc = view.state.doc.toString();
+            const { from, to } = view.state.selection.main;
+            const continued = continueMarkdownListOnEnter(doc, from, to);
+            if (!continued) return false;
             applyTextEditRef.current(continued, view);
             return true;
-          }
-        }
+          },
+        },
+      ]),
+    );
 
-        return false;
-      },
+    const domHandlers = EditorView.domEventHandlers({
       paste: (event, view) => {
         const pasteCb = onPasteImageRef.current;
         if (!pasteCb) return false;
@@ -1704,8 +1775,19 @@ export function MarkdownEditor({
           const textBefore = line.text.slice(0, col);
           const textAfter = line.text.slice(col);
 
+          // CommonMark fence check across prior lines so WikiLinks, Markdown links, and
+          // Slash commands never trigger inside fenced code blocks.
+          const isInsideFence = (): boolean => {
+            const fence = createFenceState();
+            for (let ln = 1; ln < line.number; ln += 1) {
+              updateFenceState(context.state.doc.line(ln).text, fence);
+            }
+            return fence.inFence;
+          };
+
           const wikiMatch = textBefore.match(/\[\[([^[\]]*)$/);
           if (wikiMatch) {
+            if (isInsideFence()) return null;
             const query = wikiMatch[1];
             const from = context.pos - query.length;
             const tree = workspaceTreeRef.current;
@@ -1716,9 +1798,11 @@ export function MarkdownEditor({
             if (query.startsWith("#")) {
               const headings = extractMdHeadingsWithSlug(context.state.doc.toString());
               for (const h of headings) {
+                const cleanHeading = stripMarkdownHeadingInline(h.text).replace(/[[\]]/g, "");
+                if (!cleanHeading) continue;
                 options.push({
-                  label: `#${h.text}`,
-                  apply: `#${h.text}${closeSuffix}`,
+                  label: `#${cleanHeading}`,
+                  apply: `#${cleanHeading}${closeSuffix}`,
                   type: "keyword",
                   detail: `H${h.level}`,
                 });
@@ -1750,6 +1834,7 @@ export function MarkdownEditor({
 
           const mdLinkMatch = textBefore.match(/\]\(([^()]*)$/);
           if (mdLinkMatch) {
+            if (isInsideFence()) return null;
             const query = mdLinkMatch[1];
             const from = context.pos - query.length;
             const closeSuffix = textAfter.startsWith(")") ? "" : ")";
@@ -1786,14 +1871,7 @@ export function MarkdownEditor({
           // Slash commands only at start of line (and outside fenced code blocks)
           const slashMatch = textBefore.match(/^\s*(\/[a-zA-Z]*)$/);
           if (slashMatch) {
-            let inCodeFence = false;
-            for (let ln = 1; ln < line.number; ln += 1) {
-              const txt = context.state.doc.line(ln).text.trimStart();
-              if (/^(?:`{3,}|~{3,})/.test(txt)) {
-                inCodeFence = !inCodeFence;
-              }
-            }
-            if (inCodeFence) return null;
+            if (isInsideFence()) return null;
             const token = slashMatch[1];
             const from = context.pos - token.length;
             const slashOptions: Completion[] = [
@@ -1887,15 +1965,32 @@ export function MarkdownEditor({
           window.clearTimeout(bubbleHideTimerRef.current);
           bubbleHideTimerRef.current = null;
         }
-        if (main.to > main.from && update.state.selection.ranges.length === 1 && update.view.hasFocus) {
+        if (
+          main.to > main.from &&
+          update.state.selection.ranges.length === 1 &&
+          update.view.hasFocus &&
+          !update.view.composing
+        ) {
           try {
             const coords = update.view.coordsAtPos(main.from);
-            if (coords) {
+            const scrollRect = update.view.scrollDOM.getBoundingClientRect();
+            if (
+              coords &&
+              coords.bottom >= scrollRect.top &&
+              coords.top <= scrollRect.bottom
+            ) {
               const menuWidth = 186;
+              const preferredTop = coords.top - 38;
+              const top =
+                preferredTop < scrollRect.top + 4
+                  ? Math.min(scrollRect.bottom - 36, coords.bottom + 6)
+                  : preferredTop;
               setBubblePos({
-                top: Math.max(48, coords.top - 38),
+                top: Math.max(48, top),
                 left: Math.max(12, Math.min(coords.left, window.innerWidth - menuWidth - 12)),
               });
+            } else {
+              setBubblePos(null);
             }
           } catch {
             setBubblePos(null);
@@ -1918,6 +2013,7 @@ export function MarkdownEditor({
     });
 
     const exts = [
+      markdownWritingKeymap,
       markdown({ base: markdownLanguage }),
       syntaxHighlighting(markdownHighlightStyle),
       EditorView.contentAttributes.of({
@@ -1969,6 +2065,7 @@ export function MarkdownEditor({
 
   const handleCmChange = useCallback(
     (nextLf: string) => {
+      if (suppressExternalEmitRef.current) return;
       if (nextLf === lastLocalDocRef.current && nextLf === lfValueRef.current) return;
       lastLocalDocRef.current = nextLf;
       emitWithLineEnding(nextLf);
@@ -2383,7 +2480,7 @@ export function MarkdownEditor({
             <CodeMirror
               key={filePath ?? "markdown-doc"}
               ref={activeEditorRef}
-              value={lfValue}
+              value={initialCmDoc}
               height="100%"
               className={`markdown-cm-editor ${showLineNumbers ? "has-line-numbers" : "no-line-numbers"} ${typewriterMode ? "is-typewriter" : ""}`}
               theme="none"
@@ -2554,15 +2651,9 @@ export function MarkdownEditor({
       )}
 
       {tableModalDraft && (
-        <div
-          className="modal-backdrop"
-          role="presentation"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setTableModalDraft(null);
-          }}
-        >
+        <Modal onClose={() => setTableModalDraft(null)}>
           <div
-            className="modal-card md-table-editor-modal"
+            className="dialog-card md-table-editor-modal"
             role="dialog"
             aria-modal="true"
             aria-label={t("Markdown 表格可视化编辑")}
@@ -2570,7 +2661,7 @@ export function MarkdownEditor({
             <div className="csv-modal-header">
               <div className="csv-modal-title">
                 <Table2 size={15} strokeWidth={2} />
-                <h3>{t("Markdown 表格可视化编辑")}</h3>
+                <h2>{t("Markdown 表格可视化编辑")}</h2>
               </div>
               <button
                 type="button"
@@ -2585,7 +2676,7 @@ export function MarkdownEditor({
               <div className="md-table-editor-actions">
                 <button
                   type="button"
-                  className="btn ghost sm"
+                  className="btn btn-ghost btn-sm"
                   onClick={() =>
                     setTableModalDraft((prev) =>
                       prev
@@ -2602,7 +2693,7 @@ export function MarkdownEditor({
                 </button>
                 <button
                   type="button"
-                  className="btn ghost sm"
+                  className="btn btn-ghost btn-sm"
                   onClick={() =>
                     setTableModalDraft((prev) =>
                       prev
@@ -2710,14 +2801,14 @@ export function MarkdownEditor({
             <div className="csv-modal-footer">
               <button
                 type="button"
-                className="btn ghost sm"
+                className="btn btn-ghost btn-sm"
                 onClick={() => setTableModalDraft(null)}
               >
                 {t("取消")}
               </button>
               <button
                 type="button"
-                className="btn primary sm"
+                className="btn btn-primary btn-sm"
                 onClick={() => {
                   replaceTableRange(
                     tableModalDraft.startOffset,
@@ -2731,7 +2822,7 @@ export function MarkdownEditor({
               </button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

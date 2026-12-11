@@ -45,6 +45,8 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
   const pendingUpdate = useRef<Awaited<ReturnType<typeof checkForDesktopUpdate>>>(null);
   const requestIdRef = useRef(0);
   const [status, setStatus] = useState<UpdateStatus>("idle");
+  const statusRef = useRef<UpdateStatus>(status);
+  statusRef.current = status;
   const [version, setVersion] = useState<string>();
   const [notes, setNotes] = useState<string>();
   const [downloadProgress, setDownloadProgress] = useState<number>();
@@ -71,6 +73,18 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
         setStatus("error");
         setErrorDetail(msg);
         onError(msg);
+        return;
+      }
+
+      // Never let a background startup silent check clobber an in-flight manual check,
+      // an already discovered update (destroying pendingUpdate), or an active installation.
+      if (
+        silent &&
+        (statusRef.current === "checking" ||
+          statusRef.current === "available" ||
+          statusRef.current === "installing" ||
+          pendingUpdate.current !== null)
+      ) {
         return;
       }
 

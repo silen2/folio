@@ -78,21 +78,29 @@ fn relative_watch_parts(root: &Path, path: &Path) -> Vec<String> {
             .collect();
     }
 
-    // Case-insensitive fallback on Windows when drive letter or folder casing differs
+    // Case-insensitive fallback on Windows when drive letter or folder casing differs.
+    // Compare per Path component so case-length-changing Unicode (e.g. 'İ', 'K') never
+    // causes invalid UTF-8 byte-index slicing.
     if cfg!(windows) {
-        let root_str = norm_root
-            .to_string_lossy()
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase();
-        let path_raw = norm_path.to_string_lossy().replace('/', "\\");
-        let path_lower = path_raw.to_lowercase();
-        let prefix = format!("{root_str}\\");
-        if path_lower.starts_with(&prefix) {
-            return path_raw[prefix.len()..]
-                .split('\\')
-                .filter(|seg| !seg.is_empty())
-                .map(|seg| seg.to_string())
+        let root_parts: Vec<String> = norm_root
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        let path_components: Vec<Component<'_>> = norm_path.components().collect();
+        if path_components.len() >= root_parts.len()
+            && path_components
+                .iter()
+                .zip(root_parts.iter())
+                .all(|(comp, root_part)| {
+                    comp.as_os_str().to_string_lossy().to_lowercase() == *root_part
+                })
+        {
+            return path_components[root_parts.len()..]
+                .iter()
+                .filter_map(|component| match component {
+                    Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                    _ => None,
+                })
                 .collect();
         }
     }
@@ -477,5 +485,14 @@ mod tests {
         let _ = tx.send(WatchSignal::Stop);
         worker.join().expect("join");
         fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn handles_unicode_case_length_changes_in_relative_watch_parts() {
+        // 'İ' (U+0130, 2 UTF-8 bytes) lowercases to "i\u{307}" (3 UTF-8 bytes); must never panic on slice boundary
+        let root = PathBuf::from("D:\\İdocs\\proj");
+        let path = PathBuf::from("d:\\i\u{307}docs\\PROJ\\notes\\guide.md");
+        let parts = relative_watch_parts(&root, &path);
+        assert_eq!(parts, vec!["notes".to_string(), "guide.md".to_string()]);
     }
 }

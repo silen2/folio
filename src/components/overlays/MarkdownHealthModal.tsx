@@ -7,7 +7,13 @@ import {
   listWorkspaceAssets,
   readTextFile,
 } from "../../lib/desktop";
-import { baseName, normalizePathKey, parentDir } from "../../lib/paths";
+import {
+  baseName,
+  isPathInsideWorkspace,
+  normalizePathKey,
+  parentDir,
+  relativePath,
+} from "../../lib/paths";
 import {
   auditMarkdownDocumentHealth,
   listWorkspaceMarkdownFiles,
@@ -52,13 +58,14 @@ export function MarkdownHealthModal({
     setScanning(true);
     setScanError(null);
     try {
-      const separator = workspaceRoot.includes("\\") ? "\\" : "/";
       const docDir = parentDir(docPath);
+      const effectiveRoot = isPathInsideWorkspace(workspaceRoot, docPath) ? workspaceRoot : docDir;
+      const separator = effectiveRoot.includes("\\") ? "\\" : "/";
       const imageSubdir = sanitizeImageSubdir(markdownImageDir).replace(/\//g, separator);
       const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}${imageSubdir}`;
       const [assetsFiles, allWorkspaceImages] = await Promise.all([
-        listWorkspaceAssets(workspaceRoot, assetsDir).catch(() => [] as string[]),
-        listWorkspaceAssets(workspaceRoot, workspaceRoot).catch(() => [] as string[]),
+        listWorkspaceAssets(effectiveRoot, assetsDir).catch(() => [] as string[]),
+        listWorkspaceAssets(effectiveRoot, effectiveRoot).catch(() => [] as string[]),
       ]);
       if (isCancelled?.()) return;
 
@@ -97,7 +104,7 @@ export function MarkdownHealthModal({
       const next = auditMarkdownDocumentHealth({
         doc: docContent,
         docPath,
-        workspaceRoot,
+        workspaceRoot: effectiveRoot,
         workspaceTree,
         assetsFiles,
         allWorkspaceImages,
@@ -126,7 +133,10 @@ export function MarkdownHealthModal({
   const handleTrashAsset = async (assetPath: string) => {
     setDeletingPath(assetPath);
     try {
-      await deleteWorkspaceEntry(workspaceRoot, assetPath);
+      const effectiveRoot = isPathInsideWorkspace(workspaceRoot, docPath)
+        ? workspaceRoot
+        : parentDir(docPath);
+      await deleteWorkspaceEntry(effectiveRoot, assetPath);
       onNotify?.(t("已移至回收站：{name}", { name: baseName(assetPath) }), "success");
       await runAudit();
     } catch (reason) {
@@ -157,7 +167,7 @@ export function MarkdownHealthModal({
           <div className="local-history-header-actions">
             <button
               type="button"
-              className="btn ghost sm"
+              className="btn btn-ghost btn-sm"
               disabled={scanning}
               onClick={() => void runAudit()}
             >
@@ -259,12 +269,15 @@ export function MarkdownHealthModal({
                           {t("未被引用的 ./assets/ 图片")} ({report.orphanAssets.length})
                         </span>
                       </h4>
-                      {report.orphanAssets.map((assetPath) => (
+                      {report.orphanAssets.map((assetPath) => {
+                        const relAsset = relativePath(parentDir(docPath), assetPath);
+                        const displayAsset = relAsset.startsWith(".") ? relAsset : `./${relAsset}`;
+                        return (
                         <div key={assetPath} className="md-health-row is-static">
-                          <span className="md-health-target">./assets/{baseName(assetPath)}</span>
+                          <span className="md-health-target">{displayAsset}</span>
                           <button
                             type="button"
-                            className="btn ghost sm"
+                            className="btn btn-ghost btn-sm"
                             disabled={deletingPath === assetPath}
                             onClick={() => void handleTrashAsset(assetPath)}
                           >
@@ -272,7 +285,8 @@ export function MarkdownHealthModal({
                             <span>{t("移至回收站")}</span>
                           </button>
                         </div>
-                      ))}
+                        );
+                      })}
                     </section>
                   )}
                 </div>

@@ -70,6 +70,10 @@ export function compileSearchRegex(
   }
 }
 
+function isInsideCrlf(content: string, idx: number): boolean {
+  return idx > 0 && content.charCodeAt(idx - 1) === 13 && content.charCodeAt(idx) === 10;
+}
+
 export function findAllMatchesInText(
   content: string,
   query: string,
@@ -101,15 +105,31 @@ export function findAllMatchesInText(
   };
 
   const matches: TextMatch[] = [];
+  let lastNonEmptyEnd = -1;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(content)) !== null) {
     if (match[0].length === 0) {
-      regex.lastIndex += 1;
-      if (regex.lastIndex > content.length) break;
+      const rawIdx = match.index;
+      // Avoid emitting a synthetic empty match glued to a non-empty match or split inside a CRLF (\r|\n) pair
+      if (rawIdx !== lastNonEmptyEnd && !isInsideCrlf(content, rawIdx)) {
+        const { line, column } = locate(rawIdx);
+        matches.push({
+          index: matches.length,
+          line,
+          column,
+          start: rawIdx,
+          end: rawIdx,
+          text: "",
+        });
+        if (matches.length >= maxMatches) break;
+      }
+      if (rawIdx >= content.length) break;
+      regex.lastIndex = rawIdx + 1;
       continue;
     }
     const start = match.index;
     const end = start + match[0].length;
+    lastNonEmptyEnd = end;
     const { line, column } = locate(start);
     matches.push({
       index: matches.length,
@@ -171,13 +191,25 @@ export function replaceSingleOccurrence(
   const { regex } = compileSearchRegex(query, options);
   if (!regex) return content;
 
+  let lastNonEmptyEnd = -1;
   let hit: RegExpExecArray | null;
   while ((hit = regex.exec(content)) !== null) {
     if (hit[0].length === 0) {
-      regex.lastIndex += 1;
-      if (regex.lastIndex > content.length) break;
+      const rawIdx = hit.index;
+      if (
+        rawIdx !== lastNonEmptyEnd &&
+        !isInsideCrlf(content, rawIdx) &&
+        rawIdx === match.start &&
+        rawIdx === match.end
+      ) {
+        const expanded = expandRegexReplacement(hit, replacement);
+        return content.slice(0, match.start) + expanded + content.slice(match.end);
+      }
+      if (rawIdx > match.start || rawIdx >= content.length) break;
+      regex.lastIndex = rawIdx + 1;
       continue;
     }
+    lastNonEmptyEnd = hit.index + hit[0].length;
     if (hit.index === match.start && hit.index + hit[0].length === match.end) {
       const expanded = expandRegexReplacement(hit, replacement);
       return content.slice(0, match.start) + expanded + content.slice(match.end);
@@ -199,18 +231,27 @@ export function replaceAllInText(
 
   let count = 0;
   let cursor = 0;
+  let lastNonEmptyEnd = -1;
   let out = "";
   let hit: RegExpExecArray | null;
 
   while ((hit = regex.exec(content)) !== null) {
     if (hit[0].length === 0) {
-      regex.lastIndex += 1;
-      if (regex.lastIndex > content.length) break;
+      const rawIdx = hit.index;
+      if (rawIdx !== lastNonEmptyEnd && !isInsideCrlf(content, rawIdx)) {
+        out += content.slice(cursor, rawIdx);
+        out += options?.regex ? expandRegexReplacement(hit, replacement) : replacement;
+        cursor = rawIdx;
+        count += 1;
+      }
+      if (rawIdx >= content.length) break;
+      regex.lastIndex = rawIdx + 1;
       continue;
     }
     out += content.slice(cursor, hit.index);
     out += options?.regex ? expandRegexReplacement(hit, replacement) : replacement;
     cursor = hit.index + hit[0].length;
+    lastNonEmptyEnd = cursor;
     count += 1;
   }
 
@@ -230,15 +271,52 @@ export function replaceAllInRange(
   const from = Math.max(0, Math.min(rangeStart, content.length));
   const to = Math.max(from, Math.min(rangeEnd, content.length));
   if (to <= from) return { content, count: 0 };
-  const slice = content.slice(from, to);
-  const result = replaceAllInText(slice, query, replacement, options);
-  if (result.error || result.count === 0) {
-    return { content, count: 0, error: result.error };
+  const { regex, error } = compileSearchRegex(query, options);
+  if (error) return { content, count: 0, error };
+  if (!regex) return { content, count: 0 };
+
+  let count = 0;
+  let cursor = 0;
+  let lastNonEmptyEnd = -1;
+  let out = "";
+  let hit: RegExpExecArray | null;
+
+  // Match against the full document so ^, $, and whole-word boundaries behave
+  // identically to Find-in-Selection instead of fabricating artificial slice edges.
+  while ((hit = regex.exec(content)) !== null) {
+    if (hit[0].length === 0) {
+      const rawIdx = hit.index;
+      if (
+        rawIdx !== lastNonEmptyEnd &&
+        !isInsideCrlf(content, rawIdx) &&
+        rawIdx >= from &&
+        rawIdx <= to &&
+        rawIdx >= cursor
+      ) {
+        out += content.slice(cursor, rawIdx);
+        out += options?.regex ? expandRegexReplacement(hit, replacement) : replacement;
+        cursor = rawIdx;
+        count += 1;
+      }
+      if (rawIdx > to || rawIdx >= content.length) break;
+      regex.lastIndex = rawIdx + 1;
+      continue;
+    }
+    const start = hit.index;
+    const end = start + hit[0].length;
+    lastNonEmptyEnd = end;
+    if (start > to) break;
+    if (start >= from && end <= to) {
+      out += content.slice(cursor, start);
+      out += options?.regex ? expandRegexReplacement(hit, replacement) : replacement;
+      cursor = end;
+      count += 1;
+    }
   }
-  return {
-    content: content.slice(0, from) + result.content + content.slice(to),
-    count: result.count,
-  };
+
+  if (count === 0) return { content, count: 0 };
+  out += content.slice(cursor);
+  return { content: out, count };
 }
 
 export function lineRange(text: string, line: number): { start: number; end: number } {

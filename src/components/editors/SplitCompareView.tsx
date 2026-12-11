@@ -116,6 +116,10 @@ function ComparePaneContent({
   t: Translator;
 }) {
   const kind = tab.node.extension;
+  const parsedJson = useMemo(
+    () => (kind === "json" ? parseJsonFlexible(tab.content, tab.node.path) : null),
+    [kind, tab.content, tab.node.path],
+  );
 
   if (kind === "md") {
     return (
@@ -134,8 +138,7 @@ function ComparePaneContent({
   }
 
   if (kind === "json") {
-    const parsed = parseJsonFlexible(tab.content, tab.node.path);
-    if (parsed.ok) {
+    if (parsedJson?.ok) {
       return (
         <JsonTreeView
           key={tab.node.path}
@@ -347,6 +350,12 @@ export function SplitCompareView({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", cleanup);
   };
+
+  useEffect(() => {
+    if (textDiffMode || jsonDiffMode || csvDiffMode) {
+      onPreviewMatchCount?.(0);
+    }
+  }, [csvDiffMode, jsonDiffMode, onPreviewMatchCount, textDiffMode]);
 
   const leftFocused = activePath === leftTab.node.path;
   const rightFocused = activePath === rightTab.node.path;

@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from "react";
+import { useState } from "react";
 import {
   AlignLeft,
   ArrowUpCircle,
@@ -22,7 +22,6 @@ import appIcon from "../../assets/folio-icon.png";
 import type { FileKind, ThemePreference } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { baseName, parentDir, supportedFileKind } from "../../lib/paths";
-import { currentDesktopWindow, isDesktopRuntime } from "../../lib/desktop";
 import { WindowControls } from "../chrome/WindowControls";
 import { SegmentedTrack } from "../chrome/SegmentedTrack";
 
@@ -90,17 +89,6 @@ export function WelcomeView({
   t,
 }: WelcomeViewProps) {
   const [recentTab, setRecentTab] = useState<"folders" | "files">("folders");
-  const handleDragMouseDown = (event: MouseEvent<HTMLDivElement>) => {
-    if (event.button === 0 && event.detail === 1 && isDesktopRuntime()) {
-      void currentDesktopWindow().startDragging();
-    }
-  };
-
-  const handleDragDoubleClick = () => {
-    if (isDesktopRuntime()) {
-      void currentDesktopWindow().toggleMaximize();
-    }
-  };
 
   return (
     <div className="welcome-shell">
@@ -118,12 +106,7 @@ export function WelcomeView({
           <ChevronDown size={13} strokeWidth={2} style={{ color: "var(--text-muted)" }} />
         </button>
 
-        <div
-          className="welcome-drag"
-          data-tauri-drag-region
-          onMouseDown={handleDragMouseDown}
-          onDoubleClick={handleDragDoubleClick}
-        />
+        <div className="welcome-drag" data-tauri-drag-region />
 
         <div className="welcome-topbar-right">
           <SegmentedTrack
