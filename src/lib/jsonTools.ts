@@ -1,3 +1,11 @@
+import {
+  formatJsonPathSegment as formatSegmentPath,
+  incrementSmartTokenBigInt,
+  isPlainObject,
+  stripJsoncCommentsAndTrailingCommas,
+} from "./jsonShared";
+import { isJsoncPath, isJsonlPath } from "./paths";
+
 export interface JsonDiagnostic {
   line: number;
   column: number;
@@ -14,18 +22,7 @@ export interface JsonPathSegment {
   isArrayItem: boolean;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function formatSegmentPath(parentPath: string, key: string | number, isArrayItem: boolean): string {
-  if (isArrayItem) return `${parentPath}[${key}]`;
-  const strKey = String(key);
-  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(strKey)) {
-    return `${parentPath}.${strKey}`;
-  }
-  return `${parentPath}[${JSON.stringify(strKey)}]`;
-}
+// isPlainObject & formatSegmentPath imported from ./jsonShared
 
 function offsetToLineColumn(text: string, offset: number): { line: number; column: number } {
   const clamped = Math.max(0, Math.min(offset, text.length));
@@ -323,15 +320,47 @@ export function isEscapedJsonStringPayload(text: string): boolean {
   }
 }
 
-export function diagnoseJsonSyntax(text: string): JsonDiagnostic | null {
+export function diagnoseJsonSyntax(text: string, filePath?: string): JsonDiagnostic | null {
   if (!text.trim()) return null;
+
+  if (filePath && isJsonlPath(filePath)) {
+    const lines = text.split(/\r?\n/);
+    let runningOffset = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      const rawLine = lines[i];
+      const trimmedLine = rawLine.trim();
+      if (trimmedLine) {
+        try {
+          JSON.parse(trimmedLine);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const leadingWs = rawLine.length - rawLine.trimStart().length;
+          const offset = runningOffset + leadingWs;
+          return {
+            line: i + 1,
+            column: leadingWs + 1,
+            offset,
+            endOffset: Math.min(text.length, runningOffset + Math.max(leadingWs + 1, rawLine.length)),
+            message,
+          };
+        }
+      }
+      runningOffset += rawLine.length + (text[runningOffset + rawLine.length] === "\r" ? 2 : 1);
+    }
+    return null;
+  }
+
+  const isJsonc = Boolean(filePath && isJsoncPath(filePath));
+  const parseTarget = isJsonc ? stripJsoncCommentsAndTrailingCommas(text) : text;
+
   try {
-    JSON.parse(text);
+    JSON.parse(parseTarget);
     return null;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const offset = parseErrorOffset(text, message);
-    const { line, column } = offsetToLineColumn(text, offset);
+    const strippedOffset = parseErrorOffset(parseTarget, message);
+    const { line, column } = offsetToLineColumn(parseTarget, strippedOffset);
+    const offset = isJsonc ? lineColumnToOffset(text, line, column) : strippedOffset;
     const endOffset = Math.min(text.length, Math.max(offset + 1, offset));
 
     let repairHint: "unescape" | "repair" | undefined;
@@ -1038,54 +1067,8 @@ function deepCloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function inferNumericStep(prefix: string, width: number, siblings: Iterable<string>): number {
-  const nums: number[] = [];
-  for (const s of siblings) {
-    if (!s.startsWith(prefix)) continue;
-    const tail = s.slice(prefix.length);
-    if (/^\d+$/.test(tail) && tail.length >= Math.min(width, tail.length)) {
-      nums.push(Number.parseInt(tail, 10));
-    }
-  }
-  if (nums.length >= 2) {
-    const sorted = [...new Set(nums)].sort((a, b) => a - b);
-    const diffs = new Set<number>();
-    for (let i = 1; i < sorted.length; i += 1) {
-      diffs.add(sorted[i] - sorted[i - 1]);
-    }
-    if (diffs.size === 1) {
-      const step = [...diffs][0];
-      if (step > 0 && step <= 100) return step;
-    }
-  }
-  return 1;
-}
-
 export function incrementSmartToken(raw: string, existing: ReadonlySet<string>): string {
-  const match = /^(.*?)(\d+)$/.exec(raw);
-  if (match) {
-    const prefix = match[1];
-    const numStr = match[2];
-    const width = numStr.length;
-    const step = inferNumericStep(prefix, width, existing);
-    let nextNum = Number.parseInt(numStr, 10) + step;
-    let candidate = `${prefix}${String(nextNum).padStart(width, "0")}`;
-    let guard = 0;
-    while (existing.has(candidate) && guard < 1000) {
-      nextNum += step;
-      candidate = `${prefix}${String(nextNum).padStart(width, "0")}`;
-      guard += 1;
-    }
-    return candidate;
-  }
-
-  let candidate = `${raw}_copy`;
-  let counter = 2;
-  while (existing.has(candidate) && counter < 1000) {
-    candidate = `${raw}_${counter}`;
-    counter += 1;
-  }
-  return candidate;
+  return incrementSmartTokenBigInt(raw, existing);
 }
 
 const SMART_INCREMENT_ID_KEYS = new Set(["id", "node_id", "nodeid", "code", "text_code", "key"]);

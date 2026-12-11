@@ -1,10 +1,24 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitepress";
+
+const rootPkg = JSON.parse(
+  readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8"),
+) as { version: string };
+const APP_VERSION = rootPkg.version;
+const APP_VERSION_TAG = `v${APP_VERSION}`;
 
 export default defineConfig({
   base: "/folio/",
   title: "Folio",
   cleanUrls: true,
   lastUpdated: true,
+
+  vite: {
+    define: {
+      __FOLIO_VERSION__: JSON.stringify(APP_VERSION),
+    },
+  },
 
   head: [
     ["link", { rel: "icon", type: "image/png", href: "/folio/favicon.png" }],
@@ -88,7 +102,7 @@ export default defineConfig({
           { text: "快捷键速查", link: "/reference/shortcuts", activeMatch: "^/reference/shortcuts" },
           { text: "更新日志", link: "/reference/changelog", activeMatch: "^/reference/changelog" },
           {
-            text: "v0.7.1",
+            text: APP_VERSION_TAG,
             items: [
               { text: "下载最新版（Releases）", link: "https://github.com/silen2/folio/releases/latest" },
               { text: "全部历史版本", link: "https://github.com/silen2/folio/releases" },
@@ -158,7 +172,7 @@ export default defineConfig({
           { text: "Shortcuts", link: "/en/reference/shortcuts", activeMatch: "^/en/reference/shortcuts" },
           { text: "Changelog", link: "/en/reference/changelog", activeMatch: "^/en/reference/changelog" },
           {
-            text: "v0.7.1",
+            text: APP_VERSION_TAG,
             items: [
               { text: "Download Latest (Releases)", link: "https://github.com/silen2/folio/releases/latest" },
               { text: "All Releases", link: "https://github.com/silen2/folio/releases" },
@@ -228,7 +242,7 @@ export default defineConfig({
           { text: "ショートカット", link: "/ja/reference/shortcuts", activeMatch: "^/ja/reference/shortcuts" },
           { text: "更新履歴", link: "/ja/reference/changelog", activeMatch: "^/ja/reference/changelog" },
           {
-            text: "v0.7.1",
+            text: APP_VERSION_TAG,
             items: [
               { text: "最新版をダウンロード (Releases)", link: "https://github.com/silen2/folio/releases/latest" },
               { text: "すべてのリリース", link: "https://github.com/silen2/folio/releases" },
@@ -298,7 +312,7 @@ export default defineConfig({
           { text: "단축키", link: "/ko/reference/shortcuts", activeMatch: "^/ko/reference/shortcuts" },
           { text: "변경 기록", link: "/ko/reference/changelog", activeMatch: "^/ko/reference/changelog" },
           {
-            text: "v0.7.1",
+            text: APP_VERSION_TAG,
             items: [
               { text: "최신 버전 다운로드 (Releases)", link: "https://github.com/silen2/folio/releases/latest" },
               { text: "전체 릴리스 보기", link: "https://github.com/silen2/folio/releases" },

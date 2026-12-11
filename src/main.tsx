@@ -7,6 +7,10 @@ import "./styles/chrome.css";
 import "./styles/welcome.css";
 import "./styles/workspace.css";
 import "./styles/editors.css";
+import "./styles/editor-markdown.css";
+import "./styles/editor-json.css";
+import "./styles/editor-csv.css";
+import "./styles/editor-compare.css";
 import "./styles/overlays.css";
 import { App } from "./App";
 

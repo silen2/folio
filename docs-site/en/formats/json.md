@@ -83,3 +83,13 @@ Right-click a `.json` tab and choose **Compare with Adjacent Tab**. When both pa
 
 - **Ignores key ordering and whitespace**, highlighting exact **Added / Removed / Changed / Type-changed** paths.
 - Filter by diff kind and copy any differing JSONPath in one click.
+
+---
+
+## 6. Advanced Enhancements: JSONL/JSONC, Full JSONPath, Virtual Tree & Multi-Target Codegen
+
+- **Native `.jsonl` / `.ndjson` & `.jsonc`**: Opens newline-delimited JSON logs/ES `_bulk`/AI datasets and comment-bearing JSONC seamlessly across Source, Tree, and Table views with per-line JSONL error reporting.
+- **Full JSONPath Engine & Result Extraction**: Supports **`$..field` recursive descent**, **array slices (`[0:10]`)**, **unions (`[0,2]`)**, and **filter predicates (`[?(@.status == 'FAILED' && @.cost >= 500)]`, regex `=~`)** in both Tree and Source views with 1-click Copy Result & Export Result CSV.
+- **Virtualized Tree & Large-File Guard**: Trees exceeding 260 expanded rows switch automatically to a virtual viewport window for smooth 60fps scrolling; huge files disable eager full-doc bracket scans and offer Fast Mode.
+- **Multi-Target Code & Schema Generation**: Generate **Java Entities**, **Draft-07 JSON Schema** (with 1-click Save & Bind), **Godot 4 GDScript `class_name`** (`from_dict`/`to_dict`), **TypeScript Interfaces**, and **MySQL / PostgreSQL `CREATE TABLE` DDL**.
+- **Opt-In Remote `$schema` Local Cache**: Enable under **Preferences → Reading & Editing** to fetch `https://` remote schemas with a 7-day local cache (100% offline by default).

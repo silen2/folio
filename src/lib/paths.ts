@@ -2,13 +2,43 @@ import type { EntryKind, FileKind, FileNode } from "../types/workspace";
 
 export const ALL_FILE_KINDS: FileKind[] = ["md", "json", "text", "csv"];
 
+export function fileExtension(path: string): string {
+  const name = baseName(path);
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return "";
+  return name.slice(dot + 1).toLowerCase();
+}
+
 export function supportedFileKind(path: string): FileKind | undefined {
-  const ext = path.split(".").pop()?.toLowerCase();
-  if (ext === "md") return "md";
-  if (ext === "json") return "json";
+  const ext = fileExtension(path);
+  if (ext === "md" || ext === "markdown") return "md";
+  if (ext === "json" || ext === "jsonl" || ext === "ndjson" || ext === "jsonc") return "json";
   if (ext === "txt") return "text";
-  if (ext === "csv") return "csv";
+  if (ext === "csv" || ext === "tsv" || ext === "xlsx") return "csv";
   return undefined;
+}
+
+export function isXlsxPath(path: string): boolean {
+  return fileExtension(path) === "xlsx";
+}
+
+export function isTsvPath(path: string): boolean {
+  return fileExtension(path) === "tsv";
+}
+
+export function isJsonlPath(path: string): boolean {
+  const ext = fileExtension(path);
+  return ext === "jsonl" || ext === "ndjson";
+}
+
+export function isJsoncPath(path: string): boolean {
+  return fileExtension(path) === "jsonc";
+}
+
+export function isImageFilePath(path: string): boolean {
+  return ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"].includes(
+    fileExtension(path),
+  );
 }
 
 export function baseName(path: string): string {
@@ -16,18 +46,34 @@ export function baseName(path: string): string {
 }
 
 export function parentDir(path: string): string {
-  const separator = path.includes("\\") ? "\\" : "/";
+  const separator = path.includes("\\") || /^[A-Za-z]:/.test(path) ? "\\" : "/";
+  const isPosixRooted = path.startsWith("/") && !path.startsWith("//");
   const trimmed = path.replace(/[\\/]+$/, "");
+  if (!trimmed) return isPosixRooted ? "/" : "";
+  if (/^[A-Za-z]:$/.test(trimmed)) return `${trimmed}${separator}`;
   const parts = trimmed.split(/[\\/]+/);
   if (parts.length <= 1) return trimmed;
-  return parts.slice(0, -1).join(separator);
+  const parent = parts.slice(0, -1).join(separator);
+  if (!parent && isPosixRooted) return "/";
+  if (/^[A-Za-z]:$/.test(parent)) return `${parent}${separator}`;
+  return parent;
 }
+
+const VALID_ENTRY_EXTENSIONS: Record<Exclude<EntryKind, "folder">, readonly string[]> = {
+  md: [".md", ".markdown"],
+  json: [".json", ".jsonl", ".ndjson", ".jsonc"],
+  csv: [".csv", ".tsv"],
+  text: [".txt"],
+};
 
 export function joinEntryPath(parentPath: string, name: string, kind: EntryKind): string {
   const ext = kind === "text" ? "txt" : kind;
-  const fileName =
-    kind === "folder" || name.toLowerCase().endsWith(`.${ext}`) ? name : `${name}.${ext}`;
-  const separator = parentPath.includes("\\") ? "\\" : "/";
+  const lowerName = name.toLowerCase();
+  const hasValidExt =
+    kind === "folder" ||
+    VALID_ENTRY_EXTENSIONS[kind].some((suffix) => lowerName.endsWith(suffix));
+  const fileName = hasValidExt ? name : `${name}.${ext}`;
+  const separator = parentPath.includes("\\") || /^[A-Za-z]:/.test(parentPath) ? "\\" : "/";
   return `${parentPath.replace(/[\\/]+$/, "")}${separator}${fileName}`;
 }
 
@@ -75,8 +121,14 @@ export function breadcrumbSegments(root: string | undefined, target: string): st
 }
 
 export function resolveWorkspaceLink(currentPath: string, href: string): string {
-  const rawPath = decodeURIComponent(href.split("#")[0]);
-  const separator = currentPath.includes("\\") ? "\\" : "/";
+  const beforeFragment = href.split(/[?#]/)[0];
+  let rawPath = beforeFragment;
+  try {
+    rawPath = decodeURIComponent(beforeFragment);
+  } catch {
+    // Keep raw path when percent-encoding is malformed (e.g., literal '%' in filename)
+  }
+  const separator = currentPath.includes("\\") || /^[A-Za-z]:/.test(currentPath) ? "\\" : "/";
   if (/^file:\/\//i.test(rawPath)) {
     return rawPath
       .replace(/^file:\/\//i, "")
@@ -86,13 +138,57 @@ export function resolveWorkspaceLink(currentPath: string, href: string): string 
   if (/^[A-Za-z]:[\\/]/.test(rawPath)) {
     return rawPath.replaceAll("/", "\\");
   }
-  const parts = currentPath.split(/[\\/]+/).slice(0, -1);
+  const isPosixAbs = currentPath.startsWith("/") && !currentPath.startsWith("//");
+  const baseDir = parentDir(currentPath).replace(/[\\/]+$/, "");
+  const parts = baseDir.split(/[\\/]+/).filter((part, idx) => part.length > 0 || (isPosixAbs && idx === 0));
+  const minDepth = isPosixAbs || (parts.length > 0 && /^[A-Za-z]:$/.test(parts[0])) ? 1 : 0;
   for (const part of rawPath.split(/[\\/]+/)) {
     if (!part || part === ".") continue;
-    if (part === "..") parts.pop();
-    else parts.push(part);
+    if (part === "..") {
+      if (parts.length > minDepth) parts.pop();
+    } else {
+      parts.push(part);
+    }
   }
-  return parts.join(separator);
+  const joined = parts.join(separator);
+  if (/^[A-Za-z]:$/.test(joined)) return `${joined}${separator}`;
+  if (!joined && isPosixAbs) return "/";
+  return joined;
+}
+
+export function relativePosixPath(fromFilePath: string, toFilePath: string): string {
+  const fromDir = parentDir(fromFilePath)
+    .replace(/^\\\\\?\\/, "")
+    .replaceAll("\\", "/")
+    .replace(/\/+$/, "");
+  const toNorm = toFilePath
+    .replace(/^\\\\\?\\/, "")
+    .replaceAll("\\", "/");
+  const fromParts = fromDir.split("/").filter(Boolean);
+  const toParts = toNorm.split("/").filter(Boolean);
+
+  // Different Windows drives: cannot form relative path
+  if (
+    fromParts[0] &&
+    toParts[0] &&
+    /^[A-Za-z]:$/.test(fromParts[0]) &&
+    /^[A-Za-z]:$/.test(toParts[0]) &&
+    fromParts[0].toLowerCase() !== toParts[0].toLowerCase()
+  ) {
+    return toNorm;
+  }
+
+  let common = 0;
+  const maxCommon = Math.min(fromParts.length, toParts.length);
+  while (common < maxCommon && fromParts[common].toLowerCase() === toParts[common].toLowerCase()) {
+    common += 1;
+  }
+  const up = fromParts.length - common;
+  const down = toParts.slice(common);
+  if (up === 0) {
+    return down.length > 0 ? `./${down.join("/")}` : "./";
+  }
+  return `${"../".repeat(up)}${down.join("/")}`;
 }
 
 export function resolveWorkspaceAssetPath(

@@ -62,12 +62,26 @@ export type ExternalChangeState =
   | { kind: "modified"; diskContent: string }
   | { kind: "deleted" };
 
+export interface XlsxWorkbookSheet {
+  name: string;
+  csv: string;
+}
+
+export interface XlsxWorkbookState {
+  sheets: XlsxWorkbookSheet[];
+  activeSheet: string;
+}
+
 export interface OpenTab {
   node: FileNode;
   content: string;
   savedContent: string;
   encoding?: FileEncoding;
   savedEncoding?: FileEncoding;
+  byteSize?: number;
+  fastModeOverride?: boolean;
+  xlsxWorkbook?: XlsxWorkbookState;
+  savedXlsxWorkbook?: XlsxWorkbookState;
   viewMode: ViewMode;
   jsonViewMode: JsonViewMode;
   csvViewMode: CsvViewMode;
@@ -123,6 +137,7 @@ export interface TextTypeSettings {
   markdownSyncScroll: boolean;
   autoSave: boolean;
   autoSaveDelayMs: number;
+  allowRemoteSchema?: boolean;
 }
 
 export interface GeneralSettings {

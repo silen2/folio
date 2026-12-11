@@ -1,15 +1,12 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AgGridReact } from "ag-grid-react";
 import {
   AllCommunityModule,
-  colorSchemeDark,
-  colorSchemeLight,
-  colorSchemeLightWarm,
-  themeQuartz,
   type CellValueChangedEvent,
   type ColDef,
   type ICellRendererParams,
 } from "ag-grid-community";
+import { buildFolioGridTheme } from "../../lib/agGridTheme";
 import {
   AlertCircle,
   BarChart3,
@@ -27,7 +24,8 @@ import {
 import type { ResolvedTheme } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { formatStatNumber } from "../../lib/csv";
-import { diagnoseJsonSyntax, formatJsonWithDetectedIndent } from "../../lib/jsonTools";
+import { parseJsonFlexible, serializeJsonFlexible } from "../../lib/jsonFormats";
+import { diagnoseJsonSyntax } from "../../lib/jsonTools";
 import {
   addJsonTableRow,
   applyJsonTableCellEdit,
@@ -44,6 +42,7 @@ import { Modal } from "../overlays/Modal";
 
 export interface JsonTableViewProps {
   value: string;
+  filePath?: string;
   resolvedTheme: ResolvedTheme;
   fontFamily: string;
   fontSize: number;
@@ -54,72 +53,7 @@ export interface JsonTableViewProps {
   t: Translator;
 }
 
-function buildJsonGridTheme(resolvedTheme: ResolvedTheme, fontFamily: string, fontSize: number) {
-  const fontStack = `${fontFamily}, "JetBrains Mono", Consolas, monospace`;
-  const rowHeight = Math.round(Math.max(28, fontSize * 2.55));
-  const headerHeight = Math.round(Math.max(32, fontSize * 2.7));
-
-  if (resolvedTheme === "dark") {
-    return themeQuartz.withPart(colorSchemeDark).withParams({
-      fontFamily: fontStack,
-      fontSize,
-      headerFontSize: Math.max(11, Math.round(fontSize * 0.92)),
-      rowHeight,
-      headerHeight,
-      backgroundColor: "#14171c",
-      foregroundColor: "#eef0f4",
-      headerBackgroundColor: "#101318",
-      headerTextColor: "#c5cbd6",
-      borderColor: "rgba(255, 255, 255, 0.075)",
-      oddRowBackgroundColor: "#171b21",
-      rowHoverColor: "rgba(96, 165, 250, 0.09)",
-      selectedRowBackgroundColor: "rgba(96, 165, 250, 0.16)",
-      accentColor: "#60a5fa",
-      browserColorScheme: "dark",
-      wrapperBorderRadius: 0,
-    });
-  }
-
-  if (resolvedTheme === "paper") {
-    return themeQuartz.withPart(colorSchemeLightWarm).withParams({
-      fontFamily: fontStack,
-      fontSize,
-      headerFontSize: Math.max(11, Math.round(fontSize * 0.92)),
-      rowHeight,
-      headerHeight,
-      backgroundColor: "#faf7f1",
-      foregroundColor: "#241f19",
-      headerBackgroundColor: "#f4efe5",
-      headerTextColor: "#4a4238",
-      borderColor: "rgba(66, 51, 32, 0.09)",
-      oddRowBackgroundColor: "#f6f2e9",
-      rowHoverColor: "rgba(42, 91, 140, 0.06)",
-      selectedRowBackgroundColor: "rgba(42, 91, 140, 0.11)",
-      accentColor: "#2a5b8c",
-      browserColorScheme: "light",
-      wrapperBorderRadius: 0,
-    });
-  }
-
-  return themeQuartz.withPart(colorSchemeLight).withParams({
-    fontFamily: fontStack,
-    fontSize,
-    headerFontSize: Math.max(11, Math.round(fontSize * 0.92)),
-    rowHeight,
-    headerHeight,
-    backgroundColor: "#ffffff",
-    foregroundColor: "#14171f",
-    headerBackgroundColor: "#f7f8fb",
-    headerTextColor: "#3f4654",
-    borderColor: "rgba(15, 23, 42, 0.075)",
-    oddRowBackgroundColor: "#fafbfd",
-    rowHoverColor: "rgba(37, 99, 235, 0.05)",
-    selectedRowBackgroundColor: "rgba(37, 99, 235, 0.095)",
-    accentColor: "#2563eb",
-    browserColorScheme: "light",
-    wrapperBorderRadius: 0,
-  });
-}
+// buildFolioGridTheme imported from ../../lib/agGridTheme
 
 interface NestedCellTarget {
   rowKey: string | number;
@@ -229,6 +163,7 @@ function NestedCellModal({
 
 export function JsonTableView({
   value,
+  filePath,
   resolvedTheme,
   fontFamily,
   fontSize,
@@ -246,14 +181,19 @@ export function JsonTableView({
   const [nestedTarget, setNestedTarget] = useState<NestedCellTarget | null>(null);
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
+  const jsoncWarnedRef = useRef(false);
 
-  const parsed = useMemo(() => {
-    try {
-      return { ok: true as const, data: JSON.parse(value) as unknown };
-    } catch (err) {
-      return { ok: false as const, error: String(err) };
-    }
-  }, [value]);
+  // Reset per-file ephemeral UI state & undo/redo stacks when active file changes
+  useEffect(() => {
+    setUndoStack([]);
+    setRedoStack([]);
+    setNestedTarget(null);
+    setSelectedSourceId("");
+    setQuickFilter("");
+    jsoncWarnedRef.current = false;
+  }, [filePath]);
+
+  const parsed = useMemo(() => parseJsonFlexible(value, filePath), [filePath, value]);
 
   const sources = useMemo(
     () => (parsed.ok ? discoverJsonTables(parsed.data) : []),
@@ -271,12 +211,26 @@ export function JsonTableView({
   }, [activeSource, parsed]);
 
   const gridTheme = useMemo(
-    () => buildJsonGridTheme(resolvedTheme, fontFamily, fontSize),
+    () => buildFolioGridTheme(resolvedTheme, fontFamily, fontSize),
     [fontFamily, fontSize, resolvedTheme],
   );
 
   const commitNextRoot = (nextRoot: unknown) => {
-    const nextText = formatJsonWithDetectedIndent(value, nextRoot);
+    if (parsed.ok && parsed.dialect === "jsonl" && parsed.invalidLines && parsed.invalidLines.length > 0) {
+      onNotify(
+        t("JSONL 检测到 {count} 行格式错误（首处第 {line} 行：{msg}）", {
+          count: parsed.invalidLines.length,
+          line: parsed.invalidLines[0].line,
+          msg: parsed.invalidLines[0].message,
+        }),
+      );
+      return;
+    }
+    if (parsed.dialect === "jsonc" && !jsoncWarnedRef.current) {
+      jsoncWarnedRef.current = true;
+      onNotify(t("提示：在表格/树形视图保存 JSONC 改动会转为标准 JSON（不含注释）"));
+    }
+    const nextText = serializeJsonFlexible(value, nextRoot, parsed.dialect);
     if (nextText === value) return;
     setUndoStack((prev) => [...prev.slice(-49), value]);
     setRedoStack([]);
@@ -650,6 +604,7 @@ export function JsonTableView({
           rowData={model.rows}
           columnDefs={colDefs}
           getRowId={(params) => params.data.__rowId}
+          suppressFieldDotNotation={true}
           quickFilterText={quickFilter}
           rowSelection={{ mode: "multiRow" }}
           stopEditingWhenCellsLoseFocus

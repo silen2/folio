@@ -10,6 +10,12 @@ import {
   type RefObject,
 } from "react";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
+import {
+  autocompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+} from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import {
   HighlightStyle,
@@ -19,7 +25,7 @@ import {
 } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -28,6 +34,9 @@ import { CURATED_HLJS_LANGUAGES } from "../../lib/highlightLanguages";
 import {
   AlertCircle,
   AlertTriangle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Bold,
   Check,
   ChevronDown,
@@ -46,17 +55,20 @@ import {
   Link2,
   List,
   ListChecks,
+  Plus,
   Quote,
   ShieldAlert,
+  Sparkles,
   Strikethrough,
   Table2,
   Tag,
+  Trash2,
   WrapText,
   X,
 } from "lucide-react";
-import type { ResolvedTheme, ViewMode } from "../../types/workspace";
+import type { FileNode, OpenTab, ResolvedTheme, ViewMode } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
-import { openExternalUrl, readWorkspaceImage } from "../../lib/desktop";
+import { openExternalUrl, readTextFile, readWorkspaceImage } from "../../lib/desktop";
 import {
   computeMinimalTextDiff,
   continueMarkdownListOnEnter,
@@ -71,8 +83,39 @@ import {
   type FrontmatterEntry,
   type TextEditResult,
 } from "../../lib/markdownHelpers";
-import { resolveWorkspaceAssetPath } from "../../lib/paths";
+import {
+  WIKILINK_PROTOCOL,
+  extractMarkdownHeadings as extractMdHeadingsWithSlug,
+  findWorkspaceBacklinks,
+  listWorkspaceMarkdownFiles,
+  preprocessWikiLinks,
+  type BacklinkHit,
+} from "../../lib/markdownKnowledge";
+import {
+  normalizePathKey,
+  relativePath,
+  relativePosixPath,
+  resolveWorkspaceAssetPath,
+} from "../../lib/paths";
+import {
+  createSlugAllocator,
+  extractMarkdownHeadingsCore,
+  slugifyHeading,
+  stripMarkdownHeadingInline,
+} from "../../lib/markdownCore";
 import { splitHighlightSegments } from "../../lib/search";
+import {
+  deleteMdTableColumn,
+  deleteMdTableRow,
+  findMarkdownTableAtOffset,
+  formatAllMarkdownTables,
+  formatMarkdownTable,
+  insertMdTableColumn,
+  insertMdTableRow,
+  setMdTableColumnAlign,
+  type MdTableAlign,
+  type ParsedMdTable,
+} from "../../lib/markdownTable";
 import { MermaidBlock } from "./MermaidBlock";
 
 export interface MarkdownSearchHighlight {
@@ -238,6 +281,45 @@ function extractReactText(node: ReactNode): string {
   return "";
 }
 
+function formatMarkdownImageDestination(relSrc: string): string {
+  // Wrap in angle brackets if path has whitespace, parens, #, %, etc. so GFM renders it reliably
+  if (/[\s()#<>]/.test(relSrc)) {
+    return `<${relSrc.replace(/[<>]/g, (ch) => encodeURIComponent(ch))}>`;
+  }
+  return relSrc;
+}
+
+function escapeMarkdownAlt(alt: string): string {
+  return alt.replace(/[[\]]/g, "\\$&");
+}
+
+function extractHastText(node: HastNode): string {
+  if (node.type === "text") return node.value ?? "";
+  if (node.children) return node.children.map(extractHastText).join("");
+  return "";
+}
+
+function rehypeHeadingSlugs() {
+  return (tree: HastNode) => {
+    const allocSlug = createSlugAllocator();
+    const visit = (node: HastNode) => {
+      if (node.type === "element" && node.tagName && /^h[1-6]$/.test(node.tagName)) {
+        const text = extractHastText(node).trim();
+        if (text) {
+          node.properties = node.properties ?? {};
+          if (!node.properties.id) {
+            node.properties.id = allocSlug(text);
+          }
+        }
+      }
+      if (node.children) {
+        for (const child of node.children) visit(child);
+      }
+    };
+    visit(tree);
+  };
+}
+
 export interface OutlineHeading {
   index: number;
   level: 1 | 2 | 3;
@@ -245,31 +327,13 @@ export interface OutlineHeading {
 }
 
 export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
-  const headings: OutlineHeading[] = [];
-  const parsedFm = extractFrontmatter(markdown);
-  const content = parsedFm ? parsedFm.body : markdown;
-  let inFence = false;
-  let index = 0;
-
-  for (const line of content.split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    const match = /^(#{1,3})\s+(.+?)\s*#*\s*$/.exec(line);
-    if (match) {
-      headings.push({
-        index,
-        level: match[1].length as 1 | 2 | 3,
-        text: match[2]
-          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-          .replace(/[*_`~]/g, ""),
-      });
-      index += 1;
-    }
-  }
-  return headings;
+  return extractMarkdownHeadingsCore(markdown)
+    .filter((h) => h.level <= 3)
+    .map((h, idx) => ({
+      index: idx,
+      level: h.level as 1 | 2 | 3,
+      text: stripMarkdownHeadingInline(h.text),
+    }));
 }
 
 export function computeActiveHeadingIndex(
@@ -503,8 +567,14 @@ export function MarkdownPreviewArticle({
   t: Translator;
 }) {
   const articleRef = useRef<HTMLElement>(null);
+  const onOpenImageRef = useRef(onOpenImage);
+  onOpenImageRef.current = onOpenImage;
+  const onToggleTaskRef = useRef(onToggleTask);
+  onToggleTaskRef.current = onToggleTask;
+  const hasTaskToggle = Boolean(onToggleTask);
   const parsedFrontmatter = useMemo(() => extractFrontmatter(value), [value]);
-  const markdownBody = parsedFrontmatter ? parsedFrontmatter.body : value;
+  const rawBody = parsedFrontmatter ? parsedFrontmatter.body : value;
+  const markdownBody = useMemo(() => preprocessWikiLinks(rawBody), [rawBody]);
 
   const handleArticleClick = (event: MouseEvent<HTMLElement>) => {
     const anchor = (event.target as Element).closest("a") as HTMLAnchorElement | null;
@@ -526,12 +596,6 @@ export function MarkdownPreviewArticle({
       } catch {
         // Keep raw anchor if malformed percent-encoding.
       }
-      const slugify = (text: string) =>
-        text
-          .trim()
-          .toLowerCase()
-          .replace(/[^\p{L}\p{N}\s-]/gu, "")
-          .replace(/\s+/g, "-");
       const allIdentified = Array.from(
         articleRef.current?.querySelectorAll<HTMLElement>("[id]") ?? [],
       );
@@ -542,14 +606,15 @@ export function MarkdownPreviewArticle({
         exactTarget.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
-      const targetSlug = slugify(decoded);
+      const targetSlug = slugifyHeading(decoded);
       const headings = Array.from(
         articleRef.current?.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6") ?? [],
       );
       const targetHeading = headings.find(
         (el) =>
           el.id === decoded ||
-          slugify(el.textContent ?? "") === targetSlug ||
+          el.id === targetSlug ||
+          slugifyHeading(el.textContent ?? "") === targetSlug ||
           (el.textContent ?? "").trim().toLowerCase() === decoded.trim().toLowerCase(),
       );
       if (targetHeading && typeof targetHeading.scrollIntoView === "function") {
@@ -561,6 +626,10 @@ export function MarkdownPreviewArticle({
     event.preventDefault();
     onOpenLink(href);
   };
+
+  const stableOpenImage = useCallback((src: string, alt?: string) => {
+    onOpenImageRef.current?.(src, alt);
+  }, []);
 
   const components = useMemo(
     () => ({
@@ -586,6 +655,21 @@ export function MarkdownPreviewArticle({
         }
         return <blockquote>{children}</blockquote>;
       },
+      a: ({
+        href,
+        children,
+        ...props
+      }: {
+        href?: string;
+        children?: ReactNode;
+      }) => {
+        const isWiki = Boolean(href?.startsWith(WIKILINK_PROTOCOL));
+        return (
+          <a href={href} className={isWiki ? "md-wikilink" : undefined} {...props}>
+            {children}
+          </a>
+        );
+      },
       pre: ({ children }: { children?: ReactNode }) => (
         <CodeBlockCard resolvedTheme={resolvedTheme} t={t}>
           {children}
@@ -598,7 +682,7 @@ export function MarkdownPreviewArticle({
           title={title}
           workspaceRoot={workspaceRoot}
           filePath={filePath}
-          onOpenImage={onOpenImage}
+          onOpenImage={stableOpenImage}
           t={t}
         />
       ),
@@ -613,7 +697,7 @@ export function MarkdownPreviewArticle({
         disabled?: boolean;
         className?: string;
       }) => {
-        if (type === "checkbox" && onToggleTask) {
+        if (type === "checkbox" && hasTaskToggle) {
           return (
             <input
               {...rest}
@@ -629,7 +713,7 @@ export function MarkdownPreviewArticle({
                 );
                 const idx = boxes.indexOf(event.currentTarget);
                 if (idx >= 0) {
-                  onToggleTask(idx);
+                  onToggleTaskRef.current?.(idx);
                 }
               }}
             />
@@ -638,7 +722,7 @@ export function MarkdownPreviewArticle({
         return <input {...rest} type={type} checked={checked} disabled={disabled} readOnly />;
       },
     }),
-    [filePath, onOpenImage, onToggleTask, resolvedTheme, t, workspaceRoot],
+    [filePath, hasTaskToggle, resolvedTheme, stableOpenImage, t, workspaceRoot],
   );
 
   const activeQuery = searchHighlight?.query.trim() ? searchHighlight.query : "";
@@ -658,6 +742,7 @@ export function MarkdownPreviewArticle({
   const rehypePlugins = useMemo(() => {
     const plugins: unknown[] = [
       rehypeGithubAlerts,
+      rehypeHeadingSlugs,
       [rehypeKatex, { throwOnError: false, strict: false }],
       [
         rehypeHighlight,
@@ -715,6 +800,9 @@ export function MarkdownPreviewArticle({
         remarkPlugins={remarkPlugins as never}
         remarkRehypeOptions={remarkRehypeOptions}
         rehypePlugins={rehypePlugins as never}
+        urlTransform={(url) =>
+          url.startsWith(WIKILINK_PROTOCOL) ? url : defaultUrlTransform(url)
+        }
         components={components as never}
       >
         {markdownBody}
@@ -728,6 +816,8 @@ export interface MarkdownEditorProps {
   viewMode: ViewMode;
   resolvedTheme?: ResolvedTheme;
   workspaceRoot?: string;
+  workspaceTree?: FileNode[];
+  openTabs?: OpenTab[];
   filePath?: string;
   outlineOpen: boolean;
   syncScroll?: boolean;
@@ -736,6 +826,7 @@ export interface MarkdownEditorProps {
   onCloseOutline: () => void;
   onChange: (value: string) => void;
   onOpenLink: (href: string) => void;
+  onOpenBacklink?: (path: string, line: number) => void;
   onOpenImage?: (src: string, alt?: string) => void;
   onPasteImage?: (payload: { base64Data: string; ext: string }) => Promise<string | null>;
   editorRef?: RefObject<ReactCodeMirrorRef>;
@@ -765,6 +856,8 @@ export function MarkdownEditor({
   viewMode,
   resolvedTheme = "light",
   workspaceRoot,
+  workspaceTree,
+  openTabs,
   filePath,
   outlineOpen,
   syncScroll = true,
@@ -773,6 +866,7 @@ export function MarkdownEditor({
   onCloseOutline,
   onChange,
   onOpenLink,
+  onOpenBacklink,
   onOpenImage,
   onPasteImage,
   editorRef,
@@ -790,9 +884,23 @@ export function MarkdownEditor({
   const clickLockUntilRef = useRef<number>(0);
   const filePathRef = useRef<string | undefined>(filePath);
   filePathRef.current = filePath;
+  const lineEndingRef = useRef<"\r\n" | "\n">(value.includes("\r\n") ? "\r\n" : "\n");
+  if (value.includes("\r\n")) {
+    lineEndingRef.current = "\r\n";
+  } else if (value.includes("\n") && !value.includes("\r\n")) {
+    lineEndingRef.current = "\n";
+  }
+  const lfValue = useMemo(() => (value.includes("\r\n") ? value.replace(/\r\n/g, "\n") : value), [value]);
   const valueRef = useRef(value);
   valueRef.current = value;
-  const lastLocalDocRef = useRef(value);
+  const lfValueRef = useRef(lfValue);
+  lfValueRef.current = lfValue;
+  const lastLocalDocRef = useRef(lfValue);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const openTabsRef = useRef(openTabs);
+  openTabsRef.current = openTabs;
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const syncScrollRef = useRef(syncScroll);
   syncScrollRef.current = syncScroll;
   const viewModeRef = useRef(viewMode);
@@ -807,6 +915,94 @@ export function MarkdownEditor({
   const [wordWrap, setWordWrap] = useState(true);
   const [showLineNumbers, setShowLineNumbers] = useState(true);
   const [cmReadyTick, setCmReadyTick] = useState(0);
+  const [cursorOffset, setCursorOffset] = useState(0);
+  const [backlinks, setBacklinks] = useState<BacklinkHit[]>([]);
+  const [backlinksOpen, setBacklinksOpen] = useState(true);
+  const workspaceTreeRef = useRef<FileNode[] | undefined>(workspaceTree);
+  workspaceTreeRef.current = workspaceTree;
+  const workspaceRootRef = useRef<string | undefined>(workspaceRoot);
+  workspaceRootRef.current = workspaceRoot;
+  const [tableModalDraft, setTableModalDraft] = useState<{
+    startOffset: number;
+    endOffset: number;
+    table: ParsedMdTable;
+  } | null>(null);
+
+  // Reset modal & line-ending state when filePath switches
+  useEffect(() => {
+    setTableModalDraft(null);
+    lineEndingRef.current = valueRef.current.includes("\r\n") ? "\r\n" : "\n";
+  }, [filePath]);
+
+  // Close table modal on Escape
+  useEffect(() => {
+    if (!tableModalDraft) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setTableModalDraft(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tableModalDraft]);
+
+  // Fingerprint ONLY OTHER open Markdown tabs so typing in the active file NEVER triggers disk scans!
+  const otherOpenMdFingerprint = useMemo(() => {
+    if (!openTabs || !filePath) return "";
+    const curKey = normalizePathKey(filePath);
+    return openTabs
+      .filter((tab) => tab.node.extension === "md" && normalizePathKey(tab.node.path) !== curKey)
+      .map(
+        (tab) =>
+          `${tab.node.path}:${tab.content.length}:${tab.content.slice(0, 48)}:${tab.content.slice(-48)}`,
+      )
+      .join("|");
+  }, [filePath, openTabs]);
+
+  // Scan workspace backlinks lazily & debounced whenever the Outline drawer is open
+  useEffect(() => {
+    if (!outlineOpen || !filePath || !workspaceRoot || !workspaceTree) {
+      setBacklinks([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const mdFiles = listWorkspaceMarkdownFiles(workspaceTree).filter(
+        (n) => normalizePathKey(n.path) !== normalizePathKey(filePath),
+      );
+      const openMap = new Map<string, string>();
+      for (const tab of openTabsRef.current ?? []) {
+        if (tab.node.extension === "md") {
+          openMap.set(normalizePathKey(tab.node.path), tab.content);
+        }
+      }
+      void (async () => {
+        const docs: { path: string; name: string; content: string }[] = [];
+        for (const file of mdFiles.slice(0, 120)) {
+          if (cancelled) return;
+          const draft = openMap.get(normalizePathKey(file.path));
+          if (draft !== undefined) {
+            docs.push({ path: file.path, name: file.name, content: draft });
+          } else {
+            try {
+              const diskText = await readTextFile(file.path);
+              docs.push({ path: file.path, name: file.name, content: diskText });
+            } catch {
+              // Skip unreadable file
+            }
+          }
+        }
+        if (!cancelled) {
+          setBacklinks(findWorkspaceBacklinks(filePath, workspaceRoot, docs));
+        }
+      })();
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [filePath, otherOpenMdFingerprint, outlineOpen, workspaceRoot, workspaceTree]);
 
   const headings = useMemo(() => extractMarkdownHeadings(value), [value]);
 
@@ -863,6 +1059,7 @@ export function MarkdownEditor({
 
   useEffect(() => {
     return () => {
+      dragCleanupRef.current?.();
       if (spyRafRef.current !== undefined) {
         window.cancelAnimationFrame(spyRafRef.current);
       }
@@ -925,6 +1122,7 @@ export function MarkdownEditor({
 
   const handleStartDrag = (event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
+    dragCleanupRef.current?.();
     setDragging(true);
 
     const onMove = (moveEvent: globalThis.MouseEvent) => {
@@ -934,14 +1132,16 @@ export function MarkdownEditor({
       setSplitRatio(Math.max(25, Math.min(75, pct)));
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       setDragging(false);
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", cleanup);
+      dragCleanupRef.current = null;
     };
 
+    dragCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", cleanup);
   };
 
   const jumpToHeading = (headingIndex: number) => {
@@ -956,28 +1156,36 @@ export function MarkdownEditor({
     }
   };
 
+  const emitWithLineEnding = useCallback((lfText: string) => {
+    const restored =
+      lineEndingRef.current === "\r\n" ? lfText.replace(/\r?\n/g, "\r\n") : lfText;
+    if (restored === valueRef.current) return;
+    onChangeRef.current(restored);
+  }, []);
+
   useEffect(() => {
     const view = activeEditorRef.current?.view;
     if (!view) {
-      lastLocalDocRef.current = value;
+      lastLocalDocRef.current = lfValue;
       return;
     }
     const currentDoc = view.state.doc.toString();
-    if (value !== currentDoc && value !== lastLocalDocRef.current) {
-      lastLocalDocRef.current = value;
-      const diff = computeMinimalTextDiff(currentDoc, value);
+    if (lfValue !== currentDoc && lfValue !== lastLocalDocRef.current) {
+      lastLocalDocRef.current = lfValue;
+      const diff = computeMinimalTextDiff(currentDoc, lfValue);
       view.dispatch({
         changes: { from: diff.start, to: diff.end, insert: diff.inserted },
       });
     }
-  }, [activeEditorRef, cmReadyTick, value]);
+  }, [activeEditorRef, cmReadyTick, lfValue]);
 
   const applyTextEdit = useCallback(
     (result: TextEditResult, targetView?: EditorView) => {
       const view = targetView ?? activeEditorRef.current?.view;
       if (view) {
         const currentDoc = view.state.doc.toString();
-        const diff = computeMinimalTextDiff(currentDoc, result.value);
+        const normalizedTarget = result.value.replace(/\r\n/g, "\n");
+        const diff = computeMinimalTextDiff(currentDoc, normalizedTarget);
         view.dispatch({
           changes: { from: diff.start, to: diff.end, insert: diff.inserted },
           selection: { anchor: result.selectionStart, head: result.selectionEnd },
@@ -986,9 +1194,9 @@ export function MarkdownEditor({
         view.focus();
         return;
       }
-      onChange(result.value);
+      emitWithLineEnding(result.value);
     },
-    [activeEditorRef, onChange],
+    [activeEditorRef, emitWithLineEnding],
   );
 
   const applyTextEditRef = useRef(applyTextEdit);
@@ -997,13 +1205,86 @@ export function MarkdownEditor({
   const runToolbarEdit = useCallback(
     (builder: (text: string, start: number, end: number) => TextEditResult) => {
       const view = activeEditorRef.current?.view;
-      const doc = view ? view.state.doc.toString() : valueRef.current;
+      const doc = view ? view.state.doc.toString() : lfValueRef.current;
       const start = view ? view.state.selection.main.from : doc.length;
       const end = view ? view.state.selection.main.to : doc.length;
       applyTextEdit(builder(doc, start, end), view ?? undefined);
     },
     [activeEditorRef, applyTextEdit],
   );
+
+  const activeMdTable = useMemo(
+    () => (viewMode !== "preview" ? findMarkdownTableAtOffset(lfValue, cursorOffset) : null),
+    [cursorOffset, lfValue, viewMode],
+  );
+
+  const replaceTableRange = useCallback(
+    (
+      startOffset: number,
+      endOffset: number,
+      nextTable: ParsedMdTable,
+      targetRowIndex?: number,
+      targetColIndex?: number,
+    ) => {
+      const view = activeEditorRef.current?.view;
+      const doc = view ? view.state.doc.toString() : lfValueRef.current;
+      const formatted = formatMarkdownTable(nextTable);
+      const safeStart = Math.max(0, Math.min(startOffset, doc.length));
+      const safeEnd = Math.max(safeStart, Math.min(endOffset, doc.length));
+      const nextDoc = doc.slice(0, safeStart) + formatted + doc.slice(safeEnd);
+
+      let nextPos = safeStart + 2;
+      if (targetRowIndex !== undefined || targetColIndex !== undefined) {
+        const fmtLines = formatted.split("\n");
+        const lineOffsetIdx =
+          targetRowIndex === undefined
+            ? 0
+            : targetRowIndex === -1
+              ? 0
+              : targetRowIndex === -2
+                ? 1
+                : Math.min(fmtLines.length - 1, Math.max(2, targetRowIndex + 2));
+        let acc = safeStart;
+        for (let i = 0; i < lineOffsetIdx; i += 1) {
+          acc += fmtLines[i].length + 1;
+        }
+        const targetLine = fmtLines[lineOffsetIdx] ?? "";
+        const colIdx = Math.max(0, targetColIndex ?? 0);
+        let pipeCount = 0;
+        let colPos = 2;
+        for (let c = 0; c < targetLine.length; c += 1) {
+          if (targetLine[c] === "|" && targetLine[c - 1] !== "\\") {
+            if (pipeCount === colIdx) {
+              colPos = Math.min(targetLine.length, c + 2);
+              break;
+            }
+            pipeCount += 1;
+          }
+        }
+        nextPos = Math.min(nextDoc.length, acc + colPos);
+      }
+
+      applyTextEdit(
+        {
+          value: nextDoc,
+          selectionStart: nextPos,
+          selectionEnd: nextPos,
+        },
+        view ?? undefined,
+      );
+    },
+    [activeEditorRef, applyTextEdit],
+  );
+
+  const handleFormatAllTables = useCallback(() => {
+    const view = activeEditorRef.current?.view;
+    const doc = view ? view.state.doc.toString() : lfValueRef.current;
+    const res = formatAllMarkdownTables(doc);
+    if (res.text !== doc) {
+      const pos = view ? Math.min(view.state.selection.main.head, res.text.length) : 0;
+      applyTextEdit({ value: res.text, selectionStart: pos, selectionEnd: pos }, view ?? undefined);
+    }
+  }, [activeEditorRef, applyTextEdit]);
 
   const handleFoldAll = useCallback(() => {
     const view = activeEditorRef.current?.view;
@@ -1131,8 +1412,8 @@ export function MarkdownEditor({
           void pasteCb({ base64Data, ext }).then((relSrc) => {
             if (!relSrc || filePathRef.current !== originFilePath) return;
             const liveView = activeEditorRef.current?.view;
-            const currentVal = liveView ? liveView.state.doc.toString() : valueRef.current;
-            const markdownImg = `![${tRef.current("截图")}](${relSrc})`;
+            const currentVal = liveView ? liveView.state.doc.toString() : lfValueRef.current;
+            const markdownImg = `![${escapeMarkdownAlt(tRef.current("截图"))}](${formatMarkdownImageDestination(relSrc)})`;
             const safeStart = Math.min(start, currentVal.length);
             const safeEnd = Math.min(end, currentVal.length);
             const nextValue =
@@ -1151,6 +1432,160 @@ export function MarkdownEditor({
         reader.readAsDataURL(file);
         return true;
       },
+      drop: (event, view) => {
+        const pasteCb = onPasteImageRef.current;
+        if (!pasteCb || !event.dataTransfer) return false;
+        const files = Array.from(event.dataTransfer.files ?? []).filter((f) =>
+          f.type.startsWith("image/"),
+        );
+        if (files.length === 0) return false;
+        event.preventDefault();
+        const initialDropPos =
+          view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.from;
+        const originFilePath = filePathRef.current;
+
+        const readAsBase64 = (file: File) =>
+          new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const result = typeof reader.result === "string" ? reader.result : "";
+              const commaIdx = result.indexOf(",");
+              resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : "");
+            };
+            reader.onerror = () => resolve("");
+            reader.readAsDataURL(file);
+          });
+
+        void (async () => {
+          const snippets: string[] = [];
+          for (const file of files) {
+            if (filePathRef.current !== originFilePath) return;
+            const extMatch = file.type.match(/^image\/([a-z0-9+.-]+)$/i);
+            const rawExt = (extMatch?.[1] ?? "png").toLowerCase();
+            const ext = rawExt === "jpeg" ? "jpg" : rawExt.includes("svg") ? "svg" : rawExt;
+            const base64Data = await readAsBase64(file);
+            if (!base64Data) continue;
+            const relSrc = await pasteCb({ base64Data, ext });
+            if (!relSrc || filePathRef.current !== originFilePath) return;
+            const altName = escapeMarkdownAlt(file.name.replace(/\.[^.]+$/, "") || tRef.current("截图"));
+            snippets.push(`![${altName}](${formatMarkdownImageDestination(relSrc)})`);
+          }
+          if (snippets.length === 0 || filePathRef.current !== originFilePath) return;
+          const liveView = activeEditorRef.current?.view;
+          const currentVal = liveView ? liveView.state.doc.toString() : lfValueRef.current;
+          const insertion = `${snippets.join("\n")}\n`;
+          const safePos = Math.min(initialDropPos, currentVal.length);
+          const nextValue = currentVal.slice(0, safePos) + insertion + currentVal.slice(safePos);
+          applyTextEditRef.current(
+            {
+              value: nextValue,
+              selectionStart: safePos + insertion.length,
+              selectionEnd: safePos + insertion.length,
+            },
+            liveView ?? undefined,
+          );
+        })();
+        return true;
+      },
+    });
+
+    const linkAutocomplete = autocompletion({
+      activateOnTyping: true,
+      override: [
+        (context: CompletionContext): CompletionResult | null => {
+          const line = context.state.doc.lineAt(context.pos);
+          const col = context.pos - line.from;
+          const textBefore = line.text.slice(0, col);
+          const textAfter = line.text.slice(col);
+
+          const wikiMatch = textBefore.match(/\[\[([^[\]]*)$/);
+          if (wikiMatch) {
+            const query = wikiMatch[1];
+            const from = context.pos - query.length;
+            const tree = workspaceTreeRef.current;
+            const rootDir = workspaceRootRef.current;
+            const closeSuffix = textAfter.startsWith("]]") ? "" : textAfter.startsWith("]") ? "]" : "]]";
+            const options: Completion[] = [];
+
+            if (query.startsWith("#")) {
+              const headings = extractMdHeadingsWithSlug(context.state.doc.toString());
+              for (const h of headings) {
+                options.push({
+                  label: `#${h.text}`,
+                  apply: `#${h.text}${closeSuffix}`,
+                  type: "keyword",
+                  detail: `H${h.level}`,
+                });
+              }
+              return options.length > 0 ? { from, options, validFor: /^#[^[\]]*$/ } : null;
+            }
+            if (tree) {
+              const mdFiles = listWorkspaceMarkdownFiles(tree);
+              const stemCounts = new Map<string, number>();
+              for (const f of mdFiles) {
+                const stem = f.name.replace(/\.(md|markdown)$/i, "").toLowerCase();
+                stemCounts.set(stem, (stemCounts.get(stem) ?? 0) + 1);
+              }
+              for (const f of mdFiles) {
+                const stem = f.name.replace(/\.(md|markdown)$/i, "");
+                const rel = rootDir ? relativePath(rootDir, f.path).replace(/\\/g, "/") : f.name;
+                const isDup = (stemCounts.get(stem.toLowerCase()) ?? 0) > 1;
+                const wikiTarget = isDup ? rel.replace(/\.(md|markdown)$/i, "") : stem;
+                options.push({
+                  label: wikiTarget,
+                  apply: `${wikiTarget}${closeSuffix}`,
+                  type: "file",
+                  detail: rel,
+                });
+              }
+            }
+            return options.length > 0 ? { from, options, validFor: /^[^[\]#]*$/ } : null;
+          }
+
+          const mdLinkMatch = textBefore.match(/\]\(([^()]*)$/);
+          if (mdLinkMatch) {
+            const query = mdLinkMatch[1];
+            const from = context.pos - query.length;
+            const closeSuffix = textAfter.startsWith(")") ? "" : ")";
+            const options: Completion[] = [];
+            if (query.startsWith("#")) {
+              const headings = extractMdHeadingsWithSlug(context.state.doc.toString());
+              for (const h of headings) {
+                options.push({
+                  label: `#${h.slug || h.text}`,
+                  apply: `#${h.slug || h.text}${closeSuffix}`,
+                  type: "keyword",
+                  detail: h.text,
+                });
+              }
+              return options.length > 0 ? { from, options, validFor: /^#[^()]*$/ } : null;
+            }
+            if (workspaceTreeRef.current && workspaceRootRef.current) {
+              const mdFiles = listWorkspaceMarkdownFiles(workspaceTreeRef.current);
+              const activePath = filePathRef.current;
+              for (const f of mdFiles) {
+                const relFromRoot = relativePath(workspaceRootRef.current, f.path).replace(/\\/g, "/");
+                const relTarget = activePath ? relativePosixPath(activePath, f.path) : relFromRoot;
+                const safeTarget = formatMarkdownImageDestination(relTarget);
+                options.push({
+                  label: relTarget,
+                  apply: `${safeTarget}${closeSuffix}`,
+                  type: "file",
+                  detail: relFromRoot,
+                });
+              }
+            }
+            return options.length > 0 ? { from, options, validFor: /^[^()#]*$/ } : null;
+          }
+          return null;
+        },
+      ],
+    });
+
+    const cursorTracker = EditorView.updateListener.of((update) => {
+      if (update.selectionSet || update.docChanged) {
+        setCursorOffset(update.state.selection.main.head);
+      }
     });
 
     const exts = [
@@ -1160,6 +1595,8 @@ export function MarkdownEditor({
         "aria-label": editorLabel,
         "data-editor-kind": "markdown-cm",
       }),
+      linkAutocomplete,
+      cursorTracker,
       domHandlers,
     ];
     if (wordWrap) {
@@ -1167,6 +1604,39 @@ export function MarkdownEditor({
     }
     return exts;
   }, [activeEditorRef, t, wordWrap]);
+
+  const cmBasicSetup = useMemo(
+    () => ({
+      lineNumbers: showLineNumbers,
+      foldGutter: true,
+      highlightActiveLine: true,
+      highlightActiveLineGutter: showLineNumbers,
+      bracketMatching: true,
+      closeBrackets: true,
+      autocompletion: false,
+      searchKeymap: false,
+      indentOnInput: true,
+    }),
+    [showLineNumbers],
+  );
+
+  const handleCmCreateEditor = useCallback((view: EditorView) => {
+    lastLocalDocRef.current = view.state.doc.toString();
+    setCmReadyTick((n) => n + 1);
+  }, []);
+
+  const handleCmChange = useCallback(
+    (nextLf: string) => {
+      if (nextLf === lastLocalDocRef.current && nextLf === lfValueRef.current) return;
+      lastLocalDocRef.current = nextLf;
+      emitWithLineEnding(nextLf);
+    },
+    [emitWithLineEnding],
+  );
+
+  const handleToggleTask = useCallback((idx: number) => {
+    onChangeRef.current(toggleTaskListCheckbox(valueRef.current, idx));
+  }, []);
 
   return (
     <div ref={containerRef} className={`markdown-stage is-${viewMode}`}>
@@ -1277,6 +1747,15 @@ export function MarkdownEditor({
               >
                 <Table2 size={13.5} strokeWidth={2} />
               </button>
+              <button
+                type="button"
+                className="md-fmt-btn"
+                title={t("一键对齐全部表格（CJK 等宽）")}
+                aria-label={t("对齐全部表格")}
+                onClick={handleFormatAllTables}
+              >
+                <Sparkles size={13} strokeWidth={2} />
+              </button>
             </div>
             <div className="md-toolbar-group is-right">
               <button
@@ -1321,36 +1800,170 @@ export function MarkdownEditor({
             </div>
           </div>
 
+          {activeMdTable && (
+            <div className="md-table-context-bar" role="toolbar" aria-label={t("表格快捷工具")}>
+              <span className="md-table-ctx-badge">
+                <Table2 size={12} strokeWidth={2} />
+                <span>
+                  {t("表格")} {activeMdTable.table.rows.length}×{activeMdTable.table.headers.length}
+                </span>
+              </span>
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={() =>
+                  replaceTableRange(
+                    activeMdTable.startOffset,
+                    activeMdTable.endOffset,
+                    activeMdTable.table,
+                    activeMdTable.activeRowIndex,
+                    activeMdTable.activeColIndex,
+                  )
+                }
+              >
+                {t("对齐此表")}
+              </button>
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={() => {
+                  const targetRow =
+                    activeMdTable.activeRowIndex < 0 ? 0 : activeMdTable.activeRowIndex + 1;
+                  replaceTableRange(
+                    activeMdTable.startOffset,
+                    activeMdTable.endOffset,
+                    insertMdTableRow(activeMdTable.table, activeMdTable.activeRowIndex, "below"),
+                    targetRow,
+                    activeMdTable.activeColIndex,
+                  );
+                }}
+              >
+                <Plus size={11.5} strokeWidth={2} />
+                <span>{t("行")}</span>
+              </button>
+              <button
+                type="button"
+                className="tool-btn"
+                disabled={activeMdTable.table.rows.length <= 1 || activeMdTable.activeRowIndex < 0}
+                onClick={() =>
+                  replaceTableRange(
+                    activeMdTable.startOffset,
+                    activeMdTable.endOffset,
+                    deleteMdTableRow(activeMdTable.table, activeMdTable.activeRowIndex),
+                    Math.max(0, activeMdTable.activeRowIndex - 1),
+                    activeMdTable.activeColIndex,
+                  )
+                }
+              >
+                <Trash2 size={11.5} strokeWidth={2} />
+                <span>{t("删行")}</span>
+              </button>
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={() =>
+                  replaceTableRange(
+                    activeMdTable.startOffset,
+                    activeMdTable.endOffset,
+                    insertMdTableColumn(
+                      activeMdTable.table,
+                      activeMdTable.activeColIndex,
+                      "right",
+                      t("新列"),
+                    ),
+                    activeMdTable.activeRowIndex,
+                    activeMdTable.activeColIndex + 1,
+                  )
+                }
+              >
+                <Plus size={11.5} strokeWidth={2} />
+                <span>{t("列")}</span>
+              </button>
+              <button
+                type="button"
+                className="tool-btn"
+                disabled={activeMdTable.table.headers.length <= 1}
+                onClick={() =>
+                  replaceTableRange(
+                    activeMdTable.startOffset,
+                    activeMdTable.endOffset,
+                    deleteMdTableColumn(activeMdTable.table, activeMdTable.activeColIndex),
+                    activeMdTable.activeRowIndex,
+                    Math.max(0, activeMdTable.activeColIndex - 1),
+                  )
+                }
+              >
+                <Trash2 size={11.5} strokeWidth={2} />
+                <span>{t("删列")}</span>
+              </button>
+              <span className="topbar-divider" aria-hidden="true" />
+              {(
+                [
+                  ["left", AlignLeft, t("左对齐")],
+                  ["center", AlignCenter, t("居中对齐")],
+                  ["right", AlignRight, t("右对齐")],
+                ] as Array<[MdTableAlign, typeof AlignLeft, string]>
+              ).map(([align, Icon, label]) => (
+                <button
+                  key={align}
+                  type="button"
+                  className={`md-fmt-btn ${
+                    activeMdTable.table.alignments[activeMdTable.activeColIndex] === align
+                      ? "is-active"
+                      : ""
+                  }`}
+                  title={label}
+                  aria-label={label}
+                  onClick={() =>
+                    replaceTableRange(
+                      activeMdTable.startOffset,
+                      activeMdTable.endOffset,
+                      setMdTableColumnAlign(
+                        activeMdTable.table,
+                        activeMdTable.activeColIndex,
+                        align,
+                      ),
+                      activeMdTable.activeRowIndex,
+                      activeMdTable.activeColIndex,
+                    )
+                  }
+                >
+                  <Icon size={12.5} strokeWidth={2} />
+                </button>
+              ))}
+              <button
+                type="button"
+                className="tool-btn is-active"
+                onClick={() =>
+                  setTableModalDraft({
+                    startOffset: activeMdTable.startOffset,
+                    endOffset: activeMdTable.endOffset,
+                    table: {
+                      headers: [...activeMdTable.table.headers],
+                      alignments: [...activeMdTable.table.alignments],
+                      rows: activeMdTable.table.rows.map((r) => [...r]),
+                    },
+                  })
+                }
+              >
+                {t("可视化编辑")}
+              </button>
+            </div>
+          )}
+
           <div className="source-editor-body">
             <CodeMirror
               key={filePath ?? "markdown-doc"}
               ref={activeEditorRef}
-              value={value}
+              value={lfValue}
               height="100%"
               className={`markdown-cm-editor ${showLineNumbers ? "has-line-numbers" : "no-line-numbers"}`}
               theme="none"
               placeholder={t("开始输入内容…")}
               extensions={cmExtensions}
-              basicSetup={{
-                lineNumbers: showLineNumbers,
-                foldGutter: true,
-                highlightActiveLine: true,
-                highlightActiveLineGutter: showLineNumbers,
-                bracketMatching: true,
-                closeBrackets: true,
-                autocompletion: false,
-                searchKeymap: false,
-                indentOnInput: true,
-              }}
-              onCreateEditor={(view) => {
-                lastLocalDocRef.current = view.state.doc.toString();
-                setCmReadyTick((n) => n + 1);
-              }}
-              onChange={(nextVal) => {
-                if (nextVal === lastLocalDocRef.current && nextVal === valueRef.current) return;
-                lastLocalDocRef.current = nextVal;
-                onChange(nextVal);
-              }}
+              basicSetup={cmBasicSetup}
+              onCreateEditor={handleCmCreateEditor}
+              onChange={handleCmChange}
             />
           </div>
         </div>
@@ -1383,7 +1996,7 @@ export function MarkdownEditor({
               filePath={filePath}
               onOpenLink={onOpenLink}
               onOpenImage={onOpenImage}
-              onToggleTask={(idx) => onChange(toggleTaskListCheckbox(value, idx))}
+              onToggleTask={handleToggleTask}
               searchHighlight={searchHighlight}
               onPreviewMatchCount={onPreviewMatchCount}
               t={t}
@@ -1444,8 +2057,230 @@ export function MarkdownEditor({
               ) : (
                 <div className="outline-empty">{t("暂无标题")}</div>
               )}
+
+              {filePath && workspaceTree && (
+                <div className="md-backlinks-section">
+                  <button
+                    type="button"
+                    className="md-backlinks-header"
+                    onClick={() => setBacklinksOpen((v) => !v)}
+                  >
+                    {backlinksOpen ? (
+                      <ChevronDown size={12.5} strokeWidth={2} />
+                    ) : (
+                      <ChevronRight size={12.5} strokeWidth={2} />
+                    )}
+                    <span>
+                      {t("反向链接")} ({backlinks.length})
+                    </span>
+                  </button>
+                  {backlinksOpen && (
+                    <div className="md-backlinks-list">
+                      {backlinks.length === 0 ? (
+                        <div className="md-backlinks-empty">
+                          {t("暂无其他文档链接到本篇")}
+                        </div>
+                      ) : (
+                        backlinks.map((hit) => (
+                          <button
+                            key={hit.sourcePath}
+                            type="button"
+                            className="md-backlink-item"
+                            title={hit.excerpt}
+                            onClick={() => onOpenBacklink?.(hit.sourcePath, hit.line)}
+                          >
+                            <span className="md-backlink-name">{hit.sourceName}</span>
+                            <span className="md-backlink-line">L{hit.line}</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </aside>
+        </div>
+      )}
+
+      {tableModalDraft && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTableModalDraft(null);
+          }}
+        >
+          <div
+            className="modal-card md-table-editor-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("Markdown 表格可视化编辑")}
+          >
+            <div className="csv-modal-header">
+              <div className="csv-modal-title">
+                <Table2 size={15} strokeWidth={2} />
+                <h3>{t("Markdown 表格可视化编辑")}</h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t("关闭")}
+                onClick={() => setTableModalDraft(null)}
+              >
+                <X size={15} strokeWidth={2} />
+              </button>
+            </div>
+            <div className="md-table-editor-body">
+              <div className="md-table-editor-actions">
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() =>
+                    setTableModalDraft((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            table: insertMdTableRow(prev.table, prev.table.rows.length - 1, "below"),
+                          }
+                        : null,
+                    )
+                  }
+                >
+                  <Plus size={12.5} strokeWidth={2} />
+                  <span>{t("添加行")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() =>
+                    setTableModalDraft((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            table: insertMdTableColumn(
+                              prev.table,
+                              prev.table.headers.length - 1,
+                              "right",
+                              t("新列"),
+                            ),
+                          }
+                        : null,
+                    )
+                  }
+                >
+                  <Plus size={12.5} strokeWidth={2} />
+                  <span>{t("新增列")}</span>
+                </button>
+              </div>
+              <div className="md-table-editor-grid-wrap">
+                <table className="md-table-editor-grid">
+                  <thead>
+                    <tr>
+                      {tableModalDraft.table.headers.map((header, cIdx) => (
+                        <th key={cIdx}>
+                          <div className="md-table-th-cell">
+                            <input
+                              type="text"
+                              className="md-table-cell-input is-header"
+                              value={header}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setTableModalDraft((prev) => {
+                                  if (!prev) return null;
+                                  const headers = [...prev.table.headers];
+                                  headers[cIdx] = val;
+                                  return { ...prev, table: { ...prev.table, headers } };
+                                });
+                              }}
+                            />
+                            {tableModalDraft.table.headers.length > 1 && (
+                              <button
+                                type="button"
+                                className="icon-btn icon-btn-sm"
+                                title={t("删列")}
+                                onClick={() =>
+                                  setTableModalDraft((prev) =>
+                                    prev ? { ...prev, table: deleteMdTableColumn(prev.table, cIdx) } : null,
+                                  )
+                                }
+                              >
+                                <X size={11} strokeWidth={2} />
+                              </button>
+                            )}
+                          </div>
+                        </th>
+                      ))}
+                      <th className="md-table-op-col" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tableModalDraft.table.rows.map((row, rIdx) => (
+                      <tr key={rIdx}>
+                        {row.map((cell, cIdx) => (
+                          <td key={cIdx}>
+                            <input
+                              type="text"
+                              className="md-table-cell-input"
+                              value={cell}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setTableModalDraft((prev) => {
+                                  if (!prev) return null;
+                                  const rows = prev.table.rows.map((r, ri) =>
+                                    ri === rIdx ? r.map((v, ci) => (ci === cIdx ? val : v)) : r,
+                                  );
+                                  return { ...prev, table: { ...prev.table, rows } };
+                                });
+                              }}
+                            />
+                          </td>
+                        ))}
+                        <td className="md-table-op-col">
+                          <button
+                            type="button"
+                            className="icon-btn icon-btn-sm"
+                            disabled={tableModalDraft.table.rows.length <= 1}
+                            title={t("删行")}
+                            onClick={() =>
+                              setTableModalDraft((prev) =>
+                                prev ? { ...prev, table: deleteMdTableRow(prev.table, rIdx) } : null,
+                              )
+                            }
+                          >
+                            <Trash2 size={12} strokeWidth={1.9} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="csv-modal-footer">
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => setTableModalDraft(null)}
+              >
+                {t("取消")}
+              </button>
+              <button
+                type="button"
+                className="btn primary sm"
+                onClick={() => {
+                  replaceTableRange(
+                    tableModalDraft.startOffset,
+                    tableModalDraft.endOffset,
+                    tableModalDraft.table,
+                  );
+                  setTableModalDraft(null);
+                }}
+              >
+                {t("写回 Markdown")}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

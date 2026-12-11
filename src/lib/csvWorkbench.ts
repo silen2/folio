@@ -1,5 +1,8 @@
 import Papa from "papaparse";
 import type { CsvGridRow, CsvTable } from "../types/workspace";
+import { validateGodotBbcodeTags } from "./bbcode";
+
+export { validateGodotBbcodeTags };
 
 let generatedRowSeq = 1;
 
@@ -142,11 +145,14 @@ export function smartIncrementCellValue(raw: string): string {
   const match = /^(.*?)(\d+)$/.exec(trimmed);
   if (!match) return raw;
   const [, prefix, digits] = match;
-  const num = Number(digits);
-  if (!Number.isSafeInteger(num)) return raw;
-  const step = num >= 10 && num % 10 === 0 ? 10 : 1;
-  const nextNum = String(num + step).padStart(digits.length, "0");
-  return `${prefix}${nextNum}`;
+  try {
+    const num = BigInt(digits);
+    const step = num >= 10n && num % 10n === 0n ? 10n : 1n;
+    const nextNum = (num + step).toString().padStart(digits.length, "0");
+    return `${prefix}${nextNum}`;
+  } catch {
+    return raw;
+  }
 }
 
 export function cloneCsvRowAt(table: CsvTable, rowIndex: number): CsvTable {
@@ -354,35 +360,7 @@ export function extractPlaceholders(text: string): string[] {
   return Array.from(found).sort();
 }
 
-const BBCODE_SELF_CLOSING = new Set(["img", "lb", "rb", "br", "hr"]);
-
-export function validateGodotBbcodeTags(text: string): string | null {
-  if (!text.includes("[")) return null;
-  const stack: string[] = [];
-  const tokenRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=[^\]]*|\s+[^\]]*)?\]/g;
-  let match: RegExpExecArray | null;
-  while ((match = tokenRe.exec(text)) !== null) {
-    const isClose = match[1] === "/";
-    const tag = match[2].toLowerCase();
-    if (BBCODE_SELF_CLOSING.has(tag)) continue;
-    if (!isClose) {
-      stack.push(tag);
-    } else {
-      const top = stack.at(-1);
-      if (top === tag) {
-        stack.pop();
-      } else if (stack.includes(tag)) {
-        return `[/${tag}]`;
-      } else {
-        return `[/${tag}]`;
-      }
-    }
-  }
-  if (stack.length > 0) {
-    return `[${stack[stack.length - 1]}]`;
-  }
-  return null;
-}
+// validateGodotBbcodeTags is re-exported from ./bbcode (unified Godot RichTextLabel whitelist)
 
 export function analyzeLocalizationCsv(
   table: CsvTable,
@@ -1155,4 +1133,191 @@ export function computeCsvTableDiff(
     modifiedRows,
     modifiedCells,
   };
+}
+
+/* ============================================================================
+   7. SQL IN (...) Formatter, Excel Fill Down, Incremental Patch Undo & Col Widths
+   ============================================================================ */
+
+export interface SqlInResult {
+  sql: string;
+  count: number;
+  isNumeric: boolean;
+}
+
+export function formatColumnAsSqlInClause(
+  rows: CsvGridRow[],
+  colKey: string,
+  options?: { deduplicate?: boolean; columnName?: string },
+): SqlInResult {
+  const deduplicate = options?.deduplicate ?? true;
+  const seen = new Set<string>();
+  const values: string[] = [];
+
+  for (const row of rows) {
+    const raw = (row[colKey] ?? "").trim();
+    if (!raw || isSqlNullCell(raw)) continue;
+    if (deduplicate) {
+      if (seen.has(raw)) continue;
+      seen.add(raw);
+    }
+    values.push(raw);
+  }
+
+  if (values.length === 0) {
+    return { sql: "", count: 0, isNumeric: false };
+  }
+
+  // Numeric unless a value has leading zeros like "00123" or non-numeric chars;
+  // 16-20 digit Snowflake BIGINT IDs stay unquoted exact SQL numeric literals!
+  const allNumeric = values.every((v) => /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(v));
+  const formatted = values.map((v) => (allNumeric ? v : `'${v.replace(/'/g, "''")}'`));
+  const clause = `IN (${formatted.join(", ")})`;
+  const prefix = options?.columnName?.trim()
+    ? `${formatSqlIdentifier(options.columnName.trim())} `
+    : "";
+
+  return {
+    sql: `${prefix}${clause}`,
+    count: values.length,
+    isNumeric: allNumeric,
+  };
+}
+
+export interface CsvCellPatch {
+  rowId: string;
+  colKey: string;
+  before: string;
+  after: string;
+}
+
+export type CsvHistoryEntry =
+  | { kind: "cells"; patches: CsvCellPatch[] }
+  | { kind: "snapshot"; before: CsvTable; after: CsvTable };
+
+export function applyCsvHistoryEntry(
+  table: CsvTable,
+  entry: CsvHistoryEntry,
+  direction: "undo" | "redo",
+): CsvTable {
+  if (entry.kind === "snapshot") {
+    return cloneCsvTable(direction === "undo" ? entry.before : entry.after);
+  }
+  if (entry.patches.length === 0) return table;
+  const byRow = new Map<string, CsvCellPatch[]>();
+  for (const patch of entry.patches) {
+    const list = byRow.get(patch.rowId);
+    if (list) list.push(patch);
+    else byRow.set(patch.rowId, [patch]);
+  }
+  const nextRows = table.rows.map((row) => {
+    const list = byRow.get(row.__rowId);
+    if (!list) return row;
+    const copy: CsvGridRow = { ...row };
+    for (const p of list) {
+      copy[p.colKey] = direction === "undo" ? p.before : p.after;
+    }
+    return copy;
+  });
+  return { ...table, rows: nextRows };
+}
+
+export function fillDownCsvCells(
+  table: CsvTable,
+  targetRowIndices: number[],
+  colKey: string,
+): { table: CsvTable; patches: CsvCellPatch[]; updatedCount: number } {
+  if (!table.keys.includes(colKey) || targetRowIndices.length === 0 || table.rows.length === 0) {
+    return { table, patches: [], updatedCount: 0 };
+  }
+  const uniqueSorted = [...new Set(targetRowIndices)]
+    .filter((i) => i >= 0 && i < table.rows.length)
+    .sort((a, b) => a - b);
+  if (uniqueSorted.length === 0) return { table, patches: [], updatedCount: 0 };
+
+  let sourceValue: string;
+  let applyIndices: number[];
+
+  if (uniqueSorted.length === 1) {
+    const idx = uniqueSorted[0];
+    if (idx === 0) return { table, patches: [], updatedCount: 0 };
+    sourceValue = table.rows[idx - 1][colKey] ?? "";
+    applyIndices = [idx];
+  } else {
+    // Excel Ctrl+D multi-row selection: top selected row fills all selected rows below it
+    sourceValue = table.rows[uniqueSorted[0]][colKey] ?? "";
+    applyIndices = uniqueSorted.slice(1);
+  }
+
+  const applySet = new Set(applyIndices);
+  const patches: CsvCellPatch[] = [];
+  const nextRows = table.rows.map((row, idx) => {
+    if (!applySet.has(idx)) return row;
+    const before = row[colKey] ?? "";
+    if (before === sourceValue) return row;
+    patches.push({ rowId: row.__rowId, colKey, before, after: sourceValue });
+    return { ...row, [colKey]: sourceValue };
+  });
+
+  return {
+    table: patches.length > 0 ? { ...table, rows: nextRows } : table,
+    patches,
+    updatedCount: patches.length,
+  };
+}
+
+const CSV_COL_WIDTHS_STORAGE_KEY = "folio.csv-col-widths.v1";
+const MAX_STORED_WIDTH_FILES = 60;
+
+type StoredWidthMap = Record<string, Record<string, number>>;
+
+function readStoredWidthMap(): StoredWidthMap {
+  try {
+    const raw = window.localStorage.getItem(CSV_COL_WIDTHS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as StoredWidthMap;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {};
+}
+
+export function loadCsvColumnWidths(fileKey?: string): Record<string, number> {
+  if (!fileKey) return {};
+  const map = readStoredWidthMap();
+  const entry = map[fileKey.toLowerCase()];
+  return entry && typeof entry === "object" ? { ...entry } : {};
+}
+
+export function saveCsvColumnWidths(fileKey: string | undefined, widths: Record<string, number>): void {
+  if (!fileKey) return;
+  try {
+    const map = readStoredWidthMap();
+    const norm = fileKey.toLowerCase();
+    delete map[norm];
+    map[norm] = widths;
+    const keys = Object.keys(map);
+    if (keys.length > MAX_STORED_WIDTH_FILES) {
+      for (const stale of keys.slice(0, keys.length - MAX_STORED_WIDTH_FILES)) {
+        delete map[stale];
+      }
+    }
+    window.localStorage.setItem(CSV_COL_WIDTHS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearCsvColumnWidths(fileKey?: string): void {
+  if (!fileKey) return;
+  try {
+    const map = readStoredWidthMap();
+    delete map[fileKey.toLowerCase()];
+    window.localStorage.setItem(CSV_COL_WIDTHS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore
+  }
 }

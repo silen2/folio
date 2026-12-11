@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vitest";
+import { evaluateJsonPath } from "./json";
+import {
+  detectJsonDialect,
+  parseJsonFlexible,
+  serializeJsonFlexible,
+  stripJsoncCommentsAndTrailingCommas,
+} from "./jsonFormats";
+
+describe("JSONL / NDJSON / JSONC formats & full JSONPath query engine", () => {
+  it("parses and roundtrips JSONL / NDJSON logs including partial invalid-line reporting", () => {
+    const raw = [
+      '{"id": 1, "level": "INFO", "cost": 120}',
+      '{"id": 2, "level": "ERROR", "cost": 880}',
+      "{broken line",
+      '{"id": 3, "level": "WARN", "cost": 310}',
+    ].join("\n");
+
+    expect(detectJsonDialect("events.jsonl", raw)).toBe("jsonl");
+    const parsed = parseJsonFlexible(raw, "events.jsonl");
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.dialect).toBe("jsonl");
+    expect(parsed.lineCount).toBe(4);
+    expect(parsed.invalidLines).toHaveLength(1);
+    expect(parsed.invalidLines?.[0].line).toBe(3);
+    expect(parsed.data).toHaveLength(3);
+
+    const out = serializeJsonFlexible(raw, parsed.data, "jsonl");
+    expect(out.split("\n")).toHaveLength(3);
+    expect(JSON.parse(out.split("\n")[1]).level).toBe("ERROR");
+  });
+
+  it("strips JSONC comments and trailing commas without corrupting URLs inside strings", () => {
+    const jsonc = `{
+      // Single line comment
+      "endpoint": "https://api.example.com//v1",
+      /* Multi-line
+         comment */
+      "enabled": true,
+    }`;
+    expect(detectJsonDialect("tsconfig.jsonc", jsonc)).toBe("jsonc");
+    const stripped = stripJsoncCommentsAndTrailingCommas(jsonc);
+    const parsed = JSON.parse(stripped);
+    expect(parsed.endpoint).toBe("https://api.example.com//v1");
+    expect(parsed.enabled).toBe(true);
+  });
+
+  it("evaluates recursive descent ($..), slices, unions, filter predicates, and regex in JSONPath", () => {
+    const sample = {
+      hits: {
+        hits: [
+          { _id: "1", _source: { speaker: "hero", cost: 120, status: "OK" } },
+          { _id: "2", _source: { speaker: "boss", cost: 920, status: "FAILED" } },
+          { _id: "3", _source: { speaker: "npc", cost: 550, status: "FAILED" } },
+          { _id: "4", _source: { speaker: "hero", cost: 40, status: "OK", error: "timeout" } },
+        ],
+      },
+    };
+
+    // Recursive descent
+    const speakers = evaluateJsonPath(sample, "$..speaker");
+    expect(speakers.found).toBe(true);
+    expect(speakers.value).toEqual(["hero", "boss", "npc", "hero"]);
+
+    // Slice
+    const firstTwo = evaluateJsonPath(sample, "$.hits.hits[0:2]._id");
+    expect(firstTwo.value).toEqual(["1", "2"]);
+
+    const lastOne = evaluateJsonPath(sample, "$.hits.hits[-1]._id");
+    expect(lastOne.value).toBe("4");
+
+    // Union
+    const pick = evaluateJsonPath(sample, "$.hits.hits[0,3]._id");
+    expect(pick.value).toEqual(["1", "4"]);
+
+    // Compound filter predicate
+    const slowFailed = evaluateJsonPath(
+      sample,
+      "$.hits.hits[?(@._source.status == 'FAILED' && @._source.cost >= 600)]._id",
+    );
+    expect(slowFailed.found).toBe(true);
+    expect(slowFailed.value).toEqual(["2"]);
+
+    // Regex filter predicate
+    const heroLines = evaluateJsonPath(
+      sample,
+      "$.hits.hits[?(@._source.speaker =~ /^he/i)]._id",
+    );
+    expect(heroLines.value).toEqual(["1", "4"]);
+
+    // Truthy existence filter
+    const withErr = evaluateJsonPath(sample, "$.hits.hits[?(@._source.error)]._id");
+    expect(withErr.value).toEqual(["4"]);
+  });
+});

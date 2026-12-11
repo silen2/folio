@@ -3,6 +3,8 @@
              & Structured JSON Diff Engine
    ============================================================================ */
 
+import { isPlainObject } from "./jsonShared";
+
 export type JavaClassStyle = "lombok" | "record" | "pojo";
 export type JavaAnnotationStyle = "fastjson2" | "fastjson" | "jackson" | "none";
 
@@ -23,9 +25,7 @@ const JAVA_KEYWORDS = new Set([
   "throw", "throws", "transient", "try", "void", "volatile", "while", "record", "var",
 ]);
 
-function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return val !== null && typeof val === "object" && !Array.isArray(val);
-}
+// isPlainObject imported from ./jsonShared
 
 export function toPascalCase(raw: string): string {
   const words = raw

@@ -7,11 +7,12 @@ mod workspace;
 use tauri::{Emitter, Manager};
 use watcher::{unwatch_workspace, watch_workspace, WorkspaceWatcher};
 use workspace::{
-    create_workspace_entry, delete_workspace_entry, export_text_file, filter_existing_directories,
-    open_external_url, read_text_file, read_text_file_with_encoding, read_workspace_image,
-    rename_workspace_entry,
+    copy_image_to_workspace_assets, create_workspace_entry, delete_workspace_entry,
+    export_binary_file_base64, export_text_file, filter_existing_directories,
+    list_workspace_assets, open_external_url, read_binary_file_base64, read_text_file,
+    read_text_file_with_encoding, read_workspace_image, rename_workspace_entry,
     resolve_cli_targets, resolve_drop_target, reveal_in_explorer, save_workspace_image,
-    scan_workspace, search_workspace, startup_file, write_text_file,
+    scan_workspace, search_workspace, startup_file, write_binary_file_base64, write_text_file,
 };
 
 fn main() {
@@ -58,10 +59,15 @@ fn main() {
             unwatch_workspace,
             read_text_file,
             read_text_file_with_encoding,
+            read_binary_file_base64,
             read_workspace_image,
             save_workspace_image,
+            copy_image_to_workspace_assets,
+            list_workspace_assets,
             write_text_file,
+            write_binary_file_base64,
             export_text_file,
+            export_binary_file_base64,
             create_workspace_entry,
             rename_workspace_entry,
             delete_workspace_entry,

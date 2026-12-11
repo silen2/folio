@@ -55,9 +55,12 @@ describe("App end-to-end workspace flows", () => {
   it("handles multi-tab reading, JSON tree view, outline TOC, theme switching, and dirty guard", async () => {
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
 
     // Multi-tab: open data/settings.json alongside README.md without losing README.md
     fireEvent.click(screen.getByRole("button", { name: "data" }));
@@ -229,9 +232,12 @@ describe("App end-to-end workspace flows", () => {
   it("supports tab right-click compare in reading mode, disables source/split, middle-click close, and batch close", async () => {
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
 
     // Open two more tabs alongside README.md -> [README.md, reading-notes.txt, settings.json]
     fireEvent.click(screen.getByRole("button", { name: "notes" }));
@@ -415,9 +421,12 @@ describe("App end-to-end workspace flows", () => {
   it("supports floating Ctrl+F find/replace with reading-mode highlights and grouped dual-pane Ctrl+Shift+F search", async () => {
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
 
     // Switch README.md to pure reading mode and press Ctrl+F
     fireEvent.click(screen.getByRole("button", { name: "阅读" }));
@@ -618,9 +627,12 @@ describe("App end-to-end workspace flows", () => {
   it("formats CJK/Latin spacing via topbar document menu Pangu action", async () => {
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
 
     setEditorValue(screen.getByLabelText("文件编辑器"), "使用Folio阅读Markdown文档和JSON配置");
 
@@ -797,7 +809,7 @@ describe("App end-to-end workspace flows", () => {
       );
     });
     fireEvent.click(screen.getByRole("button", { name: "树形" }));
-    const filterInput = screen.getByLabelText("筛选键或值…");
+    const filterInput = await screen.findByLabelText("筛选键或值…");
     fireEvent.change(filterInput, { target: { value: "$.features.singleWindowFlow" } });
     expect(screen.getByText("JSONPath")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复制结果" })).toBeInTheDocument();

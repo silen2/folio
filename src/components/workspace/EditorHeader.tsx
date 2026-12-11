@@ -4,6 +4,7 @@ import {
   BookOpen,
   ChevronRight,
   ClipboardCopy,
+  Clock,
   Code2,
   Columns2,
   Download,
@@ -79,9 +80,12 @@ export interface EditorHeaderProps {
   onFormatPangu?: () => void;
   onExportPdf?: () => void;
   onExportHtml?: () => void;
-  onCopyRichText?: () => void;
+  onCopyRichText?: (preset?: "tech" | "wechat" | "feishu") => void;
   onOpenShortcuts?: () => void;
   onOpenManual?: () => void;
+  onOpenLocalHistory?: () => void;
+  onOpenMdHealth?: () => void;
+  onInsertMdToc?: () => void;
   onExpandSidebar: () => void;
   onToggleMenu: () => void;
   onOpenSearch: () => void;
@@ -130,6 +134,9 @@ export function EditorHeader({
   onCopyRichText,
   onOpenShortcuts,
   onOpenManual,
+  onOpenLocalHistory,
+  onOpenMdHealth,
+  onInsertMdToc,
   onExpandSidebar,
   onToggleMenu,
   onOpenSearch,
@@ -180,20 +187,6 @@ export function EditorHeader({
   return (
     <header className="canvas-topbar">
       <div className="canvas-topbar-left">
-        {availableUpdateVersion && onOpenUpdateSettings && (
-          <button
-            type="button"
-            className="update-available-pill"
-            title={t("发现 Folio {version}，点击查看并静默更新", {
-              version: availableUpdateVersion,
-            })}
-            onClick={onOpenUpdateSettings}
-          >
-            <ArrowUpCircle size={13} strokeWidth={2.1} />
-            <span>v{availableUpdateVersion}</span>
-          </button>
-        )}
-
         {!sidebarVisible && (
           <>
             <button
@@ -614,24 +607,92 @@ export function EditorHeader({
                       </button>
                     )}
                     {onCopyRichText && (
-                      <button
-                        type="button"
-                        className="menu-item"
-                        onClick={() => {
-                          setDocMenuOpen(false);
-                          onCopyRichText();
-                        }}
-                      >
-                        <span className="menu-item-icon">
-                          <ClipboardCopy size={14} strokeWidth={1.85} />
-                        </span>
-                        <span className="menu-item-label">{t("复制为富文本")}</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="menu-item"
+                          onClick={() => {
+                            setDocMenuOpen(false);
+                            onCopyRichText("tech");
+                          }}
+                        >
+                          <span className="menu-item-icon">
+                            <ClipboardCopy size={14} strokeWidth={1.85} />
+                          </span>
+                          <span className="menu-item-label">{t("复制为富文本")}</span>
+                        </button>
+                        <div className="menu-preset-row" role="group" aria-label={t("富文本排版样式")}>
+                          {(
+                            [
+                              ["tech", t("技术风")],
+                              ["wechat", t("公众号")],
+                              ["feishu", t("飞书")],
+                            ] as const
+                          ).map(([preset, label]) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              className="menu-preset-pill"
+                              onClick={() => {
+                                setDocMenuOpen(false);
+                                onCopyRichText(preset);
+                              }}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </>
                     )}
                   </>
                 )}
 
               <div className="menu-separator" />
+              {onOpenLocalHistory && !compareMode && currentPath && (
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    setDocMenuOpen(false);
+                    onOpenLocalHistory();
+                  }}
+                >
+                  <span className="menu-item-icon">
+                    <Clock size={14} strokeWidth={1.85} />
+                  </span>
+                  <span className="menu-item-label">{t("本地修改历史…")}</span>
+                </button>
+              )}
+              {onInsertMdToc && !compareMode && fileKind === "md" && (
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    setDocMenuOpen(false);
+                    onInsertMdToc();
+                  }}
+                >
+                  <span className="menu-item-icon">
+                    <ListTree size={14} strokeWidth={1.85} />
+                  </span>
+                  <span className="menu-item-label">{t("插入 / 更新目录（TOC）")}</span>
+                </button>
+              )}
+              {onOpenMdHealth && !compareMode && fileKind === "md" && (
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    setDocMenuOpen(false);
+                    onOpenMdHealth();
+                  }}
+                >
+                  <span className="menu-item-icon">
+                    <Sparkles size={14} strokeWidth={1.85} />
+                  </span>
+                  <span className="menu-item-label">{t("文档链接与图片体检…")}</span>
+                </button>
+              )}
               {onOpenShortcuts && (
                 <button
                   type="button"

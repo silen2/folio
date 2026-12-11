@@ -130,3 +130,13 @@ Active whenever your cursor is inside the Markdown source editor:
 Open the top-right **`⋯` Document Menu** and click **Auto-Space CJK & Latin**:
 - Automatically inserts clean spaces between CJK characters and Latin letters/numbers across the document (for example, turning `使用Folio打开2026年报` into `使用 Folio 打开 2026 年报`).
 - **Syntax-aware protection**: Safely skips YAML frontmatter, fenced code blocks, inline code, KaTeX math blocks, and URLs.
+
+---
+
+## 5. Mermaid Pan/Zoom Export, CJK Table Tools, Knowledge Links & Health Audit
+
+- **Mermaid Fullscreen Pan/Zoom & SVG/PNG Export**: Click any rendered diagram (or **Fullscreen**) to wheel-zoom (`25%–500%`) and drag-pan, or export crisp **SVG** and 2x **HD PNG**.
+- **CJK-Aware Markdown Table Formatter & Visual Editor**: One-click **Align All Tables** (CJK double-width aware, skips code fences), contextual table quick-bar when cursor enters a table (align, add/delete rows & cols, column alignment), and a visual grid editor modal.
+- **Local Image Drag-and-Drop & Document Health Audit**: Drop local images onto Markdown to copy into `./assets/` and insert relative links automatically; open **Document Links & Assets Audit** from the `⋯` menu to inspect broken links, missing images, and unused orphan `./assets/` images (1-click move to Recycle Bin).
+- **`[[WikiLink]]`, Link/Heading Autocomplete & Backlinks**: Clickable `[[Doc#Heading|Alias]]` rendering, live `[[` and `](` workspace file/heading completion in CodeMirror, and a **Backlinks** section inside the Outline drawer.
+- **Auto TOC, Print Polish & Rich-Text Style Presets**: One-click **Insert / Update TOC**, standalone HTML export with sticky TOC sidebar, **Tech / WeChat / Feishu** rich-text copy presets, and clean PDF pagination guards.

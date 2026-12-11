@@ -179,7 +179,7 @@ describe("new Folio productivity enhancements", () => {
       found: true,
       value: [10, 20],
     });
-    expect(evaluateJsonPath(sampleData, "$.bad..syntax").error).toBe("JSONPath 语法无效");
+    expect(evaluateJsonPath(sampleData, "$.bad...syntax").error).toBe("JSONPath 语法无效");
     expect(evaluateJsonPath(sampleData, "plain keyword").active).toBe(false);
   });
 

@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { useData } from "vitepress";
 import { resolveDocLang, type DocLang } from "../i18n";
 
-type CatId = "all" | "tabs" | "search" | "view" | "tree" | "markdown" | "lightbox";
+type CatId = "all" | "tabs" | "search" | "view" | "tree" | "markdown" | "data" | "lightbox";
 
 interface LocalizedText {
   zh: string;
@@ -29,10 +29,11 @@ const CAT_LABELS: Record<CatId, LocalizedText> = {
   view: { zh: "阅读与视图", en: "Reading & View", ja: "閲覧と表示", ko: "읽기 및 보기" },
   tree: { zh: "侧边栏文件树", en: "Sidebar Tree", ja: "ファイルツリー", ko: "파일 트리" },
   markdown: { zh: "Markdown 写作", en: "Markdown Writing", ja: "Markdown 執筆", ko: "Markdown 작성" },
+  data: { zh: "JSON & CSV 工作台", en: "JSON & CSV Workbench", ja: "JSON・CSV ワークベンチ", ko: "JSON & CSV 워크벤치" },
   lightbox: { zh: "图片灯箱", en: "Image Lightbox", ja: "画像ライトボックス", ko: "이미지 라이트박스" },
 };
 
-const CAT_ORDER: CatId[] = ["all", "tabs", "search", "view", "tree", "markdown", "lightbox"];
+const CAT_ORDER: CatId[] = ["all", "tabs", "search", "view", "tree", "markdown", "data", "lightbox"];
 
 const UI: Record<
   DocLang,
@@ -486,6 +487,71 @@ const ITEMS: ShortcutDef[] = [
     tags: ["截图", "图片", "screenshot", "paste", "スクショ", "画像", "스크린샷"],
   },
   {
+    id: "md-wikilink",
+    category: "markdown",
+    label: { zh: "Wiki 双链与相对路径自动补全", en: "WikiLink & relative path autocomplete", ja: "Wiki リンク・相対パス補完", ko: "위키링크 및 상대 경로 자동 완성" },
+    keys: ["[[", "]("],
+    note: {
+      zh: "在 Markdown 源码区输入 [[ 补全工作区笔记与 #标题锚点，输入 ]( 补全本地文档与图片路径。",
+      en: "Type [[ for workspace note & #heading completions, or ]( for local doc and image paths.",
+      ja: "Markdown ソースで [[ を入力するとノートや #見出しを、]( でローカル文書・画像パスを補完します。",
+      ko: "Markdown 소스에서 [[ 입력 시 노트와 #제목 앵커를, ]( 입력 시 로컬 문서·이미지 경로를 자동 완성합니다.",
+    },
+    tags: ["双链", "wikilink", "补全", "autocomplete", "リンク", "위키링크"],
+  },
+  {
+    id: "csv-fill-down",
+    category: "data",
+    label: { zh: "CSV 选区向下填充（Excel 风格）", en: "CSV Fill Down selection", ja: "CSV 選択範囲を下方向へ一括入力", ko: "CSV 선택 영역 아래로 채우기" },
+    keys: ["Ctrl+D"],
+    note: {
+      zh: "在 CSV / Excel 表格中选中多行后按 Ctrl+D，将首行当前列的值一键填充至所有选中行。",
+      en: "Select multiple rows in CSV / Excel view and press Ctrl+D to copy the top cell downward.",
+      ja: "CSV / Excel テーブルで複数行を選択し Ctrl+D を押すと先頭行の値を下方向へ一括複製します。",
+      ko: "CSV / Excel 표에서 여러 행을 선택한 뒤 Ctrl+D를 누르면 첫 행 값을 아래 행들에 일괄 채웁니다.",
+    },
+    tags: ["csv", "excel", "填充", "fill", "一括入力", "채우기"],
+  },
+  {
+    id: "csv-paste-2d",
+    category: "data",
+    label: { zh: "CSV 二维区块粘贴", en: "CSV 2D spreadsheet paste", ja: "CSV 2 次元ブロック貼り付け", ko: "CSV 2차원 블록 붙여넣기" },
+    keys: ["Ctrl+V"],
+    note: {
+      zh: "从 Excel、Google Sheets 或数据库客户端复制多行多列区域后直接粘贴进表格，自动按需扩行。",
+      en: "Paste multi-row, multi-column ranges directly from Excel or DB clients with automatic row expansion.",
+      ja: "Excel や DB クライアントからコピーした複数行・複数列をそのまま貼り付け、必要に応じて行を追加します。",
+      ko: "Excel이나 DB 클라이언트에서 복사한 다중 행·열 범위를 바로 붙여넣고 필요 시 행을 자동 확장합니다.",
+    },
+    tags: ["csv", "excel", "粘贴", "paste", "貼り付け", "붙여넣기"],
+  },
+  {
+    id: "data-undo-redo",
+    category: "data",
+    label: { zh: "JSON 树/表与 CSV 表格撤销 / 重做", en: "Undo / Redo in JSON Tree/Table & CSV", ja: "JSON ツリー/表・CSV テーブルの元に戻す / やり直す", ko: "JSON 트리/표 및 CSV 표 실행 취소 / 다시 실행" },
+    keys: ["Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z"],
+    note: {
+      zh: "在 JSON 树形/表格视图与 CSV 表格视图中对任意原地编辑、清洗、增删行列均提供完整撤销栈。",
+      en: "Full undo/redo stack for in-place edits, batch cleaning, and row/column mutations across JSON & CSV views.",
+      ja: "JSON ツリー/テーブルおよび CSV テーブル内の編集・クレンジング・行列操作を自在に取り消せます。",
+      ko: "JSON 트리/테이블 및 CSV 표 뷰의 모든 편집·정제·행/열 변경에 완전한 실행 취소/다시 실행을 지원합니다.",
+    },
+    tags: ["undo", "redo", "撤销", "重做", "json", "csv", "元に戻す", "실행 취소"],
+  },
+  {
+    id: "json-nested-save",
+    category: "data",
+    label: { zh: "JSON 嵌套编辑器快捷保存", en: "Save nested JSON modal editor", ja: "ネスト JSON モーダルを即保存", ko: "중첩 JSON 모달 즉시 저장" },
+    keys: ["Ctrl+Enter"],
+    note: {
+      zh: "在 JSON 树形内嵌转义 JSON 弹窗或表格嵌套单元格编辑器中快速校验并回写。",
+      en: "Quickly validate and commit edits inside nested JSON string or cell modals.",
+      ja: "エスケープ JSON 展開モーダルやテーブル内ネスト編集ダイアログから即座に反映します。",
+      ko: "이스케이프 JSON 펼침 모달이나 표 중첩 셀 편집 창에서 빠르게 검증 후 반영합니다.",
+    },
+    tags: ["json", "nested", "modal", "嵌套", "保存", "저장"],
+  },
+  {
     id: "lightbox-zoom",
     category: "lightbox",
     label: { zh: "放大 / 缩小全屏图片", en: "Zoom lightbox image", ja: "ライトボックス画像を拡大 / 縮小", ko: "라이트박스 이미지 확대 / 축소" },
@@ -542,6 +608,7 @@ const categoryCounts = computed(() => {
     view: 0,
     tree: 0,
     markdown: 0,
+    data: 0,
     lightbox: 0,
   };
   for (const item of ITEMS) {

@@ -46,6 +46,7 @@ export const defaultTextTypeSettings: TextTypeSettings = {
   markdownSyncScroll: true,
   autoSave: false,
   autoSaveDelayMs: 1200,
+  allowRemoteSchema: false,
 };
 
 export const defaultGeneralSettings: GeneralSettings = {

@@ -7,6 +7,10 @@ import {
   renameJsonKeyAtPath,
   setJsonValueAtPath,
 } from "./jsonTools";
+import {
+  formatJsonPathSegment as formatPath,
+  isPlainObject,
+} from "./jsonShared";
 
 export type JsonTableSourceKind = "es-hits" | "array" | "dict" | "kv";
 
@@ -41,15 +45,7 @@ export interface JsonTableModel {
   rows: JsonTableRow[];
 }
 
-function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return val !== null && typeof val === "object" && !Array.isArray(val);
-}
-
-function formatPath(parent: string, seg: string | number): string {
-  if (typeof seg === "number") return `${parent}[${seg}]`;
-  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(seg)) return `${parent}.${seg}`;
-  return `${parent}[${JSON.stringify(seg)}]`;
-}
+// isPlainObject & formatPath imported from ./jsonShared
 
 function isEsHitsArray(arr: unknown[]): boolean {
   if (arr.length === 0) return false;

@@ -28,7 +28,9 @@ import {
 import type { FileNode, OpenTab } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { readTextFile } from "../../lib/desktop";
-import { evaluateJsonPath } from "../../lib/json";
+import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv } from "../../lib/json";
+import { parseJsonFlexible, serializeJsonFlexible } from "../../lib/jsonFormats";
+import { saveExportedTextFile } from "../../lib/desktop";
 import { normalizePathKey } from "../../lib/paths";
 import {
   addJsonObjectField,
@@ -77,6 +79,7 @@ import {
 
 export interface JsonTreeViewProps {
   value: string;
+  filePath?: string;
   onChange?: (nextValue: string) => void;
   onSwitchToCode: () => void;
   onExportCsv?: () => void;
@@ -574,6 +577,7 @@ interface TreeNodeProps {
   path: string;
   pathSegments: (string | number)[];
   depth: number;
+  renderChildren?: boolean;
   expanded: Set<string>;
   needle: string;
   showSemantics: boolean;
@@ -626,6 +630,7 @@ function JsonTreeNode({
   path,
   pathSegments,
   depth,
+  renderChildren = true,
   expanded,
   needle,
   showSemantics,
@@ -1206,7 +1211,9 @@ function JsonTreeNode({
         </div>
       </div>
 
-      {container && isExpanded && (entries.length > 0 || addingFieldPath === path) && (
+      {container &&
+        isExpanded &&
+        (renderChildren ? entries.length > 0 || addingFieldPath === path : addingFieldPath === path) && (
         <div className="json-tree-children">
           {addingFieldPath === path && !isArr && (
             <InlineAddFieldRow
@@ -1216,7 +1223,7 @@ function JsonTreeNode({
               t={t}
             />
           )}
-          {entries.map(([childKey, childVal]) => {
+          {renderChildren && entries.map(([childKey, childVal]) => {
             const childPath = formatJsonPath(path, childKey, isArr);
             if (needle && !subtreeMatchesQuery(childKey, childVal, needle)) {
               return null;
@@ -1275,6 +1282,7 @@ function JsonTreeNode({
 
 export function JsonTreeView({
   value,
+  filePath,
   onChange,
   onSwitchToCode,
   onExportCsv,
@@ -1307,6 +1315,26 @@ export function JsonTreeView({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const highlightTimerRef = useRef<number>();
+  const pendingJumpPathRef = useRef<string | null>(null);
+  const openTabsRef = useRef(openTabs);
+  openTabsRef.current = openTabs;
+  const jsoncWarnedRef = useRef(false);
+
+  // Reset per-file ephemeral UI state & undo/redo stacks when active file changes
+  useEffect(() => {
+    setUndoStack([]);
+    setRedoStack([]);
+    setEditingValuePath(null);
+    setEditingKeyPath(null);
+    setAddingFieldPath(null);
+    setEmbeddedTarget(null);
+    setEditingLoc(null);
+    setJumpHistory([]);
+    setHighlightedPath(undefined);
+    setTreeScrollTop(0);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    jsoncWarnedRef.current = false;
+  }, [filePath]);
 
   // Per-workspace CSV localization binding config
   const [csvConfig, setCsvConfig] = useState<CsvBindingConfig>(() =>
@@ -1361,7 +1389,7 @@ export function JsonTreeView({
     }
 
     const openMap = new Map<string, string>();
-    for (const tab of openTabs ?? []) {
+    for (const tab of openTabsRef.current ?? []) {
       openMap.set(normalizePathKey(tab.node.path), tab.content);
     }
 
@@ -1391,7 +1419,7 @@ export function JsonTreeView({
     return () => {
       cancelled = true;
     };
-  }, [boundCsvFiles, localReloadTick, openCsvFingerprint, openTabs, workspaceChangeTick]);
+  }, [boundCsvFiles, localReloadTick, openCsvFingerprint, workspaceChangeTick]);
 
   const locIndex = useMemo(() => {
     if (loadedCsvData.length === 0) return null;
@@ -1407,13 +1435,16 @@ export function JsonTreeView({
   }, [csvConfig.activeLang, locIndex]);
 
   const parsed = useMemo(() => {
-    try {
-      const data: unknown = JSON.parse(value);
-      return { ok: true as const, data, count: countNodes(data) };
-    } catch (err) {
-      return { ok: false as const, error: String(err) };
-    }
-  }, [value]);
+    const res = parseJsonFlexible(value, filePath);
+    if (!res.ok) return { ok: false as const, dialect: res.dialect, error: res.error };
+    return {
+      ok: true as const,
+      dialect: res.dialect,
+      data: res.data,
+      count: countNodes(res.data),
+      invalidLines: res.invalidLines,
+    };
+  }, [filePath, value]);
 
   const dialogueGraph = useMemo(
     () => (parsed.ok ? buildDialogueNodeGraph(parsed.data) : buildDialogueNodeGraph(null)),
@@ -1441,6 +1472,115 @@ export function JsonTreeView({
     () => (parsed.ok ? evaluateJsonPath(parsed.data, filter) : { active: false, found: false }),
     [filter, parsed],
   );
+
+  // Virtualized flat-row list for huge JSON trees (> 260 visible expanded rows)
+  const VIRTUALIZE_THRESHOLD = 260;
+  const virtualRowHeight = locIndex ? 44 : 28;
+  const VIRTUAL_OVERSCAN = 32;
+  const [treeScrollTop, setTreeScrollTop] = useState(0);
+  const [treeViewportHeight, setTreeViewportHeight] = useState(640);
+  const needlePre = jsonPathEval.active ? "" : filter.trim().toLocaleLowerCase();
+
+  type FlatTreeRow = {
+    label?: string | number;
+    isArrayItem: boolean;
+    val: unknown;
+    path: string;
+    pathSegments: (string | number)[];
+    depth: number;
+  };
+
+  const flatVisibleRows = useMemo<FlatTreeRow[]>(() => {
+    if (!parsed.ok) return [];
+    const rows: FlatTreeRow[] = [];
+    const walk = (
+      val: unknown,
+      label: string | number | undefined,
+      isArrayItem: boolean,
+      path: string,
+      segments: (string | number)[],
+      depth: number,
+    ) => {
+      rows.push({ label, isArrayItem, val, path, pathSegments: segments, depth });
+      if (!isContainer(val)) return;
+      const isExp = Boolean(needlePre) || expanded.has(path) || addingFieldPath === path;
+      if (!isExp) return;
+      if (Array.isArray(val)) {
+        for (let i = 0; i < val.length; i += 1) {
+          const item = val[i];
+          if (needlePre && !subtreeMatchesQuery(i, item, needlePre)) continue;
+          walk(item, i, true, formatJsonPath(path, i, true), [...segments, i], depth + 1);
+        }
+      } else {
+        for (const [k, childVal] of Object.entries(val)) {
+          if (needlePre && !subtreeMatchesQuery(k, childVal, needlePre)) continue;
+          walk(childVal, k, false, formatJsonPath(path, k, false), [...segments, k], depth + 1);
+        }
+      }
+    };
+    walk(parsed.data, undefined, false, "$", [], 0);
+    return rows;
+  }, [addingFieldPath, expanded, needlePre, parsed]);
+
+  const useVirtualTree = flatVisibleRows.length > VIRTUALIZE_THRESHOLD;
+
+  // Reset scrollTop whenever search filter changes so the virtualized viewport never lands past the bottom
+  useEffect(() => {
+    setTreeScrollTop(0);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [needlePre]);
+
+  // Execute pending scroll-to-node jump AFTER flatVisibleRows reflects newly expanded ancestors
+  useEffect(() => {
+    const targetPath = pendingJumpPathRef.current;
+    if (!targetPath) return;
+    const container = scrollRef.current;
+    if (!container) return;
+
+    if (useVirtualTree) {
+      const idx = flatVisibleRows.findIndex((r) => r.path === targetPath);
+      if (idx >= 0) {
+        pendingJumpPathRef.current = null;
+        const targetTop = Math.max(0, idx * virtualRowHeight - container.clientHeight / 2);
+        container.scrollTop = targetTop;
+        setTreeScrollTop(targetTop);
+        window.requestAnimationFrame(() => {
+          const rows = container.querySelectorAll<HTMLElement>("[data-json-path]");
+          for (const row of rows) {
+            if (row.dataset.jsonPath === targetPath) {
+              row.scrollIntoView?.({ block: "center" });
+              break;
+            }
+          }
+        });
+      }
+      return;
+    }
+
+    pendingJumpPathRef.current = null;
+    window.requestAnimationFrame(() => {
+      const rows = container.querySelectorAll<HTMLElement>("[data-json-path]");
+      for (const row of rows) {
+        if (row.dataset.jsonPath === targetPath) {
+          row.scrollIntoView?.({ block: "center", behavior: "smooth" });
+          break;
+        }
+      }
+    });
+  }, [flatVisibleRows, useVirtualTree, virtualRowHeight]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !useVirtualTree) return;
+    const updateSize = () => {
+      if (el.clientHeight > 0) setTreeViewportHeight(el.clientHeight);
+    };
+    updateSize();
+    window.addEventListener("resize", updateSize);
+    return () => window.removeEventListener("resize", updateSize);
+  }, [useVirtualTree]);
 
   useEffect(() => {
     return () => window.clearTimeout(highlightTimerRef.current);
@@ -1481,6 +1621,8 @@ export function JsonTreeView({
 
   const collapseAll = () => {
     setExpanded(new Set(["$"]));
+    setTreeScrollTop(0);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
   };
 
   const handleCopyPath = (path: string) => {
@@ -1495,7 +1637,21 @@ export function JsonTreeView({
 
   const commitNextRoot = (nextRoot: unknown) => {
     if (!onChange) return;
-    const nextText = formatJsonWithDetectedIndent(value, nextRoot);
+    if (parsed.dialect === "jsonl" && parsed.invalidLines && parsed.invalidLines.length > 0) {
+      onNotify(
+        t("JSONL 检测到 {count} 行格式错误（首处第 {line} 行：{msg}）", {
+          count: parsed.invalidLines.length,
+          line: parsed.invalidLines[0].line,
+          msg: parsed.invalidLines[0].message,
+        }),
+      );
+      return;
+    }
+    if (parsed.dialect === "jsonc" && !jsoncWarnedRef.current) {
+      jsoncWarnedRef.current = true;
+      onNotify(t("提示：在表格/树形视图保存 JSONC 改动会转为标准 JSON（不含注释）"));
+    }
+    const nextText = serializeJsonFlexible(value, nextRoot, parsed.dialect);
     if (nextText === value) return;
     setUndoStack((prev) => [...prev.slice(-49), value]);
     setRedoStack([]);
@@ -1560,6 +1716,7 @@ export function JsonTreeView({
     targetPath: string,
     segmentsToExpand?: readonly (string | number)[],
   ) => {
+    pendingJumpPathRef.current = targetPath;
     if (segmentsToExpand) {
       const ancestors = ancestorPathsForSegments(segmentsToExpand);
       setExpanded((prev) => {
@@ -1574,12 +1731,25 @@ export function JsonTreeView({
       setHighlightedPath(undefined);
     }, 2200);
 
+    // If ancestors were already expanded (so flatVisibleRows won't change), scroll on next frame directly
     window.requestAnimationFrame(() => {
+      if (pendingJumpPathRef.current !== targetPath) return;
       const container = scrollRef.current;
       if (!container) return;
+      if (useVirtualTree) {
+        const idx = flatVisibleRows.findIndex((r) => r.path === targetPath);
+        if (idx >= 0) {
+          pendingJumpPathRef.current = null;
+          const targetTop = Math.max(0, idx * virtualRowHeight - container.clientHeight / 2);
+          container.scrollTop = targetTop;
+          setTreeScrollTop(targetTop);
+          return;
+        }
+      }
       const rows = container.querySelectorAll<HTMLElement>("[data-json-path]");
       for (const row of rows) {
         if (row.dataset.jsonPath === targetPath) {
+          pendingJumpPathRef.current = null;
           row.scrollIntoView?.({ block: "center", behavior: "smooth" });
           break;
         }
@@ -1791,7 +1961,10 @@ export function JsonTreeView({
             <X size={13} strokeWidth={2} />
           </button>
         )}
-        <span className="json-node-count">{t("共 {count} 个节点", { count: parsed.count })}</span>
+        <span className="json-node-count">
+          {parsed.dialect !== "json" ? `${parsed.dialect.toUpperCase()} · ` : ""}
+          {t("共 {count} 个节点", { count: parsed.count })}
+        </span>
         <span className="topbar-divider" aria-hidden="true" />
         <div className="tool-group">
           {canEdit && (
@@ -1998,6 +2171,16 @@ export function JsonTreeView({
       {jsonPathEval.active && (
         <div className="json-path-result-bar" role="status">
           <span className="json-path-tag">JSONPath</span>
+          {jsonPathEval.found && (
+            <span className="json-schema-counter">
+              {t("{count} 项命中", {
+                count:
+                  isMultiMatchJsonPath(filter) && Array.isArray(jsonPathEval.value)
+                    ? jsonPathEval.value.length
+                    : 1,
+              })}
+            </span>
+          )}
           {jsonPathEval.error ? (
             <span className="json-path-error">{t(jsonPathEval.error)}</span>
           ) : jsonPathEval.found ? (
@@ -2015,6 +2198,30 @@ export function JsonTreeView({
                 <Copy size={11} strokeWidth={2} />
                 <span>{t("复制结果")}</span>
               </button>
+              <button
+                type="button"
+                className="json-action-pill"
+                onClick={() => {
+                  try {
+                    const { csv, rowCount } = jsonToCsv(JSON.stringify(jsonPathEval.value));
+                    void saveExportedTextFile({
+                      title: t("导出查询结果为 CSV"),
+                      defaultPath: "jsonpath-result.csv",
+                      filterName: "CSV",
+                      extensions: ["csv"],
+                      content: csv,
+                      encoding: "utf-8-bom",
+                    }).then((saved) => {
+                      if (saved) onNotify(t("已导出 {rows} 行查询结果", { rows: rowCount }));
+                    });
+                  } catch {
+                    onNotify(t("当前查询结果无法直接转为表格"));
+                  }
+                }}
+              >
+                <Download size={11} strokeWidth={2} />
+                <span>{t("导出结果 CSV")}</span>
+              </button>
             </>
           ) : (
             <span className="json-path-miss">{t("未命中节点")}</span>
@@ -2022,60 +2229,154 @@ export function JsonTreeView({
         </div>
       )}
 
-      <div ref={scrollRef} className="json-tree-scroll" role="tree" aria-label={t("树形")}>
-        <JsonTreeNode
-          val={parsed.data}
-          path="$"
-          pathSegments={[]}
-          depth={0}
-          expanded={expanded}
-          needle={needle}
-          showSemantics={showSemantics}
-          canEdit={canEdit}
-          highlightedPath={highlightedPath}
-          editingValuePath={editingValuePath}
-          editingKeyPath={editingKeyPath}
-          addingFieldPath={addingFieldPath}
-          locIndex={locIndex}
-          activeLang={activeLang}
-          bbcodeMode={csvConfig.bbcodeMode}
-          dialogueGraph={dialogueGraph}
-          anomaliesByPath={anomaliesByPath}
-          onToggle={toggleNode}
-          onCopyPath={handleCopyPath}
-          onCopyValue={handleCopyValue}
-          onPickColor={handlePickColor}
-          onInspectEmbedded={setEmbeddedTarget}
-          onEditTranslation={(code, entry) => setEditingLoc({ code, entry })}
-          onJumpToNode={handleJumpToNode}
-          onStartEditValue={(p) => {
-            setEditingKeyPath(null);
-            setAddingFieldPath(null);
-            setEditingValuePath(p);
-          }}
-          onCancelEditValue={() => setEditingValuePath(null)}
-          onCommitEditValue={handleCommitEditValue}
-          onStartEditKey={(p) => {
-            setEditingValuePath(null);
-            setAddingFieldPath(null);
-            setEditingKeyPath(p);
-          }}
-          onCancelEditKey={() => setEditingKeyPath(null)}
-          onCommitRenameKey={handleCommitRenameKey}
-          onStartAddField={(p) => {
-            setEditingValuePath(null);
-            setEditingKeyPath(null);
-            setExpanded((prev) => new Set(prev).add(p));
-            setAddingFieldPath(p);
-          }}
-          onCancelAddField={() => setAddingFieldPath(null)}
-          onCommitAddField={handleCommitAddField}
-          onAppendArrayItem={handleAppendArrayItem}
-          onDuplicateNode={handleDuplicateNode}
-          onDeleteNode={handleDeleteNode}
-          onNotify={onNotify}
-          t={t}
-        />
+      <div
+        ref={scrollRef}
+        className="json-tree-scroll"
+        role="tree"
+        aria-label={t("树形")}
+        onScroll={
+          useVirtualTree
+            ? (e) => setTreeScrollTop(e.currentTarget.scrollTop)
+            : undefined
+        }
+      >
+        {useVirtualTree ? (() => {
+          const totalRows = flatVisibleRows.length;
+          const clampedScrollTop = Math.min(
+            treeScrollTop,
+            Math.max(0, totalRows * virtualRowHeight - treeViewportHeight),
+          );
+          const startIdx = Math.max(
+            0,
+            Math.min(
+              totalRows,
+              Math.floor(clampedScrollTop / virtualRowHeight) - VIRTUAL_OVERSCAN,
+            ),
+          );
+          const visibleCount =
+            Math.ceil(treeViewportHeight / virtualRowHeight) + VIRTUAL_OVERSCAN * 2;
+          const endIdx = Math.min(totalRows, startIdx + visibleCount);
+          const topPad = startIdx * virtualRowHeight;
+          const bottomPad = Math.max(0, (totalRows - endIdx) * virtualRowHeight);
+
+          return (
+            <div style={{ paddingTop: topPad, paddingBottom: bottomPad }}>
+              {flatVisibleRows.slice(startIdx, endIdx).map((row) => (
+                <JsonTreeNode
+                  key={row.path}
+                  label={row.label}
+                  isArrayItem={row.isArrayItem}
+                  val={row.val}
+                  path={row.path}
+                  pathSegments={row.pathSegments}
+                  depth={row.depth}
+                  renderChildren={false}
+                  expanded={expanded}
+                  needle={needle}
+                  showSemantics={showSemantics}
+                  canEdit={canEdit}
+                  highlightedPath={highlightedPath}
+                  editingValuePath={editingValuePath}
+                  editingKeyPath={editingKeyPath}
+                  addingFieldPath={addingFieldPath}
+                  locIndex={locIndex}
+                  activeLang={activeLang}
+                  bbcodeMode={csvConfig.bbcodeMode}
+                  dialogueGraph={dialogueGraph}
+                  anomaliesByPath={anomaliesByPath}
+                  onToggle={toggleNode}
+                  onCopyPath={handleCopyPath}
+                  onCopyValue={handleCopyValue}
+                  onPickColor={handlePickColor}
+                  onInspectEmbedded={setEmbeddedTarget}
+                  onEditTranslation={(code, entry) => setEditingLoc({ code, entry })}
+                  onJumpToNode={handleJumpToNode}
+                  onStartEditValue={(p) => {
+                    setEditingKeyPath(null);
+                    setAddingFieldPath(null);
+                    setEditingValuePath(p);
+                  }}
+                  onCancelEditValue={() => setEditingValuePath(null)}
+                  onCommitEditValue={handleCommitEditValue}
+                  onStartEditKey={(p) => {
+                    setEditingValuePath(null);
+                    setAddingFieldPath(null);
+                    setEditingKeyPath(p);
+                  }}
+                  onCancelEditKey={() => setEditingKeyPath(null)}
+                  onCommitRenameKey={handleCommitRenameKey}
+                  onStartAddField={(p) => {
+                    setEditingValuePath(null);
+                    setEditingKeyPath(null);
+                    setExpanded((prev) => new Set(prev).add(p));
+                    setAddingFieldPath(p);
+                  }}
+                  onCancelAddField={() => setAddingFieldPath(null)}
+                  onCommitAddField={handleCommitAddField}
+                  onAppendArrayItem={handleAppendArrayItem}
+                  onDuplicateNode={handleDuplicateNode}
+                  onDeleteNode={handleDeleteNode}
+                  onNotify={onNotify}
+                  t={t}
+                />
+              ))}
+            </div>
+          );
+        })() : (
+          <JsonTreeNode
+            val={parsed.data}
+            path="$"
+            pathSegments={[]}
+            depth={0}
+            expanded={expanded}
+            needle={needle}
+            showSemantics={showSemantics}
+            canEdit={canEdit}
+            highlightedPath={highlightedPath}
+            editingValuePath={editingValuePath}
+            editingKeyPath={editingKeyPath}
+            addingFieldPath={addingFieldPath}
+            locIndex={locIndex}
+            activeLang={activeLang}
+            bbcodeMode={csvConfig.bbcodeMode}
+            dialogueGraph={dialogueGraph}
+            anomaliesByPath={anomaliesByPath}
+            onToggle={toggleNode}
+            onCopyPath={handleCopyPath}
+            onCopyValue={handleCopyValue}
+            onPickColor={handlePickColor}
+            onInspectEmbedded={setEmbeddedTarget}
+            onEditTranslation={(code, entry) => setEditingLoc({ code, entry })}
+            onJumpToNode={handleJumpToNode}
+            onStartEditValue={(p) => {
+              setEditingKeyPath(null);
+              setAddingFieldPath(null);
+              setEditingValuePath(p);
+            }}
+            onCancelEditValue={() => setEditingValuePath(null)}
+            onCommitEditValue={handleCommitEditValue}
+            onStartEditKey={(p) => {
+              setEditingValuePath(null);
+              setAddingFieldPath(null);
+              setEditingKeyPath(p);
+            }}
+            onCancelEditKey={() => setEditingKeyPath(null)}
+            onCommitRenameKey={handleCommitRenameKey}
+            onStartAddField={(p) => {
+              setEditingValuePath(null);
+              setEditingKeyPath(null);
+              setExpanded((prev) => new Set(prev).add(p));
+              setAddingFieldPath(p);
+            }}
+            onCancelAddField={() => setAddingFieldPath(null)}
+            onCommitAddField={handleCommitAddField}
+            onAppendArrayItem={handleAppendArrayItem}
+            onDuplicateNode={handleDuplicateNode}
+            onDeleteNode={handleDeleteNode}
+            onNotify={onNotify}
+            t={t}
+          />
+        )}
       </div>
 
       {embeddedTarget && (

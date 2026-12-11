@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useData } from "vitepress";
 import { resolveDocLang, type DocLang } from "../i18n";
+import { FOLIO_VERSION } from "../version";
 
 interface Token {
   kind: "key" | "str" | "num" | "bool" | "null" | "plain";
@@ -10,7 +11,7 @@ interface Token {
 
 const SAMPLE_BY_LANG: Record<DocLang, Record<string, unknown>> = {
   zh: {
-    app: { name: "Folio", version: "0.7.1", engine: "Tauri v2 + React" },
+    app: { name: "Folio", version: FOLIO_VERSION, engine: "Tauri v2 + React" },
     formats: {
       markdown: { ext: ".md", features: ["三模式视图", "Mermaid", "KaTeX", "截图自动存图"] },
       json: { ext: ".json", features: ["格式化", "树形视图", "JSONPath", "导出 CSV"] },
@@ -24,7 +25,7 @@ const SAMPLE_BY_LANG: Record<DocLang, Record<string, unknown>> = {
     "special-key": "带连字符的键名可用方括号引号读取",
   },
   en: {
-    app: { name: "Folio", version: "0.7.1", engine: "Tauri v2 + React" },
+    app: { name: "Folio", version: FOLIO_VERSION, engine: "Tauri v2 + React" },
     formats: {
       markdown: { ext: ".md", features: ["3 Views", "Mermaid", "KaTeX", "Auto-Save Screenshots"] },
       json: { ext: ".json", features: ["Format", "Tree View", "JSONPath", "Export CSV"] },
@@ -38,7 +39,7 @@ const SAMPLE_BY_LANG: Record<DocLang, Record<string, unknown>> = {
     "special-key": "Hyphenated keys can be queried with bracket quotes",
   },
   ja: {
-    app: { name: "Folio", version: "0.7.1", engine: "Tauri v2 + React" },
+    app: { name: "Folio", version: FOLIO_VERSION, engine: "Tauri v2 + React" },
     formats: {
       markdown: { ext: ".md", features: ["3 ビュー", "Mermaid", "KaTeX", "スクショ自動保存"] },
       json: { ext: ".json", features: ["整形", "ツリー表示", "JSONPath", "CSV 書き出し"] },
@@ -52,7 +53,7 @@ const SAMPLE_BY_LANG: Record<DocLang, Record<string, unknown>> = {
     "special-key": "ハイフン付きキーは括弧と引用符で取得できます",
   },
   ko: {
-    app: { name: "Folio", version: "0.7.1", engine: "Tauri v2 + React" },
+    app: { name: "Folio", version: FOLIO_VERSION, engine: "Tauri v2 + React" },
     formats: {
       markdown: { ext: ".md", features: ["3가지 보기", "Mermaid", "KaTeX", "스크린샷 자동 저장"] },
       json: { ext: ".json", features: ["서식 정리", "트리 뷰", "JSONPath", "CSV 내보내기"] },

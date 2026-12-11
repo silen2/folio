@@ -1,4 +1,41 @@
-import type { ComparePair, OpenTab } from "../types/workspace";
+import type { ComparePair, OpenTab, XlsxWorkbookSheet } from "../types/workspace";
+
+export function mergeActiveXlsxSheets(tab: OpenTab): XlsxWorkbookSheet[] {
+  if (!tab.xlsxWorkbook) return [];
+  const activeName = tab.xlsxWorkbook.activeSheet;
+  return tab.xlsxWorkbook.sheets.map((s) =>
+    s.name === activeName ? { ...s, csv: tab.content } : s,
+  );
+}
+
+export function areXlsxSheetsEqual(
+  a: readonly XlsxWorkbookSheet[],
+  b: readonly XlsxWorkbookSheet[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i]?.name !== b[i]?.name || a[i]?.csv !== b[i]?.csv) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Single authoritative dirty-state check across all document formats:
+ * - Multi-sheet `.xlsx` compares EVERY sheet against `savedXlsxWorkbook`
+ * - Text formats compare `content` AND `encoding`
+ */
+export function isTabDirty(tab: OpenTab): boolean {
+  if (tab.xlsxWorkbook && tab.savedXlsxWorkbook) {
+    const currentSheets = mergeActiveXlsxSheets(tab);
+    return !areXlsxSheetsEqual(currentSheets, tab.savedXlsxWorkbook.sheets);
+  }
+  return (
+    tab.content !== tab.savedContent ||
+    (tab.encoding ?? "utf-8") !== (tab.savedEncoding ?? "utf-8")
+  );
+}
 
 export function isPathInComparePair(
   pair: ComparePair | null,

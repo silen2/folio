@@ -1,0 +1,530 @@
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import Papa from "papaparse";
+import type { CsvGridRow, CsvTable, XlsxWorkbookSheet } from "../types/workspace";
+import { isSnowflakeLikeId } from "./csvWorkbench";
+
+export interface XlsxWorkbookParseResult {
+  sheets: XlsxWorkbookSheet[];
+}
+
+function base64ToBytes(base64: string): Uint8Array {
+  const cleaned = base64.replace(/\s+/g, "");
+  const bin = atob(cleaned);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    bin += String.fromCharCode(...sub);
+  }
+  return btoa(bin);
+}
+
+// Strip XML 1.0 illegal control characters (keeping tab \x09, LF \x0A, CR \x0D)
+// eslint-disable-next-line no-control-regex
+const XML_INVALID_CTRL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
+function escapeXml(value: string): string {
+  return value
+    .replace(XML_INVALID_CTRL_RE, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function unescapeXml(value: string): string {
+  return value.replace(
+    /&(?:#x([0-9a-fA-F]+)|#(\d+)|(apos|quot|gt|lt|amp));/g,
+    (full, hex?: string, dec?: string, named?: string) => {
+      if (hex) {
+        const cp = Number.parseInt(hex, 16);
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+      }
+      if (dec) {
+        const cp = Number.parseInt(dec, 10);
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+      }
+      if (named === "apos") return "'";
+      if (named === "quot") return '"';
+      if (named === "gt") return ">";
+      if (named === "lt") return "<";
+      if (named === "amp") return "&";
+      return full;
+    },
+  );
+}
+
+function colIndexToLetter(colIndex: number): string {
+  let n = colIndex + 1;
+  let label = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    label = String.fromCharCode(65 + rem) + label;
+    n = Math.floor((n - 1) / 26);
+  }
+  return label;
+}
+
+function colLetterToIndex(letters: string): number {
+  let index = 0;
+  const upper = letters.toUpperCase();
+  for (let i = 0; i < upper.length; i += 1) {
+    index = index * 26 + (upper.charCodeAt(i) - 64);
+  }
+  return index - 1;
+}
+
+function parseXmlAttr(tag: string, name: string): string | undefined {
+  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+  const match = tag.match(re);
+  if (!match) return undefined;
+  return unescapeXml(match[1] ?? match[2] ?? "");
+}
+
+function extractTextRunsXml(fragment: string): string {
+  // Strip Japanese/CJK phonetic ruby runs (<rPh>...</rPh>) so furigana isn't concatenated into cell text
+  const withoutPhonetic = fragment.replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/g, "");
+  // Match both self-closing <t/> and <t ...>text</t> cleanly without bleeding into subsequent XML
+  const tPattern = /<t\b[^>]*?(?:\/>|>([\s\S]*?)<\/t>)/g;
+  let combined = "";
+  let tMatch: RegExpExecArray | null;
+  while ((tMatch = tPattern.exec(withoutPhonetic)) !== null) {
+    if (tMatch[1] !== undefined) {
+      combined += unescapeXml(tMatch[1]);
+    }
+  }
+  return combined;
+}
+
+function parseSharedStrings(xml: string): string[] {
+  const strings: string[] = [];
+  const siPattern = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+  let match: RegExpExecArray | null;
+  while ((match = siPattern.exec(xml)) !== null) {
+    strings.push(extractTextRunsXml(match[1]));
+  }
+  return strings;
+}
+
+function isDateFormatCode(rawCode: string): boolean {
+  // Strip [Color]/[Locale] brackets like [Red] or [$-409], quoted text "...", and backslash-escaped literals
+  const stripped = rawCode
+    .replace(/"[^"]*"/g, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\\./g, "")
+    .toLowerCase();
+  return /[ymdhs]/.test(stripped) && !/^[0#.,%\s+-/()*_@;?]+$/.test(stripped);
+}
+
+function parseDateStyleIndices(stylesXml?: string): Set<number> {
+  const dateStyles = new Set<number>();
+  if (!stylesXml) return dateStyles;
+
+  const customDateIds = new Set<number>();
+  const numFmtPattern = /<numFmt\b([^>]*)\/?>/g;
+  let m: RegExpExecArray | null;
+  while ((m = numFmtPattern.exec(stylesXml)) !== null) {
+    const idStr = parseXmlAttr(m[1], "numFmtId");
+    const code = parseXmlAttr(m[1], "formatCode") ?? "";
+    const id = idStr ? Number.parseInt(idStr, 10) : NaN;
+    if (Number.isFinite(id) && isDateFormatCode(code)) {
+      customDateIds.add(id);
+    }
+  }
+
+  const cellXfsMatch = stylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/);
+  if (!cellXfsMatch) return dateStyles;
+  const xfPattern = /<xf\b([^>]*)(?:\/>|>[\s\S]*?<\/xf>)/g;
+  let idx = 0;
+  while ((m = xfPattern.exec(cellXfsMatch[1])) !== null) {
+    const numFmtId = Number.parseInt(parseXmlAttr(m[1], "numFmtId") ?? "0", 10);
+    if (
+      (numFmtId >= 14 && numFmtId <= 22) ||
+      (numFmtId >= 45 && numFmtId <= 47) ||
+      customDateIds.has(numFmtId)
+    ) {
+      dateStyles.add(idx);
+    }
+    idx += 1;
+  }
+  return dateStyles;
+}
+
+function formatExcelSerialDate(serial: number): string {
+  // Excel epoch: 1899-12-30 UTC (accounting for the historic 1900 leap-year bug)
+  const utcMs = Math.round((serial - 25569) * 86400 * 1000);
+  const d = new Date(utcMs);
+  if (Number.isNaN(d.getTime())) return String(serial);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const datePart = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  const hasTime = Math.abs(serial % 1) > 1e-6;
+  if (!hasTime) return datePart;
+  return `${datePart} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}
+
+function parseWorksheetMatrix(
+  sheetXml: string,
+  sharedStrings: string[],
+  dateStyleIndices: Set<number>,
+): string[][] {
+  const rows: string[][] = [];
+  let maxCols = 0;
+
+  // Handle both self-closing <row .../> and populated <row ...>...</row> without swallowing the next row
+  const rowPattern = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
+  let rowMatch: RegExpExecArray | null;
+  while ((rowMatch = rowPattern.exec(sheetXml)) !== null) {
+    const rowBody = rowMatch[2] ?? "";
+    const rowCells: string[] = [];
+    let fallbackCol = 0;
+
+    const cellPattern = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+    let cellMatch: RegExpExecArray | null;
+    while ((cellMatch = cellPattern.exec(rowBody)) !== null) {
+      const attrs = cellMatch[1];
+      const body = cellMatch[2] ?? "";
+      const ref = parseXmlAttr(attrs, "r");
+      let colIdx = fallbackCol;
+      if (ref) {
+        const colLetters = ref.replace(/\d+$/, "");
+        if (colLetters) colIdx = colLetterToIndex(colLetters);
+      }
+      fallbackCol = colIdx + 1;
+
+      const cellType = parseXmlAttr(attrs, "t") ?? "n";
+      const styleIdx = Number.parseInt(parseXmlAttr(attrs, "s") ?? "-1", 10);
+      let val = "";
+
+      if (cellType === "inlineStr") {
+        val = extractTextRunsXml(body);
+      } else {
+        const vMatch = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/);
+        const rawV = vMatch ? unescapeXml(vMatch[1]) : "";
+        if (cellType === "s") {
+          const sIdx = Number.parseInt(rawV, 10);
+          val = Number.isFinite(sIdx) ? (sharedStrings[sIdx] ?? "") : "";
+        } else if (cellType === "b") {
+          val = rawV === "" ? "" : rawV === "1" ? "TRUE" : "FALSE";
+        } else if (cellType === "str" || cellType === "e") {
+          val = rawV;
+        } else if (rawV !== "" && dateStyleIndices.has(styleIdx)) {
+          const num = Number(rawV);
+          val = Number.isFinite(num) ? formatExcelSerialDate(num) : rawV;
+        } else {
+          val = rawV;
+        }
+      }
+
+      while (rowCells.length < colIdx) rowCells.push("");
+      rowCells[colIdx] = val;
+      if (colIdx + 1 > maxCols) maxCols = colIdx + 1;
+    }
+    rows.push(rowCells);
+  }
+
+  return rows.map((r) => {
+    const padded = [...r];
+    while (padded.length < maxCols) padded.push("");
+    return padded;
+  });
+}
+
+export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
+  const bytes = base64ToBytes(base64);
+  const archive = unzipSync(bytes);
+  const readText = (path: string): string | undefined => {
+    const key = Object.keys(archive).find((k) => k.toLowerCase() === path.toLowerCase());
+    return key ? strFromU8(archive[key]) : undefined;
+  };
+
+  const sharedStringsXml = readText("xl/sharedStrings.xml");
+  const sharedStrings = sharedStringsXml ? parseSharedStrings(sharedStringsXml) : [];
+  const dateStyleIndices = parseDateStyleIndices(readText("xl/styles.xml"));
+
+  const workbookXml = readText("xl/workbook.xml") ?? "";
+  const relsXml = readText("xl/_rels/workbook.xml.rels") ?? "";
+
+  const resolveZipTarget = (rawTarget: string): string => {
+    const slashNorm = rawTarget.replace(/\\/g, "/");
+    const baseParts = slashNorm.startsWith("/") ? [] : ["xl"];
+    for (const seg of slashNorm.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") {
+        baseParts.pop();
+      } else {
+        baseParts.push(seg);
+      }
+    }
+    return baseParts.join("/");
+  };
+
+  const relTargets = new Map<string, string>();
+  const relPattern = /<Relationship\b([^>]*)\/?>/g;
+  let m: RegExpExecArray | null;
+  while ((m = relPattern.exec(relsXml)) !== null) {
+    const id = parseXmlAttr(m[1], "Id");
+    const target = parseXmlAttr(m[1], "Target");
+    if (id && target) {
+      relTargets.set(id, resolveZipTarget(target));
+    }
+  }
+
+  const sheets: XlsxWorkbookSheet[] = [];
+  const sheetPattern = /<sheet\b([^>]*)\/?>/g;
+  while ((m = sheetPattern.exec(workbookXml)) !== null) {
+    const name = parseXmlAttr(m[1], "name") || `Sheet${sheets.length + 1}`;
+    const rId = parseXmlAttr(m[1], "r:id") ?? parseXmlAttr(m[1], "id");
+    const target = (rId ? relTargets.get(rId) : undefined) ?? `xl/worksheets/sheet${sheets.length + 1}.xml`;
+    const sheetXml = readText(target);
+    if (!sheetXml) continue;
+    const matrix = parseWorksheetMatrix(sheetXml, sharedStrings, dateStyleIndices);
+    const csv = matrix.length > 0 ? Papa.unparse(matrix) : "";
+    sheets.push({ name, csv });
+  }
+
+  if (sheets.length === 0) {
+    sheets.push({ name: "Sheet1", csv: "" });
+  }
+  return { sheets };
+}
+
+function sanitizeSheetName(name: string, index: number, used: Set<string>): string {
+  const cleaned = (name || `Sheet${index + 1}`)
+    .replace(/[:\\/?*[\]]/g, "_")
+    .trim()
+    .slice(0, 31) || `Sheet${index + 1}`;
+  let candidate = cleaned;
+  let counter = 2;
+  while (used.has(candidate.toLowerCase())) {
+    const suffix = `_${counter}`;
+    candidate = `${cleaned.slice(0, 31 - suffix.length)}${suffix}`;
+    counter += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function visualWidthUnits(text: string): number {
+  let maxLine = 0;
+  for (const line of text.split(/\r?\n/)) {
+    let units = 0;
+    for (const ch of line) {
+      units += /[^\u0000-\u00ff]/.test(ch) ? 2 : 1;
+    }
+    if (units > maxLine) maxLine = units;
+  }
+  return maxLine;
+}
+
+function isSafeExcelNumeric(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed !== raw) return false;
+  // Leading zeros like "00123" or 16-20 digit Snowflake IDs MUST stay text!
+  if (isSnowflakeLikeId(trimmed)) return false;
+  if (/^0\d+/.test(trimmed)) return false;
+  if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) return false;
+  const n = Number(trimmed);
+  return Number.isFinite(n) && (Number.isSafeInteger(n) || !Number.isInteger(n));
+}
+
+function buildWorksheetXml(
+  matrix: string[][],
+  options: { freezeHeader: boolean; autoWidth: boolean; isFirstSheet: boolean },
+): string {
+  const colCount = matrix.reduce((max, row) => Math.max(max, row.length), 0);
+
+  let colsXml = "";
+  if (options.autoWidth && colCount > 0) {
+    const colWidths = Array.from({ length: colCount }, (_, colIdx) => {
+      let maxU = 8;
+      const sampleLimit = Math.min(matrix.length, 300);
+      for (let r = 0; r < sampleLimit; r += 1) {
+        const u = visualWidthUnits(matrix[r]?.[colIdx] ?? "");
+        if (u > maxU) maxU = u;
+      }
+      return Math.min(54, Math.max(10, maxU + 3));
+    });
+    colsXml = `<cols>${colWidths
+      .map(
+        (w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`,
+      )
+      .join("")}</cols>`;
+  }
+
+  const tabSelectedAttr = options.isFirstSheet ? ' tabSelected="1"' : "";
+  const sheetViewsXml = options.freezeHeader && matrix.length > 0
+    ? `<sheetViews><sheetView${tabSelectedAttr} workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    : `<sheetViews><sheetView${tabSelectedAttr} workbookViewId="0"/></sheetViews>`;
+
+  const rowsXml = matrix
+    .map((row, rowIdx) => {
+      const rowNum = rowIdx + 1;
+      const isHeader = options.freezeHeader && rowIdx === 0;
+      const cells = row
+        .map((cellVal, colIdx) => {
+          const ref = `${colIndexToLetter(colIdx)}${rowNum}`;
+          if (isHeader) {
+            return `<c r="${ref}" t="inlineStr" s="1"><is><t xml:space="preserve">${escapeXml(cellVal)}</t></is></c>`;
+          }
+          if (cellVal === "") return "";
+          if (isSafeExcelNumeric(cellVal)) {
+            return `<c r="${ref}" t="n"><v>${cellVal}</v></c>`;
+          }
+          // Style 2 = explicit '@' text format so Snowflake IDs & leading-zero codes never corrupt in Excel
+          const styleAttr = isSnowflakeLikeId(cellVal.trim()) || /^0\d+$/.test(cellVal.trim())
+            ? ' s="2"'
+            : "";
+          return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escapeXml(cellVal)}</t></is></c>`;
+        })
+        .filter(Boolean)
+        .join("");
+      return `<row r="${rowNum}">${cells}</row>`;
+    })
+    .join("");
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  ${sheetViewsXml}
+  ${colsXml}
+  <sheetData>${rowsXml}</sheetData>
+</worksheet>`;
+}
+
+export function buildXlsxBase64(
+  sheets: { name: string; matrix: string[][] }[],
+  options?: { freezeHeader?: boolean; autoWidth?: boolean },
+): string {
+  const freezeHeader = options?.freezeHeader ?? true;
+  const autoWidth = options?.autoWidth ?? true;
+  const safeSheets = sheets.length > 0 ? sheets : [{ name: "Sheet1", matrix: [] }];
+  const usedNames = new Set<string>();
+  const normalized = safeSheets.map((s, idx) => ({
+    name: sanitizeSheetName(s.name, idx, usedNames),
+    matrix: s.matrix,
+  }));
+
+  const files: Record<string, Uint8Array> = {};
+
+  const overridesXml = normalized
+    .map(
+      (_, i) =>
+        `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`,
+    )
+    .join("");
+
+  files["[Content_Types].xml"] = strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  ${overridesXml}
+</Types>`);
+
+  files["_rels/.rels"] = strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`);
+
+  const workbookSheetsXml = normalized
+    .map(
+      (s, i) => `<sheet name="${escapeXml(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`,
+    )
+    .join("");
+
+  files["xl/workbook.xml"] = strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>${workbookSheetsXml}</sheets>
+</workbook>`);
+
+  const wbRelsXml = [
+    ...normalized.map(
+      (_, i) =>
+        `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`,
+    ),
+    `<Relationship Id="rId${normalized.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`,
+  ].join("");
+
+  files["xl/_rels/workbook.xml.rels"] = strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${wbRelsXml}
+</Relationships>`);
+
+  // Style 0 = General, Style 1 = Bold tinted header, Style 2 = '@' Text (Snowflake ID safe!)
+  files["xl/styles.xml"] = strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="2">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border><left/><right/><top/><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="3">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>`);
+
+  normalized.forEach((s, i) => {
+    files[`xl/worksheets/sheet${i + 1}.xml`] = strToU8(
+      buildWorksheetXml(s.matrix, { freezeHeader, autoWidth, isFirstSheet: i === 0 }),
+    );
+  });
+
+  const zipped = zipSync(files, { level: 6 });
+  return bytesToBase64(zipped);
+}
+
+export function buildXlsxBase64FromCsvTable(
+  table: CsvTable,
+  rows: CsvGridRow[],
+  options?: { sheetName?: string; includeKeys?: string[]; hasHeader?: boolean },
+): string {
+  const keys =
+    options?.includeKeys && options.includeKeys.length > 0 ? options.includeKeys : table.keys;
+  const headers = keys.map((k) => {
+    const idx = table.keys.indexOf(k);
+    return idx >= 0 ? table.headers[idx] : k;
+  });
+  const matrix: string[][] = [];
+  if (options?.hasHeader !== false) {
+    matrix.push(headers);
+  }
+  for (const row of rows) {
+    matrix.push(keys.map((k) => row[k] ?? ""));
+  }
+  return buildXlsxBase64([{ name: options?.sheetName ?? "Sheet1", matrix }], {
+    freezeHeader: options?.hasHeader !== false,
+    autoWidth: true,
+  });
+}
+
+export function buildXlsxBase64FromWorkbookSheets(sheets: XlsxWorkbookSheet[]): string {
+  return buildXlsxBase64(
+    sheets.map((s) => {
+      const parsed = Papa.parse<string[]>(s.csv, { skipEmptyLines: false });
+      const rows = parsed.data.map((row) => row.map((cell) => cell ?? ""));
+      while (rows.length && rows.at(-1)?.every((c) => !c)) rows.pop();
+      return { name: s.name, matrix: rows };
+    }),
+    { freezeHeader: true, autoWidth: true },
+  );
+}

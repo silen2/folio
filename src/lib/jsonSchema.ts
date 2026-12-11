@@ -1,5 +1,6 @@
 import type { FileNode } from "../types/workspace";
 import { normalizePathKey, resolveWorkspaceLink } from "./paths";
+import { isPlainObject } from "./jsonShared";
 
 export interface JsonSchemaObject {
   $id?: string;
@@ -137,8 +138,29 @@ export function indexJsonSourceLocations(rawJson: string): Map<string, JsonSourc
   let idx = 0;
 
   const skipWs = () => {
-    while (idx < len && (rawJson[idx] === " " || rawJson[idx] === "\t" || rawJson[idx] === "\r" || rawJson[idx] === "\n")) {
-      idx += 1;
+    while (idx < len) {
+      const ch = rawJson[idx];
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+        idx += 1;
+        continue;
+      }
+      // Support JSONC // line comments & /* block comments */
+      if (ch === "/" && rawJson[idx + 1] === "/") {
+        idx += 2;
+        while (idx < len && rawJson[idx] !== "\n" && rawJson[idx] !== "\r") {
+          idx += 1;
+        }
+        continue;
+      }
+      if (ch === "/" && rawJson[idx + 1] === "*") {
+        idx += 2;
+        while (idx < len && !(rawJson[idx] === "*" && rawJson[idx + 1] === "/")) {
+          idx += 1;
+        }
+        idx += 2;
+        continue;
+      }
+      break;
     }
   };
 
@@ -200,6 +222,12 @@ export function indexJsonSourceLocations(rawJson: string): Map<string, JsonSourc
         skipWs();
         if (idx < len && rawJson[idx] === ",") {
           idx += 1;
+          skipWs();
+          // Allow JSONC trailing comma before '}'
+          if (idx < len && rawJson[idx] === "}") {
+            idx += 1;
+            break;
+          }
           continue;
         }
         if (idx < len && rawJson[idx] === "}") {
@@ -244,6 +272,12 @@ export function indexJsonSourceLocations(rawJson: string): Map<string, JsonSourc
         skipWs();
         if (idx < len && rawJson[idx] === ",") {
           idx += 1;
+          skipWs();
+          // Allow JSONC trailing comma before ']'
+          if (idx < len && rawJson[idx] === "]") {
+            idx += 1;
+            break;
+          }
           continue;
         }
         if (idx < len && rawJson[idx] === "]") {
@@ -299,9 +333,7 @@ export function indexJsonSourceLocations(rawJson: string): Map<string, JsonSourc
   return map;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+// isPlainObject imported from ./jsonShared
 
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -814,19 +846,36 @@ export function resolveSchemaAtPath(
 ): JsonSchemaObject[] {
   let current: JsonSchemaObject[] = [resolveSchemaRef(rootSchema, rootSchema)];
 
-  const expandComposite = (schemas: JsonSchemaObject[]): JsonSchemaObject[] => {
+  const expandComposite = (
+    schemas: JsonSchemaObject[],
+    visited = new Set<JsonSchemaObject>(),
+  ): JsonSchemaObject[] => {
     const out: JsonSchemaObject[] = [];
     for (const item of schemas) {
       const resolved = resolveSchemaRef(item, rootSchema);
+      if (visited.has(resolved)) continue;
+      visited.add(resolved);
       out.push(resolved);
       if (Array.isArray(resolved.allOf)) {
-        out.push(...expandComposite(resolved.allOf));
+        out.push(...expandComposite(resolved.allOf, visited));
       }
       if (Array.isArray(resolved.anyOf)) {
-        out.push(...resolved.anyOf.map((s) => resolveSchemaRef(s, rootSchema)));
+        for (const sub of resolved.anyOf) {
+          const r = resolveSchemaRef(sub, rootSchema);
+          if (!visited.has(r)) {
+            visited.add(r);
+            out.push(r);
+          }
+        }
       }
       if (Array.isArray(resolved.oneOf)) {
-        out.push(...resolved.oneOf.map((s) => resolveSchemaRef(s, rootSchema)));
+        for (const sub of resolved.oneOf) {
+          const r = resolveSchemaRef(sub, rootSchema);
+          if (!visited.has(r)) {
+            visited.add(r);
+            out.push(r);
+          }
+        }
       }
     }
     return out;
@@ -1334,4 +1383,106 @@ export function getJsonSchemaHover(
     defaultValue,
     required,
   };
+}
+
+/* ============================================================================
+   Remote $schema Fetcher with Local Cache (Opt-In Only)
+   ============================================================================ */
+
+const REMOTE_SCHEMA_CACHE_KEY = "folio.remoteSchemaCache.v1";
+const REMOTE_SCHEMA_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const MAX_CACHED_REMOTE_SCHEMAS = 20;
+
+interface CachedRemoteSchemaEntry {
+  fetchedAt: number;
+  schema: JsonSchemaObject;
+}
+
+const memoryRemoteSchemaCache = new Map<string, CachedRemoteSchemaEntry>();
+
+function readRemoteSchemaCacheStore(): Record<string, CachedRemoteSchemaEntry> {
+  try {
+    const raw = window.localStorage.getItem(REMOTE_SCHEMA_CACHE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, CachedRemoteSchemaEntry>;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function writeRemoteSchemaCacheStore(map: Record<string, CachedRemoteSchemaEntry>): void {
+  try {
+    const keys = Object.keys(map);
+    if (keys.length > MAX_CACHED_REMOTE_SCHEMAS) {
+      keys
+        .sort((a, b) => (map[a]?.fetchedAt ?? 0) - (map[b]?.fetchedAt ?? 0))
+        .slice(0, keys.length - MAX_CACHED_REMOTE_SCHEMAS)
+        .forEach((k) => delete map[k]);
+    }
+    window.localStorage.setItem(REMOTE_SCHEMA_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+export async function fetchRemoteSchemaWithCache(url: string): Promise<JsonSchemaObject> {
+  const trimmed = url.trim();
+  // Upgrade canonical Draft-04/06/07 meta-schema URI http://json-schema.org/... to https://,
+  // while continuing to reject arbitrary insecure http:// URLs.
+  const fetchUrl = trimmed.replace(/^http:\/\/json-schema\.org\//i, "https://json-schema.org/");
+  if (!/^https:\/\/[^\s]+$/i.test(fetchUrl)) {
+    throw new Error("Remote $schema must use https:// URL.");
+  }
+
+  const now = Date.now();
+  const memHit = memoryRemoteSchemaCache.get(trimmed);
+  if (memHit && now - memHit.fetchedAt < REMOTE_SCHEMA_TTL_MS) {
+    return memHit.schema;
+  }
+
+  const diskMap = readRemoteSchemaCacheStore();
+  const diskHit = diskMap[trimmed];
+  if (diskHit && now - diskHit.fetchedAt < REMOTE_SCHEMA_TTL_MS) {
+    memoryRemoteSchemaCache.set(trimmed, diskHit);
+    return diskHit.schema;
+  }
+
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), 6000) : undefined;
+  try {
+    const response = await fetch(fetchUrl, {
+      signal: controller?.signal,
+      headers: { Accept: "application/schema+json, application/json" },
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const parsed: unknown = await response.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Remote schema root must be a JSON object.");
+    }
+    const entry: CachedRemoteSchemaEntry = {
+      fetchedAt: now,
+      schema: parsed as JsonSchemaObject,
+    };
+    memoryRemoteSchemaCache.set(trimmed, entry);
+    diskMap[trimmed] = entry;
+    writeRemoteSchemaCacheStore(diskMap);
+    return entry.schema;
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
+}
+
+export function clearRemoteSchemaCache(): void {
+  memoryRemoteSchemaCache.clear();
+  try {
+    window.localStorage.removeItem(REMOTE_SCHEMA_CACHE_KEY);
+  } catch {
+    // ignore
+  }
 }

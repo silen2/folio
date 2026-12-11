@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { parseCsvTable } from "./csv";
+import { parseCsvTableAsync } from "./csvAsync";
 import {
   addCsvColumn,
   analyzeLocalizationCsv,
   applyClipboardMatrixToTable,
+  applyCsvHistoryEntry,
   batchReplaceCsvCells,
+  clearCsvColumnWidths,
   cloneCsvRowAt,
   computeCsvTableDiff,
   deduplicateCsvByColumn,
@@ -14,11 +17,15 @@ import {
   exportCsvToMarkdownTable,
   exportCsvToSqlInsert,
   exportCsvToSqlUpdate,
+  fillDownCsvCells,
+  formatColumnAsSqlInClause,
+  loadCsvColumnWidths,
   mergeCsvColumns,
   moveCsvColumn,
   parseExcelClipboardMatrix,
   removeEmptyCsvRows,
   renameCsvColumn,
+  saveCsvColumnWidths,
   serializeRowsToTsv,
   smartIncrementCellValue,
   splitCsvColumn,
@@ -193,5 +200,45 @@ describe("CSV Workbench core engine (Modules 1–6)", () => {
       leftValue: "Hello",
       rightValue: "Hi there",
     });
+  });
+
+  it("formats SQL IN clauses (numeric/Snowflake/strings), supports Excel Fill Down, patch undo/redo, col widths & async parse", async () => {
+    const table = parseCsvTable(
+      "id,code,name\n1829304819203847169,DLG_01,Alice\n1829304819203847170,DLG_01,O'Brien\nNULL,,Bob",
+      true,
+      "zh-CN",
+    );
+
+    const idIn = formatColumnAsSqlInClause(table.rows, "column_0");
+    expect(idIn.isNumeric).toBe(true);
+    expect(idIn.count).toBe(2);
+    expect(idIn.sql).toBe("IN (1829304819203847169, 1829304819203847170)");
+
+    const nameIn = formatColumnAsSqlInClause(table.rows, "column_2", { columnName: "name" });
+    expect(nameIn.isNumeric).toBe(false);
+    expect(nameIn.sql).toBe("`name` IN ('Alice', 'O''Brien', 'Bob')");
+
+    // Excel Ctrl+D Fill Down (single cell copies row above; multi-row fills from top selected row)
+    const filledSingle = fillDownCsvCells(table, [2], "column_1");
+    expect(filledSingle.updatedCount).toBe(1);
+    expect(filledSingle.table.rows[2].column_1).toBe("DLG_01");
+
+    // Incremental patch undo / redo without full-table snapshot
+    const patchEntry = { kind: "cells" as const, patches: filledSingle.patches };
+    const undone = applyCsvHistoryEntry(filledSingle.table, patchEntry, "undo");
+    expect(undone.rows[2].column_1).toBe("");
+    const redone = applyCsvHistoryEntry(undone, patchEntry, "redo");
+    expect(redone.rows[2].column_1).toBe("DLG_01");
+
+    // Per-file column width persistence
+    saveCsvColumnWidths("D:\\ws\\orders.csv", { column_0: 185, column_1: 240 });
+    expect(loadCsvColumnWidths("d:\\ws\\orders.csv")).toEqual({ column_0: 185, column_1: 240 });
+    clearCsvColumnWidths("D:\\ws\\orders.csv");
+    expect(loadCsvColumnWidths("D:\\ws\\orders.csv")).toEqual({});
+
+    // Async parser fallback
+    const asyncParsed = await parseCsvTableAsync("a,b\n1,2", true, "zh-CN");
+    expect(asyncParsed.rows).toHaveLength(1);
+    expect(asyncParsed.rows[0].column_1).toBe("2");
   });
 });

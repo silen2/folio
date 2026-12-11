@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import {
+  deleteMdTableColumn,
+  deleteMdTableRow,
+  findMarkdownTableAtOffset,
+  formatAllMarkdownTables,
+  formatMarkdownTable,
+  insertMdTableColumn,
+  insertMdTableRow,
+  setMdTableColumnAlign,
+  visualCellWidth,
+} from "./markdownTable";
+
+describe("Markdown CJK-aware table formatter & structural editor", () => {
+  it("computes CJK visual widths and aligns mixed Chinese/English tables cleanly", () => {
+    expect(visualCellWidth("ABC")).toBe(3);
+    expect(visualCellWidth("中文")).toBe(4);
+    expect(visualCellWidth("ID编码")).toBe(6);
+
+    const doc = [
+      "# 文档",
+      "",
+      "| 名称 | Price | 备注 |",
+      "| --- | ---: | :---: |",
+      "| 苹果 | 12 | 甜 |",
+      "| Apple | 1200 | OK |",
+      "",
+      "```markdown",
+      "| 不应被修改 | a |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "```",
+    ].join("\n");
+
+    const res = formatAllMarkdownTables(doc);
+    expect(res.formattedCount).toBe(1);
+    const lines = res.text.split("\n");
+    // All 4 rows of the aligned table have identical visual display width!
+    expect(visualCellWidth(lines[2])).toBe(visualCellWidth(lines[3]));
+    expect(visualCellWidth(lines[2])).toBe(visualCellWidth(lines[4]));
+    expect(visualCellWidth(lines[2])).toBe(visualCellWidth(lines[5]));
+    // Fenced code block table remained untouched!
+    expect(lines[8]).toBe("| 不应被修改 | a |");
+  });
+
+  it("locates Markdown table at cursor offset and performs row/col/alignment mutations", () => {
+    const doc = "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |";
+    const offsetInRow1Col1 = doc.indexOf("2");
+    const match = findMarkdownTableAtOffset(doc, offsetInRow1Col1);
+    expect(match).not.toBeNull();
+    expect(match?.activeRowIndex).toBe(0);
+    expect(match?.activeColIndex).toBe(1);
+
+    let tbl = match!.table;
+    tbl = insertMdTableRow(tbl, 0, "below");
+    expect(tbl.rows).toHaveLength(3);
+    tbl = insertMdTableColumn(tbl, 1, "right", "C");
+    expect(tbl.headers).toEqual(["A", "B", "C"]);
+    tbl = setMdTableColumnAlign(tbl, 2, "right");
+    expect(tbl.alignments[2]).toBe("right");
+
+    const formatted = formatMarkdownTable(tbl);
+    expect(formatted).toContain("---:");
+
+    tbl = deleteMdTableRow(tbl, 1);
+    expect(tbl.rows).toHaveLength(2);
+    tbl = deleteMdTableColumn(tbl, 2);
+    expect(tbl.headers).toEqual(["A", "B"]);
+  });
+});

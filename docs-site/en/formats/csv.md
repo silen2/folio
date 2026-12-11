@@ -51,3 +51,12 @@ Click **Export** to preview, copy, or save all rows or currently filtered rows a
 ## 6. Table-Level Cell Diff (Split Compare)
 
 When comparing two `.csv` tabs in Split View Compare, toggle **Table Diff** to align by **Primary Key column** or **Row number**, highlight added/removed rows & columns, inspect inline `old → new` cell changes, filter **Changes only**, and jump between differences.
+
+---
+
+## 7. Advanced Workbench: SQL `IN`, `.tsv`/`.xlsx` Multi-Sheet & Reverse Refs
+
+- **Context Menu & Copy as SQL `IN (...)`**: Right-click any cell or column header for row insert/clone/delete, Excel `Ctrl+D` Fill Down, column sort, deduplicate, freeze-up-to-column, hide column, and 1-click **Copy Column as SQL `IN (...)`** (deduplicated, skips `NULL`, auto-handles numeric/Snowflake IDs vs quoted strings).
+- **Native `.tsv` & Excel `.xlsx` Multi-Sheet Support**: Opens `.tsv` (Tab-delimited) and native `.xlsx` workbooks with a bottom worksheet tab bar preserving all sheets on save; **Export** now includes native **Excel (`.xlsx`)** with frozen header row, CJK-aware auto widths, and explicit text format (`@`) protecting 16–20 digit Snowflake IDs and leading zeros.
+- **Godot Localization Reverse Reference Check**: Click **Ref Check** in the QA bar to scan workspace dialogue JSON files, show reference counts per key, filter **Unused only**, and jump straight to referencing dialogue nodes.
+- **Large Table Performance & Local History**: Tables over 200 KB parse off the main thread in a Web Worker, cell edits use incremental patch undo, custom column widths persist per file, multi-row selections show live Sum/Avg, and **Local History** snapshots are available in the `⋯` menu.

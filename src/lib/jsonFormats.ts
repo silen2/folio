@@ -1,0 +1,168 @@
+import { isJsoncPath, isJsonlPath } from "./paths";
+import { formatJsonWithDetectedIndent } from "./jsonTools";
+import { stripJsoncCommentsAndTrailingCommas } from "./jsonShared";
+
+export { stripJsoncCommentsAndTrailingCommas };
+
+export type JsonDialect = "json" | "jsonl" | "jsonc";
+
+export interface JsonlLineError {
+  line: number;
+  message: string;
+  preview: string;
+}
+
+export type FlexibleJsonParseResult =
+  | {
+      ok: true;
+      dialect: JsonDialect;
+      data: unknown;
+      lineCount?: number;
+      invalidLines?: JsonlLineError[];
+    }
+  | {
+      ok: false;
+      dialect: JsonDialect;
+      error: string;
+      invalidLines?: JsonlLineError[];
+    };
+
+// stripJsoncCommentsAndTrailingCommas is re-exported from ./jsonShared above.
+
+export function parseJsonlDocument(text: string): {
+  records: unknown[];
+  lineCount: number;
+  invalidLines: JsonlLineError[];
+} {
+  const lines = text.split(/\r?\n/);
+  const records: unknown[] = [];
+  const invalidLines: JsonlLineError[] = [];
+  let nonEmptyCount = 0;
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const trimmed = lines[idx].trim();
+    if (!trimmed) continue;
+    nonEmptyCount += 1;
+    try {
+      records.push(JSON.parse(trimmed));
+    } catch (err) {
+      invalidLines.push({
+        line: idx + 1,
+        message: err instanceof Error ? err.message : String(err),
+        preview: trimmed.length > 80 ? `${trimmed.slice(0, 80)}…` : trimmed,
+      });
+    }
+  }
+
+  return { records, lineCount: nonEmptyCount, invalidLines };
+}
+
+export function detectJsonDialect(filePath?: string, text?: string): JsonDialect {
+  if (filePath && isJsonlPath(filePath)) return "jsonl";
+  if (filePath && isJsoncPath(filePath)) return "jsonc";
+  if (!text || !text.trim()) return "json";
+
+  try {
+    JSON.parse(text);
+    return "json";
+  } catch {
+    // Try JSONC first if comments or trailing commas appear
+    if (/\/\/|\/\*|,\s*[}\]]/.test(text)) {
+      try {
+        JSON.parse(stripJsoncCommentsAndTrailingCommas(text));
+        return "jsonc";
+      } catch {
+        // Continue to JSONL check
+      }
+    }
+    // Check if 2+ lines parse individually as JSON records
+    const nonEmpty = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (nonEmpty.length >= 2) {
+      let validCount = 0;
+      const sampleLimit = Math.min(nonEmpty.length, 10);
+      for (let i = 0; i < sampleLimit; i += 1) {
+        try {
+          const val = JSON.parse(nonEmpty[i]);
+          if (val !== undefined) validCount += 1;
+        } catch {
+          // ignore
+        }
+      }
+      if (validCount >= Math.max(2, Math.ceil(sampleLimit * 0.7))) {
+        return "jsonl";
+      }
+    }
+  }
+  return "json";
+}
+
+export function parseJsonFlexible(text: string, filePath?: string): FlexibleJsonParseResult {
+  const dialect = detectJsonDialect(filePath, text);
+  if (dialect === "jsonl") {
+    const { records, lineCount, invalidLines } = parseJsonlDocument(text);
+    if (records.length === 0 && invalidLines.length > 0) {
+      return {
+        ok: false,
+        dialect: "jsonl",
+        error: `Line ${invalidLines[0].line}: ${invalidLines[0].message}`,
+        invalidLines,
+      };
+    }
+    return {
+      ok: true,
+      dialect: "jsonl",
+      data: records,
+      lineCount,
+      invalidLines,
+    };
+  }
+
+  if (dialect === "jsonc") {
+    try {
+      const stripped = stripJsoncCommentsAndTrailingCommas(text);
+      return {
+        ok: true,
+        dialect: "jsonc",
+        data: JSON.parse(stripped),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        dialect: "jsonc",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  try {
+    return {
+      ok: true,
+      dialect: "json",
+      data: JSON.parse(text),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      dialect: "json",
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export function serializeJsonlDocument(records: readonly unknown[]): string {
+  return records.map((item) => JSON.stringify(item)).join("\n");
+}
+
+export function serializeJsonFlexible(
+  originalText: string,
+  nextData: unknown,
+  dialect: JsonDialect,
+): string {
+  if (dialect === "jsonl" && Array.isArray(nextData)) {
+    return serializeJsonlDocument(nextData);
+  }
+  return formatJsonWithDetectedIndent(originalText, nextData);
+}

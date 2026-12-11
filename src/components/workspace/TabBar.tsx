@@ -2,6 +2,7 @@ import { useState, type DragEvent, type MouseEvent, type ReactNode } from "react
 import { AlignLeft, Braces, Columns2, FileText, Pin, Table, X } from "lucide-react";
 import type { ComparePair, FileKind, OpenTab } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import { isTabDirty } from "../../lib/tabs";
 
 export interface TabBarProps {
   tabs: OpenTab[];
@@ -99,7 +100,7 @@ export function TabBar({
   };
 
   const renderTabInner = (tab: OpenTab, isActive: boolean, inSplitGroup = false) => {
-    const isDirty = tab.content !== tab.savedContent;
+    const isDirty = isTabDirty(tab);
     const isPinned = Boolean(tab.pinned);
     const isDragging = draggingPath === tab.node.path;
     const isDragOver = dragOverPath === tab.node.path && draggingPath !== tab.node.path;

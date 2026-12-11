@@ -1,6 +1,26 @@
 import Papa from "papaparse";
 import type { FileNode } from "../types/workspace";
 import { normalizePathKey } from "./paths";
+import {
+  formatJsonPathSegment as formatSegmentPath,
+  isPlainObject,
+} from "./jsonShared";
+import { parseJsonFlexible } from "./jsonFormats";
+import {
+  BBCODE_EFFECT_TAGS,
+  parseGodotBbcode,
+  sanitizeBbcodeColor,
+  type BbcodeNode,
+  type BbcodeParseResult,
+} from "./bbcode";
+
+export {
+  BBCODE_EFFECT_TAGS,
+  parseGodotBbcode,
+  sanitizeBbcodeColor,
+  type BbcodeNode,
+  type BbcodeParseResult,
+};
 
 /* ============================================================================
    1. Workspace CSV Discovery & Binding Persistence
@@ -351,173 +371,8 @@ export function updateCsvLocalizationCell(
 }
 
 /* ============================================================================
-   3. Godot RichTextLabel BBCode Parser & Tag Validator
+   3. Godot RichTextLabel BBCode Parser & Tag Validator (re-exported from ./bbcode)
    ============================================================================ */
-
-export type BbcodeNode =
-  | { type: "text"; text: string }
-  | { type: "var"; raw: string }
-  | { type: "linebreak" }
-  | { type: "tag"; tag: string; arg?: string; attrs?: string; children: BbcodeNode[] };
-
-const SUPPORTED_BBCODE_TAGS = new Set([
-  "b",
-  "i",
-  "u",
-  "s",
-  "code",
-  "color",
-  "bgcolor",
-  "fgcolor",
-  "font_size",
-  "center",
-  "right",
-  "left",
-  "fill",
-  "shake",
-  "wave",
-  "tornado",
-  "pulse",
-  "fade",
-  "rainbow",
-  "url",
-  "hint",
-]);
-
-export const BBCODE_EFFECT_TAGS = new Set([
-  "shake",
-  "wave",
-  "tornado",
-  "pulse",
-  "fade",
-  "rainbow",
-]);
-
-const SAFE_CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,24})$/;
-
-export function sanitizeBbcodeColor(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  const cleaned = raw.trim().replace(/^["']|["']$/g, "");
-  return SAFE_CSS_COLOR_RE.test(cleaned) ? cleaned : undefined;
-}
-
-function tokenizeInlineText(text: string): BbcodeNode[] {
-  const out: BbcodeNode[] = [];
-  // Matches literal \n, actual newline, {var_name}, or %s / %d / %.2f
-  const tokenRe = /(\\n|\r?\n|\{[A-Za-z0-9_.-]+\}|%(?:\.\d+)?[sdfx])/g;
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      out.push({ type: "text", text: text.slice(lastIdx, match.index) });
-    }
-    const raw = match[0];
-    if (raw === "\\n" || raw === "\n" || raw === "\r\n") {
-      out.push({ type: "linebreak" });
-    } else {
-      out.push({ type: "var", raw });
-    }
-    lastIdx = match.index + raw.length;
-  }
-
-  if (lastIdx < text.length) {
-    out.push({ type: "text", text: text.slice(lastIdx) });
-  }
-  return out;
-}
-
-export interface BbcodeParseResult {
-  nodes: BbcodeNode[];
-  errors: string[];
-  hasBbcode: boolean;
-}
-
-export function parseGodotBbcode(input: string): BbcodeParseResult {
-  const root: BbcodeNode[] = [];
-  const stack: { tag: string; node: Extract<BbcodeNode, { type: "tag" }> }[] = [];
-  const errors: string[] = [];
-  let hasBbcode = false;
-
-  const pushText = (chunk: string) => {
-    if (!chunk) return;
-    const target = stack.length > 0 ? stack[stack.length - 1].node.children : root;
-    target.push(...tokenizeInlineText(chunk));
-  };
-
-  const tagRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=([^\]]+)|(\s+[^\]]+))?\]/g;
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = tagRe.exec(input)) !== null) {
-    const [full, slash, rawName, eqArg, spaceAttrs] = match;
-    const tag = rawName.toLowerCase();
-
-    if (tag === "lb" && !slash) {
-      pushText(input.slice(lastIdx, match.index));
-      pushText("[");
-      lastIdx = match.index + full.length;
-      hasBbcode = true;
-      continue;
-    }
-    if (tag === "rb" && !slash) {
-      pushText(input.slice(lastIdx, match.index));
-      pushText("]");
-      lastIdx = match.index + full.length;
-      hasBbcode = true;
-      continue;
-    }
-
-    if (!SUPPORTED_BBCODE_TAGS.has(tag)) {
-      continue;
-    }
-
-    hasBbcode = true;
-    pushText(input.slice(lastIdx, match.index));
-    lastIdx = match.index + full.length;
-
-    if (!slash) {
-      const tagNode: Extract<BbcodeNode, { type: "tag" }> = {
-        type: "tag",
-        tag,
-        arg: eqArg?.trim(),
-        attrs: spaceAttrs?.trim(),
-        children: [],
-      };
-      const target = stack.length > 0 ? stack[stack.length - 1].node.children : root;
-      target.push(tagNode);
-      stack.push({ tag, node: tagNode });
-    } else {
-      // Find matching open tag in stack
-      let foundIdx = -1;
-      for (let i = stack.length - 1; i >= 0; i -= 1) {
-        if (stack[i].tag === tag) {
-          foundIdx = i;
-          break;
-        }
-      }
-      if (foundIdx < 0) {
-        errors.push(`Unmatched closing tag [/${tag}]`);
-      } else {
-        // Any tags opened inside and never closed before this closing tag
-        for (let i = stack.length - 1; i > foundIdx; i -= 1) {
-          errors.push(`Unclosed tag [${stack[i].tag}] before [/${tag}]`);
-        }
-        stack.length = foundIdx;
-      }
-    }
-  }
-
-  if (lastIdx < input.length) {
-    pushText(input.slice(lastIdx));
-  }
-
-  for (let i = stack.length - 1; i >= 0; i -= 1) {
-    errors.push(`Unclosed tag [${stack[i].tag}]`);
-  }
-
-  return { nodes: root, errors, hasBbcode };
-}
 
 /* ============================================================================
    4. Dead-Code Heuristic Detection
@@ -579,22 +434,7 @@ const END_SENTINELS = new Set(["end", "exit", "none", "null", "finish", "stop", 
 
 const ROOT_ENTRY_NAMES = new Set(["start", "root", "entry", "init", "begin", "intro", "0", "main"]);
 
-function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return val !== null && typeof val === "object" && !Array.isArray(val);
-}
-
-function formatSegmentPath(
-  parentPath: string,
-  key: string | number,
-  isArrayItem: boolean,
-): string {
-  if (isArrayItem) return `${parentPath}[${key}]`;
-  const strKey = String(key);
-  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(strKey)) {
-    return `${parentPath}.${strKey}`;
-  }
-  return `${parentPath}[${JSON.stringify(strKey)}]`;
-}
+// isPlainObject & formatSegmentPath imported from ./jsonShared
 
 function looksLikeDialogueNode(obj: Record<string, unknown>): boolean {
   const keys = Object.keys(obj).map((k) => k.toLowerCase());
@@ -911,4 +751,153 @@ export function extractPlaythroughStep(
     choices,
     nextId,
   };
+}
+
+/* ============================================================================
+   6. Reverse Reference Scanner (CSV Localization Keys <- Dialogue JSON Files)
+   ============================================================================ */
+
+export interface DialogueReverseRef {
+  filePath: string;
+  fileName: string;
+  nodeId?: string;
+  field: string;
+}
+
+const DIALOGUE_TEXT_KEY_FIELDS = new Set([
+  "text_code",
+  "text_key",
+  "text_id",
+  "line_code",
+  "line_key",
+  "dialogue_code",
+  "dialogue_key",
+  "dialog_code",
+  "code",
+  "key",
+  "label_key",
+  "title_key",
+  "prompt_key",
+  "speaker_key",
+  "text",
+  "label",
+  "title",
+]);
+
+export function listWorkspaceJsonFiles(tree: FileNode[]): FileNode[] {
+  const out: FileNode[] = [];
+  const walk = (nodes: FileNode[]) => {
+    for (const node of nodes) {
+      if (node.is_dir) {
+        if (node.children) walk(node.children);
+      } else {
+        const lower = node.name.toLowerCase();
+        if (
+          node.extension === "json" ||
+          lower.endsWith(".json") ||
+          lower.endsWith(".jsonc") ||
+          lower.endsWith(".jsonl") ||
+          lower.endsWith(".ndjson")
+        ) {
+          out.push(node);
+        }
+      }
+    }
+  };
+  walk(tree);
+  return out;
+}
+
+export function scanDialogueReverseReferences(
+  csvKeys: Iterable<string>,
+  jsonDocs: { path: string; name: string; content: string }[],
+): Map<string, DialogueReverseRef[]> {
+  const keySet = new Set<string>();
+  for (const k of csvKeys) {
+    const trimmed = k.trim();
+    if (trimmed) keySet.add(trimmed);
+  }
+  const refs = new Map<string, DialogueReverseRef[]>();
+  if (keySet.size === 0) return refs;
+
+  const pushRef = (code: string, item: DialogueReverseRef) => {
+    const list = refs.get(code);
+    if (list) {
+      if (
+        !list.some(
+          (existing) =>
+            existing.filePath === item.filePath &&
+            existing.nodeId === item.nodeId &&
+            existing.field === item.field,
+        )
+      ) {
+        list.push(item);
+      }
+    } else {
+      refs.set(code, [item]);
+    }
+  };
+
+  for (const doc of jsonDocs) {
+    const res = parseJsonFlexible(doc.content, doc.path);
+    if (!res.ok) continue;
+    const parsed = res.data;
+
+    const walk = (node: unknown, nearestNodeId?: string, parentField = "") => {
+      if (typeof node === "string") {
+        const trimmed = node.trim();
+        if (trimmed && keySet.has(trimmed)) {
+          pushRef(trimmed, {
+            filePath: doc.path,
+            fileName: doc.name,
+            nodeId: nearestNodeId,
+            field: parentField || "value",
+          });
+        }
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          walk(item, nearestNodeId, parentField);
+        }
+        return;
+      }
+      if (node && typeof node === "object") {
+        const record = node as Record<string, unknown>;
+        let currentNodeId = nearestNodeId;
+        for (const idField of ["id", "node_id", "nodeId", "name"]) {
+          const candidate = record[idField];
+          if (
+            (typeof candidate === "string" || typeof candidate === "number") &&
+            String(candidate).trim()
+          ) {
+            currentNodeId = String(candidate).trim();
+            break;
+          }
+        }
+        for (const [k, val] of Object.entries(record)) {
+          if (typeof val === "string") {
+            const trimmed = val.trim();
+            if (trimmed && keySet.has(trimmed)) {
+              const lowerK = k.toLowerCase();
+              if (DIALOGUE_TEXT_KEY_FIELDS.has(lowerK) || lowerK.endsWith("_key") || lowerK.endsWith("_code") || lowerK.endsWith("_id") || /^[A-Z][A-Z0-9_.-]{2,}$/.test(trimmed)) {
+                pushRef(trimmed, {
+                  filePath: doc.path,
+                  fileName: doc.name,
+                  nodeId: currentNodeId,
+                  field: k,
+                });
+              }
+            }
+          } else if (val && typeof val === "object") {
+            walk(val, currentNodeId, k);
+          }
+        }
+      }
+    };
+
+    walk(parsed);
+  }
+
+  return refs;
 }

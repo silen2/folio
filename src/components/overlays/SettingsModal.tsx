@@ -54,6 +54,7 @@ export interface SettingsModalProps {
   onToggleMarkdownSyncScroll: (enabled: boolean) => void;
   onToggleAutoSave: (enabled: boolean) => void;
   onChangeAutoSaveDelay: (delayMs: number) => void;
+  onToggleAllowRemoteSchema?: (enabled: boolean) => void;
   onToggleAutoCheckUpdates?: (enabled: boolean) => void;
   onToggleRestoreSession?: (enabled: boolean) => void;
   onChangeShortcut: (key: keyof ShortcutSettings, value: string) => void;
@@ -107,6 +108,7 @@ export function SettingsModal({
   onToggleMarkdownSyncScroll,
   onToggleAutoSave,
   onChangeAutoSaveDelay,
+  onToggleAllowRemoteSchema,
   onToggleAutoCheckUpdates,
   onToggleRestoreSession,
   onChangeShortcut,
@@ -591,6 +593,31 @@ export function SettingsModal({
                     </div>
                   )}
                 </section>
+
+                {onToggleAllowRemoteSchema && (
+                  <section className="settings-section">
+                    <div className="settings-inline-row">
+                      <div>
+                        <h3 className="settings-section-title">
+                          {t("允许拉取远程 JSON $schema（本地缓存）")}
+                        </h3>
+                        <p className="settings-section-desc">
+                          {t("默认完全离线；开启后可自动拉取 https:// 远程 $schema 并本地缓存 7 天用于校验与补全。")}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(textTypes.allowRemoteSchema)}
+                        aria-label={t("允许拉取远程 JSON $schema（本地缓存）")}
+                        className={`toggle-switch ${textTypes.allowRemoteSchema ? "is-on" : ""}`}
+                        onClick={() => onToggleAllowRemoteSchema(!textTypes.allowRemoteSchema)}
+                      >
+                        <span className="toggle-thumb" />
+                      </button>
+                    </div>
+                  </section>
+                )}
               </>
             )}
 

@@ -9,7 +9,7 @@ import type {
   ThemePreference,
 } from "../../types/workspace";
 import { localeShortLabel, type Translator } from "../../lib/i18n";
-import { isValidJson } from "../../lib/json";
+import { isValidJson } from "../../lib/jsonShared";
 import {
   CONTENT_ZOOM_PRESETS,
   CONTENT_ZOOM_SLIDER_STEP,
@@ -23,6 +23,7 @@ import {
 
 export interface StatusBarProps {
   fileKind?: FileKind;
+  filePath?: string;
   fileEncoding?: FileEncoding;
   content: string;
   csvTable?: CsvTable;
@@ -118,6 +119,7 @@ function estimateReadingMinutes(text: string): number {
 
 export function StatusBar({
   fileKind,
+  filePath,
   fileEncoding = "utf-8",
   content,
   csvTable,
@@ -190,7 +192,10 @@ export function StatusBar({
     ((DEFAULT_CONTENT_ZOOM - MIN_CONTENT_ZOOM) / (MAX_CONTENT_ZOOM - MIN_CONTENT_ZOOM)) * 100;
   const lineCount = content ? content.split(/\r?\n/).length : 0;
   const charCount = content.length;
-  const jsonValid = fileKind === "json" ? isValidJson(content) : true;
+  const jsonValid =
+    fileKind === "json" && content.length <= 2 * 1024 * 1024
+      ? isValidJson(content, filePath)
+      : true;
   const delimiterLabel =
     csvTable?.delimiter === "\t" ? "Tab" : csvTable?.delimiter ?? ",";
 

@@ -99,18 +99,57 @@ export async function readTextFile(path: string): Promise<string> {
 
 export async function readTextFileWithEncoding(
   path: string,
-): Promise<{ content: string; encoding: FileEncoding }> {
+): Promise<{ content: string; encoding: FileEncoding; byteSize: number }> {
   if (!isDesktopRuntime() && isDemoMode()) {
-    return { content: demoReadFile(path), encoding: "utf-8" };
+    const content = demoReadFile(path);
+    return { content, encoding: "utf-8", byteSize: new TextEncoder().encode(content).byteLength };
   }
-  const decoded = await invoke<{ content: string; encoding: string }>(
+  const decoded = await invoke<{ content: string; encoding: string; byte_len?: number }>(
     "read_text_file_with_encoding",
     { path },
   );
   return {
     content: decoded.content,
     encoding: normalizeFileEncoding(decoded.encoding),
+    byteSize:
+      typeof decoded.byte_len === "number"
+        ? decoded.byte_len
+        : new TextEncoder().encode(decoded.content).byteLength,
   };
+}
+
+export async function readBinaryFileBase64(path: string): Promise<string> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Reading binary workbooks requires the installed desktop app.");
+  }
+  return invoke<string>("read_binary_file_base64", { path });
+}
+
+export async function writeWorkspaceBinaryFileBase64(
+  root: string,
+  path: string,
+  base64Data: string,
+): Promise<void> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Saving binary workbooks requires the installed desktop app.");
+  }
+  return invoke<void>("write_binary_file_base64", { root, path, base64Data });
+}
+
+export async function copyImageToWorkspaceAssets(
+  root: string,
+  sourcePath: string,
+  targetDir: string,
+): Promise<string> {
+  if (!isDesktopRuntime()) {
+    throw new Error("Copying dropped images requires the installed desktop app.");
+  }
+  return invoke<string>("copy_image_to_workspace_assets", { root, sourcePath, targetDir });
+}
+
+export async function listWorkspaceAssets(root: string, dir: string): Promise<string[]> {
+  if (!isDesktopRuntime()) return [];
+  return invoke<string[]>("list_workspace_assets", { root, dir });
 }
 
 const IMAGE_DATA_CACHE = new Map<string, string>();
@@ -290,7 +329,18 @@ export function chooseDocumentFile(title: string, filterName: string) {
     filters: [
       {
         name: filterName,
-        extensions: ["md", "markdown", "json", "csv", "txt", "text", "log"],
+        extensions: [
+          "md",
+          "markdown",
+          "json",
+          "jsonl",
+          "ndjson",
+          "jsonc",
+          "csv",
+          "tsv",
+          "xlsx",
+          "txt",
+        ],
       },
     ],
   });
@@ -332,6 +382,41 @@ export async function saveExportedTextFile(options: {
   } else {
     await invoke<void>("export_text_file", { path: target, content: options.content });
   }
+  return target;
+}
+
+export async function saveExportedBinaryFile(options: {
+  title: string;
+  defaultPath: string;
+  filterName: string;
+  extensions: string[];
+  base64Data: string;
+  mimeType?: string;
+}): Promise<string | null> {
+  if (!isDesktopRuntime()) {
+    const binary = atob(options.base64Data);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: options.mimeType ?? "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = options.defaultPath;
+    link.click();
+    URL.revokeObjectURL(url);
+    return options.defaultPath;
+  }
+
+  const target = await save({
+    title: options.title,
+    defaultPath: options.defaultPath,
+    filters: [{ name: options.filterName, extensions: options.extensions }],
+  });
+  if (!target) return null;
+  await invoke<void>("export_binary_file_base64", {
+    path: target,
+    base64Data: options.base64Data,
+  });
   return target;
 }
 

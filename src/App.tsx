@@ -29,15 +29,18 @@ import type {
   SearchFocus,
   SearchMatch,
   ViewMode,
-  WorkspaceChangeEvent,
 } from "./types/workspace";
 import {
   ALL_FILE_KINDS,
   baseName,
   expandedPathsForFile,
   findNodeByPath,
-  isPathAffectedByChanges,
+  isImageFilePath,
+  isJsoncPath,
+  isJsonlPath,
   isPathInsideWorkspace,
+  isTsvPath,
+  isXlsxPath,
   joinEntryPath,
   normalizePathKey,
   parentDir,
@@ -46,9 +49,23 @@ import {
   samePath,
   supportedFileKind,
 } from "./lib/paths";
-import { parseCsvTable, serializeCsv } from "./lib/csv";
-import { jsonToCsv, prettyJsonOrRaw, transformJson } from "./lib/json";
+import {
+  LARGE_FILE_WARN_BYTES,
+  estimateUtf8Bytes,
+  evaluateLargeFileGuard,
+} from "./lib/largeFile";
+import { recordLocalSnapshot } from "./lib/localHistory";
+import { serializeCsv } from "./lib/csv";
 import { formatPanguSpacing } from "./lib/pangu";
+import { slugifyHeading } from "./lib/markdownCore";
+
+function prettyJsonOrRaw(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
 import {
   compileSearchRegex,
   findAllMatchesInText,
@@ -63,6 +80,8 @@ import {
   getClosableOtherTabPaths,
   getValidCompareTabs,
   isPathInComparePair,
+  isTabDirty,
+  mergeActiveXlsxSheets,
   reorderTabs,
   resolveComparePair,
   toggleTabPinned,
@@ -87,7 +106,7 @@ import { DEMO_WORKSPACE_ROOT, isDemoMode } from "./lib/demoWorkspace";
 import {
   chooseDocumentFile,
   chooseWorkspaceDirectory,
-  clearWorkspaceImageCache,
+  copyImageToWorkspaceAssets,
   createWorkspaceEntry,
   createWorkspaceWindow,
   currentDesktopWindow,
@@ -98,8 +117,8 @@ import {
   hasNativeTauriInvoke,
   isDesktopRuntime,
   onSingleInstanceOpen,
-  onWorkspaceChanged,
   openExternalUrl,
+  readBinaryFileBase64,
   readTextFile,
   readTextFileWithEncoding,
   renameWorkspaceEntry,
@@ -112,15 +131,17 @@ import {
   setDesktopAlwaysOnTop,
   setDesktopFullscreen,
   setDesktopWindowTitle,
-  unwatchWorkspace,
-  watchWorkspace,
+  writeWorkspaceBinaryFileBase64,
   writeWorkspaceTextFile,
 } from "./lib/desktop";
 import { usePreferences } from "./hooks/usePreferences";
 import { useUpdater } from "./hooks/useUpdater";
+import { useToasts } from "./hooks/useToasts";
+import { useCsvTableAsync } from "./hooks/useCsvTableAsync";
+import { useWorkspaceWatcher } from "./hooks/useWorkspaceWatcher";
 import { MainMenu } from "./components/chrome/MainMenu";
 import { StatusBar } from "./components/chrome/StatusBar";
-import { ToastStack, type ToastItem, type ToastTone } from "./components/chrome/ToastStack";
+import { ToastStack } from "./components/chrome/ToastStack";
 import { WelcomeView } from "./components/welcome/WelcomeView";
 import { Sidebar } from "./components/workspace/Sidebar";
 import { TabBar } from "./components/workspace/TabBar";
@@ -136,10 +157,13 @@ import { EmptyEditorState } from "./components/editors/EmptyEditorState";
 import { PlainTextEditor } from "./components/editors/PlainTextEditor";
 import type { SettingsTab } from "./components/overlays/SettingsModal";
 import { ShortcutsModal } from "./components/overlays/ShortcutsModal";
-import { SearchModal } from "./components/overlays/SearchModal";
 import { EntryModal } from "./components/overlays/EntryModal";
 import { ConfirmDialog } from "./components/overlays/ConfirmDialog";
 import { ErrorDialog } from "./components/overlays/ErrorDialog";
+
+const LazySearchModal = lazy(() =>
+  import("./components/overlays/SearchModal").then((mod) => ({ default: mod.SearchModal })),
+);
 
 const LazySettingsModal = lazy(() =>
   import("./components/overlays/SettingsModal").then((mod) => ({ default: mod.SettingsModal })),
@@ -149,6 +173,16 @@ const LazyWhatsNewModal = lazy(() =>
 );
 const LazyImageLightbox = lazy(() =>
   import("./components/overlays/ImageLightbox").then((mod) => ({ default: mod.ImageLightbox })),
+);
+const LazyLocalHistoryModal = lazy(() =>
+  import("./components/overlays/LocalHistoryModal").then((mod) => ({
+    default: mod.LocalHistoryModal,
+  })),
+);
+const LazyMarkdownHealthModal = lazy(() =>
+  import("./components/overlays/MarkdownHealthModal").then((mod) => ({
+    default: mod.MarkdownHealthModal,
+  })),
 );
 
 const LazyMarkdownEditor = lazy(() =>
@@ -281,14 +315,15 @@ export function App() {
   const [zenMode, setZenMode] = useState(false);
   const zenModeRef = useRef(false);
   zenModeRef.current = zenMode;
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const toastsRef = useRef<ToastItem[]>([]);
+  const { toasts, dismissToast, showToolFeedback } = useToasts();
   const [csvSearchCell, setCsvSearchCell] = useState<{ rowId: string; key: string }>();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("appearance");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [localHistoryOpen, setLocalHistoryOpen] = useState(false);
+  const [mdHealthOpen, setMdHealthOpen] = useState(false);
   const [whatsNewNotice, setWhatsNewNotice] = useState<PostUpdateNotice | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt?: string } | null>(null);
   const didCheckWhatsNewRef = useRef(false);
@@ -365,9 +400,6 @@ export function App() {
   );
   const current = activeTab?.node;
   const content = activeTab?.content ?? "";
-  const isTabDirty = (tab: OpenTab) =>
-    tab.content !== tab.savedContent ||
-    (tab.encoding ?? "utf-8") !== (tab.savedEncoding ?? "utf-8");
   const isDirty = Boolean(activeTab && isTabDirty(activeTab));
   const dirtyTabs = useMemo(
     () => tabs.filter((tab) => isTabDirty(tab)),
@@ -379,8 +411,6 @@ export function App() {
 
   const allowNativeClose = useRef(false);
   const didCheckStartup = useRef(false);
-  const toastIdRef = useRef(0);
-  const toastTimersRef = useRef<Map<number, number>>(new Map());
   const savingPathsRef = useRef<Set<string>>(new Set());
   const recentSelfSavesRef = useRef<Map<string, number>>(new Map());
   const recentFoldersRef = useRef<string[]>(prefs.recentFolders);
@@ -482,74 +512,6 @@ export function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [pruneMissingRecentFolders, root]);
 
-  const dismissToast = useCallback((id: number) => {
-    const timer = toastTimersRef.current.get(id);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      toastTimersRef.current.delete(id);
-    }
-    const next = toastsRef.current.filter((item) => item.id !== id);
-    toastsRef.current = next;
-    setToasts(next);
-  }, []);
-
-  const showToolFeedback = useCallback(
-    (message: string, tone: ToastTone = "info", groupKey?: string) => {
-      const currentList = toastsRef.current;
-      const existing = groupKey
-        ? currentList.find((item) => item.groupKey === groupKey)
-        : undefined;
-
-      let targetId: number;
-      let next: ToastItem[];
-
-      if (existing) {
-        targetId = existing.id;
-        next = currentList.map((item) =>
-          item.id === existing.id ? { ...item, message, tone } : item,
-        );
-      } else {
-        targetId = ++toastIdRef.current;
-        const appended = [...currentList, { id: targetId, message, tone, groupKey }];
-        if (appended.length > 4) {
-          const evicted = appended.slice(0, appended.length - 4);
-          evicted.forEach((item) => {
-            const oldTimer = toastTimersRef.current.get(item.id);
-            if (oldTimer !== undefined) {
-              window.clearTimeout(oldTimer);
-              toastTimersRef.current.delete(item.id);
-            }
-          });
-          next = appended.slice(-4);
-        } else {
-          next = appended;
-        }
-      }
-
-      toastsRef.current = next;
-      setToasts(next);
-
-      const oldTimer = toastTimersRef.current.get(targetId);
-      if (oldTimer !== undefined) window.clearTimeout(oldTimer);
-      const timer = window.setTimeout(() => {
-        toastTimersRef.current.delete(targetId);
-        const filtered = toastsRef.current.filter((item) => item.id !== targetId);
-        toastsRef.current = filtered;
-        setToasts(filtered);
-      }, 2800);
-      toastTimersRef.current.set(targetId, timer);
-    },
-    [],
-  );
-
-  useEffect(() => {
-    const timers = toastTimersRef.current;
-    return () => {
-      timers.forEach((timer) => window.clearTimeout(timer));
-      timers.clear();
-    };
-  }, []);
-
   const updateTabByPath = useCallback(
     (path: string, updaterFn: (tab: OpenTab) => OpenTab) => {
       setTabs((prev) =>
@@ -627,117 +589,24 @@ export function App() {
     void rescan();
   }, [rescan]);
 
-  const handleWorkspaceChanged = useCallback(
-    async (event: WorkspaceChangeEvent) => {
-      const currentRoot = rootRef.current;
-      if (!currentRoot || !samePath(currentRoot, event.root)) return;
+  const bumpWorkspaceChangeTick = useCallback(() => {
+    setWorkspaceChangeTick((v) => v + 1);
+  }, []);
 
-      setWorkspaceChangeTick((v) => v + 1);
-      void rescan(currentRoot);
-      clearWorkspaceImageCache();
-
-      const now = Date.now();
-      for (const [key, ts] of recentSelfSavesRef.current.entries()) {
-        if (now - ts > 1500) recentSelfSavesRef.current.delete(key);
-      }
-
-      const candidateTabs = tabsRef.current.filter((tab) => {
-        if (!isPathAffectedByChanges(tab.node.path, event.paths)) return false;
-        if (savingPathsRef.current.has(tab.node.path)) return false;
-        const lastSelfSave = recentSelfSavesRef.current.get(normalizePathKey(tab.node.path));
-        if (lastSelfSave && now - lastSelfSave < 1200) return false;
-        return true;
-      });
-
-      let reloadedVisible = false;
-
-      for (const tab of candidateTabs) {
-        try {
-          const raw = await readTextFile(tab.node.path);
-          const nextNormalized =
-            tab.node.extension === "json" ? prettyJsonOrRaw(raw) : raw;
-          const latest = tabsRef.current.find((item) => item.node.path === tab.node.path);
-          if (!latest) continue;
-
-          if (nextNormalized === latest.savedContent) {
-            if (latest.externalChange) {
-              updateTabByPath(latest.node.path, (item) => ({
-                ...item,
-                externalChange: undefined,
-              }));
-            }
-            continue;
-          }
-
-          const latestDirty = latest.content !== latest.savedContent;
-          if (!latestDirty) {
-            updateTabByPath(latest.node.path, (item) => ({
-              ...item,
-              content: nextNormalized,
-              savedContent: nextNormalized,
-              externalChange: undefined,
-            }));
-            if (
-              latest.node.path === activeTabPath ||
-              isPathInComparePair(comparePair, latest.node.path)
-            ) {
-              reloadedVisible = true;
-            }
-          } else {
-            updateTabByPath(latest.node.path, (item) => ({
-              ...item,
-              externalChange: { kind: "modified", diskContent: nextNormalized },
-            }));
-          }
-        } catch {
-          const latest = tabsRef.current.find((item) => item.node.path === tab.node.path);
-          if (!latest) continue;
-          updateTabByPath(latest.node.path, (item) => ({
-            ...item,
-            externalChange: { kind: "deleted" },
-          }));
-        }
-      }
-
-      if (reloadedVisible) {
-        showToolFeedback(t("文件已在外部更新，已自动刷新"), "success", "hot-reload");
-      }
-    },
-    [activeTabPath, comparePair, rescan, showToolFeedback, t, updateTabByPath],
-  );
-
-  const handleWorkspaceChangedRef = useRef(handleWorkspaceChanged);
-  handleWorkspaceChangedRef.current = handleWorkspaceChanged;
-
-  useEffect(() => {
-    if (!root || !isDesktopRuntime()) return;
-    let active = true;
-    let unlisten: (() => void) | undefined;
-
-    void watchWorkspace(root).catch(() => {
-      // Fallback gracefully if OS watcher cannot be started (e.g. restricted path).
-    });
-    void onWorkspaceChanged((event) => {
-      if (active) void handleWorkspaceChangedRef.current(event);
-    }).then((stop) => {
-      if (!active) stop();
-      else unlisten = stop;
-    });
-
-    const onWindowFocus = () => {
-      if (active && rootRef.current) {
-        void handleWorkspaceChangedRef.current({ root: rootRef.current, paths: [] });
-      }
-    };
-    window.addEventListener("focus", onWindowFocus);
-
-    return () => {
-      active = false;
-      window.removeEventListener("focus", onWindowFocus);
-      unlisten?.();
-      void unwatchWorkspace().catch(() => {});
-    };
-  }, [root]);
+  useWorkspaceWatcher({
+    root,
+    rootRef,
+    tabsRef,
+    savingPathsRef,
+    recentSelfSavesRef,
+    activeTabPath,
+    comparePair,
+    rescan,
+    updateTabByPath,
+    onWorkspaceTick: bumpWorkspaceChangeTick,
+    showToolFeedback,
+    t,
+  });
 
   useEffect(() => {
     const el = editorViewportRef.current;
@@ -870,23 +739,74 @@ export function App() {
 
       const targetRoot = rootRef.current;
       try {
+        if (isXlsxPath(node.path)) {
+          const base64 = await readBinaryFileBase64(node.path);
+          if (targetRoot !== rootRef.current) return;
+          const { parseXlsxBase64 } = await import("./lib/excelWorkbook");
+          const parsedWb = parseXlsxBase64(base64);
+          const firstSheet = parsedWb.sheets[0] ?? { name: "Sheet1", csv: "" };
+          const wbState = {
+            sheets: parsedWb.sheets,
+            activeSheet: firstSheet.name,
+          };
+          prefs.recordRecentFile(node.path);
+          const newTab: OpenTab = {
+            node,
+            content: firstSheet.csv,
+            savedContent: firstSheet.csv,
+            encoding: "utf-8",
+            savedEncoding: "utf-8",
+            byteSize: Math.round((base64.length * 3) / 4),
+            xlsxWorkbook: wbState,
+            savedXlsxWorkbook: {
+              sheets: parsedWb.sheets.map((s) => ({ ...s })),
+              activeSheet: firstSheet.name,
+            },
+            viewMode: prefs.textTypes.markdownView,
+            jsonViewMode: "code",
+            csvViewMode: "table",
+            csvHasHeader: true,
+          };
+          setTabs((prev) =>
+            prev.some((tab) => tab.node.path === node.path) ? prev : [...prev, newTab],
+          );
+          if (seq === openFileSeqRef.current) {
+            setActiveTabPath(node.path);
+            setSaveState("idle");
+            setCsvSearchCell(undefined);
+            pushHistory(node);
+          }
+          return;
+        }
         const decoded = hasNativeTauriInvoke()
           ? await readTextFileWithEncoding(node.path)
-          : { content: await readTextFile(node.path), encoding: "utf-8" as FileEncoding };
+          : await readTextFile(node.path).then((text) => ({
+              content: text,
+              encoding: "utf-8" as FileEncoding,
+              byteSize: estimateUtf8Bytes(text),
+            }));
         const raw = decoded.content;
+        const byteSize = decoded.byteSize ?? estimateUtf8Bytes(raw);
         if (targetRoot !== rootRef.current) return;
         prefs.recordRecentFile(node.path);
-        const normalized = node.extension === "json" ? prettyJsonOrRaw(raw) : raw;
+        const shouldAutoPretty =
+          node.extension === "json" &&
+          !isJsonlPath(node.path) &&
+          !isJsoncPath(node.path) &&
+          byteSize < LARGE_FILE_WARN_BYTES;
+        const normalized = shouldAutoPretty ? prettyJsonOrRaw(raw) : raw;
         const newTab: OpenTab = {
           node,
           content: normalized,
           savedContent: normalized,
           encoding: decoded.encoding,
           savedEncoding: decoded.encoding,
+          byteSize,
           viewMode: prefs.textTypes.markdownView,
           jsonViewMode: "code",
           csvViewMode: "table",
           csvHasHeader: true,
+          ...(isTsvPath(node.path) ? { csvDelimiterOverride: "\t" } : {}),
         };
         setTabs((prev) =>
           prev.some((tab) => tab.node.path === node.path) ? prev : [...prev, newTab],
@@ -969,7 +889,7 @@ export function App() {
       if (paths.length === 0) return;
       const targetSet = new Set(paths);
       const dirtyTargets = tabsRef.current.filter(
-        (tab) => targetSet.has(tab.node.path) && tab.content !== tab.savedContent,
+        (tab) => targetSet.has(tab.node.path) && isTabDirty(tab),
       );
       if (dirtyTargets.length === 0) {
         removeTabsNow(paths);
@@ -1099,12 +1019,58 @@ export function App() {
         const ext = supportedFileKind(filePath);
         if (!ext) continue;
         try {
+          if (isXlsxPath(filePath)) {
+            const base64 = await readBinaryFileBase64(filePath);
+            if (rootRef.current !== sessionRoot) return;
+            const { parseXlsxBase64 } = await import("./lib/excelWorkbook");
+            const parsedWb = parseXlsxBase64(base64);
+            const firstSheet = parsedWb.sheets[0] ?? { name: "Sheet1", csv: "" };
+            const isPinned = pinnedCandidates.some((item) => samePath(item, filePath));
+            restoredTabs.push({
+              node: {
+                name: baseName(filePath),
+                path: filePath,
+                is_dir: false,
+                extension: ext,
+              },
+              content: firstSheet.csv,
+              savedContent: firstSheet.csv,
+              encoding: "utf-8",
+              savedEncoding: "utf-8",
+              byteSize: Math.round((base64.length * 3) / 4),
+              xlsxWorkbook: {
+                sheets: parsedWb.sheets,
+                activeSheet: firstSheet.name,
+              },
+              savedXlsxWorkbook: {
+                sheets: parsedWb.sheets.map((s) => ({ ...s })),
+                activeSheet: firstSheet.name,
+              },
+              viewMode: prefs.textTypes.markdownView,
+              jsonViewMode: "code",
+              csvViewMode: "table",
+              csvHasHeader: true,
+              ...(isPinned ? { pinned: true } : {}),
+            });
+            expandedPathsForFile(filePath).forEach((dir) => expandedDirs.add(dir));
+            continue;
+          }
           const decoded = hasNativeTauriInvoke()
             ? await readTextFileWithEncoding(filePath)
-            : { content: await readTextFile(filePath), encoding: "utf-8" as FileEncoding };
+            : await readTextFile(filePath).then((text) => ({
+                content: text,
+                encoding: "utf-8" as FileEncoding,
+                byteSize: estimateUtf8Bytes(text),
+              }));
           const raw = decoded.content;
+          const byteSize = decoded.byteSize ?? estimateUtf8Bytes(raw);
           if (rootRef.current !== sessionRoot) return;
-          const normalized = ext === "json" ? prettyJsonOrRaw(raw) : raw;
+          const shouldAutoPretty =
+            ext === "json" &&
+            !isJsonlPath(filePath) &&
+            !isJsoncPath(filePath) &&
+            byteSize < LARGE_FILE_WARN_BYTES;
+          const normalized = shouldAutoPretty ? prettyJsonOrRaw(raw) : raw;
           const isPinned = pinnedCandidates.some((item) => samePath(item, filePath));
           restoredTabs.push({
             node: {
@@ -1117,10 +1083,12 @@ export function App() {
             savedContent: normalized,
             encoding: decoded.encoding,
             savedEncoding: decoded.encoding,
+            byteSize,
             viewMode: prefs.textTypes.markdownView,
             jsonViewMode: "code",
             csvViewMode: "table",
             csvHasHeader: true,
+            ...(isTsvPath(filePath) ? { csvDelimiterOverride: "\t" } : {}),
             ...(isPinned ? { pinned: true } : {}),
           });
           expandedPathsForFile(filePath).forEach((dir) => expandedDirs.add(dir));
@@ -1246,6 +1214,71 @@ export function App() {
   handleNativeDropRef.current = (paths: string[]) => {
     const firstPath = paths[0];
     if (!firstPath) return;
+
+    // Intercept local image drops onto an open Markdown document -> auto-copy into ./assets/ & insert
+    const activeDoc = tabsRef.current.find((tab) => tab.node.path === activeTabPathRef.current);
+    const currentRoot = rootRef.current;
+    const isComparingDoc = Boolean(
+      activeDoc && isPathInComparePair(comparePairRef.current, activeDoc.node.path),
+    );
+    if (
+      activeDoc &&
+      activeDoc.node.extension === "md" &&
+      !isComparingDoc &&
+      currentRoot &&
+      paths.some((p) => isImageFilePath(p))
+    ) {
+      const originPath = activeDoc.node.path;
+      const imagePaths = paths.filter((p) => isImageFilePath(p));
+      const separator = currentRoot.includes("\\") ? "\\" : "/";
+      const docDir = parentDir(originPath);
+      const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}assets`;
+      const targetRoot = isPathInsideWorkspace(currentRoot, originPath) ? currentRoot : docDir;
+      void (async () => {
+        const snippets: string[] = [];
+        for (const imgPath of imagePaths) {
+          try {
+            const copiedName = await copyImageToWorkspaceAssets(targetRoot, imgPath, assetsDir);
+            const alt = copiedName.replace(/\.[^.]+$/, "").replace(/[[\]]/g, "\\$&");
+            const rawRel = `./assets/${copiedName}`;
+            const safeDest = /[\s()#<>]/.test(rawRel)
+              ? `<${rawRel.replace(/[<>]/g, (ch) => encodeURIComponent(ch))}>`
+              : rawRel;
+            snippets.push(`![${alt}](${safeDest})`);
+          } catch (reason) {
+            showToolFeedback(
+              t("保存粘贴图片失败：{reason}", { reason: String(reason) }),
+              "warning",
+            );
+          }
+        }
+        if (snippets.length === 0) return;
+        const insertText = `${snippets.join("\n")}\n`;
+        // Only dispatch into CodeMirror if the user hasn't switched away from originPath
+        const cmView =
+          activeTabPathRef.current === originPath ? markdownEditorRef.current?.view : undefined;
+        if (cmView) {
+          const from = cmView.state.selection.main.from;
+          const to = cmView.state.selection.main.to;
+          cmView.dispatch({
+            changes: { from, to, insert: insertText },
+            selection: { anchor: from + insertText.length },
+          });
+        } else {
+          updateTabByPath(originPath, (tab) => ({
+            ...tab,
+            content: `${tab.content}${tab.content.endsWith("\n") ? "" : "\n"}${insertText}`,
+          }));
+        }
+        showToolFeedback(
+          t("已拖入并保存 {count} 张图片至 ./assets/", { count: snippets.length }),
+          "success",
+          "drop-image",
+        );
+      })();
+      return;
+    }
+
     void resolveDropTarget(firstPath)
       .then((target) => {
         const currentRoot = rootRef.current;
@@ -1432,8 +1465,12 @@ export function App() {
       const ext = supportedFileKind(filePath);
       if (!ext) return;
       try {
-        // Verify file exists and is readable before navigating
-        await readTextFile(filePath);
+        // Verify file exists and is readable before navigating (use binary reader for .xlsx!)
+        if (isXlsxPath(filePath)) {
+          await readBinaryFileBase64(filePath);
+        } else {
+          await readTextFile(filePath);
+        }
       } catch {
         prefs.removeRecentFile(filePath);
         setErrorMessage(t("文件不存在或已被删除，已从历史记录中移除：{path}", { path: filePath }));
@@ -1534,7 +1571,7 @@ export function App() {
       if (!currentRoot || !target) return true;
       const targetEncoding = target.encoding ?? "utf-8";
       const savedEncoding = target.savedEncoding ?? "utf-8";
-      if (target.content === target.savedContent && targetEncoding === savedEncoding) return true;
+      if (!isTabDirty(target)) return true;
       if (savingPathsRef.current.has(path)) return false;
 
       const snapshot = target.content;
@@ -1544,12 +1581,39 @@ export function App() {
       setSaveState("saving");
       try {
         const saveRoot = isPathInsideWorkspace(currentRoot, path) ? currentRoot : parentDir(path);
+        if (isXlsxPath(path) && target.xlsxWorkbook) {
+          const mergedSheets = mergeActiveXlsxSheets(target);
+          const { buildXlsxBase64FromWorkbookSheets } = await import("./lib/excelWorkbook");
+          const base64 = buildXlsxBase64FromWorkbookSheets(mergedSheets);
+          await writeWorkspaceBinaryFileBase64(saveRoot, path, base64);
+          recentSelfSavesRef.current.set(pathKey, Date.now());
+          const savedSheetsCopy = mergedSheets.map((s) => ({ ...s }));
+          updateTabByPath(path, (tab) => {
+            const activeSheetName = tab.xlsxWorkbook?.activeSheet ?? target.xlsxWorkbook!.activeSheet;
+            const savedActiveCsv =
+              savedSheetsCopy.find((s) => s.name === activeSheetName)?.csv ?? snapshot;
+            return {
+              ...tab,
+              savedContent: savedActiveCsv,
+              savedXlsxWorkbook: {
+                sheets: savedSheetsCopy,
+                activeSheet: activeSheetName,
+              },
+              externalChange: undefined,
+            };
+          });
+          setSaveState("saved");
+          window.setTimeout(() => setSaveState("idle"), 1500);
+          return true;
+        }
         await writeWorkspaceTextFile(saveRoot, path, snapshot, targetEncoding);
         recentSelfSavesRef.current.set(pathKey, Date.now());
+        void recordLocalSnapshot(path, snapshot, silent ? "autosave" : "save");
         updateTabByPath(path, (tab) => ({
           ...tab,
           savedContent: snapshot,
           savedEncoding: targetEncoding,
+          byteSize: estimateUtf8Bytes(snapshot),
           externalChange: undefined,
         }));
         setSaveState("saved");
@@ -1577,10 +1641,7 @@ export function App() {
     async (paths: string[]): Promise<boolean> => {
       const targetSet = new Set(paths);
       const dirty = tabsRef.current.filter(
-        (tab) =>
-          targetSet.has(tab.node.path) &&
-          (tab.content !== tab.savedContent ||
-            (tab.encoding ?? "utf-8") !== (tab.savedEncoding ?? "utf-8")),
+        (tab) => targetSet.has(tab.node.path) && isTabDirty(tab),
       );
       for (const tab of dirty) {
         const ok = await saveTabByPath(tab.node.path);
@@ -1592,11 +1653,7 @@ export function App() {
   );
 
   const saveAllDirtyTabs = useCallback(async (): Promise<boolean> => {
-    const dirty = tabsRef.current.filter(
-      (tab) =>
-        tab.content !== tab.savedContent ||
-        (tab.encoding ?? "utf-8") !== (tab.savedEncoding ?? "utf-8"),
-    );
+    const dirty = tabsRef.current.filter((tab) => isTabDirty(tab));
     for (const tab of dirty) {
       const ok = await saveTabByPath(tab.node.path);
       if (!ok) return false;
@@ -1607,10 +1664,7 @@ export function App() {
   // Optional debounced Auto-Save for active dirty tab
   useEffect(() => {
     if (!prefs.textTypes.autoSave || !root || !activeTab) return;
-    if (
-      activeTab.content === activeTab.savedContent &&
-      (activeTab.encoding ?? "utf-8") === (activeTab.savedEncoding ?? "utf-8")
-    ) {
+    if (!isTabDirty(activeTab)) {
       return;
     }
     const targetPath = activeTab.node.path;
@@ -1619,11 +1673,7 @@ export function App() {
     }, prefs.textTypes.autoSaveDelayMs);
     return () => window.clearTimeout(timer);
   }, [
-    activeTab?.content,
-    activeTab?.encoding,
-    activeTab?.node.path,
-    activeTab?.savedContent,
-    activeTab?.savedEncoding,
+    activeTab,
     prefs.textTypes.autoSave,
     prefs.textTypes.autoSaveDelayMs,
     root,
@@ -1701,6 +1751,8 @@ export function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         settingsOpen ||
+        localHistoryOpen ||
+        mdHealthOpen ||
         whatsNewNotice ||
         lightboxImage ||
         entryModal ||
@@ -1926,6 +1978,8 @@ export function App() {
     entryModal,
     errorMessage,
     findBarOpen,
+    localHistoryOpen,
+    mdHealthOpen,
     menuOpen,
     pendingAction,
     prefs.contentZoom,
@@ -1961,6 +2015,8 @@ export function App() {
         !root ||
         settingsOpen ||
         shortcutsOpen ||
+        localHistoryOpen ||
+        mdHealthOpen ||
         quickOpenVisible ||
         projectSearchOpen ||
         Boolean(entryModal) ||
@@ -2005,6 +2061,8 @@ export function App() {
     entryModal,
     errorMessage,
     lightboxImage,
+    localHistoryOpen,
+    mdHealthOpen,
     pendingAction,
     prefs.setContentZoom,
     projectSearchOpen,
@@ -2024,13 +2082,23 @@ export function App() {
   const csvDelimiterOverride = activeTab?.csvDelimiterOverride;
 
   const isCsv = current?.extension === "csv";
-  const csvTable = useMemo<CsvTable | undefined>(
-    () =>
-      isCsv
-        ? parseCsvTable(content, csvHasHeader, prefs.locale, csvDelimiterOverride)
-        : undefined,
-    [content, csvDelimiterOverride, csvHasHeader, isCsv, prefs.locale],
-  );
+  const csvTable = useCsvTableAsync({
+    isCsv,
+    csvViewMode,
+    docIdentity: `${current?.path ?? ""}::${activeTab?.xlsxWorkbook?.activeSheet ?? ""}`,
+    content,
+    csvHasHeader,
+    locale: prefs.locale,
+    delimiterOverride: csvDelimiterOverride,
+  });
+
+  const activeLargeFileGuard = useMemo(() => {
+    if (!activeTab) return evaluateLargeFileGuard(0);
+    return evaluateLargeFileGuard(
+      activeTab.byteSize ?? estimateUtf8Bytes(activeTab.content),
+      activeTab.fastModeOverride,
+    );
+  }, [activeTab]);
 
   const writeCsv = useCallback(
     (table: CsvTable, rows = table.rows, header = csvHasHeader, delimiterOverride?: string) => {
@@ -2088,33 +2156,35 @@ export function App() {
   };
 
   const handleJsonAction = (action: JsonTransform) => {
-    try {
-      const next = transformJson(content, action);
-      if (action === "validate") {
-        showToolFeedback(t("JSON 格式有效"), "success");
-        return;
+    void import("./lib/json").then(({ transformJson }) => {
+      try {
+        const next = transformJson(content, action, current?.path);
+        if (action === "validate") {
+          showToolFeedback(t("JSON 格式有效"), "success");
+          return;
+        }
+        setActiveContent(next);
+        const msgKey =
+          action === "format"
+            ? "已格式化"
+            : action === "minify"
+              ? "已压缩"
+              : action === "escape"
+                ? "已转义"
+                : action === "sortKeys"
+                  ? "已按 Key 递归排序"
+                  : action === "smartUnescape"
+                    ? "已智能去转义并格式化"
+                    : action === "minifyEscape"
+                      ? "已压缩并转义"
+                      : action === "repair"
+                        ? "已自动修复并格式化"
+                        : "已去转义";
+        showToolFeedback(t(msgKey), "success");
+      } catch (reason) {
+        setErrorMessage(t("JSON 操作失败：{reason}", { reason: String(reason) }));
       }
-      setActiveContent(next);
-      const msgKey =
-        action === "format"
-          ? "已格式化"
-          : action === "minify"
-            ? "已压缩"
-            : action === "escape"
-              ? "已转义"
-              : action === "sortKeys"
-                ? "已按 Key 递归排序"
-                : action === "smartUnescape"
-                  ? "已智能去转义并格式化"
-                  : action === "minifyEscape"
-                    ? "已压缩并转义"
-                    : action === "repair"
-                      ? "已自动修复并格式化"
-                      : "已去转义";
-      showToolFeedback(t(msgKey), "success");
-    } catch (reason) {
-      setErrorMessage(t("JSON 操作失败：{reason}", { reason: String(reason) }));
-    }
+    });
   };
 
   const handleSubmitEntry = async (name: string, kind: EntryKind) => {
@@ -2141,8 +2211,7 @@ export function App() {
         const isDir = entryModal.node.is_dir;
         const dirtyAffected = tabsRef.current.some(
           (tab) =>
-            isSameOrDescendantPath(oldPath, tab.node.path, isDir) &&
-            tab.content !== tab.savedContent,
+            isSameOrDescendantPath(oldPath, tab.node.path, isDir) && isTabDirty(tab),
         );
         if (dirtyAffected) {
           setErrorMessage(t("请先保存或放弃当前文件的更改，再重命名。"));
@@ -2193,7 +2262,7 @@ export function App() {
     const affectedTabs = tabsRef.current.filter((tab) =>
       isSameOrDescendantPath(targetPath, tab.node.path, isDir),
     );
-    if (affectedTabs.some((tab) => tab.content !== tab.savedContent)) {
+    if (affectedTabs.some((tab) => isTabDirty(tab))) {
       setErrorMessage(t("请先保存或放弃当前文件的更改，再删除。"));
       return;
     }
@@ -2650,6 +2719,45 @@ export function App() {
   };
 
   const handleOpenMarkdownLinkFrom = (sourcePath: string, href: string) => {
+    if (href.startsWith("folio-wikilink://")) {
+      const scrollToHeadingInArticle = (headingQuery: string) => {
+        const targetSlug = slugifyHeading(headingQuery);
+        const lowerQuery = headingQuery.trim().toLowerCase();
+        const headings = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            ".markdown-article h1, .markdown-article h2, .markdown-article h3, .markdown-article h4, .markdown-article h5, .markdown-article h6",
+          ),
+        );
+        const target = headings.find(
+          (el) =>
+            el.id === targetSlug ||
+            slugifyHeading(el.textContent ?? "") === targetSlug ||
+            (el.textContent ?? "").trim().toLowerCase() === lowerQuery,
+        );
+        target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      };
+      void import("./lib/markdownKnowledge").then(({ parseWikiLinkHref, resolveWikiLinkTarget }) => {
+        const wiki = parseWikiLinkHref(href);
+        if (!wiki) return;
+        if (!wiki.target && wiki.heading) {
+          scrollToHeadingInArticle(wiki.heading);
+          return;
+        }
+        const matched = resolveWikiLinkTarget(wiki.target, tree, sourcePath);
+        if (!matched) {
+          showToolFeedback(t("未找到文档：[[{name}]]", { name: wiki.target }), "warning");
+          return;
+        }
+        setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(matched.path)]));
+        void openFileInTab(matched).then(() => {
+          if (wiki.heading) {
+            window.setTimeout(() => scrollToHeadingInArticle(wiki.heading!), 140);
+          }
+        });
+      });
+      return;
+    }
+
     const targetPath = resolveWorkspaceLink(sourcePath, href);
     const ext = supportedFileKind(targetPath);
     if (!ext) return;
@@ -2829,27 +2937,43 @@ export function App() {
     [current, root, showToolFeedback, t],
   );
 
-  const handleCopyRichText = useCallback(async () => {
-    if (!current || current.extension !== "md" || isComparingActive) return;
-    const article = document.querySelector<HTMLElement>(
-      ".markdown-preview-scroll .markdown-article",
-    );
-    if (!article) {
-      showToolFeedback(t("请先切换到阅读或分栏模式再导出"), "warning");
-      return;
-    }
-    try {
-      const { copyArticleAsRichText } = await import("./lib/exportDoc");
-      await copyArticleAsRichText(article);
-      showToolFeedback(
-        t("已复制为富文本，可直接粘贴到飞书/微信/文档"),
-        "success",
-        "export-copy",
+  const handleCopyRichText = useCallback(
+    async (preset: "tech" | "wechat" | "feishu" = "tech") => {
+      if (!current || current.extension !== "md" || isComparingActive) return;
+      const article = document.querySelector<HTMLElement>(
+        ".markdown-preview-scroll .markdown-article",
       );
-    } catch (reason) {
-      showToolFeedback(t("复制富文本失败：{reason}", { reason: String(reason) }), "warning");
-    }
-  }, [current, isComparingActive, showToolFeedback, t]);
+      if (!article) {
+        showToolFeedback(t("请先切换到阅读或分栏模式再导出"), "warning");
+        return;
+      }
+      try {
+        const { copyArticleAsRichText } = await import("./lib/exportDoc");
+        await copyArticleAsRichText(article, preset);
+        showToolFeedback(
+          t("已复制为富文本，可直接粘贴到飞书/微信/文档"),
+          "success",
+          "export-copy",
+        );
+      } catch (reason) {
+        showToolFeedback(t("复制富文本失败：{reason}", { reason: String(reason) }), "warning");
+      }
+    },
+    [current, isComparingActive, showToolFeedback, t],
+  );
+
+  const handleInsertOrUpdateMdToc = useCallback(() => {
+    if (!current || current.extension !== "md" || isComparingActive) return;
+    void import("./lib/markdownKnowledge").then(({ insertOrUpdateMarkdownToc }) => {
+      const res = insertOrUpdateMarkdownToc(content);
+      if (res.headingCount === 0) {
+        showToolFeedback(t("当前文档暂无可用标题"), "warning");
+        return;
+      }
+      setActiveContent(res.text);
+      showToolFeedback(t("已插入/更新目录（{count} 项标题）", { count: res.headingCount }), "success");
+    });
+  }, [content, current, isComparingActive, setActiveContent, showToolFeedback, t]);
 
   const handleSyncExternalFile = useCallback(
     async (path: string, nextContent: string) => {
@@ -2883,6 +3007,7 @@ export function App() {
   const handleExportJsonToCsv = useCallback(async () => {
     if (!current || current.extension !== "json") return;
     try {
+      const { jsonToCsv } = await import("./lib/json");
       const { csv, rowCount } = jsonToCsv(content);
       const baseTitle = current.name.replace(/\.json$/i, "");
       const savedPath = await saveExportedTextFile({
@@ -3127,9 +3252,12 @@ export function App() {
                 onFormatPangu={handleFormatPangu}
                 onExportPdf={handleExportPdf}
                 onExportHtml={() => void handleExportHtml()}
-                onCopyRichText={() => void handleCopyRichText()}
+                onCopyRichText={(preset) => void handleCopyRichText(preset)}
                 onOpenShortcuts={() => setShortcutsOpen(true)}
                 onOpenManual={openUserManual}
+                onOpenLocalHistory={current ? () => setLocalHistoryOpen(true) : undefined}
+                onInsertMdToc={current?.extension === "md" ? handleInsertOrUpdateMdToc : undefined}
+                onOpenMdHealth={current?.extension === "md" ? () => setMdHealthOpen(true) : undefined}
                 onExpandSidebar={() => setSidebarVisible(true)}
                 onToggleMenu={() => setMenuOpen((open) => !open)}
                 onOpenSearch={openProjectSearchModal}
@@ -3181,10 +3309,44 @@ export function App() {
                   onReload={() => {
                     const change = activeTab.externalChange;
                     if (!change || change.kind !== "modified") return;
+                    if (isXlsxPath(activeTab.node.path)) {
+                      void (async () => {
+                        try {
+                          const base64 = await readBinaryFileBase64(activeTab.node.path);
+                          const { parseXlsxBase64 } = await import("./lib/excelWorkbook");
+                          const parsedWb = parseXlsxBase64(base64);
+                          const prevSheet = activeTab.xlsxWorkbook?.activeSheet;
+                          const targetSheet =
+                            parsedWb.sheets.find((s) => s.name === prevSheet) ??
+                            parsedWb.sheets[0] ?? { name: "Sheet1", csv: "" };
+                          updateTabByPath(activeTab.node.path, (item) => ({
+                            ...item,
+                            content: targetSheet.csv,
+                            savedContent: targetSheet.csv,
+                            byteSize: Math.round((base64.length * 3) / 4),
+                            xlsxWorkbook: {
+                              sheets: parsedWb.sheets,
+                              activeSheet: targetSheet.name,
+                            },
+                            savedXlsxWorkbook: {
+                              sheets: parsedWb.sheets.map((s) => ({ ...s })),
+                              activeSheet: targetSheet.name,
+                            },
+                            externalChange: undefined,
+                          }));
+                          showToolFeedback(t("文件已在外部更新，已自动刷新"), "success", "hot-reload");
+                        } catch (reason) {
+                          setErrorMessage(t("无法打开文件：{reason}", { reason: String(reason) }));
+                        }
+                      })();
+                      return;
+                    }
+                    void recordLocalSnapshot(activeTab.node.path, activeTab.content, "before-reload");
                     updateTabByPath(activeTab.node.path, (item) => ({
                       ...item,
                       content: change.diskContent,
                       savedContent: change.diskContent,
+                      byteSize: estimateUtf8Bytes(change.diskContent),
                       externalChange: undefined,
                     }));
                     showToolFeedback(t("文件已在外部更新，已自动刷新"), "success", "hot-reload");
@@ -3199,6 +3361,39 @@ export function App() {
                   t={t}
                 />
               )}
+
+              {activeTab && (() => {
+                const guard = evaluateLargeFileGuard(
+                  activeTab.byteSize ?? estimateUtf8Bytes(activeTab.content),
+                  activeTab.fastModeOverride,
+                );
+                if (guard.tier === "normal") return null;
+                return (
+                  <div className="large-file-banner" role="status">
+                    <span className="large-file-banner-text">
+                      {guard.fastModeActive
+                        ? t("大文件保护模式已开启（{size}）：已自动精简重计算，保障流畅阅读与编辑", {
+                            size: guard.formattedSize,
+                          })
+                        : t("当前文件较大（{size}），如感卡顿可切换至大文件极速模式", {
+                            size: guard.formattedSize,
+                          })}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() =>
+                        updateActiveTab((tab) => ({
+                          ...tab,
+                          fastModeOverride: guard.fastModeActive ? true : false,
+                        }))
+                      }
+                    >
+                      {guard.fastModeActive ? t("启用完整功能") : t("切换极速模式")}
+                    </button>
+                  </div>
+                );
+              })()}
 
               <div className="editor-stage-wrap">
                 {findBarOpen && current && (
@@ -3288,10 +3483,13 @@ export function App() {
                 ) : current.extension === "md" ? (
                   <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
                     <LazyMarkdownEditor
+                      key={current.path}
                       value={content}
                       viewMode={viewMode}
                       resolvedTheme={prefs.resolvedTheme}
                       workspaceRoot={root}
+                      workspaceTree={tree}
+                      openTabs={tabs}
                       filePath={current.path}
                       outlineOpen={outlineOpen}
                       syncScroll={prefs.textTypes.markdownSyncScroll}
@@ -3310,6 +3508,9 @@ export function App() {
                       onCloseOutline={() => setOutlineOpen(false)}
                       onChange={setActiveContent}
                       onOpenLink={handleOpenMarkdownLink}
+                      onOpenBacklink={(targetPath, line) => {
+                        void handleOpenFileAtLine(targetPath, line);
+                      }}
                       onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
                       onPasteImage={handlePasteMarkdownImage}
                       editorRef={markdownEditorRef}
@@ -3320,7 +3521,9 @@ export function App() {
                   jsonViewMode === "table" ? (
                     <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
                       <LazyJsonTableView
+                        key={current.path}
                         value={content}
+                        filePath={current.path}
                         resolvedTheme={prefs.resolvedTheme}
                         fontFamily={prefs.appearance.fontFamily}
                         fontSize={Math.round(scaledEditorFontSize)}
@@ -3336,7 +3539,9 @@ export function App() {
                   ) : jsonViewMode === "tree" ? (
                     <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
                       <LazyJsonTreeView
+                        key={current.path}
                         value={content}
+                        filePath={current.path}
                         onChange={setActiveContent}
                         onSwitchToCode={() =>
                           updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }))
@@ -3355,12 +3560,15 @@ export function App() {
                   ) : (
                     <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
                       <LazyJsonEditor
+                        key={current.path}
                         value={content}
                         fileName={current.name}
                         filePath={current.path}
                         workspaceRoot={root}
                         workspaceTree={tree}
                         workspaceChangeTick={workspaceChangeTick}
+                        fastMode={activeLargeFileGuard.fastModeActive}
+                        allowRemoteSchema={Boolean(prefs.textTypes.allowRemoteSchema)}
                         resolvedTheme={prefs.resolvedTheme}
                         onChange={(value) => {
                           setActiveContent(value);
@@ -3376,10 +3584,42 @@ export function App() {
                 ) : current.extension === "csv" && csvViewMode === "table" && csvTable ? (
                   <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
                     <LazyCsvEditor
+                      key={`${current.path}::${activeTab?.xlsxWorkbook?.activeSheet ?? ""}`}
                       table={csvTable}
                       fileName={current.name}
+                      filePath={current.path}
                       fileEncoding={activeTab?.encoding ?? "utf-8"}
                       delimiterOverride={csvDelimiterOverride}
+                      fastMode={activeLargeFileGuard.fastModeActive}
+                      xlsxSheets={activeTab?.xlsxWorkbook?.sheets.map((s) => s.name)}
+                      activeXlsxSheet={activeTab?.xlsxWorkbook?.activeSheet}
+                      onSelectXlsxSheet={(nextSheetName) => {
+                        updateActiveTab((tab) => {
+                          if (!tab.xlsxWorkbook || tab.xlsxWorkbook.activeSheet === nextSheetName) {
+                            return tab;
+                          }
+                          const updatedSheets = mergeActiveXlsxSheets(tab);
+                          const targetSheet = updatedSheets.find((s) => s.name === nextSheetName);
+                          if (!targetSheet) return tab;
+                          const savedSheetCsv =
+                            tab.savedXlsxWorkbook?.sheets.find((s) => s.name === nextSheetName)
+                              ?.csv ?? targetSheet.csv;
+                          return {
+                            ...tab,
+                            content: targetSheet.csv,
+                            savedContent: savedSheetCsv,
+                            xlsxWorkbook: {
+                              sheets: updatedSheets,
+                              activeSheet: nextSheetName,
+                            },
+                          };
+                        });
+                      }}
+                      workspaceTree={tree}
+                      openTabs={tabs}
+                      onJumpToJsonRef={(targetPath, query) => {
+                        void handleOpenFileAtLine(targetPath, 1, query);
+                      }}
                       resolvedTheme={prefs.resolvedTheme}
                       fontFamily={prefs.appearance.fontFamily}
                       fontSize={Math.round(scaledEditorFontSize)}
@@ -3425,8 +3665,13 @@ export function App() {
                       t={t}
                     />
                   </Suspense>
+                ) : current.extension === "csv" && csvViewMode === "table" ? (
+                  <div className="editor-empty">
+                    <p>{t("加载编辑器…")}</p>
+                  </div>
                 ) : (
                   <PlainTextEditor
+                    key={current.path}
                     value={content}
                     onChange={setActiveContent}
                     textareaRef={textareaRef}
@@ -3438,6 +3683,7 @@ export function App() {
 
               <StatusBar
                 fileKind={current?.extension}
+                filePath={current?.path}
                 fileEncoding={activeTab?.encoding ?? "utf-8"}
                 content={content}
                 csvTable={csvTable}
@@ -3611,6 +3857,9 @@ export function App() {
           onChangeAutoSaveDelay={(delayMs) =>
             prefs.setTextTypes((prev) => ({ ...prev, autoSaveDelayMs: delayMs }))
           }
+          onToggleAllowRemoteSchema={(enabled) =>
+            prefs.setTextTypes((prev) => ({ ...prev, allowRemoteSchema: enabled }))
+          }
           onToggleAutoCheckUpdates={(enabled) =>
             prefs.setGeneral((prev) => ({ ...prev, autoCheckUpdates: enabled }))
           }
@@ -3659,6 +3908,42 @@ export function App() {
         </Suspense>
       )}
 
+      {localHistoryOpen && activeTab && (
+        <Suspense fallback={null}>
+          <LazyLocalHistoryModal
+            filePath={activeTab.node.path}
+            fileName={activeTab.node.name}
+            currentContent={activeTab.content}
+            onRestore={(restored) => {
+              void recordLocalSnapshot(activeTab.node.path, activeTab.content, "restore");
+              updateActiveTab((tab) => ({ ...tab, content: restored }));
+              showToolFeedback(t("已从本地历史快照恢复内容"), "success", "history-restore");
+            }}
+            onClose={() => setLocalHistoryOpen(false)}
+            t={t}
+          />
+        </Suspense>
+      )}
+
+      {mdHealthOpen && activeTab && activeTab.node.extension === "md" && root && (
+        <Suspense fallback={null}>
+          <LazyMarkdownHealthModal
+            docContent={activeTab.content}
+            docPath={activeTab.node.path}
+            docName={activeTab.node.name}
+            workspaceRoot={root}
+            workspaceTree={tree}
+            openTabs={tabs}
+            onJumpToLine={(line) => {
+              void handleOpenFileAtLine(activeTab.node.path, line);
+            }}
+            onNotify={showToolFeedback}
+            onClose={() => setMdHealthOpen(false)}
+            t={t}
+          />
+        </Suspense>
+      )}
+
       {shortcutsOpen && (
         <ShortcutsModal
           shortcuts={prefs.shortcuts}
@@ -3691,34 +3976,36 @@ export function App() {
       )}
 
       {projectSearchOpen && (
-        <SearchModal
-          scope="project"
-          hasActiveFile={Boolean(current)}
-          workspaceRoot={root}
-          query={projectSearchQuery}
-          matches={projectSearchMatches}
-          caseSensitive={projectCaseSensitive}
-          regex={projectRegex}
-          searchError={projectSearchError}
-          selectedKinds={projectSearchKinds}
-          onToggleKindFilter={toggleProjectKindFilter}
-          onToggleCaseSensitive={() => setProjectCaseSensitive((v) => !v)}
-          onToggleRegex={() => setProjectRegex((v) => !v)}
-          onLoadFilePreview={loadFilePreview}
-          onSwitchToInFileFind={() => {
-            if (projectSearchQuery.trim()) setFindQuery(projectSearchQuery);
-            setFindCaseSensitive(projectCaseSensitive);
-            setFindRegex(projectRegex);
-            setProjectSearchOpen(false);
-            setFindBarOpen(true);
-            setFindBarOpenSignal((n) => n + 1);
-          }}
-          onQueryChange={setProjectSearchQuery}
-          onSearch={() => void runProjectSearch()}
-          onSelectMatch={handleSelectSearchMatch}
-          onClose={() => setProjectSearchOpen(false)}
-          t={t}
-        />
+        <Suspense fallback={null}>
+          <LazySearchModal
+            scope="project"
+            hasActiveFile={Boolean(current)}
+            workspaceRoot={root}
+            query={projectSearchQuery}
+            matches={projectSearchMatches}
+            caseSensitive={projectCaseSensitive}
+            regex={projectRegex}
+            searchError={projectSearchError}
+            selectedKinds={projectSearchKinds}
+            onToggleKindFilter={toggleProjectKindFilter}
+            onToggleCaseSensitive={() => setProjectCaseSensitive((v) => !v)}
+            onToggleRegex={() => setProjectRegex((v) => !v)}
+            onLoadFilePreview={loadFilePreview}
+            onSwitchToInFileFind={() => {
+              if (projectSearchQuery.trim()) setFindQuery(projectSearchQuery);
+              setFindCaseSensitive(projectCaseSensitive);
+              setFindRegex(projectRegex);
+              setProjectSearchOpen(false);
+              setFindBarOpen(true);
+              setFindBarOpenSignal((n) => n + 1);
+            }}
+            onQueryChange={setProjectSearchQuery}
+            onSearch={() => void runProjectSearch()}
+            onSelectMatch={handleSelectSearchMatch}
+            onClose={() => setProjectSearchOpen(false)}
+            t={t}
+          />
+        </Suspense>
       )}
 
       {entryModal && (

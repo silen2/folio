@@ -37,14 +37,17 @@ pub struct SearchResult {
 pub struct DecodedTextFile {
     pub content: String,
     pub encoding: String,
+    pub byte_len: u64,
 }
 
 pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
+    let byte_len = bytes.len() as u64;
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         let (cow, _, _) = encoding_rs::UTF_8.decode(rest);
         return DecodedTextFile {
             content: cow.into_owned(),
             encoding: "utf-8-bom".into(),
+            byte_len,
         };
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
@@ -52,6 +55,7 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         return DecodedTextFile {
             content: cow.into_owned(),
             encoding: "utf-16le".into(),
+            byte_len,
         };
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
@@ -59,12 +63,14 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         return DecodedTextFile {
             content: cow.into_owned(),
             encoding: "utf-16be".into(),
+            byte_len,
         };
     }
     if let Ok(valid_utf8) = std::str::from_utf8(bytes) {
         return DecodedTextFile {
             content: valid_utf8.to_string(),
             encoding: "utf-8".into(),
+            byte_len,
         };
     }
 
@@ -130,12 +136,17 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
     }
 
     if let Some((_, encoding, content)) = best {
-        DecodedTextFile { content, encoding }
+        DecodedTextFile {
+            content,
+            encoding,
+            byte_len,
+        }
     } else {
         let (cow, _, _) = encoding_rs::UTF_8.decode(bytes);
         DecodedTextFile {
             content: cow.into_owned(),
             encoding: "utf-8".into(),
+            byte_len,
         }
     }
 }
@@ -184,10 +195,10 @@ pub fn encode_text_bytes(content: &str, encoding: Option<&str>) -> Result<Vec<u8
 
 pub fn supported(path: &Path, extensions: &[String]) -> Option<String> {
     let kind = match path.extension()?.to_string_lossy().to_lowercase().as_str() {
-        "md" => "md",
-        "json" => "json",
+        "md" | "markdown" => "md",
+        "json" | "jsonl" | "ndjson" | "jsonc" => "json",
         "txt" => "text",
-        "csv" => "csv",
+        "csv" | "tsv" | "xlsx" => "csv",
         _ => return None,
     };
     extensions
@@ -198,6 +209,15 @@ pub fn supported(path: &Path, extensions: &[String]) -> Option<String> {
 const MAX_SEARCH_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_SEARCH_RESULTS: usize = 500;
 const MAX_IMAGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_BINARY_FILE_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_TEXT_FILE_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_LISTED_ASSETS: usize = 5000;
+
+fn is_xlsx_file(path: &Path) -> bool {
+    path.extension()
+        .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("xlsx"))
+        .unwrap_or(false)
+}
 
 fn image_mime_type(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_string_lossy().to_lowercase().as_str() {
@@ -253,7 +273,7 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if cleaned.len() % 4 != 0 {
+    if !cleaned.len().is_multiple_of(4) {
         return Err("Invalid base64 payload length.".into());
     }
     let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
@@ -354,6 +374,242 @@ pub fn save_workspace_image(
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+pub fn copy_image_to_workspace_assets_in_workspace(
+    root: &Path,
+    source_path: &Path,
+    target_dir: &Path,
+) -> Result<String, String> {
+    if !source_path.is_file() {
+        return Err("Source image file does not exist.".into());
+    }
+    if image_mime_type(source_path).is_none() {
+        return Err("Unsupported image file extension.".into());
+    }
+    let meta = source_path.metadata().map_err(|error| error.to_string())?;
+    if meta.len() > MAX_IMAGE_FILE_BYTES {
+        return Err("Image file exceeds the 20 MB limit.".into());
+    }
+
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    let canonical_dir = if target_dir.exists() {
+        target_dir.canonicalize().map_err(|error| error.to_string())?
+    } else {
+        let parent = target_dir
+            .parent()
+            .ok_or("The image directory has no parent directory.")?
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        if parent != canonical_root && !parent.starts_with(&canonical_root) {
+            return Err("Image directory must belong to the current workspace.".into());
+        }
+        let dir_name = target_dir
+            .file_name()
+            .ok_or("Invalid image directory name.")?
+            .to_string_lossy();
+        if !valid_entry_name(&dir_name) {
+            return Err("Invalid image directory name.".into());
+        }
+        let created = parent.join(dir_name.as_ref());
+        fs::create_dir_all(&created).map_err(|error| error.to_string())?;
+        created.canonicalize().map_err(|error| error.to_string())?
+    };
+
+    if canonical_dir != canonical_root && !canonical_dir.starts_with(&canonical_root) {
+        return Err("Image directory must belong to the current workspace.".into());
+    }
+
+    let orig_name = source_path
+        .file_name()
+        .ok_or("Invalid source image name.")?
+        .to_string_lossy()
+        .into_owned();
+    let stem = source_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "image".into());
+    let ext = source_path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "png".into());
+
+    let canonical_source = source_path
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if canonical_source.parent() == Some(canonical_dir.as_path()) {
+        return Ok(orig_name);
+    }
+
+    let mut candidate_name = orig_name;
+    let mut counter = 2u32;
+    while canonical_dir.join(&candidate_name).exists() {
+        candidate_name = format!("{stem}-{counter}.{ext}");
+        counter += 1;
+    }
+    let destination = canonical_dir.join(&candidate_name);
+    fs::copy(&canonical_source, &destination).map_err(|error| error.to_string())?;
+    Ok(candidate_name)
+}
+
+#[tauri::command]
+pub fn copy_image_to_workspace_assets(
+    root: String,
+    source_path: String,
+    target_dir: String,
+) -> Result<String, String> {
+    copy_image_to_workspace_assets_in_workspace(
+        Path::new(&root),
+        Path::new(&source_path),
+        Path::new(&target_dir),
+    )
+}
+
+fn collect_images_recursive(
+    dir: &Path,
+    ignore: &IgnoreStack,
+    results: &mut Vec<String>,
+) {
+    if results.len() >= MAX_LISTED_ASSETS {
+        return;
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        if results.len() >= MAX_LISTED_ASSETS {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_dir = path.is_dir();
+        if ignore.should_ignore(dir, &path, &name, is_dir) {
+            continue;
+        }
+        if is_dir {
+            let child_ignore = ignore.enter_dir(&path);
+            collect_images_recursive(&path, &child_ignore, results);
+        } else if path.is_file() && image_mime_type(&path).is_some() {
+            results.push(strip_verbatim_prefix(&path).to_string_lossy().into_owned());
+        }
+    }
+}
+
+pub fn list_workspace_assets_in_workspace(root: &Path, dir: &Path) -> Result<Vec<String>, String> {
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    if !dir.exists() || !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let canonical_dir = dir.canonicalize().map_err(|error| error.to_string())?;
+    if canonical_dir != canonical_root && !canonical_dir.starts_with(&canonical_root) {
+        return Err("Asset directory must belong to the current workspace.".into());
+    }
+    let ignore = IgnoreStack::for_root(&canonical_dir);
+    let mut results = Vec::new();
+    collect_images_recursive(&canonical_dir, &ignore, &mut results);
+    results.sort_by_key(|item| item.to_lowercase());
+    Ok(results)
+}
+
+#[tauri::command]
+pub fn list_workspace_assets(root: String, dir: String) -> Result<Vec<String>, String> {
+    list_workspace_assets_in_workspace(Path::new(&root), Path::new(&dir))
+}
+
+pub fn read_binary_file_to_base64(path: &Path) -> Result<String, String> {
+    if !path.is_file() {
+        return Err("Binary file does not exist.".into());
+    }
+    if !is_xlsx_file(path) {
+        return Err("Only .xlsx workbook files can be read via binary read.".into());
+    }
+    let meta = path.metadata().map_err(|error| error.to_string())?;
+    if meta.len() > MAX_BINARY_FILE_BYTES {
+        return Err("Binary file exceeds the 50 MB limit.".into());
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    Ok(encode_base64(&bytes))
+}
+
+#[tauri::command]
+pub fn read_binary_file_base64(path: String) -> Result<String, String> {
+    read_binary_file_to_base64(Path::new(&path))
+}
+
+pub fn write_binary_file_in_workspace(
+    root: &Path,
+    path: &Path,
+    base64_data: &str,
+) -> Result<(), String> {
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    let canonical_path = path.canonicalize().map_err(|error| error.to_string())?;
+    let ext = canonical_path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !canonical_path.is_file() || ext != "xlsx" {
+        return Err("Only existing .xlsx workbooks can be saved with binary write.".into());
+    }
+    if !canonical_path.starts_with(&canonical_root) {
+        return Err("The file must belong to the current workspace.".into());
+    }
+    let bytes = decode_base64(base64_data)?;
+    if bytes.len() as u64 > MAX_BINARY_FILE_BYTES {
+        return Err("Binary file exceeds the 50 MB limit.".into());
+    }
+    let parent = canonical_path
+        .parent()
+        .ok_or("The file has no parent directory.")?;
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let temporary = parent.join(format!(".folio-bin-{suffix}.tmp"));
+    let result = (|| -> Result<(), String> {
+        let mut file = File::create(&temporary).map_err(|error| error.to_string())?;
+        file.write_all(&bytes).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        fs::rename(&temporary, &canonical_path).map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[tauri::command]
+pub fn write_binary_file_base64(
+    root: String,
+    path: String,
+    base64_data: String,
+) -> Result<(), String> {
+    write_binary_file_in_workspace(Path::new(&root), Path::new(&path), &base64_data)
+}
+
+pub fn export_binary_file_to_path(path: &Path, base64_data: &str) -> Result<(), String> {
+    let ext = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "xlsx" | "png" | "svg") {
+        return Err("Binary export target must use .xlsx, .png, or .svg.".into());
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.exists() {
+            return Err("Export target directory does not exist.".into());
+        }
+    }
+    let bytes = decode_base64(base64_data)?;
+    if bytes.len() as u64 > MAX_BINARY_FILE_BYTES {
+        return Err("Exported binary file exceeds the 50 MB limit.".into());
+    }
+    fs::write(path, &bytes).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn export_binary_file_base64(path: String, base64_data: String) -> Result<(), String> {
+    export_binary_file_to_path(Path::new(&path), &base64_data)
+}
+
 pub fn export_text_file_to_path_with_encoding(
     path: &Path,
     content: &str,
@@ -363,8 +619,14 @@ pub fn export_text_file_to_path_with_encoding(
         .extension()
         .map(|ext| ext.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if !matches!(ext.as_str(), "html" | "htm" | "csv" | "md" | "txt" | "json" | "sql") {
-        return Err("Export target must use .html, .csv, .md, .txt, .json, or .sql.".into());
+    if !matches!(
+        ext.as_str(),
+        "html" | "htm" | "csv" | "tsv" | "md" | "txt" | "json" | "jsonl" | "jsonc" | "sql" | "svg" | "gd" | "ts"
+    ) {
+        return Err(
+            "Export target must use a supported text extension (.html, .csv, .tsv, .md, .txt, .json, .jsonl, .sql, .svg, .gd, .ts)."
+                .into(),
+        );
     }
     if let Some(parent) = path.parent() {
         if !parent.exists() {
@@ -375,6 +637,7 @@ pub fn export_text_file_to_path_with_encoding(
     fs::write(path, &bytes).map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 pub fn export_text_file_to_path(path: &Path, content: &str) -> Result<(), String> {
     export_text_file_to_path_with_encoding(path, content, None)
 }
@@ -411,7 +674,7 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
                 .spawn()
                 .map_err(|error| error.to_string())?;
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -421,7 +684,7 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
             .arg(&clean)
             .spawn()
             .map_err(|error| error.to_string())?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -435,7 +698,7 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
             .arg(target_dir)
             .spawn()
             .map_err(|error| error.to_string())?;
-        return Ok(());
+        Ok(())
     }
 }
 
@@ -467,7 +730,7 @@ pub fn open_external_url(url: String) -> Result<(), String> {
             .args(["url.dll,FileProtocolHandler", &safe])
             .spawn()
             .map_err(|error| error.to_string())?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -476,7 +739,7 @@ pub fn open_external_url(url: String) -> Result<(), String> {
             .arg(&safe)
             .spawn()
             .map_err(|error| error.to_string())?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -485,7 +748,7 @@ pub fn open_external_url(url: String) -> Result<(), String> {
             .arg(&safe)
             .spawn()
             .map_err(|error| error.to_string())?;
-        return Ok(());
+        Ok(())
     }
 }
 
@@ -561,6 +824,13 @@ pub async fn filter_existing_directories(paths: Vec<String>) -> Vec<String> {
         .unwrap_or_default()
 }
 pub fn read_text_file_decoded(path: &Path) -> Result<DecodedTextFile, String> {
+    if !path.is_file() {
+        return Err("Target file does not exist.".into());
+    }
+    let meta = path.metadata().map_err(|error| error.to_string())?;
+    if meta.len() > MAX_TEXT_FILE_BYTES {
+        return Err("File exceeds the 100 MB text reader limit.".into());
+    }
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
     Ok(decode_text_bytes(&bytes))
 }
@@ -581,13 +851,14 @@ pub fn write_text_file_in_workspace_with_encoding(
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let path = path.canonicalize().map_err(|error| error.to_string())?;
     if !path.is_file()
+        || is_xlsx_file(&path)
         || supported(
             &path,
             &["md".into(), "json".into(), "text".into(), "csv".into()],
         )
         .is_none()
     {
-        return Err("Only existing Markdown, JSON, text, or CSV files can be saved.".into());
+        return Err("Only existing Markdown, JSON, text, or CSV/TSV files can be saved as text.".into());
     }
     if !path.starts_with(&root) {
         return Err("The file must belong to the current workspace.".into());
@@ -612,6 +883,7 @@ pub fn write_text_file_in_workspace_with_encoding(
     }
     result
 }
+#[cfg(test)]
 pub fn write_text_file_in_workspace(root: &Path, path: &Path, content: &str) -> Result<(), String> {
     write_text_file_in_workspace_with_encoding(root, path, content, None)
 }
@@ -653,9 +925,20 @@ fn resolve_workspace_path(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf)
     Ok((root, path))
 }
 fn valid_entry_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed != name
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
     let path = Path::new(name);
-    !name.trim().is_empty()
-        && path.components().count() == 1
+    path.components().count() == 1
         && matches!(path.components().next(), Some(Component::Normal(_)))
 }
 pub fn create_workspace_entry_in_workspace(
@@ -669,8 +952,8 @@ pub fn create_workspace_entry_in_workspace(
     }
     if is_dir {
         fs::create_dir(&path).map_err(|error| error.to_string())
-    } else if supported(&path, &allowed_extensions()).is_none() {
-        Err("New files must use .md, .json, .txt, or .csv.".into())
+    } else if is_xlsx_file(&path) || supported(&path, &allowed_extensions()).is_none() {
+        Err("New files must use .md, .markdown, .json, .jsonl, .jsonc, .txt, .csv, or .tsv.".into())
     } else {
         File::create(&path)
             .and_then(|file| file.sync_all())
@@ -687,20 +970,47 @@ pub fn rename_workspace_entry_in_workspace(
     new_name: &str,
 ) -> Result<PathBuf, String> {
     if !valid_entry_name(new_name) {
-        return Err("The new name must not contain a path.".into());
+        return Err("The new name must not contain a path or invalid characters.".into());
     }
     let (_, path) = resolve_workspace_path(root, path)?;
-    let target = path
+    let parent = path
         .parent()
-        .ok_or("The target path has no parent directory.")?
-        .join(new_name);
-    if target.exists() {
+        .ok_or("The target path has no parent directory.")?;
+    let current_name = path
+        .file_name()
+        .ok_or("The source path has no file name.")?
+        .to_string_lossy()
+        .into_owned();
+    if current_name == new_name {
+        return Ok(strip_verbatim_prefix(&path));
+    }
+    let target = parent.join(new_name);
+    let is_case_only_rename = current_name.eq_ignore_ascii_case(new_name);
+    if !is_case_only_rename && target.exists() {
         return Err("A file or folder with this name already exists.".into());
     }
-    if path.is_file() && supported(&target, &allowed_extensions()).is_none() {
-        return Err("Files must use .md, .json, .txt, or .csv.".into());
+    if path.is_file() {
+        if supported(&target, &allowed_extensions()).is_none() {
+            return Err("Files must use .md, .json, .txt, .csv, .tsv, or .xlsx.".into());
+        }
+        if is_xlsx_file(&path) != is_xlsx_file(&target) {
+            return Err("Cannot change file extension between binary .xlsx and text formats.".into());
+        }
     }
-    fs::rename(&path, &target).map_err(|error| error.to_string())?;
+    if is_case_only_rename {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let temp = parent.join(format!(".folio-rename-{suffix}.tmp"));
+        fs::rename(&path, &temp).map_err(|error| error.to_string())?;
+        if let Err(err) = fs::rename(&temp, &target) {
+            let _ = fs::rename(&temp, &path);
+            return Err(err.to_string());
+        }
+    } else {
+        fs::rename(&path, &target).map_err(|error| error.to_string())?;
+    }
     Ok(strip_verbatim_prefix(&target))
 }
 #[tauri::command]
@@ -835,6 +1145,13 @@ fn collect_files_with_matcher(
             let child_ignore = ignore.enter_dir(&item);
             collect_files_with_matcher(&item, extensions, matcher, &child_ignore, results);
         } else if supported(&item, extensions).is_some() {
+            let is_binary_sheet = item
+                .extension()
+                .map(|e| e.to_string_lossy().eq_ignore_ascii_case("xlsx"))
+                .unwrap_or(false);
+            if is_binary_sheet {
+                continue;
+            }
             let within_limit = item
                 .metadata()
                 .map(|meta| meta.len() <= MAX_SEARCH_FILE_BYTES)
@@ -842,8 +1159,8 @@ fn collect_files_with_matcher(
             if !within_limit {
                 continue;
             }
-            if let Ok(text) = fs::read_to_string(&item) {
-                for (index, line) in text.lines().enumerate() {
+            if let Ok(decoded) = read_text_file_decoded(&item) {
+                for (index, line) in decoded.content.lines().enumerate() {
                     if matcher.is_match(line) {
                         results.push(SearchResult {
                             path: item.to_string_lossy().into_owned(),
@@ -1333,6 +1650,76 @@ mod tests {
             .expect("export bom csv");
         let raw_bom = fs::read(&bom_csv).expect("read bom bytes");
         assert!(raw_bom.starts_with(&[0xEF, 0xBB, 0xBF]));
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn supports_extended_formats_binary_xlsx_and_asset_helpers() {
+        let root = fixture();
+        let all = allowed_extensions();
+
+        assert_eq!(supported(Path::new("sheet.tsv"), &all), Some("csv".into()));
+        assert_eq!(supported(Path::new("book.xlsx"), &all), Some("csv".into()));
+        assert_eq!(supported(Path::new("events.jsonl"), &all), Some("json".into()));
+        assert_eq!(supported(Path::new("bulk.ndjson"), &all), Some("json".into()));
+        assert_eq!(supported(Path::new("tsconfig.jsonc"), &all), Some("json".into()));
+        assert_eq!(supported(Path::new("guide.markdown"), &all), Some("md".into()));
+
+        // Binary XLSX roundtrip + export guard
+        let xlsx_path = root.join("demo.xlsx");
+        fs::write(&xlsx_path, b"PK\x03\x04initial").expect("seed xlsx");
+        let b64 = read_binary_file_to_base64(&xlsx_path).expect("read b64");
+        assert_eq!(decode_base64(&b64).expect("decode"), b"PK\x03\x04initial");
+
+        let updated = encode_base64(b"PK\x03\x04updated");
+        write_binary_file_in_workspace(&root, &xlsx_path, &updated).expect("write xlsx");
+        assert_eq!(fs::read(&xlsx_path).expect("verify xlsx"), b"PK\x03\x04updated");
+
+        let png_export = root.join("diagram.png");
+        export_binary_file_to_path(&png_export, &encode_base64(&[137, 80, 78, 71])).expect("export png");
+        assert!(png_export.exists());
+        assert!(export_binary_file_to_path(&root.join("bad.exe"), &updated).is_err());
+
+        // Copy dropped image to assets with deduplication & list assets
+        let assets_dir = root.join("assets");
+        let copied_1 = copy_image_to_workspace_assets_in_workspace(&root, &png_export, &assets_dir)
+            .expect("copy first");
+        assert_eq!(copied_1, "diagram.png");
+        let copied_2 = copy_image_to_workspace_assets_in_workspace(&root, &png_export, &assets_dir)
+            .expect("copy second dedup");
+        assert_eq!(copied_2, "diagram-2.png");
+
+        let listed = list_workspace_assets_in_workspace(&root, &assets_dir).expect("list assets");
+        assert_eq!(listed.len(), 2);
+
+        // DecodedTextFile byte_len reporting
+        let decoded = read_text_file_decoded(&root.join("README.md")).expect("read readme");
+        assert_eq!(decoded.byte_len, "BetterMD\nwelcome".len() as u64);
+
+        // Hardening checks: block text write / 0-byte create on .xlsx and non-xlsx binary reads
+        assert!(write_text_file_in_workspace(&root, &xlsx_path, "corrupt").is_err());
+        assert!(create_workspace_entry_in_workspace(&root, &root.join("empty.xlsx"), false).is_err());
+        assert!(read_binary_file_to_base64(&root.join("README.md")).is_err());
+
+        // Strict valid_entry_name rejects trailing slashes and NTFS ADS colons
+        assert!(!valid_entry_name("notes/"));
+        assert!(!valid_entry_name("foo:bar.md"));
+        assert!(!valid_entry_name("bad?name.md"));
+
+        // Case-only rename succeeds on case-insensitive filesystems (Windows)
+        let renamed = rename_workspace_entry_in_workspace(&root, &root.join("README.md"), "readme.md")
+            .expect("case-only rename");
+        assert!(renamed.file_name().is_some_and(|n| n == "readme.md"));
+
+        // Global search decodes legacy CJK (GB18030) files instead of silently skipping them
+        let gbk_file = root.join("legacy_gbk.csv");
+        let gbk_bytes = encode_text_bytes("id,title\n1,星河编年史", Some("gb18030")).expect("gbk");
+        fs::write(&gbk_file, &gbk_bytes).expect("write gbk");
+        let mut hits = Vec::new();
+        collect_files(&root, &all, "星河编年史", &mut hits);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].path.ends_with("legacy_gbk.csv"));
 
         fs::remove_dir_all(root).expect("cleanup");
     }

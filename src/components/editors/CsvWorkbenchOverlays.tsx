@@ -19,7 +19,7 @@ import {
 import type { CsvGridRow, CsvTable, FileEncoding } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { serializeCsv } from "../../lib/csv";
-import { saveExportedTextFile } from "../../lib/desktop";
+import { saveExportedBinaryFile, saveExportedTextFile } from "../../lib/desktop";
 import { baseName } from "../../lib/paths";
 import {
   addCsvColumn,
@@ -71,6 +71,22 @@ export function CsvColumnsModal({
 }: CsvColumnsModalProps) {
   const [newColName, setNewColName] = useState("");
   const [newColDefault, setNewColDefault] = useState("");
+  const [headerDrafts, setHeaderDrafts] = useState<Record<string, string>>({});
+
+  const commitHeaderDraft = (colKey: string) => {
+    const draft = headerDrafts[colKey];
+    if (draft === undefined) return;
+    setHeaderDrafts((prev) => {
+      const next = { ...prev };
+      delete next[colKey];
+      return next;
+    });
+    const trimmed = draft.trim();
+    const idx = table.keys.indexOf(colKey);
+    if (trimmed && idx >= 0 && trimmed !== table.headers[idx]) {
+      onChangeTable(renameCsvColumn(table, colKey, trimmed));
+    }
+  };
 
   const handleAddColumn = () => {
     const next = addCsvColumn(table, newColName, newColDefault);
@@ -164,8 +180,23 @@ export function CsvColumnsModal({
                       type="text"
                       className="csv-col-name-input"
                       aria-label={table.headers[idx]}
-                      value={table.headers[idx]}
-                      onChange={(e) => onChangeTable(renameCsvColumn(table, key, e.target.value))}
+                      value={headerDrafts[key] ?? table.headers[idx]}
+                      onChange={(e) =>
+                        setHeaderDrafts((prev) => ({ ...prev, [key]: e.target.value }))
+                      }
+                      onBlur={() => commitHeaderDraft(key)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          commitHeaderDraft(key);
+                          (e.currentTarget as HTMLInputElement).blur();
+                        } else if (e.key === "Escape") {
+                          setHeaderDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[key];
+                            return next;
+                          });
+                        }
+                      }}
                     />
                     <div className="csv-col-row-actions">
                       <button
@@ -733,7 +764,7 @@ export function CsvCleaningModal({
    4. Multi-Format Export & Transcribe Studio Modal (Module 5)
    ============================================================================ */
 
-type CsvExportFormat = "sql-insert" | "sql-update" | "json" | "markdown" | "csv-excel";
+type CsvExportFormat = "sql-insert" | "sql-update" | "json" | "markdown" | "csv-excel" | "xlsx";
 
 export interface CsvExportModalProps {
   table: CsvTable;
@@ -756,7 +787,9 @@ export function CsvExportModal({
   onClose,
   t,
 }: CsvExportModalProps) {
-  const defaultTableName = (fileName ?? "table").replace(/\.csv$/i, "").replace(/[^A-Za-z0-9_]/g, "_") || "table_name";
+  const defaultTableName =
+    (fileName ?? "table").replace(/\.(?:csv|tsv|xlsx)$/i, "").replace(/[^A-Za-z0-9_]/g, "_") ||
+    "table_name";
   const [format, setFormat] = useState<CsvExportFormat>("sql-insert");
   const [scope, setScope] = useState<"filtered" | "all">("filtered");
   const [tableName, setTableName] = useState(defaultTableName);
@@ -795,8 +828,22 @@ export function CsvExportModal({
     if (format === "markdown") {
       return exportCsvToMarkdownTable(table, sourceRows, visibleColKeys);
     }
-    return serializeCsv(table, sourceRows, hasHeader);
-  }, [batchSize, format, hasHeader, inferJsonTypes, jsonMode, primaryKeyCol, sourceRows, table, tableName, visibleColKeys]);
+    if (format === "xlsx") {
+      return t(
+        "将生成原生 Excel 工作簿（.xlsx）：共 {rows} 行 × {cols} 列，自动冻结首行表头、CJK 自适应列宽，并自动将 16–20 位 Snowflake 长 ID 与前导零编码设为文本格式，避免 Excel 打开变科学计数法。",
+        { rows: sourceRows.length, cols: visibleColKeys.length },
+      );
+    }
+    const visibleTable: CsvTable = {
+      ...table,
+      keys: visibleColKeys,
+      headers: visibleColKeys.map((k) => {
+        const idx = table.keys.indexOf(k);
+        return idx >= 0 ? table.headers[idx] : k;
+      }),
+    };
+    return serializeCsv(visibleTable, sourceRows, hasHeader);
+  }, [batchSize, format, hasHeader, inferJsonTypes, jsonMode, primaryKeyCol, sourceRows, t, table, tableName, visibleColKeys]);
 
   const previewSlice = useMemo(() => {
     const lines = outputText.split("\n");
@@ -815,6 +862,32 @@ export function CsvExportModal({
   };
 
   const handleSaveFile = async () => {
+    if (format === "xlsx") {
+      try {
+        const { buildXlsxBase64FromCsvTable } = await import("../../lib/excelWorkbook");
+        const base64Data = buildXlsxBase64FromCsvTable(table, sourceRows, {
+          sheetName: defaultTableName.slice(0, 31) || "Sheet1",
+          includeKeys: visibleColKeys,
+          hasHeader,
+        });
+        const saved = await saveExportedBinaryFile({
+          title: t("导出 Excel 工作簿 (.xlsx)"),
+          defaultPath: `${defaultTableName}-export.xlsx`,
+          filterName: "Excel Workbook",
+          extensions: ["xlsx"],
+          base64Data,
+          mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        });
+        if (saved) {
+          onNotify?.(t("已导出文件：{name}", { name: baseName(saved) }), "success");
+          onClose();
+        }
+      } catch (reason) {
+        onNotify?.(t("导出失败：{reason}", { reason: String(reason) }), "warning");
+      }
+      return;
+    }
+
     const ext =
       format === "sql-insert" || format === "sql-update"
         ? "sql"
@@ -864,6 +937,7 @@ export function CsvExportModal({
               ["json", "JSON"],
               ["markdown", "Markdown"],
               ["csv-excel", "Excel CSV"],
+              ["xlsx", "Excel (.xlsx)"],
             ] as Array<[CsvExportFormat, string]>
           ).map(([id, label]) => (
             <button
@@ -999,10 +1073,12 @@ export function CsvExportModal({
         </div>
 
         <div className="csv-modal-footer">
-          <button type="button" className="btn btn-sm" onClick={() => void handleCopy()}>
-            {copied ? <Check size={13} strokeWidth={2.2} /> : <Copy size={13} strokeWidth={1.9} />}
-            <span>{copied ? t("已复制") : t("一键复制")}</span>
-          </button>
+          {format !== "xlsx" && (
+            <button type="button" className="btn btn-sm" onClick={() => void handleCopy()}>
+              {copied ? <Check size={13} strokeWidth={2.2} /> : <Copy size={13} strokeWidth={1.9} />}
+              <span>{copied ? t("已复制") : t("一键复制")}</span>
+            </button>
+          )}
           <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleSaveFile()}>
             <Download size={13} strokeWidth={1.9} />
             <span>{t("导出文件…")}</span>

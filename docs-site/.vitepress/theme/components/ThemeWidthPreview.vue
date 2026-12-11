@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useData } from "vitepress";
 import { resolveDocLang, type DocLang } from "../i18n";
+import { FOLIO_VERSION, FOLIO_VERSION_TAG } from "../version";
 
 type DemoTheme = "light" | "paper" | "dark";
 type DemoWidth = "default" | "wide" | "full";
@@ -39,7 +40,7 @@ const UI = {
       { name: "Markdown 阅读器", users: 4280, latency: "12ms", status: "稳定" },
       { name: "JSONPath 查询", users: 3150, latency: "4ms", status: "稳定" },
       { name: "CSV 列统计条", users: 2890, latency: "8ms", status: "稳定" },
-      { name: "静默自动更新", users: 2160, latency: "后台", status: "v0.7.1" },
+      { name: "静默自动更新", users: 2160, latency: "后台", status: FOLIO_VERSION_TAG },
     ],
     statsLabel: "列统计 · 月活跃次数",
     statsRows: "行",
@@ -69,7 +70,7 @@ const UI = {
       { name: "Markdown Reader", users: 4280, latency: "12ms", status: "Stable" },
       { name: "JSONPath Query", users: 3150, latency: "4ms", status: "Stable" },
       { name: "CSV Column Stats", users: 2890, latency: "8ms", status: "Stable" },
-      { name: "Silent Updater", users: 2160, latency: "Quiet", status: "v0.7.1" },
+      { name: "Silent Updater", users: 2160, latency: "Quiet", status: FOLIO_VERSION_TAG },
     ],
     statsLabel: "Column Stats · Monthly Uses",
     statsRows: "Rows",
@@ -99,7 +100,7 @@ const UI = {
       { name: "Markdown リーダー", users: 4280, latency: "12ms", status: "安定" },
       { name: "JSONPath 抽出", users: 3150, latency: "4ms", status: "安定" },
       { name: "CSV 列統計バー", users: 2890, latency: "8ms", status: "安定" },
-      { name: "サイレント更新", users: 2160, latency: "自動", status: "v0.7.1" },
+      { name: "サイレント更新", users: 2160, latency: "自動", status: FOLIO_VERSION_TAG },
     ],
     statsLabel: "列統計 · 月間利用回数",
     statsRows: "行",
@@ -129,7 +130,7 @@ const UI = {
       { name: "Markdown 리더", users: 4280, latency: "12ms", status: "안정" },
       { name: "JSONPath 쿼리", users: 3150, latency: "4ms", status: "안정" },
       { name: "CSV 열 통계 바", users: 2890, latency: "8ms", status: "안정" },
-      { name: "자동 무음 업데이트", users: 2160, latency: "백그라운드", status: "v0.7.1" },
+      { name: "자동 무음 업데이트", users: 2160, latency: "백그라운드", status: FOLIO_VERSION_TAG },
     ],
     statsLabel: "열 통계 · 월간 사용량",
     statsRows: "행",
@@ -318,7 +319,7 @@ function stepZoom(delta: number) {
             >
               <div class="sim-fm-card">
                 <span class="sim-fm-label">YAML</span>
-                <span class="sim-fm-kv"><b>version</b> 0.7.1</span>
+                <span class="sim-fm-kv"><b>version</b> {{ FOLIO_VERSION }}</span>
                 <span class="sim-fm-kv"><b>theme</b> {{ t.themes[theme] }}</span>
                 <span class="sim-fm-tag">local-first</span>
               </div>
@@ -350,7 +351,7 @@ function stepZoom(delta: number) {
               </div>
               <div class="sim-json-tree">
                 <div class="sim-jline"><span class="jk">"product"</span>: <span class="js">"Folio"</span>,</div>
-                <div class="sim-jline"><span class="jk">"version"</span>: <span class="js">"0.7.1"</span>,</div>
+                <div class="sim-jline"><span class="jk">"version"</span>: <span class="js">"{{ FOLIO_VERSION }}"</span>,</div>
                 <div class="sim-jline"><span class="jk">"silentUpdater"</span>: <span class="jb">true</span>,</div>
                 <div class="sim-jline"><span class="jk">"maxImageMB"</span>: <span class="jn">20</span>,</div>
                 <div class="sim-jline">
@@ -393,7 +394,7 @@ function stepZoom(delta: number) {
             <span>{{ t.statusLeft }}</span>
             <div class="sim-status-right">
               <span v-if="zoom !== 100" class="sim-status-zoom">{{ zoom }}%</span>
-              <span>Folio v0.7.1</span>
+              <span>Folio {{ FOLIO_VERSION_TAG }}</span>
             </div>
           </div>
         </div>

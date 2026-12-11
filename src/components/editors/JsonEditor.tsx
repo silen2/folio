@@ -13,9 +13,11 @@ import {
   Download,
   FileCheck2,
   FolderOpen,
+  Search,
   Sparkles,
   Unlink2,
   Wand2,
+  X,
 } from "lucide-react";
 import CodeMirror, {
   oneDarkHighlightStyle,
@@ -48,7 +50,9 @@ import {
 } from "@codemirror/view";
 import type { FileNode, JsonTransform, ResolvedTheme } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
-import { chooseDocumentFile, isDesktopRuntime, readTextFile } from "../../lib/desktop";
+import { chooseDocumentFile, isDesktopRuntime, readTextFile, saveExportedTextFile } from "../../lib/desktop";
+import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv } from "../../lib/json";
+import { parseJsonFlexible } from "../../lib/jsonFormats";
 import { baseName, relativePath } from "../../lib/paths";
 import {
   diagnoseJsonSyntax,
@@ -58,6 +62,7 @@ import {
 } from "../../lib/jsonTools";
 import {
   extractDeclaredSchemaRef,
+  fetchRemoteSchemaWithCache,
   getJsonSchemaCompletions,
   getJsonSchemaHover,
   isRemoteSchemaRef,
@@ -78,6 +83,8 @@ export interface JsonEditorProps {
   workspaceRoot?: string;
   workspaceTree?: FileNode[];
   workspaceChangeTick?: number;
+  fastMode?: boolean;
+  allowRemoteSchema?: boolean;
   resolvedTheme: ResolvedTheme;
   onChange: (value: string) => void;
   onAction: (action: JsonTransform) => void;
@@ -88,6 +95,7 @@ export interface JsonEditorProps {
 }
 
 const BRACKET_PALETTE_COUNT = 6;
+const MAX_RAINBOW_DOC_LEN = 300_000;
 
 const rainbowBracketsPlugin = ViewPlugin.fromClass(
   class {
@@ -104,6 +112,10 @@ const rainbowBracketsPlugin = ViewPlugin.fromClass(
     }
 
     private buildDecorations(view: EditorView): DecorationSet {
+      // Skip expensive full-doc bracket scan on large JSON (> 300 KB) to guarantee 60fps typing
+      if (view.state.doc.length > MAX_RAINBOW_DOC_LEN) {
+        return Decoration.none;
+      }
       const stack: { bracket: string; pos: number }[] = [];
       const ranges: { from: number; to: number; depth: number }[] = [];
       const text = view.state.doc.toString();
@@ -332,6 +344,8 @@ export function JsonEditor({
   workspaceRoot,
   workspaceTree,
   workspaceChangeTick = 0,
+  fastMode = false,
+  allowRemoteSchema = false,
   resolvedTheme,
   onChange,
   onAction,
@@ -344,9 +358,12 @@ export function JsonEditor({
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [schemaMenuOpen, setSchemaMenuOpen] = useState(false);
   const [javaModalOpen, setJavaModalOpen] = useState(false);
+  const [queryBarOpen, setQueryBarOpen] = useState(false);
+  const [jsonPathQuery, setJsonPathQuery] = useState("");
   const [copiedPath, setCopiedPath] = useState(false);
+  const flexibleParsed = useMemo(() => parseJsonFlexible(value, filePath), [filePath, value]);
   const [diagnostic, setDiagnostic] = useState<JsonDiagnostic | null>(() =>
-    diagnoseJsonSyntax(value),
+    flexibleParsed.dialect !== "jsonl" ? diagnoseJsonSyntax(value, filePath) : null,
   );
   const [manualSchemaPath, setManualSchemaPath] = useState<string | null>(() =>
     loadStoredSchemaBinding(filePath),
@@ -368,6 +385,10 @@ export function JsonEditor({
 
   useEffect(() => {
     setManualSchemaPath(loadStoredSchemaBinding(filePath));
+    setLoadedSchema(null);
+    setSchemaLoadError(null);
+    setSchemaIssues([]);
+    setActiveIssueIdx(0);
   }, [filePath]);
 
   const declaredSchemaRef = useMemo(() => extractDeclaredSchemaRef(value), [value]);
@@ -387,11 +408,36 @@ export function JsonEditor({
     const source: "declared" | "bound" = manualSchemaPath ? "bound" : "declared";
 
     if (!targetPath) {
+      if (declaredIsRemote && declaredSchemaRef && allowRemoteSchema) {
+        setLoadedSchema(null);
+        setSchemaLoadError(null);
+        void fetchRemoteSchemaWithCache(declaredSchemaRef)
+          .then((remoteSchema) => {
+            if (cancelled) return;
+            const label = declaredSchemaRef.split("/").pop() || declaredSchemaRef;
+            setLoadedSchema({
+              schema: remoteSchema,
+              label,
+              source: "declared",
+            });
+            setSchemaLoadError(null);
+          })
+          .catch((reason) => {
+            if (cancelled) return;
+            setLoadedSchema(null);
+            setSchemaLoadError(String(reason));
+          });
+        return () => {
+          cancelled = true;
+        };
+      }
       setLoadedSchema(null);
       setSchemaLoadError(null);
       return;
     }
 
+    setLoadedSchema(null);
+    setSchemaLoadError(null);
     void readTextFile(targetPath)
       .then((rawSchema) => {
         if (cancelled) return;
@@ -415,17 +461,26 @@ export function JsonEditor({
     return () => {
       cancelled = true;
     };
-  }, [declaredSchemaRef, filePath, manualSchemaPath, workspaceChangeTick, workspaceRoot]);
+  }, [
+    allowRemoteSchema,
+    declaredIsRemote,
+    declaredSchemaRef,
+    filePath,
+    manualSchemaPath,
+    workspaceChangeTick,
+    workspaceRoot,
+  ]);
 
   // Debounced live syntax & JSON Schema diagnostic
   useEffect(() => {
+    const delayMs = fastMode ? 500 : 140;
     const timer = window.setTimeout(() => {
-      const syntaxDiag = diagnoseJsonSyntax(value);
+      const syntaxDiag =
+        flexibleParsed.dialect !== "jsonl" ? diagnoseJsonSyntax(value, filePath) : null;
       setDiagnostic(syntaxDiag);
-      if (!syntaxDiag && loadedSchema?.schema) {
+      if (!fastMode && !syntaxDiag && loadedSchema?.schema && flexibleParsed.ok) {
         try {
-          const parsed: unknown = JSON.parse(value);
-          const issues = validateJsonAgainstSchema(value, parsed, loadedSchema.schema);
+          const issues = validateJsonAgainstSchema(value, flexibleParsed.data, loadedSchema.schema);
           setSchemaIssues(issues);
           setActiveIssueIdx((prev) => (issues.length === 0 ? 0 : Math.min(prev, issues.length - 1)));
         } catch {
@@ -434,9 +489,16 @@ export function JsonEditor({
       } else {
         setSchemaIssues([]);
       }
-    }, 140);
+    }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [loadedSchema, value]);
+  }, [fastMode, filePath, flexibleParsed, loadedSchema, value]);
+
+  const jsonPathEval = useMemo(() => {
+    if (!queryBarOpen || !flexibleParsed.ok || !jsonPathQuery.trim()) {
+      return { active: false, found: false };
+    }
+    return evaluateJsonPath(flexibleParsed.data, jsonPathQuery);
+  }, [flexibleParsed, jsonPathQuery, queryBarOpen]);
 
   // Push diagnostic decorations into CodeMirror state whenever diagnostics change
   useEffect(() => {
@@ -846,7 +908,7 @@ export function JsonEditor({
                   ? schemaIssues.length > 0
                     ? "is-error"
                     : "is-valid"
-                  : schemaLoadError || declaredIsRemote
+                  : schemaLoadError || (declaredIsRemote && !allowRemoteSchema)
                     ? "is-warn"
                     : ""
               } ${schemaMenuOpen ? "is-active" : ""}`}
@@ -895,7 +957,7 @@ export function JsonEditor({
                   </div>
                 )}
 
-                {declaredIsRemote && !manualSchemaPath && (
+                {declaredIsRemote && !manualSchemaPath && !allowRemoteSchema && (
                   <div className="json-schema-hint-box">
                     {t("远程 $schema 地址不支持离线拉取，请在下方绑定本地 Schema 文件")}
                   </div>
@@ -970,6 +1032,24 @@ export function JsonEditor({
             )}
           </div>
 
+          <button
+            type="button"
+            className={`tool-btn ${queryBarOpen ? "is-active" : ""}`}
+            title={t("JSONPath 查询与提取（支持 $.. 与 [?(...)] 过滤）")}
+            onClick={() => setQueryBarOpen((v) => !v)}
+          >
+            <Search size={12.5} strokeWidth={1.9} />
+            <span>JSONPath</span>
+          </button>
+
+          {flexibleParsed.dialect !== "json" && (
+            <span className="csv-stat-chip" title={t("已自动识别当前 JSON 扩展方言")}>
+              {flexibleParsed.dialect === "jsonl"
+                ? `JSONL · ${flexibleParsed.ok ? (flexibleParsed.lineCount ?? 0) : 0} ${t("行")}`
+                : "JSONC"}
+            </span>
+          )}
+
           {onExportCsv && (
             <>
               <span className="topbar-divider" aria-hidden="true" />
@@ -1014,6 +1094,103 @@ export function JsonEditor({
           <span>{copiedPath ? t("已复制") : t("复制路径")}</span>
         </button>
       </div>
+
+      {/* Interactive JSONPath Query Bar in Source View */}
+      {queryBarOpen && (
+        <div className="json-path-result-bar" role="region" aria-label="JSONPath">
+          <span className="json-path-tag">JSONPath</span>
+          <input
+            type="text"
+            className="csv-filter-input"
+            value={jsonPathQuery}
+            onChange={(e) => setJsonPathQuery(e.target.value)}
+            placeholder={t("输入 JSONPath，如 $..id 或 $.items[?(@.price > 100)]")}
+            aria-label="JSONPath"
+          />
+          {jsonPathQuery && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              aria-label={t("清空筛选")}
+              onClick={() => setJsonPathQuery("")}
+            >
+              <X size={12.5} strokeWidth={2} />
+            </button>
+          )}
+          {jsonPathEval.active &&
+            (jsonPathEval.error ? (
+              <span className="json-path-error">{t(jsonPathEval.error)}</span>
+            ) : jsonPathEval.found ? (
+              <>
+                <span className="json-schema-counter">
+                  {t("{count} 项命中", {
+                    count:
+                      isMultiMatchJsonPath(jsonPathQuery) && Array.isArray(jsonPathEval.value)
+                        ? jsonPathEval.value.length
+                        : 1,
+                  })}
+                </span>
+                <code className="json-path-preview">
+                  {JSON.stringify(jsonPathEval.value)?.slice(0, 160)}
+                </code>
+                <button
+                  type="button"
+                  className="json-action-pill"
+                  onClick={() => {
+                    const out = JSON.stringify(jsonPathEval.value, null, 2);
+                    void navigator.clipboard?.writeText(out);
+                    onNotify?.(t("已复制 JSONPath 查询结果"));
+                  }}
+                >
+                  <Copy size={11} strokeWidth={2} />
+                  <span>{t("复制结果")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="json-action-pill"
+                  onClick={() => {
+                    try {
+                      const { csv, rowCount } = jsonToCsv(JSON.stringify(jsonPathEval.value));
+                      void saveExportedTextFile({
+                        title: t("导出查询结果为 CSV"),
+                        defaultPath: "jsonpath-result.csv",
+                        filterName: "CSV",
+                        extensions: ["csv"],
+                        content: csv,
+                        encoding: "utf-8-bom",
+                      }).then((saved) => {
+                        if (saved) onNotify?.(t("已导出 {rows} 行查询结果", { rows: rowCount }));
+                      });
+                    } catch {
+                      onNotify?.(t("当前查询结果无法直接转为表格"));
+                    }
+                  }}
+                >
+                  <Download size={11} strokeWidth={2} />
+                  <span>{t("导出结果 CSV")}</span>
+                </button>
+              </>
+            ) : (
+              <span className="json-path-miss">{t("未命中节点")}</span>
+            ))}
+        </div>
+      )}
+
+      {/* JSONL Per-Line Diagnostic Warning */}
+      {flexibleParsed.dialect === "jsonl" &&
+        flexibleParsed.invalidLines &&
+        flexibleParsed.invalidLines.length > 0 && (
+          <div className="json-diagnostic-bar is-error" role="alert">
+            <AlertTriangle size={13.5} strokeWidth={2} />
+            <span className="json-diagnostic-msg">
+              {t("JSONL 检测到 {count} 行格式错误（首处第 {line} 行：{msg}）", {
+                count: flexibleParsed.invalidLines.length,
+                line: flexibleParsed.invalidLines[0].line,
+                msg: flexibleParsed.invalidLines[0].message,
+              })}
+            </span>
+          </div>
+        )}
 
       {/* Live Syntax Error Diagnostic Banner */}
       {diagnostic && (
@@ -1140,6 +1317,8 @@ export function JsonEditor({
         <JavaCodegenModal
           jsonText={value}
           fileName={fileName}
+          filePath={filePath}
+          onBindSchemaPath={handleBindSchemaPath}
           onNotify={onNotify}
           onClose={() => setJavaModalOpen(false)}
           t={t}

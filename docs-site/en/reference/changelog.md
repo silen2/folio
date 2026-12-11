@@ -2,6 +2,36 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.12.0 (2026-12-11)
+
+### ✨ New Features
+- **Cross-Format Foundation (Local History, Large-File Protection & Expanded Formats)**:
+  - **Local History Snapshots**: Automatically records up to 30 IndexedDB snapshots per file on save, with a timeline diff viewer and 1-click rollback in the document `⋯` menu.
+  - **Large-File Guards & CSV Web Worker**: Parses CSV files ≥ 200 KB off the main thread via Web Worker and enables Fast Mode (> 50k rows) with incremental patch undo/redo.
+  - **Expanded Native Formats**: Added native multi-sheet `.xlsx` read/write, `.tsv` auto-tab parsing, `.jsonc` (comments & trailing commas), and `.jsonl / .ndjson` line-delimited JSON streams.
+- **CSV & Excel Pro Enhancements**:
+  - **Multi-Sheet `.xlsx` Editing & Export**: Switch sheets, edit cells in place with per-sheet dirty tracking, save directly back to `.xlsx`, or export any CSV to `.xlsx`.
+  - **Excel-Style Productivity**: Added `Ctrl+D` Fill Down across selections, per-sheet persisted column widths, 1-click SQL `IN (...)` list generation, and live multi-cell selection sum/avg.
+- **JSON Reverse Codegen & Remote Schema**:
+  - **5-in-1 Code & Schema Generation**: Infer **JSON Schema**, **TypeScript `interface`**, and **Godot GDScript `class`** directly from any JSON payload alongside Java 17 `record` and Lombok `@Data`.
+  - **Optional Remote HTTPS `$schema` Caching**: Opt-in remote `$schema` loading with local cache (auto-upgrading canonical `http://json-schema.org/` URLs) plus full `.jsonc` / `.jsonl` support across diagnostics, Code, Tree, and Table views.
+- **Markdown Knowledge Network, Table Workbench & Multi-Platform Rich Text**:
+  - **WikiLinks (`[[Note]]` / `[[Note#Heading]]`), Path Autocomplete & Backlinks**: Live `[[` and `](` completions for workspace notes, headings, and images, paired with an interactive Backlinks panel.
+  - **1-Click `[[TOC]]` & Workspace Health Audit**: Insert/update headings TOC and scan across the entire workspace for broken links, invalid anchors, missing images, and orphan image assets.
+  - **Visual GFM Table Toolbar**: Floating row/column/alignment/format controls whenever the cursor enters a Markdown table, plus a grid modal to insert new tables.
+  - **Rich-Text Copy Presets & Mermaid Lightbox Export**: Added Tech / WeChat / Feishu rich-text copy presets, dedicated Mermaid zoom lightbox, and 1-click SVG / high-DPI PNG export.
+
+### 🎨 Experience & Architecture
+- **Dynamic Docs Versioning & 4-Language Manual Overhaul**: `docs-site` now reads the root `package.json` version automatically at build time with refreshed 4-language landing highlights, Shortcut Explorer (`JSON & CSV Workbench` category), and format guides.
+- **Codebase Cleanup & Smaller Bundle**: Extracted shared core utilities (`agGridTheme`, `jsonShared`, `bbcode`, `markdownCore`), App hooks, and 5 modular editor stylesheets; reduced the main entry bundle to **`490.37 kB`** with zero Vite warnings.
+
+### 🐛 Bug Fixes
+- **Core & Rust Hardening**: Fixed multi-sheet `.xlsx` dirty-state loss on sheet switch, Windows drive-root path resolution, case-only renames, multi-encoding workspace search, and cleared all Rust `cargo clippy --all-targets` warnings.
+- **CSV / Excel / JSON Edge Cases**: Fixed OOXML self-closing tags, Japanese `<rPh>` phonetic runs, colored number formats misread as dates, filtered-view edits/Fill Down/2D paste alignment, recursive `$ref` loops, 64-bit Snowflake BigInt precision, and JSON tree disk-read storms.
+- **Markdown / Mermaid / Export**: Preserved Windows CRLF on open, fixed `## C#` heading slug stripping, resolved Mermaid `<foreignObject>` PNG canvas taint, and preserved GFM table alignment on export.
+
+---
+
 ## v0.11.0 (2026-12-11)
 
 ### ✨ New Features

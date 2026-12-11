@@ -1,0 +1,124 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { CsvTable, CsvViewMode, Locale } from "../types/workspace";
+import { parseCsvTable } from "../lib/csv";
+import { CSV_WORKER_THRESHOLD_BYTES, parseCsvTableAsync } from "../lib/csvAsync";
+
+/**
+ * Fast FNV-1a content fingerprint over the entire string (or strided samples for huge files)
+ * so same-length edits in the middle of a large CSV ALWAYS invalidate the cache.
+ */
+function fastContentHash(text: string): number {
+  let hash = 0x811c9dc5;
+  const len = text.length;
+  const step = len > 65536 ? Math.floor(len / 4096) : 1;
+  for (let i = 0; i < len; i += step) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  // Always mix tail bytes for small edits near EOF
+  const tailStart = Math.max(0, len - 64);
+  for (let i = tailStart; i < len; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Parses CSV synchronously for small files (< 200 KB) and via Web Worker for large files.
+ * Keeps the last valid parsed table mounted for the SAME document/sheet while the Worker
+ * re-parses an edit so CsvEditor NEVER unmounts or flashes PlainTextEditor on cell edits,
+ * and avoids scheduling Worker jobs when in raw Text mode.
+ */
+export function useCsvTableAsync(options: {
+  isCsv: boolean;
+  csvViewMode: CsvViewMode;
+  docIdentity: string;
+  content: string;
+  csvHasHeader: boolean;
+  locale: Locale;
+  delimiterOverride?: string;
+}): CsvTable | undefined {
+  const {
+    isCsv,
+    csvViewMode,
+    docIdentity,
+    content,
+    csvHasHeader,
+    locale,
+    delimiterOverride,
+  } = options;
+
+  const isLargeCsvForWorker = isCsv && content.length >= CSV_WORKER_THRESHOLD_BYTES;
+  const shouldParseWorker = isLargeCsvForWorker && csvViewMode === "table";
+
+  const syncCsvTable = useMemo<CsvTable | undefined>(
+    () =>
+      isCsv && !isLargeCsvForWorker
+        ? parseCsvTable(content, csvHasHeader, locale, delimiterOverride)
+        : undefined,
+    [content, csvDelimiterKey(delimiterOverride), csvHasHeader, isCsv, isLargeCsvForWorker, locale],
+  );
+
+  const [workerCsvState, setWorkerCsvState] = useState<{
+    docIdentity: string;
+    key: string;
+    table: CsvTable;
+  } | null>(null);
+
+  const workerCsvKey = useMemo(() => {
+    if (!shouldParseWorker) return "";
+    return `${docIdentity}::${csvHasHeader ? 1 : 0}::${delimiterOverride ?? ""}::${locale}::${content.length}::${fastContentHash(content)}`;
+  }, [content, csvHasHeader, delimiterOverride, docIdentity, locale, shouldParseWorker]);
+
+  // Keep last resolved table for the active docIdentity so editing a >=200KB CSV doesn't unmount AG Grid
+  const latestValidForDocRef = useRef<{ docIdentity: string; table: CsvTable } | null>(null);
+  if (workerCsvState && workerCsvState.docIdentity === docIdentity) {
+    latestValidForDocRef.current = {
+      docIdentity,
+      table: workerCsvState.table,
+    };
+  } else if (latestValidForDocRef.current?.docIdentity !== docIdentity) {
+    latestValidForDocRef.current = null;
+  }
+
+  useEffect(() => {
+    if (!shouldParseWorker) {
+      if (!isLargeCsvForWorker) {
+        setWorkerCsvState(null);
+      }
+      return;
+    }
+    let cancelled = false;
+    void parseCsvTableAsync(content, csvHasHeader, locale, delimiterOverride).then((parsed) => {
+      if (!cancelled) {
+        setWorkerCsvState({ docIdentity, key: workerCsvKey, table: parsed });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    content,
+    csvHasHeader,
+    delimiterOverride,
+    docIdentity,
+    isLargeCsvForWorker,
+    locale,
+    shouldParseWorker,
+    workerCsvKey,
+  ]);
+
+  if (!isCsv) return undefined;
+  if (!isLargeCsvForWorker) return syncCsvTable;
+  if (workerCsvState?.key === workerCsvKey) return workerCsvState.table;
+  // Keep previous table mounted for the SAME document while worker finishes re-parsing an edit
+  if (latestValidForDocRef.current?.docIdentity === docIdentity) {
+    return latestValidForDocRef.current.table;
+  }
+  return undefined;
+}
+
+function csvDelimiterKey(delimiterOverride?: string): string {
+  return delimiterOverride ?? "";
+}

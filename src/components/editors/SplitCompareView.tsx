@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   AlignLeft,
   ArrowLeftRight,
@@ -17,7 +17,7 @@ import {
 import type { FileKind, Locale, OpenTab, ResolvedTheme } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { parseCsvTable } from "../../lib/csv";
-import { isValidJson } from "../../lib/json";
+import { parseJsonFlexible } from "../../lib/jsonFormats";
 import {
   computeStructuredJsonDiff,
   formatDiffValuePreview,
@@ -62,8 +62,8 @@ function CompareCsvReadOnly({
   locale: Locale;
 }) {
   const table = useMemo(
-    () => parseCsvTable(tab.content, tab.csvHasHeader, locale),
-    [locale, tab.content, tab.csvHasHeader],
+    () => parseCsvTable(tab.content, tab.csvHasHeader, locale, tab.csvDelimiterOverride),
+    [locale, tab.content, tab.csvDelimiterOverride, tab.csvHasHeader],
   );
 
   return (
@@ -134,10 +134,13 @@ function ComparePaneContent({
   }
 
   if (kind === "json") {
-    if (isValidJson(tab.content)) {
+    const parsed = parseJsonFlexible(tab.content, tab.node.path);
+    if (parsed.ok) {
       return (
         <JsonTreeView
+          key={tab.node.path}
           value={tab.content}
+          filePath={tab.node.path}
           onSwitchToCode={onExitCompare}
           onNotify={onNotify}
           t={t}
@@ -248,23 +251,31 @@ export function SplitCompareView({
     });
   };
 
-  const bothValidJson = useMemo(
+  const leftJsonParsed = useMemo(
     () =>
-      leftTab.node.extension === "json" &&
-      rightTab.node.extension === "json" &&
-      isValidJson(leftTab.content) &&
-      isValidJson(rightTab.content),
-    [leftTab.content, leftTab.node.extension, rightTab.content, rightTab.node.extension],
+      leftTab.node.extension === "json" && leftTab.content.trim()
+        ? parseJsonFlexible(leftTab.content, leftTab.node.path)
+        : null,
+    [leftTab.content, leftTab.node.extension, leftTab.node.path],
+  );
+  const rightJsonParsed = useMemo(
+    () =>
+      rightTab.node.extension === "json" && rightTab.content.trim()
+        ? parseJsonFlexible(rightTab.content, rightTab.node.path)
+        : null,
+    [rightTab.content, rightTab.node.extension, rightTab.node.path],
   );
 
+  const bothValidJson = Boolean(leftJsonParsed?.ok && rightJsonParsed?.ok);
+
   const structuredDiff = useMemo(() => {
-    if (!bothValidJson || !jsonDiffMode) return null;
+    if (!bothValidJson || !jsonDiffMode || !leftJsonParsed?.ok || !rightJsonParsed?.ok) return null;
     try {
-      return computeStructuredJsonDiff(JSON.parse(leftTab.content), JSON.parse(rightTab.content));
+      return computeStructuredJsonDiff(leftJsonParsed.data, rightJsonParsed.data);
     } catch {
       return null;
     }
-  }, [bothValidJson, jsonDiffMode, leftTab.content, rightTab.content]);
+  }, [bothValidJson, jsonDiffMode, leftJsonParsed, rightJsonParsed]);
 
   const filteredDiffEntries = useMemo(() => {
     if (!structuredDiff) return [];
@@ -304,8 +315,18 @@ export function SplitCompareView({
     scheduleUnlock();
   };
 
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      window.clearTimeout(syncTimerRef.current);
+    };
+  }, []);
+
   const handleStartDrag = (event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
+    dragCleanupRef.current?.();
     setDragging(true);
 
     const onMove = (moveEvent: globalThis.MouseEvent) => {
@@ -315,14 +336,16 @@ export function SplitCompareView({
       setSplitRatio(Math.max(25, Math.min(75, pct)));
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       setDragging(false);
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", cleanup);
+      dragCleanupRef.current = null;
     };
 
+    dragCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", cleanup);
   };
 
   const leftFocused = activePath === leftTab.node.path;

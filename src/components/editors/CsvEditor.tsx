@@ -6,18 +6,16 @@ import {
   useState,
   type ClipboardEvent,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from "react";
 import { AgGridReact } from "ag-grid-react";
 import {
   AllCommunityModule,
-  colorSchemeDark,
-  colorSchemeLight,
-  colorSchemeLightWarm,
-  themeQuartz,
   type ColDef,
   type ICellRendererParams,
 } from "ag-grid-community";
+import { buildFolioGridTheme } from "../../lib/agGridTheme";
 import {
   AlertTriangle,
   BarChart3,
@@ -25,7 +23,9 @@ import {
   Copy,
   CopyPlus,
   Download,
+  FileSpreadsheet,
   Languages,
+  Link2,
   Maximize2,
   Plus,
   Redo2,
@@ -40,22 +40,39 @@ import type {
   CsvGridRow,
   CsvTable,
   FileEncoding,
+  FileNode,
+  OpenTab,
   ResolvedTheme,
 } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { computeCsvColumnStats, formatStatNumber } from "../../lib/csv";
+import { readTextFile } from "../../lib/desktop";
+import { normalizePathKey } from "../../lib/paths";
+import {
+  listWorkspaceJsonFiles,
+  scanDialogueReverseReferences,
+  type DialogueReverseRef,
+} from "../../lib/godotLocalization";
 import {
   analyzeLocalizationCsv,
   applyClipboardMatrixToTable,
+  applyCsvHistoryEntry,
+  clearCsvColumnWidths,
   cloneCsvRowAt,
   cloneCsvTable,
+  deduplicateCsvByColumn,
   detectGodotLocalizationCsv,
   findDuplicateColumnValues,
+  formatColumnAsSqlInClause,
   insertCsvRowAt,
   isMostlyNumericColumn,
   isSqlNullCell,
+  loadCsvColumnWidths,
   parseExcelClipboardMatrix,
+  saveCsvColumnWidths,
   serializeRowsToTsv,
+  type CsvCellPatch,
+  type CsvHistoryEntry,
   type LocalizationCellIssue,
 } from "../../lib/csvWorkbench";
 import {
@@ -68,8 +85,16 @@ import {
 export interface CsvEditorProps {
   table: CsvTable;
   fileName?: string;
+  filePath?: string;
   fileEncoding?: FileEncoding;
   delimiterOverride?: string;
+  fastMode?: boolean;
+  xlsxSheets?: string[];
+  activeXlsxSheet?: string;
+  onSelectXlsxSheet?: (sheetName: string) => void;
+  workspaceTree?: FileNode[];
+  openTabs?: OpenTab[];
+  onJumpToJsonRef?: (filePath: string, query: string) => void;
   resolvedTheme: ResolvedTheme;
   fontFamily: string;
   fontSize: number;
@@ -89,72 +114,7 @@ export interface CsvEditorProps {
   t: Translator;
 }
 
-function buildGridTheme(resolvedTheme: ResolvedTheme, fontFamily: string, fontSize: number) {
-  const fontStack = `${fontFamily}, "JetBrains Mono", Consolas, monospace`;
-  const rowHeight = Math.round(Math.max(28, fontSize * 2.55));
-  const headerHeight = Math.round(Math.max(32, fontSize * 2.7));
-
-  if (resolvedTheme === "dark") {
-    return themeQuartz.withPart(colorSchemeDark).withParams({
-      fontFamily: fontStack,
-      fontSize,
-      headerFontSize: Math.max(11, Math.round(fontSize * 0.92)),
-      rowHeight,
-      headerHeight,
-      backgroundColor: "#14171c",
-      foregroundColor: "#eef0f4",
-      headerBackgroundColor: "#101318",
-      headerTextColor: "#c5cbd6",
-      borderColor: "rgba(255, 255, 255, 0.075)",
-      oddRowBackgroundColor: "#171b21",
-      rowHoverColor: "rgba(96, 165, 250, 0.09)",
-      selectedRowBackgroundColor: "rgba(96, 165, 250, 0.16)",
-      accentColor: "#60a5fa",
-      browserColorScheme: "dark",
-      wrapperBorderRadius: 0,
-    });
-  }
-
-  if (resolvedTheme === "paper") {
-    return themeQuartz.withPart(colorSchemeLightWarm).withParams({
-      fontFamily: fontStack,
-      fontSize,
-      headerFontSize: Math.max(11, Math.round(fontSize * 0.92)),
-      rowHeight,
-      headerHeight,
-      backgroundColor: "#faf7f1",
-      foregroundColor: "#241f19",
-      headerBackgroundColor: "#f4efe5",
-      headerTextColor: "#4a4238",
-      borderColor: "rgba(66, 51, 32, 0.09)",
-      oddRowBackgroundColor: "#f6f2e9",
-      rowHoverColor: "rgba(42, 91, 140, 0.06)",
-      selectedRowBackgroundColor: "rgba(42, 91, 140, 0.11)",
-      accentColor: "#2a5b8c",
-      browserColorScheme: "light",
-      wrapperBorderRadius: 0,
-    });
-  }
-
-  return themeQuartz.withPart(colorSchemeLight).withParams({
-    fontFamily: fontStack,
-    fontSize,
-    headerFontSize: Math.max(11, Math.round(fontSize * 0.92)),
-    rowHeight,
-    headerHeight,
-    backgroundColor: "#ffffff",
-    foregroundColor: "#14171f",
-    headerBackgroundColor: "#f7f8fb",
-    headerTextColor: "#3f4654",
-    borderColor: "rgba(15, 23, 42, 0.075)",
-    oddRowBackgroundColor: "#fafbfd",
-    rowHoverColor: "rgba(37, 99, 235, 0.05)",
-    selectedRowBackgroundColor: "rgba(37, 99, 235, 0.095)",
-    accentColor: "#2563eb",
-    browserColorScheme: "light",
-    wrapperBorderRadius: 0,
-  });
-}
+// buildFolioGridTheme imported from ../../lib/agGridTheme
 
 function formatQaTooltip(issues: LocalizationCellIssue[] | undefined, t: Translator): string | undefined {
   if (!issues || issues.length === 0) return undefined;
@@ -176,7 +136,15 @@ function formatQaTooltip(issues: LocalizationCellIssue[] | undefined, t: Transla
 export function CsvEditor({
   table,
   fileName,
+  filePath,
   delimiterOverride,
+  fastMode = false,
+  xlsxSheets,
+  activeXlsxSheet,
+  onSelectXlsxSheet,
+  workspaceTree,
+  openTabs,
+  onJumpToJsonRef,
   resolvedTheme,
   fontFamily,
   fontSize,
@@ -200,6 +168,24 @@ export function CsvEditor({
     null,
   );
   const [displayedRows, setDisplayedRows] = useState<CsvGridRow[]>(table.rows);
+  const [selectedRows, setSelectedRows] = useState<CsvGridRow[]>([]);
+
+  const baseStorageKey = filePath ?? fileName;
+  const widthStorageKey =
+    baseStorageKey && activeXlsxSheet
+      ? `${baseStorageKey}::${activeXlsxSheet}`
+      : baseStorageKey;
+  const [savedColWidths, setSavedColWidths] = useState<Record<string, number>>(() =>
+    loadCsvColumnWidths(widthStorageKey),
+  );
+  const [gridContextMenu, setGridContextMenu] = useState<{
+    x: number;
+    y: number;
+    colKey: string;
+    colHeader: string;
+    rowId?: string;
+    rowIndex?: number;
+  } | null>(null);
 
   // Module 2: Grid editing state (columns visibility, freeze, wrap, undo/redo, cell modal)
   const [hiddenColKeys, setHiddenColKeys] = useState<Set<string>>(() => new Set());
@@ -216,24 +202,31 @@ export function CsvEditor({
     value: string;
   } | null>(null);
 
-  const undoStackRef = useRef<CsvTable[]>([]);
-  const redoStackRef = useRef<CsvTable[]>([]);
+  // Incremental cell-patch + structural undo/redo stack (RAM-safe for huge SQL tables)
+  const undoStackRef = useRef<CsvHistoryEntry[]>([]);
+  const redoStackRef = useRef<CsvHistoryEntry[]>([]);
   const [historyVersion, setHistoryVersion] = useState(0);
 
-  // Module 3: Godot Localization QA mode
+  // Module 3: Godot Localization QA mode & Reverse Dialogue JSON Reference Scanner
   const detectedL10n = useMemo(() => detectGodotLocalizationCsv(table), [table]);
   const [qaEnabled, setQaEnabled] = useState<boolean>(false);
-  const [qaFilter, setQaFilter] = useState<"all" | "missing" | "issues">("all");
+  const [qaFilter, setQaFilter] = useState<"all" | "missing" | "issues" | "unreferenced">("all");
   const [qaBaseLangKey, setQaBaseLangKey] = useState<string>(
     () => detectedL10n.langCols[0]?.key ?? table.keys[1] ?? table.keys[0] ?? "column_0",
   );
   const [qaMaxLength, setQaMaxLength] = useState<number>(0);
+  const [reverseRefs, setReverseRefs] = useState<Map<string, DialogueReverseRef[]> | null>(null);
+  const [scanningRefs, setScanningRefs] = useState(false);
+  const [refPopover, setRefPopover] = useState<{
+    code: string;
+    refs: DialogueReverseRef[];
+  } | null>(null);
 
   // Module 4: Column highlight modes
   const [highlightDuplicates, setHighlightDuplicates] = useState(false);
   const [highlightEmpties, setHighlightEmpties] = useState(false);
 
-  // Reset per-file ephemeral UI state when file switches
+  // Reset per-file / per-sheet ephemeral UI state when file or active Excel sheet switches
   useEffect(() => {
     undoStackRef.current = [];
     redoStackRef.current = [];
@@ -241,7 +234,53 @@ export function CsvEditor({
     setHiddenColKeys(new Set());
     setQaFilter("all");
     setFocusedCell(null);
-  }, [fileName]);
+    setSelectedRows([]);
+    setGridContextMenu(null);
+    setColumnsModalOpen(false);
+    setCleaningModalOpen(false);
+    setExportModalOpen(false);
+    setCellEditorTarget(null);
+    setReverseRefs(null);
+    setRefPopover(null);
+    setSavedColWidths(loadCsvColumnWidths(widthStorageKey));
+  }, [activeXlsxSheet, fileName, widthStorageKey]);
+
+  // Prune hidden column keys that were deleted from the table
+  useEffect(() => {
+    const valid = new Set(table.keys);
+    setHiddenColKeys((prev) => {
+      let changed = false;
+      for (const k of prev) {
+        if (!valid.has(k)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (valid.has(k)) next.add(k);
+      }
+      return next;
+    });
+  }, [table.keys]);
+
+  // Dismiss context menu on outside click / scroll / Escape
+  useEffect(() => {
+    if (!gridContextMenu) return;
+    const dismiss = () => setGridContextMenu(null);
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") dismiss();
+    };
+    window.addEventListener("mousedown", dismiss);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      window.removeEventListener("mousedown", dismiss);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [gridContextMenu]);
 
   useEffect(() => {
     setSelectedColKey((prev) => (table.keys.includes(prev) ? prev : table.keys[0] ?? "column_0"));
@@ -254,11 +293,28 @@ export function CsvEditor({
   }, [detectedL10n.langCols, qaBaseLangKey, table.keys]);
 
   const commitTableMutation = useCallback(
-    (nextTable: CsvTable, recordHistory = true) => {
+    (nextTable: CsvTable, recordHistory = true, cellPatches?: CsvCellPatch[]) => {
       if (recordHistory) {
-        undoStackRef.current = [...undoStackRef.current.slice(-39), cloneCsvTable(table)];
-        redoStackRef.current = [];
-        setHistoryVersion((v) => v + 1);
+        if (cellPatches && cellPatches.length > 0) {
+          undoStackRef.current = [
+            ...undoStackRef.current.slice(-79),
+            { kind: "cells", patches: cellPatches },
+          ];
+          redoStackRef.current = [];
+          setHistoryVersion((v) => v + 1);
+        } else if (!(fastMode && table.rows.length > 50_000)) {
+          undoStackRef.current = [
+            ...undoStackRef.current.slice(-19),
+            { kind: "snapshot", before: cloneCsvTable(table), after: cloneCsvTable(nextTable) },
+          ];
+          redoStackRef.current = [];
+          setHistoryVersion((v) => v + 1);
+        } else {
+          // Structural row/col mutation in fastMode invalidates positional row-N cell patches
+          undoStackRef.current = [];
+          redoStackRef.current = [];
+          setHistoryVersion((v) => v + 1);
+        }
       }
       if (onChangeTable) {
         onChangeTable(nextTable);
@@ -266,14 +322,15 @@ export function CsvEditor({
         onRowsChange(nextTable.rows);
       }
     },
-    [onChangeTable, onRowsChange, table],
+    [fastMode, onChangeTable, onRowsChange, table],
   );
 
   const handleUndo = useCallback(() => {
     if (undoStackRef.current.length === 0) return;
-    const prev = undoStackRef.current.pop()!;
-    redoStackRef.current.push(cloneCsvTable(table));
+    const entry = undoStackRef.current.pop()!;
+    redoStackRef.current.push(entry);
     setHistoryVersion((v) => v + 1);
+    const prev = applyCsvHistoryEntry(table, entry, "undo");
     if (onChangeTable) {
       onChangeTable(prev);
     } else {
@@ -283,9 +340,10 @@ export function CsvEditor({
 
   const handleRedo = useCallback(() => {
     if (redoStackRef.current.length === 0) return;
-    const next = redoStackRef.current.pop()!;
-    undoStackRef.current.push(cloneCsvTable(table));
+    const entry = redoStackRef.current.pop()!;
+    undoStackRef.current.push(entry);
     setHistoryVersion((v) => v + 1);
+    const next = applyCsvHistoryEntry(table, entry, "redo");
     if (onChangeTable) {
       onChangeTable(next);
     } else {
@@ -304,15 +362,96 @@ export function CsvEditor({
     });
   }, [detectedL10n.keyColKey, detectedL10n.langCols, qaBaseLangKey, qaEnabled, qaMaxLength, table]);
 
+  const handleScanReverseRefs = useCallback(async () => {
+    const jsonNodes = workspaceTree ? listWorkspaceJsonFiles(workspaceTree) : [];
+    const openMap = new Map<string, string>();
+    for (const tab of openTabs ?? []) {
+      if (tab.node.extension === "json") {
+        openMap.set(normalizePathKey(tab.node.path), tab.content);
+      }
+    }
+    const candidateFiles: { path: string; name: string }[] = jsonNodes.map((n) => ({
+      path: n.path,
+      name: n.name,
+    }));
+    for (const tab of openTabs ?? []) {
+      if (
+        tab.node.extension === "json" &&
+        !candidateFiles.some((c) => normalizePathKey(c.path) === normalizePathKey(tab.node.path))
+      ) {
+        candidateFiles.push({ path: tab.node.path, name: tab.node.name });
+      }
+    }
+    if (candidateFiles.length === 0) {
+      setReverseRefs(new Map());
+      onNotify?.(t("当前工作区未发现可扫描的 JSON 文件"), "info");
+      return;
+    }
+
+    setScanningRefs(true);
+    try {
+      const docs: { path: string; name: string; content: string }[] = [];
+      for (const file of candidateFiles.slice(0, 120)) {
+        const draft = openMap.get(normalizePathKey(file.path));
+        if (draft !== undefined) {
+          docs.push({ path: file.path, name: file.name, content: draft });
+        } else {
+          try {
+            const diskText = await readTextFile(file.path);
+            docs.push({ path: file.path, name: file.name, content: diskText });
+          } catch {
+            // Skip unreadable file
+          }
+        }
+      }
+      const keyCol = detectedL10n.keyColKey;
+      const csvKeys = table.rows.map((r) => (r[keyCol] ?? "").trim()).filter(Boolean);
+      const result = scanDialogueReverseReferences(csvKeys, docs);
+      setReverseRefs(result);
+      const uniqueKeyCount = new Set(csvKeys).size;
+      const unusedCount = Math.max(0, uniqueKeyCount - result.size);
+      onNotify?.(
+        t("已扫描 {files} 个 JSON：{used} 项被引用，{unused} 项未引用", {
+          files: docs.length,
+          used: result.size,
+          unused: unusedCount,
+        }),
+        unusedCount > 0 ? "warning" : "success",
+      );
+    } finally {
+      setScanningRefs(false);
+    }
+  }, [detectedL10n.keyColKey, onNotify, openTabs, t, table.rows, workspaceTree]);
+
+  const unreferencedRowIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!reverseRefs) return set;
+    const keyCol = detectedL10n.keyColKey;
+    for (const row of table.rows) {
+      const code = (row[keyCol] ?? "").trim();
+      if (code && !reverseRefs.has(code)) {
+        set.add(row.__rowId);
+      }
+    }
+    return set;
+  }, [detectedL10n.keyColKey, reverseRefs, table.rows]);
+
   const filteredTableRows = useMemo(() => {
     if (!qaEnabled || !qaReport || qaFilter === "all") return table.rows;
+    if (qaFilter === "unreferenced") {
+      return table.rows.filter((row) => unreferencedRowIds.has(row.__rowId));
+    }
     const targetIds = qaFilter === "missing" ? qaReport.missingRowIds : qaReport.issueRowIds;
     return table.rows.filter((row) => targetIds.has(row.__rowId));
-  }, [qaEnabled, qaFilter, qaReport, table.rows]);
+  }, [qaEnabled, qaFilter, qaReport, table.rows, unreferencedRowIds]);
 
   useEffect(() => {
-    setDisplayedRows(filteredTableRows);
-  }, [filteredTableRows]);
+    const api = gridRef.current?.api;
+    const hasGridFilter = Boolean(quickFilter.trim()) || Boolean(api?.isAnyFilterPresent?.());
+    if (!api || !hasGridFilter) {
+      setDisplayedRows(filteredTableRows);
+    }
+  }, [filteredTableRows, gridRef, quickFilter]);
 
   const activeColIndex = Math.max(0, table.keys.indexOf(selectedColKey));
   const activeColKey = table.keys[activeColIndex] ?? "column_0";
@@ -323,36 +462,64 @@ export function CsvEditor({
     [activeColHeader, activeColKey, displayedRows],
   );
 
+  const selectedStats = useMemo(
+    () =>
+      selectedRows.length >= 2
+        ? computeCsvColumnStats(selectedRows, activeColKey, activeColHeader)
+        : null,
+    [activeColHeader, activeColKey, selectedRows],
+  );
+
   const activeColDuplicates = useMemo(() => {
     if (!highlightDuplicates) return new Set<string>();
     return findDuplicateColumnValues(displayedRows, activeColKey).duplicateValues;
   }, [activeColKey, displayedRows, highlightDuplicates]);
 
   const numericColumns = useMemo(() => {
+    const sample = fastMode ? table.rows.slice(0, 200) : table.rows;
     const set = new Set<string>();
     for (const key of table.keys) {
-      if (isMostlyNumericColumn(table.rows, key)) set.add(key);
+      if (isMostlyNumericColumn(sample, key)) set.add(key);
     }
     return set;
-  }, [table.keys, table.rows]);
+  }, [fastMode, table.keys, table.rows]);
 
   const visibleColKeys = useMemo(
     () => table.keys.filter((k) => !hiddenColKeys.has(k)),
     [hiddenColKeys, table.keys],
   );
 
-  const syncDisplayedRows = () => {
+  const getVisibleSelectedRows = useCallback((): CsvGridRow[] => {
+    const api = gridRef.current?.api;
+    if (!api) return [];
+    const visibleSelected: CsvGridRow[] = [];
+    api.forEachNodeAfterFilterAndSort((node) => {
+      if (node.isSelected() && node.data) {
+        visibleSelected.push(node.data);
+      }
+    });
+    return visibleSelected;
+  }, [gridRef]);
+
+  const syncDisplayedRows = useCallback(() => {
     const api = gridRef.current?.api;
     if (!api) return;
     const visible: CsvGridRow[] = [];
+    const visibleSelected: CsvGridRow[] = [];
     api.forEachNodeAfterFilterAndSort((node) => {
-      if (node.data) visible.push(node.data);
+      if (node.data) {
+        visible.push(node.data);
+        if (node.isSelected()) {
+          visibleSelected.push(node.data);
+        }
+      }
     });
     setDisplayedRows(visible);
-  };
+    setSelectedRows(visibleSelected);
+  }, [gridRef]);
 
   const theme = useMemo(
-    () => buildGridTheme(resolvedTheme, fontFamily, fontSize),
+    () => buildFolioGridTheme(resolvedTheme, fontFamily, fontSize),
     [resolvedTheme, fontFamily, fontSize],
   );
 
@@ -394,6 +561,10 @@ export function CsvEditor({
       const weight = Number(Math.max(0.7, Math.min(3.5, maxUnits / 8)).toFixed(2));
       const isNum = numericColumns.has(key);
 
+      const colHeaderText = table.headers[index] ?? key;
+      const savedW = savedColWidths[`h:${colHeaderText}`] ?? savedColWidths[key];
+      const hasSavedW = typeof savedW === "number" && savedW >= 48;
+
       dataCols.push({
         field: key,
         headerName: table.headers[index],
@@ -405,8 +576,12 @@ export function CsvEditor({
         autoHeight: wrapCells,
         pinned: isPinned ? "left" : undefined,
         minWidth,
-        flex: isPinned ? undefined : weight,
-        width: isPinned ? Math.min(220, Math.max(110, minWidth)) : undefined,
+        flex: isPinned || hasSavedW ? undefined : weight,
+        width: hasSavedW
+          ? savedW
+          : isPinned
+            ? Math.min(220, Math.max(110, minWidth))
+            : undefined,
         tooltipValueGetter: (params) => {
           const rowId = params.data?.__rowId;
           if (!qaReport || !rowId) return undefined;
@@ -419,6 +594,32 @@ export function CsvEditor({
           }
           if (isSqlNullCell(raw)) {
             return <span className="csv-null-pill">{raw.trim()}</span>;
+          }
+          if (qaEnabled && reverseRefs && key === detectedL10n.keyColKey) {
+            const trimmed = raw.trim();
+            const hits = reverseRefs.get(trimmed) ?? [];
+            return (
+              <span className="csv-key-with-ref">
+                <span className="csv-key-text">{raw}</span>
+                <button
+                  type="button"
+                  className={`csv-ref-badge ${hits.length > 0 ? "is-used" : "is-unused"}`}
+                  title={
+                    hits.length > 0
+                      ? t("被 {count} 处对话 JSON 引用，点击跳转", { count: hits.length })
+                      : t("工作区 JSON 中未找到对该 Key 的引用")
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (hits.length > 0) {
+                      setRefPopover({ code: trimmed, refs: hits });
+                    }
+                  }}
+                >
+                  {hits.length > 0 ? t("{count} 处", { count: hits.length }) : t("未引用")}
+                </button>
+              </span>
+            );
           }
           return raw;
         },
@@ -473,12 +674,16 @@ export function CsvEditor({
   }, [
     activeColDuplicates,
     activeColKey,
+    detectedL10n.keyColKey,
     effectiveFreezeCount,
     hiddenColKeys,
     highlightDuplicates,
     highlightEmpties,
     numericColumns,
+    qaEnabled,
     qaReport,
+    reverseRefs,
+    savedColWidths,
     searchHighlightCell,
     t,
     table,
@@ -486,7 +691,7 @@ export function CsvEditor({
   ]);
 
   const getTargetRowIndex = (): number => {
-    const selected = gridRef.current?.api.getSelectedRows() ?? [];
+    const selected = getVisibleSelectedRows();
     if (selected.length > 0) {
       const idx = table.rows.findIndex((r) => r.__rowId === selected[0].__rowId);
       if (idx >= 0) return idx;
@@ -496,6 +701,33 @@ export function CsvEditor({
       if (idx >= 0) return idx;
     }
     return Math.max(0, table.rows.length - 1);
+  };
+
+  const handleToolbarAddRow = () => {
+    if (onChangeTable) {
+      commitTableMutation(insertCsvRowAt(table, Math.max(0, table.rows.length - 1), "below"));
+      onNotify?.(t("已插入空白行"), "success");
+    } else {
+      onAddRow();
+    }
+  };
+
+  const handleToolbarDeleteRows = () => {
+    const selected = getVisibleSelectedRows();
+    if (selected.length === 0) {
+      if (!onChangeTable) onDeleteRows();
+      return;
+    }
+    if (onChangeTable) {
+      const dropIds = new Set(selected.map((r) => r.__rowId));
+      commitTableMutation({
+        ...table,
+        rows: table.rows.filter((r) => !dropIds.has(r.__rowId)),
+      });
+      onNotify?.(t("已删除 {count} 行", { count: dropIds.size }), "success");
+    } else {
+      onDeleteRows();
+    }
   };
 
   const handleInsertRowAbove = () => {
@@ -512,7 +744,7 @@ export function CsvEditor({
   };
 
   const handleCopyTsv = async () => {
-    const selected = gridRef.current?.api.getSelectedRows() ?? [];
+    const selected = getVisibleSelectedRows();
     const targetRows = selected.length > 0 ? selected : displayedRows;
     const tsv = serializeRowsToTsv(table, targetRows, visibleColKeys, true);
     try {
@@ -543,6 +775,136 @@ export function CsvEditor({
     });
   };
 
+  const handleFillDown = useCallback(
+    (explicitRowId?: string, explicitColKey?: string) => {
+      const colKey =
+        explicitColKey && table.keys.includes(explicitColKey)
+          ? explicitColKey
+          : focusedCell?.colKey && table.keys.includes(focusedCell.colKey)
+            ? focusedCell.colKey
+            : activeColKey;
+      const visibleSelected = getVisibleSelectedRows();
+      const rowIndexById = new Map<string, number>();
+      table.rows.forEach((row, idx) => rowIndexById.set(row.__rowId, idx));
+
+      let targetVisibleIndices: number[] = [];
+      if (explicitRowId) {
+        const visIdx = displayedRows.findIndex((r) => r.__rowId === explicitRowId);
+        if (visIdx >= 1) {
+          targetVisibleIndices = [visIdx - 1, visIdx];
+        }
+      } else if (visibleSelected.length >= 2) {
+        const selectedIds = new Set(visibleSelected.map((r) => r.__rowId));
+        displayedRows.forEach((row, visIdx) => {
+          if (selectedIds.has(row.__rowId)) targetVisibleIndices.push(visIdx);
+        });
+      } else if (focusedCell) {
+        const visIdx = displayedRows.findIndex((r) => r.__rowId === focusedCell.rowId);
+        if (visIdx >= 1) {
+          targetVisibleIndices = [visIdx - 1, visIdx];
+        }
+      }
+
+      if (targetVisibleIndices.length < 2) return;
+      const sourceRow = displayedRows[targetVisibleIndices[0]];
+      if (!sourceRow) return;
+      const fillVal = sourceRow[colKey] ?? "";
+      const patches: CsvCellPatch[] = [];
+      const nextRows = table.rows.slice();
+      for (let i = 1; i < targetVisibleIndices.length; i += 1) {
+        const dstVisible = displayedRows[targetVisibleIndices[i]];
+        const rawIdx = dstVisible ? rowIndexById.get(dstVisible.__rowId) : undefined;
+        if (rawIdx === undefined) continue;
+        const before = nextRows[rawIdx][colKey] ?? "";
+        if (before !== fillVal) {
+          nextRows[rawIdx] = { ...nextRows[rawIdx], [colKey]: fillVal };
+          patches.push({
+            rowId: nextRows[rawIdx].__rowId,
+            colKey,
+            before,
+            after: fillVal,
+          });
+        }
+      }
+      if (patches.length > 0) {
+        commitTableMutation({ ...table, rows: nextRows }, true, patches);
+        onNotify?.(t("已向下填充 {count} 个单元格", { count: patches.length }), "success");
+      }
+    },
+    [activeColKey, commitTableMutation, displayedRows, focusedCell, getVisibleSelectedRows, onNotify, t, table],
+  );
+
+  const handleCopyColumnSqlIn = useCallback(
+    async (colKey: string) => {
+      const selected = getVisibleSelectedRows();
+      const targetRows = selected.length >= 2 ? selected : displayedRows;
+      const res = formatColumnAsSqlInClause(targetRows, colKey, { deduplicate: true });
+      if (res.count === 0) {
+        onNotify?.(t("当前列没有可复制的非空值"), "warning");
+        return;
+      }
+      try {
+        await navigator.clipboard?.writeText(res.sql);
+        onNotify?.(
+          t("已复制 SQL IN 条件（去重 {count} 项）", { count: res.count }),
+          "success",
+        );
+      } catch {
+        // Ignore clipboard errors
+      }
+    },
+    [displayedRows, getVisibleSelectedRows, onNotify, t],
+  );
+
+  const handleCopyColumnValues = useCallback(
+    async (colKey: string) => {
+      const selected = getVisibleSelectedRows();
+      const targetRows = selected.length >= 2 ? selected : displayedRows;
+      const text = targetRows.map((r) => r[colKey] ?? "").join("\n");
+      try {
+        await navigator.clipboard?.writeText(text);
+        onNotify?.(t("已复制 {count} 项列值", { count: targetRows.length }), "success");
+      } catch {
+        // Ignore clipboard errors
+      }
+    },
+    [displayedRows, getVisibleSelectedRows, onNotify, t],
+  );
+
+  const handleGridContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const cellOrHeader = target.closest<HTMLElement>("[col-id]");
+    const colId = cellOrHeader?.getAttribute("col-id");
+    if (!colId || !table.keys.includes(colId)) return;
+
+    event.preventDefault();
+    const colIdx = table.keys.indexOf(colId);
+    const colHeader = table.headers[colIdx] ?? colId;
+    const rowEl = target.closest<HTMLElement>("[row-id]");
+    const rowId = rowEl?.getAttribute("row-id") ?? undefined;
+    const rowIndex = rowId ? table.rows.findIndex((r) => r.__rowId === rowId) : undefined;
+
+    setSelectedColKey(colId);
+    if (rowId && typeof rowIndex === "number" && rowIndex >= 0) {
+      setFocusedCell({ rowIndex, rowId, colKey: colId });
+    }
+
+    const menuWidth = 236;
+    const menuHeight = rowId ? 430 : 290;
+    const clampedX = Math.min(event.clientX, Math.max(8, window.innerWidth - menuWidth - 8));
+    const clampedY = Math.min(event.clientY, Math.max(8, window.innerHeight - menuHeight - 8));
+
+    setGridContextMenu({
+      x: clampedX,
+      y: clampedY,
+      colKey: colId,
+      colHeader,
+      rowId,
+      rowIndex: typeof rowIndex === "number" && rowIndex >= 0 ? rowIndex : undefined,
+    });
+  };
+
   const handleWrapperKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
@@ -559,6 +921,9 @@ export function CsvEditor({
           event.preventDefault();
           handleRedo();
         }
+      } else if (lower === "d" && !event.shiftKey) {
+        event.preventDefault();
+        handleFillDown();
       }
     }
   };
@@ -571,14 +936,65 @@ export function CsvEditor({
     const matrix = parseExcelClipboardMatrix(text);
     if (matrix.length === 0) return;
     event.preventDefault();
-    const startRow = focusedCell
-      ? Math.max(0, table.rows.findIndex((r) => r.__rowId === focusedCell.rowId))
-      : table.rows.length;
-    const startCol = focusedCell ? Math.max(0, table.keys.indexOf(focusedCell.colKey)) : 0;
-    const result = applyClipboardMatrixToTable(table, matrix, startRow, startCol, true);
-    if (result.updatedCells > 0) {
-      commitTableMutation(result.table);
-      onNotify?.(t("已粘贴 {cells} 个单元格", { cells: result.updatedCells }), "success");
+
+    // When unfiltered and all columns visible, use full matrix paste helper directly
+    const isFilteredOrHidden =
+      displayedRows.length !== table.rows.length || visibleColKeys.length !== table.keys.length;
+
+    if (!isFilteredOrHidden) {
+      let startRow = table.rows.length;
+      if (focusedCell) {
+        const idx = table.rows.findIndex((r) => r.__rowId === focusedCell.rowId);
+        if (idx < 0) return; // Focused row was deleted — avoid silently overwriting row 0
+        startRow = idx;
+      }
+      const startCol = focusedCell ? Math.max(0, table.keys.indexOf(focusedCell.colKey)) : 0;
+      const result = applyClipboardMatrixToTable(table, matrix, startRow, startCol, true);
+      if (result.updatedCells > 0) {
+        commitTableMutation(result.table);
+        onNotify?.(t("已粘贴 {cells} 个单元格", { cells: result.updatedCells }), "success");
+      }
+      return;
+    }
+
+    // Filtered/hidden view: apply strictly to visible rows & visible columns in displayed order
+    const startVisRow = focusedCell
+      ? displayedRows.findIndex((r) => r.__rowId === focusedCell.rowId)
+      : displayedRows.length;
+    if (focusedCell && startVisRow < 0) return;
+    const startVisCol = focusedCell ? Math.max(0, visibleColKeys.indexOf(focusedCell.colKey)) : 0;
+    const rowIdxById = new Map<string, number>();
+    table.rows.forEach((r, idx) => rowIdxById.set(r.__rowId, idx));
+    const nextRows = table.rows.slice();
+    let updatedCells = 0;
+
+    for (let r = 0; r < matrix.length; r += 1) {
+      const pasteRow = matrix[r];
+      const visRow = displayedRows[startVisRow + r];
+      let targetRow: CsvGridRow;
+      if (visRow) {
+        const rawIdx = rowIdxById.get(visRow.__rowId);
+        if (rawIdx === undefined) continue;
+        targetRow = { ...nextRows[rawIdx] };
+        nextRows[rawIdx] = targetRow;
+      } else {
+        targetRow = Object.fromEntries([
+          ["__rowId", `paste-${Date.now()}-${r}`],
+          ...table.keys.map((k) => [k, ""]),
+        ]) as CsvGridRow;
+        nextRows.push(targetRow);
+      }
+      for (let c = 0; c < pasteRow.length; c += 1) {
+        const colKey = visibleColKeys[startVisCol + c];
+        if (!colKey) break;
+        targetRow[colKey] = pasteRow[c];
+        updatedCells += 1;
+      }
+    }
+
+    if (updatedCells > 0) {
+      commitTableMutation({ ...table, rows: nextRows });
+      onNotify?.(t("已粘贴 {cells} 个单元格", { cells: updatedCells }), "success");
     }
   };
 
@@ -680,7 +1096,7 @@ export function CsvEditor({
 
           <span className="topbar-divider" aria-hidden="true" />
 
-          <button type="button" className="tool-btn" onClick={onAddRow}>
+          <button type="button" className="tool-btn" onClick={handleToolbarAddRow}>
             <Plus size={13} strokeWidth={2} />
             <span>{t("添加行")}</span>
           </button>
@@ -701,7 +1117,7 @@ export function CsvEditor({
             <CopyPlus size={12.5} strokeWidth={1.9} />
             <span>{t("克隆行")}</span>
           </button>
-          <button type="button" className="tool-btn" onClick={onDeleteRows}>
+          <button type="button" className="tool-btn" onClick={handleToolbarDeleteRows}>
             <Trash2 size={13} strokeWidth={1.9} />
             <span>{t("删除选中")}</span>
           </button>
@@ -837,7 +1253,15 @@ export function CsvEditor({
                   ["all", t("全部行")],
                   ["missing", `${t("仅看漏翻")} (${qaReport.missingRowIds.size})`],
                   ["issues", `${t("仅看异常")} (${qaReport.issueRowIds.size})`],
-                ] as Array<["all" | "missing" | "issues", string]>
+                  ...(reverseRefs
+                    ? ([
+                        [
+                          "unreferenced",
+                          `${t("仅看未引用")} (${unreferencedRowIds.size})`,
+                        ],
+                      ] as Array<["unreferenced", string]>)
+                    : []),
+                ] as Array<["all" | "missing" | "issues" | "unreferenced", string]>
               ).map(([id, label]) => (
                 <button
                   key={id}
@@ -849,6 +1273,17 @@ export function CsvEditor({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              className={`tool-btn ${reverseRefs ? "is-active" : ""}`}
+              disabled={scanningRefs}
+              title={t("反向扫描工作区对话 JSON，找出未被引用的死键并支持回跳")}
+              onClick={() => void handleScanReverseRefs()}
+            >
+              <Link2 size={12} strokeWidth={2} />
+              <span>{scanningRefs ? t("扫描中…") : t("引用检查")}</span>
+            </button>
 
             {qaReport.duplicateKeyCount > 0 && (
               <span className="csv-stat-chip is-danger">
@@ -937,6 +1372,24 @@ export function CsvEditor({
               </>
             )}
 
+          {selectedStats && (
+            <>
+              <span className="csv-stat-chip is-selected">
+                {t("已选 {count} 行", { count: selectedRows.length })}
+              </span>
+              {selectedStats.numericCount > 0 &&
+                selectedStats.sum !== undefined &&
+                selectedStats.avg !== undefined && (
+                  <span className="csv-stat-chip is-selected">
+                    {t("选中求和 {sum} · 均值 {avg}", {
+                      sum: formatStatNumber(selectedStats.sum),
+                      avg: formatStatNumber(selectedStats.avg),
+                    })}
+                  </span>
+                )}
+            </>
+          )}
+
           <div className="csv-stats-actions">
             <button
               type="button"
@@ -956,7 +1409,7 @@ export function CsvEditor({
         </div>
       )}
 
-      <div className="csv-stage">
+      <div className="csv-stage" onContextMenu={handleGridContextMenu}>
         <AgGridReact<CsvGridRow>
           ref={gridRef}
           theme={theme}
@@ -968,6 +1421,23 @@ export function CsvEditor({
           rowSelection={{ mode: "multiRow" }}
           defaultColDef={{ editable: true, sortable: true, resizable: true }}
           enableBrowserTooltips={true}
+          onSelectionChanged={() => {
+            setSelectedRows(getVisibleSelectedRows());
+          }}
+          onColumnResized={(event) => {
+            if (!event.finished || !event.column || event.source !== "uiColumnResized") return;
+            const colId = event.column.getColId();
+            const colIdx = table.keys.indexOf(colId);
+            if (colIdx < 0) return;
+            const width = Math.round(event.column.getActualWidth());
+            if (width < 48) return;
+            const headerKey = `h:${table.headers[colIdx] ?? colId}`;
+            setSavedColWidths((prev) => {
+              const next = { ...prev, [headerKey]: width, [colId]: width };
+              saveCsvColumnWidths(widthStorageKey, next);
+              return next;
+            });
+          }}
           onCellClicked={(event) => {
             const colId = event.column?.getColId();
             if (colId && table.keys.includes(colId)) {
@@ -1004,12 +1474,327 @@ export function CsvEditor({
           onCellValueChanged={(event) => {
             if (!event.data) return;
             const changedId = event.data.__rowId;
+            const colId = event.column?.getColId();
+            const beforeVal = String(event.oldValue ?? "");
+            const afterVal = String(event.newValue ?? "");
             const nextRows = table.rows.map((r) => (r.__rowId === changedId ? { ...event.data! } : r));
-            commitTableMutation({ ...table, rows: nextRows });
+            const patches: CsvCellPatch[] | undefined =
+              colId && beforeVal !== afterVal
+                ? [{ rowId: changedId, colKey: colId, before: beforeVal, after: afterVal }]
+                : undefined;
+            commitTableMutation({ ...table, rows: nextRows }, true, patches);
             syncDisplayedRows();
           }}
         />
       </div>
+
+      {xlsxSheets && xlsxSheets.length > 0 && onSelectXlsxSheet && (
+        <div className="csv-sheet-tabs" role="tablist" aria-label={t("Excel 工作表")}>
+          <span className="csv-sheet-tabs-icon">
+            <FileSpreadsheet size={13} strokeWidth={1.9} />
+          </span>
+          {xlsxSheets.map((sheetName) => (
+            <button
+              key={sheetName}
+              type="button"
+              role="tab"
+              aria-selected={sheetName === activeXlsxSheet}
+              className={`csv-sheet-tab ${sheetName === activeXlsxSheet ? "is-active" : ""}`}
+              onClick={() => onSelectXlsxSheet(sheetName)}
+            >
+              {sheetName}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {refPopover && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRefPopover(null);
+          }}
+        >
+          <div className="modal-card csv-ref-popover" role="dialog" aria-label={t("反向引用详情")}>
+            <div className="csv-modal-header">
+              <div className="csv-modal-title">
+                <Link2 size={15} strokeWidth={2} />
+                <h3>{refPopover.code}</h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t("关闭")}
+                onClick={() => setRefPopover(null)}
+              >
+                <X size={14} strokeWidth={2} />
+              </button>
+            </div>
+            <div className="csv-ref-list">
+              {refPopover.refs.map((item, idx) => (
+                <button
+                  key={`${item.filePath}-${item.nodeId ?? ""}-${item.field}-${idx}`}
+                  type="button"
+                  className="csv-ref-item"
+                  onClick={() => {
+                    onJumpToJsonRef?.(item.filePath, refPopover.code);
+                    setRefPopover(null);
+                  }}
+                >
+                  <span className="csv-ref-file">{item.fileName}</span>
+                  <span className="csv-ref-meta">
+                    {item.nodeId ? `#${item.nodeId} · ` : ""}
+                    {item.field}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {gridContextMenu && (
+        <div
+          className="csv-context-menu"
+          role="menu"
+          style={{ left: gridContextMenu.x, top: gridContextMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="csv-ctx-header">
+            {gridContextMenu.rowIndex !== undefined
+              ? `${gridContextMenu.colHeader} · #${gridContextMenu.rowIndex + 1}`
+              : gridContextMenu.colHeader}
+          </div>
+          {gridContextMenu.rowId && gridContextMenu.rowIndex !== undefined && (
+            <>
+              <button
+                type="button"
+                className="csv-ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  const row = table.rows[gridContextMenu.rowIndex!];
+                  if (row) {
+                    setCellEditorTarget({
+                      rowId: row.__rowId,
+                      rowNumber: gridContextMenu.rowIndex! + 1,
+                      colKey: gridContextMenu.colKey,
+                      colHeader: gridContextMenu.colHeader,
+                      value: row[gridContextMenu.colKey] ?? "",
+                    });
+                  }
+                  setGridContextMenu(null);
+                }}
+              >
+                <span>{t("多行编辑此单元格")}</span>
+              </button>
+              <button
+                type="button"
+                className="csv-ctx-item"
+                role="menuitem"
+                disabled={
+                  displayedRows.findIndex((r) => r.__rowId === gridContextMenu.rowId) <= 0
+                }
+                onClick={() => {
+                  handleFillDown(gridContextMenu.rowId, gridContextMenu.colKey);
+                  setGridContextMenu(null);
+                }}
+              >
+                <span>{t("向下填充")}</span>
+                <kbd className="csv-ctx-kbd">Ctrl+D</kbd>
+              </button>
+              <button
+                type="button"
+                className="csv-ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  commitTableMutation(insertCsvRowAt(table, gridContextMenu.rowIndex!, "above"));
+                  onNotify?.(t("已插入空白行"), "success");
+                  setGridContextMenu(null);
+                }}
+              >
+                <span>{t("上方插行")}</span>
+              </button>
+              <button
+                type="button"
+                className="csv-ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  commitTableMutation(insertCsvRowAt(table, gridContextMenu.rowIndex!, "below"));
+                  onNotify?.(t("已插入空白行"), "success");
+                  setGridContextMenu(null);
+                }}
+              >
+                <span>{t("下方插行")}</span>
+              </button>
+              <button
+                type="button"
+                className="csv-ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  commitTableMutation(cloneCsvRowAt(table, gridContextMenu.rowIndex!));
+                  onNotify?.(t("已克隆行"), "success");
+                  setGridContextMenu(null);
+                }}
+              >
+                <span>{t("克隆此行")}</span>
+              </button>
+              <button
+                type="button"
+                className="csv-ctx-item is-danger"
+                role="menuitem"
+                onClick={() => {
+                  const delId = gridContextMenu.rowId;
+                  commitTableMutation({
+                    ...table,
+                    rows: table.rows.filter((r) => r.__rowId !== delId),
+                  });
+                  onNotify?.(t("已删除 {count} 行", { count: 1 }), "success");
+                  setGridContextMenu(null);
+                }}
+              >
+                <span>{t("删除此行")}</span>
+              </button>
+              <div className="csv-ctx-sep" />
+            </>
+          )}
+          <button
+            type="button"
+            className="csv-ctx-item is-accent"
+            role="menuitem"
+            onClick={() => {
+              void handleCopyColumnSqlIn(gridContextMenu.colKey);
+              setGridContextMenu(null);
+            }}
+          >
+            <span>{t("复制此列为 SQL IN (...)")}</span>
+          </button>
+          <button
+            type="button"
+            className="csv-ctx-item"
+            role="menuitem"
+            onClick={() => {
+              void handleCopyColumnValues(gridContextMenu.colKey);
+              setGridContextMenu(null);
+            }}
+          >
+            <span>{t("复制此列全部值")}</span>
+          </button>
+          <div className="csv-ctx-sep" />
+          <button
+            type="button"
+            className="csv-ctx-item"
+            role="menuitem"
+            onClick={() => {
+              gridRef.current?.api.applyColumnState({
+                state: [{ colId: gridContextMenu.colKey, sort: "asc" }],
+                defaultState: { sort: null },
+              });
+              setGridContextMenu(null);
+            }}
+          >
+            <span>{t("升序排列此列")}</span>
+          </button>
+          <button
+            type="button"
+            className="csv-ctx-item"
+            role="menuitem"
+            onClick={() => {
+              gridRef.current?.api.applyColumnState({
+                state: [{ colId: gridContextMenu.colKey, sort: "desc" }],
+                defaultState: { sort: null },
+              });
+              setGridContextMenu(null);
+            }}
+          >
+            <span>{t("降序排列此列")}</span>
+          </button>
+          <button
+            type="button"
+            className="csv-ctx-item"
+            role="menuitem"
+            onClick={() => {
+              const res = deduplicateCsvByColumn(table, gridContextMenu.colKey);
+              if (res.removedCount > 0) {
+                commitTableMutation(res.table);
+                onNotify?.(
+                  t("已按列「{col}」去除 {count} 条重复行", {
+                    col: gridContextMenu.colHeader,
+                    count: res.removedCount,
+                  }),
+                  "success",
+                );
+              } else {
+                onNotify?.(t("当前列没有重复值"), "info");
+              }
+              setGridContextMenu(null);
+            }}
+          >
+            <span>{t("按此列去重")}</span>
+          </button>
+          <button
+            type="button"
+            className="csv-ctx-item"
+            role="menuitem"
+            onClick={() => {
+              setSelectedColKey(gridContextMenu.colKey);
+              setHighlightDuplicates((v) => !v);
+              setGridContextMenu(null);
+            }}
+          >
+            <span>{t("高亮重复值")}</span>
+          </button>
+          <button
+            type="button"
+            className="csv-ctx-item"
+            role="menuitem"
+            onClick={() => {
+              const visiblePos = visibleColKeys.indexOf(gridContextMenu.colKey);
+              if (visiblePos >= 0) {
+                setFreezeCount(Math.min(visiblePos + 1, 6));
+              }
+              setGridContextMenu(null);
+            }}
+          >
+            <span>{t("冻结至此列")}</span>
+          </button>
+          <button
+            type="button"
+            className="csv-ctx-item"
+            role="menuitem"
+            disabled={visibleColKeys.length <= 1}
+            onClick={() => {
+              setHiddenColKeys((prev) => {
+                if (table.keys.length - prev.size <= 1) return prev;
+                const next = new Set(prev);
+                next.add(gridContextMenu.colKey);
+                return next;
+              });
+              setGridContextMenu(null);
+            }}
+          >
+            <span>{t("隐藏此列")}</span>
+          </button>
+          {Object.keys(savedColWidths).length > 0 && (
+            <>
+              <div className="csv-ctx-sep" />
+              <button
+                type="button"
+                className="csv-ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  clearCsvColumnWidths(widthStorageKey);
+                  setSavedColWidths({});
+                  onNotify?.(t("已重置自定义列宽"), "info");
+                  setGridContextMenu(null);
+                }}
+              >
+                <span>{t("重置自定义列宽")}</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       {columnsModalOpen && (
         <CsvColumnsModal
@@ -1038,12 +1823,24 @@ export function CsvEditor({
           initialValue={cellEditorTarget.value}
           showBbcodePreview={qaEnabled}
           onSave={(nextVal) => {
+            const beforeVal = cellEditorTarget.value;
             const nextRows = table.rows.map((row) =>
               row.__rowId === cellEditorTarget.rowId
                 ? { ...row, [cellEditorTarget.colKey]: nextVal }
                 : row,
             );
-            commitTableMutation({ ...table, rows: nextRows });
+            const patches: CsvCellPatch[] | undefined =
+              beforeVal !== nextVal
+                ? [
+                    {
+                      rowId: cellEditorTarget.rowId,
+                      colKey: cellEditorTarget.colKey,
+                      before: beforeVal,
+                      after: nextVal,
+                    },
+                  ]
+                : undefined;
+            commitTableMutation({ ...table, rows: nextRows }, true, patches);
           }}
           onClose={() => setCellEditorTarget(null)}
           t={t}
