@@ -1,51 +1,53 @@
-# CSV Guide
+# CSV Guide (Pro Workbench)
 
 <span class="format-pill is-csv">.csv</span>
-<span class="format-pill is-txt">AG Grid · Column Stats · Filtered Export</span>
+<span class="format-pill is-txt">Multi-Encoding GBK/BOM · SQL/Excel Wrangling · Godot L10n QA · Table Diff</span>
 
-Folio combines a high-performance **AG Grid** spreadsheet engine with a **Raw** text editor—keeping tens of thousands of CSV rows smooth while giving you instant column analytics at the bottom bar.
-
----
-
-## 1. Table View (AG Grid)
-
-Switch to **Table** view to inspect and edit tabular data with spreadsheet-like ease:
-
-- **Sorting & column filters**: Click any column header to toggle ascending/descending order, or open column filters for targeted rules.
-- **Global quick filter**: Type keywords into the top filter box to filter matching rows across every column in real time.
-- **Inline cell editing**: Double-click any cell to edit text or numbers in place, plus one-click **Add row** and **Delete rows** actions.
-- **Header row toggle**: Working with headerless raw data? Toggle **Header row** off to generate `Column 1`, `Column 2`, … automatically.
-- **One-click Normalize**: Repair uneven row lengths and standardize delimiters cleanly before saving.
+Folio combines a high-performance **AG Grid** spreadsheet engine, a **Rust multi-encoding backend**, and a **Raw** source editor into a focused CSV Workbench built for **SQL exports, Godot localization sheets, and Excel transcribing**.
 
 ---
 
-## 2. Column Statistics Bar
+## 1. Multi-Encoding Detection & Delimiters
 
-While browsing or filtering data, the bottom bar computes live statistics for the **active column** (updating immediately whenever you apply the top quick filter or column filters):
-
-| Metric | Description |
-| --- | --- |
-| **Filtered Rows** | Count of currently visible rows matching active filters alongside total rows |
-| **Non-empty** | Number of non-blank cells in the active column |
-| **Unique** | Count of distinct values in the active column |
-| **Sum** | Automatic numeric sum when the column contains numeric values |
-| **Avg** | Arithmetic mean of numeric values in the column |
-| **Min / Max** | Instant range readout to spot outliers and extremes |
-
-::: tip Switching the Active Statistics Column
-Click any cell in another column and the bottom **Column Statistics** bar immediately switches to that column and recalculates every metric live.
-:::
+- **Automatic Encoding Detection (`encoding_rs`)**: Automatically detects **UTF-8, UTF-8 BOM, GB18030 (GBK), Shift-JIS, EUC-KR, and UTF-16** when opening `.csv` / `.txt` files—eliminating garbled CJK spreadsheets exported by Excel.
+- **Status Bar Encoding Switcher**: Click the encoding pill (e.g., `UTF-8`, `GB18030`) in the status bar to switch save encoding (such as **UTF-8 BOM for Excel**) cleanly on `Ctrl+S`.
+- **Delimiter Switch & Conversion**: Reparse or convert seamlessly between Comma (`,`), Tab (`TSV`), Semicolon (`;`), and Pipe (`|`).
 
 ---
 
-## 3. Export Filtered CSV
+## 2. Full Spreadsheet Editing & Excel Clipboard
 
-After narrowing down your dataset with the global quick filter or column filters, click **Export CSV** in the toolbar:
-- Exports **only the currently visible filtered rows** (in your current sort order), rather than the full original dataset.
-- Opens a native save dialog to write a new `.csv` file—ideal for sampling datasets, isolating anomalous records, or sharing clean subsets.
+- **Column Manager & Freeze**: Open **Columns** to add, rename, delete, reorder, show/hide columns on wide tables, and freeze the first 1–3 columns beside the pinned `#` row-number column.
+- **Row Power Actions & Table Undo/Redo**: Insert blank row above, **Clone row** (smartly incrementing numeric IDs and `DLG_010 → DLG_020`), and use dedicated **`Ctrl+Z / Ctrl+Y`** undo/redo inside Table View.
+- **Multi-line Cell Editor & Word Wrap**: Toggle **Word wrap**, or open **Cell editor** (auto-triggers on double-clicking multiline/long cells) with live character/placeholder stats and **Godot BBCode rendered preview**.
+- **Excel / Feishu 2D Clipboard**: Click **Copy TSV** to paste straight into Excel, or copy a 2D range from Excel and press **`Ctrl+V`** in Folio to overwrite/expand cells automatically.
 
 ---
 
-## 4. Raw Source View
+## 3. Godot Localization QA Mode
 
-Need to inspect raw delimiters, check quote escaping, or run regex find & replace (<kbd>Ctrl+H</kbd>)? Switch to **Raw** mode in the header anytime, make your edits, and switch back to **Table** for instant reparsing.
+Click **L10n QA** (automatically highlighted when `keys/key/id/code` + language columns are detected, auto-freezing the key column):
+- **Completion Dashboard**: Live per-language completion percentages with **Missing only** and **Issues only** filters.
+- **4 Automated Checks**: Duplicate keys, placeholder mismatches (`{name}`, `{0}`, `%s`, `%d`) against your base language, unclosed Godot BBCode tags, and configurable max-character warnings.
+
+---
+
+## 4. SQL Data Wrangling & Column Analytics
+
+- **SQL-Friendly Rendering**: Subtle `NULL` / `\N` and `∅` empty indicators, precision-safe 16–20 digit Snowflake IDs, right-aligned numeric columns, live column statistics bar, plus **Highlight duplicates** & **Highlight empty** toggles.
+- **Clean & Transform Toolbox**: Batch Find & Replace / Fill Empty (regex, case-sensitive, filtered-rows scope), Deduplicate by column, Trim whitespace, Remove empty rows, Upper/Lowercase, Prefix/Suffix, Split column, and Merge two columns.
+
+---
+
+## 5. Multi-Format Export & Transcribe
+
+Click **Export** to preview, copy, or save all rows or currently filtered rows as:
+- **SQL `INSERT INTO`** (configurable table name & batch size) & **SQL `UPDATE`** (by chosen primary key)
+- **JSON** (Array of objects or Keyed dictionary, optional type inference preserving long IDs)
+- **Aligned Markdown Table** & **Excel-compatible UTF-8 BOM CSV**
+
+---
+
+## 6. Table-Level Cell Diff (Split Compare)
+
+When comparing two `.csv` tabs in Split View Compare, toggle **Table Diff** to align by **Primary Key column** or **Row number**, highlight added/removed rows & columns, inspect inline `old → new` cell changes, filter **Changes only**, and jump between differences.

@@ -39,6 +39,11 @@ import {
 } from "./editors/MarkdownEditor";
 import { formatJsonPath, JsonTreeView } from "./editors/JsonTreeView";
 import { JsonEditor } from "./editors/JsonEditor";
+import { SplitCompareView } from "./editors/SplitCompareView";
+import { CsvEditor } from "./editors/CsvEditor";
+import { parseCsvTable } from "../lib/csv";
+import type { AgGridReact } from "ag-grid-react";
+import type { CsvGridRow } from "../types/workspace";
 import type { ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import { SettingsModal } from "./overlays/SettingsModal";
 import { SearchModal } from "./overlays/SearchModal";
@@ -990,5 +995,89 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     // Opening Schema popover lists workspace schema files
     fireEvent.click(screen.getByRole("button", { name: /Schema：2 项问题/ }));
     expect(screen.getByRole("menuitem", { name: "data/item.schema.json" })).toBeInTheDocument();
+  });
+
+  it("supports CSV Pro Workbench (L10n QA, Column Manager, Multi-Format SQL/JSON Export) and CSV Table Diff", () => {
+    const l10nCsv = [
+      "keys,zh,en,ja",
+      "DLG_001,你好 {player},Hello {player},こんにちは {player}",
+      "DLG_002,金币 +{num},Gold +0,",
+    ].join("\n");
+    const table = parseCsvTable(l10nCsv, true, "zh-CN");
+    const onChangeTable = vi.fn();
+
+    const { unmount } = render(
+      <CsvEditor
+        table={table}
+        fileName="dialogue.csv"
+        resolvedTheme="light"
+        fontFamily="JetBrains Mono"
+        fontSize={14}
+        hasHeader={true}
+        gridRef={createRef<AgGridReact<CsvGridRow>>()}
+        onRowsChange={vi.fn()}
+        onChangeTable={onChangeTable}
+        onToggleHeader={vi.fn()}
+        onFormatCsv={vi.fn()}
+        onAddRow={vi.fn()}
+        onDeleteRows={vi.fn()}
+        t={t}
+      />,
+    );
+
+    // 1. Toggle Godot Localization QA dashboard -> shows completion rate & placeholder mismatch
+    fireEvent.click(screen.getByRole("button", { name: /翻译审校/ }));
+    const qaBar = screen.getByRole("region", { name: "翻译审校" });
+    expect(qaBar).toHaveTextContent("ja");
+    expect(qaBar).toHaveTextContent("50%");
+    expect(qaBar).toHaveTextContent("占位符不一致");
+
+    // 2. Open Multi-Format Export modal and verify SQL INSERT preview
+    fireEvent.click(screen.getByRole("button", { name: "多格式导出" }));
+    const exportDialog = screen.getByRole("dialog", { name: "多格式导出与转写" });
+    expect(exportDialog).toHaveTextContent("INSERT INTO `dialogue`");
+    fireEvent.click(screen.getByRole("tab", { name: "SQL UPDATE" }));
+    expect(exportDialog).toHaveTextContent("UPDATE `dialogue` SET");
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+
+    // 3. Open Column Manager and add a new column
+    fireEvent.click(screen.getByRole("button", { name: "列管理" }));
+    fireEvent.change(screen.getByPlaceholderText("新列名"), { target: { value: "ko" } });
+    fireEvent.click(screen.getByRole("button", { name: "新增列" }));
+    expect(onChangeTable).toHaveBeenCalledTimes(1);
+    expect(onChangeTable.mock.calls[0][0].headers).toContain("ko");
+    unmount();
+
+    // 4. SplitCompareView Table Diff aligns CSVs by primary key & highlights cell diffs
+    const makeCsvTab = (name: string, content: string) => ({
+      node: { name, path: `D:/ws/${name}`, is_dir: false, extension: "csv" as const },
+      content,
+      savedContent: content,
+      viewMode: "preview" as const,
+      jsonViewMode: "code" as const,
+      csvViewMode: "table" as const,
+      csvHasHeader: true,
+    });
+
+    render(
+      <SplitCompareView
+        leftTab={makeCsvTab("v1.csv", "keys,zh,en\nDLG_1,你好,Hello\nDLG_2,再见,Bye")}
+        rightTab={makeCsvTab("v2.csv", "keys,zh,en,ja\nDLG_1,你好,Hi there,こんにちは\nDLG_3,新句,New,新")}
+        workspaceRoot="D:/ws"
+        locale="zh-CN"
+        onFocusPane={vi.fn()}
+        onOpenLink={vi.fn()}
+        onSwapPanes={vi.fn()}
+        onExitCompare={vi.fn()}
+        onNotify={vi.fn()}
+        t={t}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "表格 Diff" }));
+    const diffTable = screen.getByTestId("csv-table-diff");
+    expect(diffTable).toHaveTextContent("Hello");
+    expect(diffTable).toHaveTextContent("Hi there");
+    expect(screen.getByText(/新增列：ja/)).toBeInTheDocument();
   });
 });

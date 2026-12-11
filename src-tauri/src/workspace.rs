@@ -33,6 +33,154 @@ pub struct SearchResult {
     pub line: usize,
     pub text: String,
 }
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DecodedTextFile {
+    pub content: String,
+    pub encoding: String,
+}
+
+pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        let (cow, _, _) = encoding_rs::UTF_8.decode(rest);
+        return DecodedTextFile {
+            content: cow.into_owned(),
+            encoding: "utf-8-bom".into(),
+        };
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (cow, _, _) = encoding_rs::UTF_16LE.decode(rest);
+        return DecodedTextFile {
+            content: cow.into_owned(),
+            encoding: "utf-16le".into(),
+        };
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (cow, _, _) = encoding_rs::UTF_16BE.decode(rest);
+        return DecodedTextFile {
+            content: cow.into_owned(),
+            encoding: "utf-16be".into(),
+        };
+    }
+    if let Ok(valid_utf8) = std::str::from_utf8(bytes) {
+        return DecodedTextFile {
+            content: valid_utf8.to_string(),
+            encoding: "utf-8".into(),
+        };
+    }
+
+    const COMMON_ZH: &str = "的一是不了人我在有他这中大为来上国个到说们时要就出会可也你对生能子那得于着下自之年过发后作里用道行所然家种事成方多经么去法学如都同现当没动面起看定天分还进好小部其些主样理心她本前开但因只从想实日军者意无力它与长把机十民第公此已工使情明性知全三又关点正业外将两高间由问很最重并物手应战向头文体政美相见被利什二等产或新己制身果加西斯月话合回特代内信表化老给世位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口认条平系气题活尔更别打女变四神总何电数安少报才结反受目太量再感建务做接必场件计管期市直德资命山金指克许统区保至队形社便空决治展马科司五基眼书非则听白却界达光放强即像难且权思王象完设式色路记南品住告类求据程北边死张该交规万取拉格望觉术领共确传师观清今切院让识候带导争运笑飞风步改收根干造言联持组每济车亲极林服快办议往元英士证近失转夫令准布始怎呢存未远叫台单影具罗字爱击流备兵连调深商算质团集百需价花党华城石级整府离况亚请技际约示复病息究线似官火断精满支视消越器容照须九增研写称企八功吗包片史委乎查轻易于早曾除农找装广显吧阿李标谈吃图念六引历首医局突专费号另周语编姓注订错译词句段页码值列额态";
+    const COMMON_KO: &str = "이가을를은는의에하다로고지요안녕세계대사키한글어보기삭제저장번호이름내용시간상태수량메모값열행문서설정추가수정파일폴더목록선택검색변환내보내기가져오기오류경고확인취소닫기열기복사붙여넣기실행취소다시실행제목본문줄칸표데이터결과합계평균최소최대중복공백필터정렬고정숨기기번역언어한국어일본어영어중국어";
+
+    // Score CJK legacy encodings (GB18030/GBK, Shift-JIS, EUC-KR) for non-UTF-8 files.
+    let candidates: &[(&'static encoding_rs::Encoding, &str)] = &[
+        (encoding_rs::GB18030, "gb18030"),
+        (encoding_rs::SHIFT_JIS, "shift-jis"),
+        (encoding_rs::EUC_KR, "euc-kr"),
+    ];
+
+    let mut best: Option<(i64, String, String)> = None;
+    for &(enc, label) in candidates {
+        let (cow, _, had_errors) = enc.decode(bytes);
+        let text = cow.into_owned();
+        let mut score: i64 = if had_errors { -10_000 } else { 1_000 };
+        let mut kana_count = 0i64;
+        let mut common_ko_count = 0i64;
+        let mut common_zh_count = 0i64;
+        let mut hangul_count = 0i64;
+        let mut cjk_count = 0i64;
+        let mut replacement_count = 0i64;
+        let mut control_count = 0i64;
+
+        for ch in text.chars() {
+            match ch {
+                '\u{FFFD}' => replacement_count += 1,
+                '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | '\u{30FC}' => kana_count += 1,
+                '\u{AC00}'..='\u{D7AF}' => {
+                    hangul_count += 1;
+                    if COMMON_KO.contains(ch) {
+                        common_ko_count += 1;
+                    }
+                }
+                '\u{4E00}'..='\u{9FFF}' => {
+                    cjk_count += 1;
+                    if COMMON_ZH.contains(ch) {
+                        common_zh_count += 1;
+                    }
+                }
+                c if c.is_control() && !matches!(c, '\n' | '\r' | '\t') => control_count += 1,
+                _ => {}
+            }
+        }
+
+        score -= replacement_count * 500 + control_count * 120;
+        match label {
+            "shift-jis" => score += kana_count * 30 + cjk_count * 2,
+            "euc-kr" => score += common_ko_count * 30 + hangul_count * 2 + cjk_count,
+            "gb18030" => score += common_zh_count * 30 + cjk_count * 3 + 5,
+            _ => {}
+        }
+
+        let is_better = match &best {
+            None => true,
+            Some((best_score, _, _)) => score > *best_score,
+        };
+        if is_better {
+            best = Some((score, label.to_string(), text));
+        }
+    }
+
+    if let Some((_, encoding, content)) = best {
+        DecodedTextFile { content, encoding }
+    } else {
+        let (cow, _, _) = encoding_rs::UTF_8.decode(bytes);
+        DecodedTextFile {
+            content: cow.into_owned(),
+            encoding: "utf-8".into(),
+        }
+    }
+}
+
+pub fn encode_text_bytes(content: &str, encoding: Option<&str>) -> Result<Vec<u8>, String> {
+    let enc = encoding.unwrap_or("utf-8").trim().to_ascii_lowercase();
+    match enc.as_str() {
+        "" | "utf-8" | "utf8" => Ok(content.as_bytes().to_vec()),
+        "utf-8-bom" | "utf8-bom" => {
+            let mut out = Vec::with_capacity(3 + content.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(content.as_bytes());
+            Ok(out)
+        }
+        "gb18030" | "gbk" => {
+            let (cow, _, _) = encoding_rs::GB18030.encode(content);
+            Ok(cow.into_owned())
+        }
+        "shift-jis" | "shift_jis" | "sjis" => {
+            let (cow, _, _) = encoding_rs::SHIFT_JIS.encode(content);
+            Ok(cow.into_owned())
+        }
+        "euc-kr" | "euc_kr" => {
+            let (cow, _, _) = encoding_rs::EUC_KR.encode(content);
+            Ok(cow.into_owned())
+        }
+        "utf-16le" | "utf16le" => {
+            let mut out = Vec::with_capacity(2 + content.len() * 2);
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            for unit in content.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            Ok(out)
+        }
+        "utf-16be" | "utf16be" => {
+            let mut out = Vec::with_capacity(2 + content.len() * 2);
+            out.extend_from_slice(&[0xFE, 0xFF]);
+            for unit in content.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            Ok(out)
+        }
+        other => Err(format!("Unsupported text encoding: {other}")),
+    }
+}
 
 pub fn supported(path: &Path, extensions: &[String]) -> Option<String> {
     let kind = match path.extension()?.to_string_lossy().to_lowercase().as_str() {
@@ -206,25 +354,38 @@ pub fn save_workspace_image(
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-pub fn export_text_file_to_path(path: &Path, content: &str) -> Result<(), String> {
+pub fn export_text_file_to_path_with_encoding(
+    path: &Path,
+    content: &str,
+    encoding: Option<&str>,
+) -> Result<(), String> {
     let ext = path
         .extension()
         .map(|ext| ext.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if !matches!(ext.as_str(), "html" | "htm" | "csv" | "md" | "txt" | "json") {
-        return Err("Export target must use .html, .csv, .md, .txt, or .json.".into());
+    if !matches!(ext.as_str(), "html" | "htm" | "csv" | "md" | "txt" | "json" | "sql") {
+        return Err("Export target must use .html, .csv, .md, .txt, .json, or .sql.".into());
     }
     if let Some(parent) = path.parent() {
         if !parent.exists() {
             return Err("Export target directory does not exist.".into());
         }
     }
-    fs::write(path, content.as_bytes()).map_err(|error| error.to_string())
+    let bytes = encode_text_bytes(content, encoding)?;
+    fs::write(path, &bytes).map_err(|error| error.to_string())
+}
+
+pub fn export_text_file_to_path(path: &Path, content: &str) -> Result<(), String> {
+    export_text_file_to_path_with_encoding(path, content, None)
 }
 
 #[tauri::command]
-pub fn export_text_file(path: String, content: String) -> Result<(), String> {
-    export_text_file_to_path(Path::new(&path), &content)
+pub fn export_text_file(
+    path: String,
+    content: String,
+    encoding: Option<String>,
+) -> Result<(), String> {
+    export_text_file_to_path_with_encoding(Path::new(&path), &content, encoding.as_deref())
 }
 
 #[tauri::command]
@@ -399,11 +560,24 @@ pub async fn filter_existing_directories(paths: Vec<String>) -> Vec<String> {
         .await
         .unwrap_or_default()
 }
+pub fn read_text_file_decoded(path: &Path) -> Result<DecodedTextFile, String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    Ok(decode_text_bytes(&bytes))
+}
 #[tauri::command]
 pub fn read_text_file(path: String) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|error| error.to_string())
+    read_text_file_decoded(Path::new(&path)).map(|decoded| decoded.content)
 }
-pub fn write_text_file_in_workspace(root: &Path, path: &Path, content: &str) -> Result<(), String> {
+#[tauri::command]
+pub fn read_text_file_with_encoding(path: String) -> Result<DecodedTextFile, String> {
+    read_text_file_decoded(Path::new(&path))
+}
+pub fn write_text_file_in_workspace_with_encoding(
+    root: &Path,
+    path: &Path,
+    content: &str,
+    encoding: Option<&str>,
+) -> Result<(), String> {
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let path = path.canonicalize().map_err(|error| error.to_string())?;
     if !path.is_file()
@@ -418,6 +592,7 @@ pub fn write_text_file_in_workspace(root: &Path, path: &Path, content: &str) -> 
     if !path.starts_with(&root) {
         return Err("The file must belong to the current workspace.".into());
     }
+    let bytes = encode_text_bytes(content, encoding)?;
     let parent = path.parent().ok_or("The file has no parent directory.")?;
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -426,7 +601,7 @@ pub fn write_text_file_in_workspace(root: &Path, path: &Path, content: &str) -> 
     let temporary = parent.join(format!(".folio-{suffix}.tmp"));
     let result = (|| -> Result<(), String> {
         let mut file = File::create(&temporary).map_err(|error| error.to_string())?;
-        file.write_all(content.as_bytes())
+        file.write_all(&bytes)
             .map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
         fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
@@ -437,9 +612,22 @@ pub fn write_text_file_in_workspace(root: &Path, path: &Path, content: &str) -> 
     }
     result
 }
+pub fn write_text_file_in_workspace(root: &Path, path: &Path, content: &str) -> Result<(), String> {
+    write_text_file_in_workspace_with_encoding(root, path, content, None)
+}
 #[tauri::command]
-pub fn write_text_file(root: String, path: String, content: String) -> Result<(), String> {
-    write_text_file_in_workspace(Path::new(&root), Path::new(&path), &content)
+pub fn write_text_file(
+    root: String,
+    path: String,
+    content: String,
+    encoding: Option<String>,
+) -> Result<(), String> {
+    write_text_file_in_workspace_with_encoding(
+        Path::new(&root),
+        Path::new(&path),
+        &content,
+        encoding.as_deref(),
+    )
 }
 fn allowed_extensions() -> Vec<String> {
     vec!["md".into(), "json".into(), "text".into(), "csv".into()]
@@ -1096,5 +1284,56 @@ mod tests {
         assert!(validate_external_url("javascript:alert(1)").is_err());
         assert!(validate_external_url("https://example.com\nmalicious").is_err());
         assert!(validate_external_url("").is_err());
+    }
+
+    #[test]
+    fn decodes_and_encodes_utf8_bom_gb18030_shift_jis_euc_kr_and_sql_exports() {
+        let root = fixture();
+
+        // 1. UTF-8 with BOM roundtrip
+        let bom_bytes = encode_text_bytes("id,名称\n1,星河", Some("utf-8-bom")).expect("utf8 bom");
+        assert!(bom_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let decoded_bom = decode_text_bytes(&bom_bytes);
+        assert_eq!(decoded_bom.encoding, "utf-8-bom");
+        assert_eq!(decoded_bom.content, "id,名称\n1,星河");
+
+        // 2. GB18030 (Windows Excel Chinese CSV) auto-detection & workspace roundtrip
+        let gbk_bytes =
+            encode_text_bytes("编号,姓名,备注\n1001,张三,订单导数表", Some("gb18030")).expect("gbk");
+        let gbk_file = root.join("excel_cn.csv");
+        fs::write(&gbk_file, &gbk_bytes).expect("write gbk");
+        let decoded_gbk = read_text_file_decoded(&gbk_file).expect("read gbk");
+        assert_eq!(decoded_gbk.encoding, "gb18030");
+        assert_eq!(decoded_gbk.content, "编号,姓名,备注\n1001,张三,订单导数表");
+
+        // 3. Shift-JIS & EUC-KR & UTF-16LE auto-detection
+        let sjis_bytes = encode_text_bytes("キー,セリフ\nDLG_1,こんにちは世界", Some("shift-jis")).expect("sjis");
+        let decoded_sjis = decode_text_bytes(&sjis_bytes);
+        assert_eq!(decoded_sjis.encoding, "shift-jis");
+        assert_eq!(decoded_sjis.content, "キー,セリフ\nDLG_1,こんにちは世界");
+
+        let euckr_bytes = encode_text_bytes("키,대사\nDLG_1,안녕하세요 세계", Some("euc-kr")).expect("euckr");
+        let decoded_euckr = decode_text_bytes(&euckr_bytes);
+        assert_eq!(decoded_euckr.encoding, "euc-kr");
+        assert_eq!(decoded_euckr.content, "키,대사\nDLG_1,안녕하세요 세계");
+
+        let u16_bytes = encode_text_bytes("hello,世界", Some("utf-16le")).expect("utf16le");
+        let decoded_u16 = decode_text_bytes(&u16_bytes);
+        assert_eq!(decoded_u16.encoding, "utf-16le");
+        assert_eq!(decoded_u16.content, "hello,世界");
+
+        // 4. SQL export + UTF-8 BOM CSV export
+        let sql_target = root.join("dump.sql");
+        export_text_file_to_path_with_encoding(&sql_target, "INSERT INTO t VALUES (1);", None)
+            .expect("export sql");
+        assert!(sql_target.exists());
+
+        let bom_csv = root.join("excel_bom.csv");
+        export_text_file_to_path_with_encoding(&bom_csv, "id,name\n1,中文", Some("utf-8-bom"))
+            .expect("export bom csv");
+        let raw_bom = fs::read(&bom_csv).expect("read bom bytes");
+        assert!(raw_bom.starts_with(&[0xEF, 0xBB, 0xBF]));
+
+        fs::remove_dir_all(root).expect("cleanup");
     }
 }

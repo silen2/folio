@@ -464,6 +464,54 @@
   color: var(--text-muted);
 }
 
+.encoding-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 45;
+  width: 196px;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-popover);
+  transform-origin: bottom right;
+  animation: zoomPopoverRise 150ms var(--ease-out) both;
+  user-select: none;
+}
+
+.encoding-popover-title {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 640;
+  color: var(--text-muted);
+}
+
+.encoding-option-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: left;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.encoding-option-btn:hover {
+  background: var(--bg-hover);
+}
+
+.encoding-option-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 620;
+}
+
 .update-available-pill {
   display: inline-flex;
   align-items: center;

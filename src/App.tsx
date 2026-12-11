@@ -19,6 +19,7 @@ import type {
   CsvViewMode,
   DropTarget,
   EntryKind,
+  FileEncoding,
   FileKind,
   FileNode,
   JsonTransform,
@@ -48,11 +49,6 @@ import {
 import { parseCsvTable, serializeCsv } from "./lib/csv";
 import { jsonToCsv, prettyJsonOrRaw, transformJson } from "./lib/json";
 import { formatPanguSpacing } from "./lib/pangu";
-import {
-  buildStandaloneHtmlDocument,
-  cleanArticleForExport,
-  copyArticleAsRichText,
-} from "./lib/exportDoc";
 import {
   compileSearchRegex,
   findAllMatchesInText,
@@ -99,11 +95,13 @@ import {
   directoryExists,
   filterExistingDirectories,
   getStartupFile,
+  hasNativeTauriInvoke,
   isDesktopRuntime,
   onSingleInstanceOpen,
   onWorkspaceChanged,
   openExternalUrl,
   readTextFile,
+  readTextFileWithEncoding,
   renameWorkspaceEntry,
   resolveDropTarget,
   revealInExplorer,
@@ -136,14 +134,22 @@ import { ContextMenu, type ContextMenuState } from "./components/workspace/Conte
 import { EditorHeader } from "./components/workspace/EditorHeader";
 import { EmptyEditorState } from "./components/editors/EmptyEditorState";
 import { PlainTextEditor } from "./components/editors/PlainTextEditor";
-import { SettingsModal, type SettingsTab } from "./components/overlays/SettingsModal";
+import type { SettingsTab } from "./components/overlays/SettingsModal";
 import { ShortcutsModal } from "./components/overlays/ShortcutsModal";
-import { WhatsNewModal } from "./components/overlays/WhatsNewModal";
-import { ImageLightbox } from "./components/overlays/ImageLightbox";
 import { SearchModal } from "./components/overlays/SearchModal";
 import { EntryModal } from "./components/overlays/EntryModal";
 import { ConfirmDialog } from "./components/overlays/ConfirmDialog";
 import { ErrorDialog } from "./components/overlays/ErrorDialog";
+
+const LazySettingsModal = lazy(() =>
+  import("./components/overlays/SettingsModal").then((mod) => ({ default: mod.SettingsModal })),
+);
+const LazyWhatsNewModal = lazy(() =>
+  import("./components/overlays/WhatsNewModal").then((mod) => ({ default: mod.WhatsNewModal })),
+);
+const LazyImageLightbox = lazy(() =>
+  import("./components/overlays/ImageLightbox").then((mod) => ({ default: mod.ImageLightbox })),
+);
 
 const LazyMarkdownEditor = lazy(() =>
   import("./components/editors/MarkdownEditor").then((mod) => ({ default: mod.MarkdownEditor })),
@@ -359,9 +365,12 @@ export function App() {
   );
   const current = activeTab?.node;
   const content = activeTab?.content ?? "";
-  const isDirty = Boolean(activeTab && activeTab.content !== activeTab.savedContent);
+  const isTabDirty = (tab: OpenTab) =>
+    tab.content !== tab.savedContent ||
+    (tab.encoding ?? "utf-8") !== (tab.savedEncoding ?? "utf-8");
+  const isDirty = Boolean(activeTab && isTabDirty(activeTab));
   const dirtyTabs = useMemo(
-    () => tabs.filter((tab) => tab.content !== tab.savedContent),
+    () => tabs.filter((tab) => isTabDirty(tab)),
     [tabs],
   );
   const hasAnyDirty = dirtyTabs.length > 0;
@@ -861,7 +870,10 @@ export function App() {
 
       const targetRoot = rootRef.current;
       try {
-        const raw = await readTextFile(node.path);
+        const decoded = hasNativeTauriInvoke()
+          ? await readTextFileWithEncoding(node.path)
+          : { content: await readTextFile(node.path), encoding: "utf-8" as FileEncoding };
+        const raw = decoded.content;
         if (targetRoot !== rootRef.current) return;
         prefs.recordRecentFile(node.path);
         const normalized = node.extension === "json" ? prettyJsonOrRaw(raw) : raw;
@@ -869,6 +881,8 @@ export function App() {
           node,
           content: normalized,
           savedContent: normalized,
+          encoding: decoded.encoding,
+          savedEncoding: decoded.encoding,
           viewMode: prefs.textTypes.markdownView,
           jsonViewMode: "code",
           csvViewMode: "table",
@@ -1085,7 +1099,10 @@ export function App() {
         const ext = supportedFileKind(filePath);
         if (!ext) continue;
         try {
-          const raw = await readTextFile(filePath);
+          const decoded = hasNativeTauriInvoke()
+            ? await readTextFileWithEncoding(filePath)
+            : { content: await readTextFile(filePath), encoding: "utf-8" as FileEncoding };
+          const raw = decoded.content;
           if (rootRef.current !== sessionRoot) return;
           const normalized = ext === "json" ? prettyJsonOrRaw(raw) : raw;
           const isPinned = pinnedCandidates.some((item) => samePath(item, filePath));
@@ -1098,6 +1115,8 @@ export function App() {
             },
             content: normalized,
             savedContent: normalized,
+            encoding: decoded.encoding,
+            savedEncoding: decoded.encoding,
             viewMode: prefs.textTypes.markdownView,
             jsonViewMode: "code",
             csvViewMode: "table",
@@ -1513,7 +1532,9 @@ export function App() {
       const currentRoot = rootRef.current;
       const target = tabsRef.current.find((tab) => tab.node.path === path);
       if (!currentRoot || !target) return true;
-      if (target.content === target.savedContent) return true;
+      const targetEncoding = target.encoding ?? "utf-8";
+      const savedEncoding = target.savedEncoding ?? "utf-8";
+      if (target.content === target.savedContent && targetEncoding === savedEncoding) return true;
       if (savingPathsRef.current.has(path)) return false;
 
       const snapshot = target.content;
@@ -1523,11 +1544,12 @@ export function App() {
       setSaveState("saving");
       try {
         const saveRoot = isPathInsideWorkspace(currentRoot, path) ? currentRoot : parentDir(path);
-        await writeWorkspaceTextFile(saveRoot, path, snapshot);
+        await writeWorkspaceTextFile(saveRoot, path, snapshot, targetEncoding);
         recentSelfSavesRef.current.set(pathKey, Date.now());
         updateTabByPath(path, (tab) => ({
           ...tab,
           savedContent: snapshot,
+          savedEncoding: targetEncoding,
           externalChange: undefined,
         }));
         setSaveState("saved");
@@ -1555,7 +1577,10 @@ export function App() {
     async (paths: string[]): Promise<boolean> => {
       const targetSet = new Set(paths);
       const dirty = tabsRef.current.filter(
-        (tab) => targetSet.has(tab.node.path) && tab.content !== tab.savedContent,
+        (tab) =>
+          targetSet.has(tab.node.path) &&
+          (tab.content !== tab.savedContent ||
+            (tab.encoding ?? "utf-8") !== (tab.savedEncoding ?? "utf-8")),
       );
       for (const tab of dirty) {
         const ok = await saveTabByPath(tab.node.path);
@@ -1567,7 +1592,11 @@ export function App() {
   );
 
   const saveAllDirtyTabs = useCallback(async (): Promise<boolean> => {
-    const dirty = tabsRef.current.filter((tab) => tab.content !== tab.savedContent);
+    const dirty = tabsRef.current.filter(
+      (tab) =>
+        tab.content !== tab.savedContent ||
+        (tab.encoding ?? "utf-8") !== (tab.savedEncoding ?? "utf-8"),
+    );
     for (const tab of dirty) {
       const ok = await saveTabByPath(tab.node.path);
       if (!ok) return false;
@@ -1578,7 +1607,12 @@ export function App() {
   // Optional debounced Auto-Save for active dirty tab
   useEffect(() => {
     if (!prefs.textTypes.autoSave || !root || !activeTab) return;
-    if (activeTab.content === activeTab.savedContent) return;
+    if (
+      activeTab.content === activeTab.savedContent &&
+      (activeTab.encoding ?? "utf-8") === (activeTab.savedEncoding ?? "utf-8")
+    ) {
+      return;
+    }
     const targetPath = activeTab.node.path;
     const timer = window.setTimeout(() => {
       void saveTabByPath(targetPath, true);
@@ -1586,8 +1620,10 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [
     activeTab?.content,
+    activeTab?.encoding,
     activeTab?.node.path,
     activeTab?.savedContent,
+    activeTab?.savedEncoding,
     prefs.textTypes.autoSave,
     prefs.textTypes.autoSaveDelayMs,
     root,
@@ -1985,18 +2021,35 @@ export function App() {
   const jsonViewMode: JsonViewMode = activeTab?.jsonViewMode ?? "code";
   const csvViewMode: CsvViewMode = activeTab?.csvViewMode ?? "table";
   const csvHasHeader = activeTab?.csvHasHeader ?? true;
+  const csvDelimiterOverride = activeTab?.csvDelimiterOverride;
 
   const isCsv = current?.extension === "csv";
   const csvTable = useMemo<CsvTable | undefined>(
-    () => (isCsv ? parseCsvTable(content, csvHasHeader, prefs.locale) : undefined),
-    [content, csvHasHeader, isCsv, prefs.locale],
+    () =>
+      isCsv
+        ? parseCsvTable(content, csvHasHeader, prefs.locale, csvDelimiterOverride)
+        : undefined,
+    [content, csvDelimiterOverride, csvHasHeader, isCsv, prefs.locale],
   );
 
   const writeCsv = useCallback(
-    (table: CsvTable, rows = table.rows, header = csvHasHeader) => {
-      setActiveContent(serializeCsv(table, rows, header));
+    (table: CsvTable, rows = table.rows, header = csvHasHeader, delimiterOverride?: string) => {
+      setActiveContent(serializeCsv(table, rows, header, delimiterOverride));
     },
     [csvHasHeader, setActiveContent],
+  );
+
+  const handleChangeActiveEncoding = useCallback(
+    (nextEncoding: FileEncoding) => {
+      updateActiveTab((tab) => ({ ...tab, encoding: nextEncoding }));
+      showToolFeedback(
+        t("已切换保存编码为 {encoding}（保存后生效）", {
+          encoding: nextEncoding.toUpperCase(),
+        }),
+        "info",
+      );
+    },
+    [showToolFeedback, t, updateActiveTab],
   );
 
   const handleAddCsvRow = () => {
@@ -2730,6 +2783,7 @@ export function App() {
       return;
     }
     try {
+      const { cleanArticleForExport, buildStandaloneHtmlDocument } = await import("./lib/exportDoc");
       const { html } = cleanArticleForExport(article);
       const baseTitle = current.name.replace(/\.md$/i, "");
       const doc = buildStandaloneHtmlDocument(baseTitle, html, prefs.resolvedTheme, prefs.locale);
@@ -2785,6 +2839,7 @@ export function App() {
       return;
     }
     try {
+      const { copyArticleAsRichText } = await import("./lib/exportDoc");
       await copyArticleAsRichText(article);
       showToolFeedback(
         t("已复制为富文本，可直接粘贴到飞书/微信/文档"),
@@ -2853,7 +2908,7 @@ export function App() {
   }, [content, current, showToolFeedback, t]);
 
   const handleExportFilteredCsv = useCallback(
-    async (visibleRows: CsvGridRow[]) => {
+    async (visibleRows: CsvGridRow[], encoding?: FileEncoding) => {
       if (!current || current.extension !== "csv" || !csvTable) return;
       try {
         const serialized = serializeCsv(csvTable, visibleRows, csvHasHeader);
@@ -2864,6 +2919,7 @@ export function App() {
           filterName: "CSV",
           extensions: ["csv"],
           content: serialized,
+          encoding,
         });
         if (savedPath) {
           showToolFeedback(
@@ -3321,6 +3377,9 @@ export function App() {
                   <Suspense fallback={<div className="editor-empty"><p>{t("加载编辑器…")}</p></div>}>
                     <LazyCsvEditor
                       table={csvTable}
+                      fileName={current.name}
+                      fileEncoding={activeTab?.encoding ?? "utf-8"}
+                      delimiterOverride={csvDelimiterOverride}
                       resolvedTheme={prefs.resolvedTheme}
                       fontFamily={prefs.appearance.fontFamily}
                       fontSize={Math.round(scaledEditorFontSize)}
@@ -3329,6 +3388,28 @@ export function App() {
                       gridRef={csvGridRef}
                       onRowsChange={(rows) => {
                         writeCsv(csvTable, rows);
+                      }}
+                      onChangeTable={(nextTable) => {
+                        writeCsv(nextTable, nextTable.rows, csvHasHeader, nextTable.delimiter);
+                      }}
+                      onChangeDelimiter={(nextDelimiter) => {
+                        updateActiveTab((tab) => ({
+                          ...tab,
+                          csvDelimiterOverride: nextDelimiter,
+                        }));
+                      }}
+                      onConvertDelimiter={(nextDelimiter) => {
+                        writeCsv(csvTable, csvTable.rows, csvHasHeader, nextDelimiter);
+                        updateActiveTab((tab) => ({
+                          ...tab,
+                          csvDelimiterOverride: nextDelimiter,
+                        }));
+                        showToolFeedback(
+                          t("已将分隔符转换为 {delimiter}", {
+                            delimiter: nextDelimiter === "\t" ? "Tab" : nextDelimiter,
+                          }),
+                          "success",
+                        );
                       }}
                       onToggleHeader={() =>
                         updateActiveTab((tab) => ({
@@ -3339,7 +3420,8 @@ export function App() {
                       onFormatCsv={handleFormatCsv}
                       onAddRow={handleAddCsvRow}
                       onDeleteRows={handleDeleteCsvRows}
-                      onExportCsv={(visibleRows) => void handleExportFilteredCsv(visibleRows)}
+                      onExportCsv={(visibleRows, enc) => void handleExportFilteredCsv(visibleRows, enc)}
+                      onNotify={(msg, tone) => showToolFeedback(msg, tone ?? "success")}
                       t={t}
                     />
                   </Suspense>
@@ -3356,6 +3438,7 @@ export function App() {
 
               <StatusBar
                 fileKind={current?.extension}
+                fileEncoding={activeTab?.encoding ?? "utf-8"}
                 content={content}
                 csvTable={csvTable}
                 isDirty={isDirty}
@@ -3365,6 +3448,7 @@ export function App() {
                 showQuickControls={!sidebarVisible}
                 themePreference={prefs.appearance.theme}
                 locale={prefs.locale}
+                onChangeEncoding={handleChangeActiveEncoding}
                 onChangeZoom={(next) => prefs.setContentZoom(clampContentZoom(next))}
                 onResetZoom={() => prefs.setContentZoom(DEFAULT_CONTENT_ZOOM)}
                 onCycleTheme={prefs.cycleTheme}
@@ -3493,8 +3577,9 @@ export function App() {
       )}
 
       {settingsOpen && (
-        <SettingsModal
-          initialTab={settingsInitialTab}
+        <Suspense fallback={null}>
+          <LazySettingsModal
+            initialTab={settingsInitialTab}
           locale={prefs.locale}
           appearance={prefs.appearance}
           textTypes={prefs.textTypes}
@@ -3548,25 +3633,30 @@ export function App() {
             setSettingsOpen(false);
             setSettingsInitialTab("appearance");
           }}
-          t={t}
-        />
+            t={t}
+          />
+        </Suspense>
       )}
 
       {whatsNewNotice && (
-        <WhatsNewModal
-          notice={whatsNewNotice}
-          onClose={() => setWhatsNewNotice(null)}
-          t={t}
-        />
+        <Suspense fallback={null}>
+          <LazyWhatsNewModal
+            notice={whatsNewNotice}
+            onClose={() => setWhatsNewNotice(null)}
+            t={t}
+          />
+        </Suspense>
       )}
 
       {lightboxImage && (
-        <ImageLightbox
-          src={lightboxImage.src}
-          alt={lightboxImage.alt}
-          onClose={() => setLightboxImage(null)}
-          t={t}
-        />
+        <Suspense fallback={null}>
+          <LazyImageLightbox
+            src={lightboxImage.src}
+            alt={lightboxImage.alt}
+            onClose={() => setLightboxImage(null)}
+            t={t}
+          />
+        </Suspense>
       )}
 
       {shortcutsOpen && (

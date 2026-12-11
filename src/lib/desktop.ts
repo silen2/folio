@@ -6,6 +6,7 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   DropTarget,
+  FileEncoding,
   FileKind,
   FileNode,
   SearchMatch,
@@ -67,11 +68,49 @@ export async function directoryExists(path: string): Promise<boolean> {
   return existing.includes(path);
 }
 
+export function hasNativeTauriInvoke(): boolean {
+  const internals = (window as Window & { __TAURI_INTERNALS__?: { invoke?: unknown } })
+    .__TAURI_INTERNALS__;
+  return typeof internals?.invoke === "function";
+}
+
+export function normalizeFileEncoding(raw?: string | null): FileEncoding {
+  const val = (raw ?? "utf-8").trim().toLowerCase();
+  if (
+    val === "utf-8" ||
+    val === "utf-8-bom" ||
+    val === "gb18030" ||
+    val === "utf-16le" ||
+    val === "utf-16be" ||
+    val === "shift-jis" ||
+    val === "euc-kr"
+  ) {
+    return val;
+  }
+  return "utf-8";
+}
+
 export async function readTextFile(path: string): Promise<string> {
   if (!isDesktopRuntime() && isDemoMode()) {
     return demoReadFile(path);
   }
   return invoke<string>("read_text_file", { path });
+}
+
+export async function readTextFileWithEncoding(
+  path: string,
+): Promise<{ content: string; encoding: FileEncoding }> {
+  if (!isDesktopRuntime() && isDemoMode()) {
+    return { content: demoReadFile(path), encoding: "utf-8" };
+  }
+  const decoded = await invoke<{ content: string; encoding: string }>(
+    "read_text_file_with_encoding",
+    { path },
+  );
+  return {
+    content: decoded.content,
+    encoding: normalizeFileEncoding(decoded.encoding),
+  };
 }
 
 const IMAGE_DATA_CACHE = new Map<string, string>();
@@ -120,10 +159,14 @@ export async function writeWorkspaceTextFile(
   root: string,
   path: string,
   content: string,
+  encoding?: FileEncoding,
 ): Promise<void> {
   if (!isDesktopRuntime() && isDemoMode()) {
     demoWriteFile(path, content);
     return;
+  }
+  if (encoding && encoding !== "utf-8") {
+    return invoke<void>("write_text_file", { root, path, content, encoding });
   }
   return invoke<void>("write_text_file", { root, path, content });
 }
@@ -259,9 +302,12 @@ export async function saveExportedTextFile(options: {
   filterName: string;
   extensions: string[];
   content: string;
+  encoding?: FileEncoding;
 }): Promise<string | null> {
   if (!isDesktopRuntime()) {
-    const blob = new Blob([options.content], { type: "text/plain;charset=utf-8" });
+    const payload =
+      options.encoding === "utf-8-bom" ? `\uFEFF${options.content}` : options.content;
+    const blob = new Blob([payload], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -277,7 +323,15 @@ export async function saveExportedTextFile(options: {
     filters: [{ name: options.filterName, extensions: options.extensions }],
   });
   if (!target) return null;
-  await invoke<void>("export_text_file", { path: target, content: options.content });
+  if (options.encoding && options.encoding !== "utf-8") {
+    await invoke<void>("export_text_file", {
+      path: target,
+      content: options.content,
+      encoding: options.encoding,
+    });
+  } else {
+    await invoke<void>("export_text_file", { path: target, content: options.content });
+  }
   return target;
 }
 

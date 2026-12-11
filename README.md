@@ -64,7 +64,7 @@ Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式�
 | --- | --- | --- |
 | **Markdown (`.md`)** | 阅读 / 分栏 / **CodeMirror 6 源码三模式**（语法着色、按标题/代码块折叠、行号与自动换行、格式工具栏、无损撤销栈与双向同步滚动）；Mermaid 图表、KaTeX 公式、**GitHub 警示块与 GFM 脚注**、YAML Frontmatter 卡片、可点击任务复选框；`Ctrl+V` 粘贴截图自动存至 `./assets/`、本地图片全屏缩放灯箱、一键「盘古之白」、目录大纲与阅读进度条 | [Markdown 指南](https://silen2.github.io/folio/formats/markdown) |
 | **JSON (`.json`)** | **源码 / 树形 / 表格三视图工作台**：实时语法红线诊断、**外部 `$schema` 校验 / 悬停文档 / 智能自动补全**、Sticky JSONPath、Redis 去转义、脏串修复、**Java 实体类生成（Fastjson / Jackson / Lombok）**、**结构化 JSON Diff**；树形智能摘要、时间戳/色块/内嵌 JSON 芯片、原地可视化编辑、零配置异常检测、**Godot 对话树 ↔ 翻译 CSV 实时映射（BBCode 双态渲染 & 节点跳转试读）**；表格视图自动解壳 ES `_source` 并支持同构字典表与导出 CSV | [JSON 指南](https://silen2.github.io/folio/formats/json) |
-| **CSV (`.csv`)** | 高性能 AG Grid 电子表格（排序、列筛选、全列即时搜索、行内编辑、首行表头切换、规范化），底部实时**列统计条**（行数 / 非空 / 唯一值 / 求和 / 均值 / 最值）与仅导出筛选结果 | [CSV 指南](https://silen2.github.io/folio/formats/csv) |
+| **CSV (`.csv`)** | **SQL / Godot / Excel 六大专业工作台**：原生多编码识别与互转（**UTF-8 / UTF-8 BOM / GB18030(GBK) / Shift-JIS / EUC-KR / UTF-16LE**）及分隔符切换转换；列管理器（增删改/重排/显隐/冻结首 0–3 列）、多行富文本编辑弹窗（支持 **Godot BBCode 实时预览**）、表内 `Ctrl+Z / Ctrl+Y` 撤销栈、智能克隆递增行号、**Excel 二维区域 `Ctrl+V` 粘贴与 TSV 复制**；**Godot 翻译审校仪表盘**（语种完成率、漏翻/重复 `keys`/占位符失配/未闭合 BBCode/超长告警）；SQL `NULL`/`\N` 语义胶囊、数值右对齐与 Snowflake 长 ID 保真、一键数据清洗（去重/批替换/拆分合并列）与 **SQL `INSERT` / `UPDATE` / JSON / Markdown / Excel BOM 导出**；分页对比新增按主键/行号对齐的 **「表格 Diff」** | [CSV 指南](https://silen2.github.io/folio/formats/csv) |
 | **纯文本 (`.txt`)** | 专注无干扰等宽排版，支持自定义字体字号行高、三档页宽、正文独立缩放、盘古之白与正则替换 | [纯文本指南](https://silen2.github.io/folio/formats/plaintext) |
 
 ---
@@ -81,7 +81,7 @@ Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式�
 ## 下载与安装
 
 - **最新版本发布页（推荐）**：https://github.com/silen2/folio/releases/latest
-- **Windows x64 安装包（v0.10.0）**：[`Folio_0.10.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.10.0/Folio_0.10.0_x64-setup.exe)
+- **Windows x64 安装包（v0.11.0）**：[`Folio_0.11.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.11.0/Folio_0.11.0_x64-setup.exe)
 - 安装包采用 `currentUser` 用户级安装，无需管理员弹窗，自动注册 `.md`、`.json`、`.csv`、`.txt` 文件关联，且支持 Windows 单实例唤醒并在现有窗口的新标签页打开关联文件。
 
 > 若所在网络访问 GitHub 受限，可在客户端 **偏好设置（`Ctrl+,`）→ 通用 → 应用更新** 中填写「更新代理（可选）」（例如 `http://127.0.0.1:7890`）。

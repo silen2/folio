@@ -24,6 +24,7 @@ import {
   type JsonDiffKind,
 } from "../../lib/javaJsonTools";
 import { computeSideBySideDiff } from "../../lib/textDiff";
+import { computeCsvTableDiff } from "../../lib/csvWorkbench";
 import { relativePath } from "../../lib/paths";
 import { MarkdownPreviewArticle, type MarkdownSearchHighlight } from "./MarkdownEditor";
 import { JsonTreeView } from "./JsonTreeView";
@@ -189,10 +190,45 @@ export function SplitCompareView({
   const [syncScroll, setSyncScroll] = useState(false);
   const [jsonDiffMode, setJsonDiffMode] = useState(false);
   const [textDiffMode, setTextDiffMode] = useState(false);
+  const [csvDiffMode, setCsvDiffMode] = useState(false);
+  const [csvDiffKeyHeader, setCsvDiffKeyHeader] = useState<string | null | undefined>(undefined);
+  const [activeCsvDiffIdx, setActiveCsvDiffIdx] = useState(0);
   const [onlyDiffChanges, setOnlyDiffChanges] = useState(false);
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [diffFilter, setDiffFilter] = useState<"all" | "added" | "removed" | "changed">("all");
   const diffScrollRef = useRef<HTMLDivElement>(null);
+  const csvDiffScrollRef = useRef<HTMLDivElement>(null);
+
+  const bothCsv =
+    leftTab.node.extension === "csv" && rightTab.node.extension === "csv";
+
+  const csvTableDiff = useMemo(() => {
+    if (!bothCsv || !csvDiffMode) return null;
+    const leftParsed = parseCsvTable(
+      leftTab.content,
+      leftTab.csvHasHeader,
+      locale,
+      leftTab.csvDelimiterOverride,
+    );
+    const rightParsed = parseCsvTable(
+      rightTab.content,
+      rightTab.csvHasHeader,
+      locale,
+      rightTab.csvDelimiterOverride,
+    );
+    return computeCsvTableDiff(leftParsed, rightParsed, csvDiffKeyHeader);
+  }, [
+    bothCsv,
+    csvDiffKeyHeader,
+    csvDiffMode,
+    leftTab.content,
+    leftTab.csvDelimiterOverride,
+    leftTab.csvHasHeader,
+    locale,
+    rightTab.content,
+    rightTab.csvDelimiterOverride,
+    rightTab.csvHasHeader,
+  ]);
 
   const lineDiff = useMemo(() => {
     if (!textDiffMode) return null;
@@ -294,6 +330,246 @@ export function SplitCompareView({
   const leftRel = relativePath(workspaceRoot, leftTab.node.path);
   const rightRel = relativePath(workspaceRoot, rightTab.node.path);
 
+  if (bothCsv && csvDiffMode && csvTableDiff) {
+    const visibleCsvRows = onlyDiffChanges
+      ? csvTableDiff.rows.filter((r) => r.status !== "same")
+      : csvTableDiff.rows;
+    const diffRowIndices = visibleCsvRows
+      .map((r, idx) => (r.status !== "same" ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const diffCount = diffRowIndices.length;
+    const safeDiffIdx = diffCount > 0 ? activeCsvDiffIdx % diffCount : 0;
+    const activeTargetRowIdx = diffCount > 0 ? diffRowIndices[safeDiffIdx] : -1;
+
+    const jumpToCsvDiff = (nextIdx: number) => {
+      if (diffCount === 0) return;
+      const wrapped = ((nextIdx % diffCount) + diffCount) % diffCount;
+      setActiveCsvDiffIdx(wrapped);
+      const targetIdx = diffRowIndices[wrapped];
+      window.requestAnimationFrame(() => {
+        const el = csvDiffScrollRef.current?.querySelector<HTMLElement>(
+          `[data-csv-diff-row="${targetIdx}"]`,
+        );
+        el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      });
+    };
+
+    const addedColSet = new Set(csvTableDiff.addedCols);
+    const removedColSet = new Set(csvTableDiff.removedCols);
+    const isIdentical =
+      csvTableDiff.addedRows === 0 &&
+      csvTableDiff.removedRows === 0 &&
+      csvTableDiff.modifiedRows === 0 &&
+      csvTableDiff.addedCols.length === 0 &&
+      csvTableDiff.removedCols.length === 0;
+
+    return (
+      <div
+        ref={containerRef}
+        className="compare-stage is-json-diff"
+        data-testid="split-compare-view"
+        aria-label={t("分页对比")}
+      >
+        <div className="compare-pane-header json-diff-header">
+          <div className="compare-pane-title">
+            <span className="tree-icon kind-csv">
+              <Table size={13.5} strokeWidth={2} />
+            </span>
+            <strong>{leftTab.node.name}</strong>
+            <span className="compare-pane-path">↔</span>
+            <strong>{rightTab.node.name}</strong>
+            <div className="json-diff-stats">
+              <span className="godot-ctx-pill is-play">
+                {t("新增 {added} 行 · 删除 {removed} 行 · 修改 {modified} 行（{cells} 格）", {
+                  added: csvTableDiff.addedRows,
+                  removed: csvTableDiff.removedRows,
+                  modified: csvTableDiff.modifiedRows,
+                  cells: csvTableDiff.modifiedCells,
+                })}
+              </span>
+            </div>
+          </div>
+
+          <div className="compare-pane-actions">
+            <select
+              className="csv-stats-select"
+              aria-label={t("对齐方式")}
+              value={csvTableDiff.activeKeyHeader ?? "__row__"}
+              onChange={(e) => {
+                const v = e.target.value;
+                setCsvDiffKeyHeader(v === "__row__" ? null : v);
+                setActiveCsvDiffIdx(0);
+              }}
+            >
+              <option value="__row__">{t("按行号对齐")}</option>
+              {csvTableDiff.sharedKeyCandidates.map((col) => (
+                <option key={col} value={col}>
+                  {t("按主键「{col}」对齐", { col })}
+                </option>
+              ))}
+            </select>
+
+            {diffCount > 0 && (
+              <div className="diff-hunk-nav" role="group" aria-label={t("表格 Diff")}>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  title={t("上一处差异")}
+                  aria-label={t("上一处差异")}
+                  onClick={() => jumpToCsvDiff(safeDiffIdx - 1)}
+                >
+                  <ChevronUp size={13} strokeWidth={2} />
+                </button>
+                <span className="diff-hunk-counter">
+                  {safeDiffIdx + 1} / {diffCount}
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  title={t("下一处差异")}
+                  aria-label={t("下一处差异")}
+                  onClick={() => jumpToCsvDiff(safeDiffIdx + 1)}
+                >
+                  <ChevronDown size={13} strokeWidth={2} />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className={`compare-action-btn ${onlyDiffChanges ? "is-active" : ""}`}
+              aria-pressed={onlyDiffChanges}
+              onClick={() => {
+                setOnlyDiffChanges((v) => !v);
+                setActiveCsvDiffIdx(0);
+              }}
+            >
+              <span>{t("仅看差异")}</span>
+            </button>
+            <button
+              type="button"
+              className="compare-action-btn"
+              onClick={() => {
+                setCsvDiffMode(false);
+                setTextDiffMode(true);
+              }}
+            >
+              <GitCompareArrows size={12.5} strokeWidth={1.9} />
+              <span>{t("文本 Diff")}</span>
+            </button>
+            <button
+              type="button"
+              className="compare-action-btn is-active"
+              aria-pressed="true"
+              onClick={() => setCsvDiffMode(false)}
+            >
+              <Table size={12.5} strokeWidth={1.9} />
+              <span>{t("表格 Diff")}</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title={t("交换左右栏")}
+              aria-label={t("交换左右栏")}
+              onClick={onSwapPanes}
+            >
+              <ArrowLeftRight size={13} strokeWidth={1.9} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title={t("退出对比")}
+              aria-label={t("退出对比")}
+              onClick={onExitCompare}
+            >
+              <X size={13.5} strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+
+        {(csvTableDiff.addedCols.length > 0 || csvTableDiff.removedCols.length > 0) && (
+          <div className="csv-table-diff-meta">
+            {csvTableDiff.addedCols.length > 0 && (
+              <span className="godot-ctx-pill is-play">
+                {t("新增列：{cols}", { cols: csvTableDiff.addedCols.join(", ") })}
+              </span>
+            )}
+            {csvTableDiff.removedCols.length > 0 && (
+              <span className="godot-ctx-pill is-danger">
+                {t("删除列：{cols}", { cols: csvTableDiff.removedCols.join(", ") })}
+              </span>
+            )}
+          </div>
+        )}
+
+        <div ref={csvDiffScrollRef} className="csv-table-diff-wrap" data-testid="csv-table-diff">
+          {isIdentical ? (
+            <div className="editor-empty">
+              <div className="editor-empty-icon">
+                <CheckCircle2 size={24} strokeWidth={1.8} />
+              </div>
+              <p>{t("两份文件内容完全一致")}</p>
+            </div>
+          ) : (
+            <table className="csv-diff-table" role="table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  {csvTableDiff.headers.map((header) => (
+                    <th
+                      key={header}
+                      className={
+                        addedColSet.has(header)
+                          ? "is-added"
+                          : removedColSet.has(header)
+                            ? "is-removed"
+                            : ""
+                      }
+                    >
+                      {header}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {visibleCsvRows.map((row, rowIdx) => (
+                  <tr
+                    key={`${row.rowKeyLabel}-${rowIdx}`}
+                    data-csv-diff-row={rowIdx}
+                    className={`is-${row.status} ${rowIdx === activeTargetRowIdx ? "is-active-diff" : ""}`}
+                  >
+                    <td className="csv-row-num-cell">
+                      {row.status === "added"
+                        ? `+${row.rightRowNumber ?? ""}`
+                        : row.status === "removed"
+                          ? `-${row.leftRowNumber ?? ""}`
+                          : row.leftRowNumber ?? rowIdx + 1}
+                    </td>
+                    {row.cells.map((cell) => (
+                      <td key={cell.header} className={`csv-diff-cell is-${cell.status}`}>
+                        {cell.status === "modified" ? (
+                          <>
+                            <span className="csv-diff-old">{cell.leftValue || "∅"}</span>
+                            <span className="csv-diff-arrow">→</span>
+                            <span className="csv-diff-new">{cell.rightValue || "∅"}</span>
+                          </>
+                        ) : cell.status === "removed" ? (
+                          cell.leftValue
+                        ) : (
+                          cell.rightValue
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   if (textDiffMode && lineDiff) {
     const visibleRows = onlyDiffChanges
       ? lineDiff.rows.filter((row) => row.kind !== "equal")
@@ -374,6 +650,19 @@ export function SplitCompareView({
               >
                 <FileDiff size={12.5} strokeWidth={1.9} />
                 <span>{t("结构 Diff")}</span>
+              </button>
+            )}
+            {bothCsv && (
+              <button
+                type="button"
+                className="compare-action-btn"
+                onClick={() => {
+                  setTextDiffMode(false);
+                  setCsvDiffMode(true);
+                }}
+              >
+                <Table size={12.5} strokeWidth={1.9} />
+                <span>{t("表格 Diff")}</span>
               </button>
             )}
             <button
@@ -645,6 +934,22 @@ export function SplitCompareView({
             )}
           </div>
           <div className="compare-pane-actions">
+            {bothCsv && (
+              <button
+                type="button"
+                className={`compare-action-btn ${csvDiffMode ? "is-active" : ""}`}
+                aria-pressed={csvDiffMode}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setTextDiffMode(false);
+                  setJsonDiffMode(false);
+                  setCsvDiffMode((v) => !v);
+                }}
+              >
+                <Table size={12.5} strokeWidth={1.9} />
+                <span>{t("表格 Diff")}</span>
+              </button>
+            )}
             <button
               type="button"
               className={`compare-action-btn ${textDiffMode ? "is-active" : ""}`}

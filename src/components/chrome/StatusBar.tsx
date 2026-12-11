@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { BookOpen, Minus, Monitor, Moon, Plus, Sun } from "lucide-react";
+import { BookOpen, Check, Minus, Monitor, Moon, Plus, Sun } from "lucide-react";
 import type {
   CsvTable,
+  FileEncoding,
   FileKind,
   Locale,
   SaveState,
@@ -22,6 +23,7 @@ import {
 
 export interface StatusBarProps {
   fileKind?: FileKind;
+  fileEncoding?: FileEncoding;
   content: string;
   csvTable?: CsvTable;
   isDirty: boolean;
@@ -31,11 +33,28 @@ export interface StatusBarProps {
   showQuickControls: boolean;
   themePreference: ThemePreference;
   locale: Locale;
+  onChangeEncoding?: (encoding: FileEncoding) => void;
   onChangeZoom?: (zoom: number) => void;
   onResetZoom?: () => void;
   onCycleTheme: () => void;
   onToggleLocale: () => void;
   t: Translator;
+}
+
+const ENCODING_OPTIONS: Array<{ value: FileEncoding; shortLabel: string; label: string }> = [
+  { value: "utf-8", shortLabel: "UTF-8", label: "UTF-8" },
+  { value: "utf-8-bom", shortLabel: "UTF-8 BOM", label: "UTF-8 BOM (Excel)" },
+  { value: "gb18030", shortLabel: "GB18030", label: "GB18030 / GBK" },
+  { value: "shift-jis", shortLabel: "Shift-JIS", label: "Shift-JIS" },
+  { value: "euc-kr", shortLabel: "EUC-KR", label: "EUC-KR" },
+  { value: "utf-16le", shortLabel: "UTF-16 LE", label: "UTF-16 LE" },
+];
+
+export function formatEncodingShortLabel(encoding: FileEncoding = "utf-8"): string {
+  return (
+    ENCODING_OPTIONS.find((opt) => opt.value === encoding)?.shortLabel ??
+    (encoding === "utf-16be" ? "UTF-16 BE" : "UTF-8")
+  );
 }
 
 const KIND_LABELS: Record<FileKind, string> = {
@@ -99,6 +118,7 @@ function estimateReadingMinutes(text: string): number {
 
 export function StatusBar({
   fileKind,
+  fileEncoding = "utf-8",
   content,
   csvTable,
   isDirty,
@@ -108,6 +128,7 @@ export function StatusBar({
   showQuickControls,
   themePreference,
   locale,
+  onChangeEncoding,
   onChangeZoom,
   onResetZoom,
   onCycleTheme,
@@ -115,8 +136,10 @@ export function StatusBar({
   t,
 }: StatusBarProps) {
   const [zoomPopoverOpen, setZoomPopoverOpen] = useState(false);
+  const [encodingMenuOpen, setEncodingMenuOpen] = useState(false);
   const [selectionStats, setSelectionStats] = useState<SelectionStats | null>(null);
   const zoomWrapRef = useRef<HTMLDivElement>(null);
+  const encodingWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let rafId = 0;
@@ -138,15 +161,19 @@ export function StatusBar({
   }, []);
 
   useEffect(() => {
-    if (!zoomPopoverOpen) return;
+    if (!zoomPopoverOpen && !encodingMenuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (zoomWrapRef.current && !zoomWrapRef.current.contains(event.target as Node)) {
         setZoomPopoverOpen(false);
+      }
+      if (encodingWrapRef.current && !encodingWrapRef.current.contains(event.target as Node)) {
+        setEncodingMenuOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setZoomPopoverOpen(false);
+        setEncodingMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -155,7 +182,7 @@ export function StatusBar({
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [zoomPopoverOpen]);
+  }, [encodingMenuOpen, zoomPopoverOpen]);
 
   const zoomFillPct =
     ((contentZoom - MIN_CONTENT_ZOOM) / (MAX_CONTENT_ZOOM - MIN_CONTENT_ZOOM)) * 100;
@@ -228,6 +255,48 @@ export function StatusBar({
       </div>
 
       <div className="statusbar-group">
+        {fileKind && onChangeEncoding && (
+          <div className="statusbar-zoom-wrap" ref={encodingWrapRef}>
+            <button
+              type="button"
+              className={`statusbar-button is-zoom ${fileEncoding !== "utf-8" ? "is-modified" : ""} ${encodingMenuOpen ? "is-open" : ""}`}
+              title={t("文件编码")}
+              aria-label={t("文件编码")}
+              aria-expanded={encodingMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => {
+                setZoomPopoverOpen(false);
+                setEncodingMenuOpen((open) => !open);
+              }}
+            >
+              {formatEncodingShortLabel(fileEncoding)}
+            </button>
+
+            {encodingMenuOpen && (
+              <div className="encoding-popover" role="menu" aria-label={t("文件编码")}>
+                <div className="encoding-popover-title">{t("文件编码")}</div>
+                {ENCODING_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={fileEncoding === opt.value}
+                    className={`encoding-option-btn ${fileEncoding === opt.value ? "is-active" : ""}`}
+                    onClick={() => {
+                      setEncodingMenuOpen(false);
+                      if (opt.value !== fileEncoding) {
+                        onChangeEncoding(opt.value);
+                      }
+                    }}
+                  >
+                    <span>{opt.label}</span>
+                    {fileEncoding === opt.value && <Check size={12.5} strokeWidth={2.2} />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {(onChangeZoom || (contentZoom !== DEFAULT_CONTENT_ZOOM && onResetZoom)) && (
           <div className="statusbar-zoom-wrap" ref={zoomWrapRef}>
             <button

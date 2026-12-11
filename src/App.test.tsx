@@ -102,7 +102,7 @@ describe("App end-to-end workspace flows", () => {
 
     // Toggle auto-save & sync scroll in Settings -> Reading & Editing
     fireEvent.click(screen.getByLabelText("设置"));
-    fireEvent.click(screen.getByRole("button", { name: /阅读与编辑/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /阅读与编辑/ }));
     fireEvent.click(screen.getByRole("switch", { name: "自动保存" }));
     expect(screen.getByRole("switch", { name: "自动保存" })).toHaveAttribute(
       "aria-checked",
@@ -749,10 +749,10 @@ describe("App end-to-end workspace flows", () => {
 
     // Users can manually reopen release notes from Settings -> General
     fireEvent.click(screen.getByLabelText("设置"));
-    fireEvent.click(screen.getByRole("button", { name: /通用/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /通用/ }));
     fireEvent.click(screen.getByRole("button", { name: "查看更新日志" }));
     expect(
-      screen.getByRole("dialog", { name: `Folio v${APP_VERSION} 更新日志` }),
+      await screen.findByRole("dialog", { name: `Folio v${APP_VERSION} 更新日志` }),
     ).toBeInTheDocument();
   });
 

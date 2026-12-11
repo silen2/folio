@@ -1,8 +1,16 @@
 import Papa from "papaparse";
 import type { CsvGridRow, CsvTable, Locale } from "../types/workspace";
 
-export function parseCsvTable(text: string, hasHeader: boolean, locale: Locale): CsvTable {
-  const parsed = Papa.parse<string[]>(text, { skipEmptyLines: false });
+export function parseCsvTable(
+  text: string,
+  hasHeader: boolean,
+  locale: Locale,
+  delimiterOverride?: string,
+): CsvTable {
+  const parsed = Papa.parse<string[]>(text, {
+    skipEmptyLines: false,
+    ...(delimiterOverride ? { delimiter: delimiterOverride } : {}),
+  });
   const sourceRows = parsed.data.map((row) => row.map((cell) => cell ?? ""));
   while (sourceRows.length && sourceRows.at(-1)?.every((cell) => !cell)) {
     sourceRows.pop();
@@ -30,14 +38,19 @@ export function parseCsvTable(text: string, hasHeader: boolean, locale: Locale):
     keys,
     headers,
     rows,
-    delimiter: parsed.meta.delimiter || ",",
+    delimiter: delimiterOverride || parsed.meta.delimiter || ",",
   };
 }
 
-export function serializeCsv(table: CsvTable, rows = table.rows, hasHeader = true): string {
+export function serializeCsv(
+  table: CsvTable,
+  rows = table.rows,
+  hasHeader = true,
+  delimiterOverride?: string,
+): string {
   const output = rows.map((row) => table.keys.map((key) => row[key] ?? ""));
   return Papa.unparse(hasHeader ? [table.headers, ...output] : output, {
-    delimiter: table.delimiter,
+    delimiter: delimiterOverride ?? table.delimiter,
   });
 }
 

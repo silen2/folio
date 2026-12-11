@@ -1,4 +1,12 @@
 export type FileKind = "md" | "json" | "text" | "csv";
+export type FileEncoding =
+  | "utf-8"
+  | "utf-8-bom"
+  | "gb18030"
+  | "utf-16le"
+  | "utf-16be"
+  | "shift-jis"
+  | "euc-kr";
 export type EntryKind = FileKind | "folder";
 export type ViewMode = "text" | "split" | "preview";
 export type ComparePair = [string, string];
@@ -58,10 +66,13 @@ export interface OpenTab {
   node: FileNode;
   content: string;
   savedContent: string;
+  encoding?: FileEncoding;
+  savedEncoding?: FileEncoding;
   viewMode: ViewMode;
   jsonViewMode: JsonViewMode;
   csvViewMode: CsvViewMode;
   csvHasHeader: boolean;
+  csvDelimiterOverride?: string;
   pinned?: boolean;
   externalChange?: ExternalChangeState;
 }

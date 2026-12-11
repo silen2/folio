@@ -2,6 +2,22 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.11.0 (2026-12-11)
+
+### ✨ New Features
+- **6-Module CSV Pro Workbench (SQL / Godot / Excel)**:
+  - **Native Multi-Encoding Engine (`encoding_rs`) & Delimiter Switching**: Rust backend now auto-detects and saves `UTF-8`, `UTF-8 BOM (Excel)`, `GB18030 / GBK`, `Shift-JIS`, `EUC-KR`, and `UTF-16 LE` (using CJK frequency scoring to distinguish GBK Chinese from EUC-KR Korean accurately). Click the encoding pill in the status bar to switch save encoding cleanly, or switch/convert `,` / `\t` / `;` / `|` delimiters directly in the CSV toolbar.
+  - **Excel-Grade Structure Editing & 2D Clipboard Interop**: Added a **Columns** manager (add, rename, delete, reorder, show/hide, freeze first 0–3 columns), pinned `#` row numbers, Insert Row Above, Smart Clone Row (auto-increments `1001 → 1002`, `DLG_010 → DLG_020` avoiding collisions), a multiline cell editor modal with **live Godot BBCode preview** and placeholder/tag stats, dedicated `Ctrl+Z / Ctrl+Y` table undo/redo, **2D `Ctrl+V` paste from Excel / WPS** (anchored at the focused cell with auto-expanding rows/columns), and **Copy TSV** back to spreadsheets.
+  - **Godot Localization QA Dashboard**: Automatically detects `keys / id / code` + language columns (`zh / en / ja / ko`, etc.) with manual toggle support, displaying per-language completion percentages, **All / Missing / Issues** quick filters, and cell highlights/tooltips for duplicate keys, placeholder mismatches (`{0}`, `%s`, `{player}`), unclosed Godot BBCode tags, and custom max-length overflows.
+  - **SQL Inspection & Batch Data Cleaning Toolbox**: Added semantic `NULL / \N / ∅` cell pills, numeric right-alignment with 16–20 digit Java Snowflake ID precision protection, active-column **Highlight Duplicates** & **Highlight Empty** toggles, plus a **Clean** modal supporting regex find/replace, fill-empty-only, scoped to all/filtered rows, deduplication by column, whitespace trimming, empty-row removal, case/affix transforms, and column split/merge.
+  - **Multi-Format Export (SQL / JSON / Markdown / Excel BOM)**: Added an **Export** modal with live preview, copy, and file save for **SQL `INSERT`** (typed literals + Snowflake IDs + `NULL`), **SQL `UPDATE`** (matched by primary key), **JSON** (object array or keyed dict preserving 16–20 digit IDs as strings), **Markdown Table**, and **Excel UTF-8 BOM CSV** (all rows or filtered rows).
+  - **Table-Level CSV Cell Diff in Split Compare**: When comparing two `.csv` tabs side by side, switch to **Table Diff** to align by auto-detected primary key column or row index, inspect added/removed columns & rows and inline `old → new` cell changes, filter **Diff Only**, and jump across diffs with **Previous / Next Change**.
+
+### 🎨 Experience & Polish
+- **100% 4-Language Parity & Manual Sync**: Added 104 new CSV Workbench UI keys synchronized across Chinese, English, Japanese, and Korean; updated all 4 language CSV manuals and repository READMEs while keeping the main entry bundle under 500 KB.
+
+---
+
 ## v0.10.0 (2026-12-11)
 
 ### ✨ New Features

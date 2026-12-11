@@ -64,7 +64,7 @@ Tauri v2 + React + TypeScript 기반 · 즉각 실행 · 정교한 타이포그�
 | --- | --- | --- |
 | **Markdown (`.md`)** | 읽기 / 분할 / **CodeMirror 6 원본 편집기**(구문 강조·제목/코드 블록 접기·줄 번호·줄바꿈·서식 도구 모음·실행 취소 보호·양방향 동기화); Mermaid 다이어그램, KaTeX 수식, **GitHub 알림 블록 및 GFM 각주**, YAML Frontmatter 카드, 클릭형 작업 체크박스; `Ctrl+V` 스크린샷 자동 저장, 이미지 라이트박스, 자동 띄어쓰기, Scroll Spy 목차 및 2px 진행 바 | [Markdown 가이드](https://silen2.github.io/folio/ko/formats/markdown) |
 | **JSON (`.json`)** | **원본 / 트리 / 테이블 3-뷰 JSON 워크벤치**: 실시간 구문 진단·**외부 `$schema` 검증 / 호버 문서 / 자동 완성**·Sticky JSONPath·Redis 언이스케이프·비표준 JSON 복구·**Java 클래스 생성(Fastjson / Jackson / Lombok)**·**구조화 JSON Diff**; 트리 스마트 요약·타임스탬프/색상/내장 JSON 칩·인라인 비주얼 편집·제로 설정 이상 감지·**Godot 대화 트리 ↔ 번역 CSV 실시간 연동(BBCode 듀얼 모드 및 노드 이동/미리읽기)**; ES `_source` 자동 언래핑 테이블 뷰 및 CSV 내보내기 | [JSON 가이드](https://silen2.github.io/folio/ko/formats/json) |
-| **CSV (`.csv`)** | 고성능 AG Grid 표(정렬, 열 필터, 전체 열 즉시 검색, 인라인 편집, 헤더 행 전환, 정규화), 하단 실시간 **열 통계 바**(행 수·값 있음·고유값·합계·평균·최솟값/최댓값) 및 필터 결과 CSV 내보내기 | [CSV 가이드](https://silen2.github.io/folio/ko/formats/csv) |
+| **CSV (`.csv`)** | **SQL / Godot / Excel 6대 모듈 CSV 프로 워크벤치**: 네이티브 다중 인코딩 자동 감지·변환(**UTF-8 / UTF-8 BOM / GB18030(GBK) / Shift-JIS / EUC-KR / UTF-16LE**) 및 구분자 전환; 열 관리자(추가/이름 변경/삭제/재배치/표시 숨김/앞 0–3열 고정), **Godot BBCode 실시간 미리보기** 다중 줄 셀 편집기, 표 전용 `Ctrl+Z / Ctrl+Y`, 스마트 ID 증가 행 복제, **Excel 2D 영역 `Ctrl+V` 붙여넣기 및 TSV 복사**; **Godot 번역 검수(QA) 대시보드**(언어별 완료율·누락 번역·중복 키·플레이스홀더 불일치·미닫힘 BBCode·글자 수 초과 감지); SQL `NULL`/`\N` 배지·숫자 우측 정렬·Snowflake 긴 ID 정밀도 보호·일괄 데이터 정제 및 **SQL `INSERT` / `UPDATE` / JSON / Markdown / Excel BOM 내보내기**; 분할 비교의 기본 키/행 번호 정렬 **「테이블 Diff」** | [CSV 가이드](https://silen2.github.io/folio/ko/formats/csv) |
 | **일반 텍스트 (`.txt`)** | 방해 없는 고정폭 조판. 글꼴·크기·줄 간격 사용자 지정, 3단계 페이지 너비, 본문 단독 확대/축소, 자동 띄어쓰기 및 정규식 바꾸기 | [일반 텍스트 가이드](https://silen2.github.io/folio/ko/formats/plaintext) |
 
 ---
@@ -81,7 +81,7 @@ Tauri v2 + React + TypeScript 기반 · 즉각 실행 · 정교한 타이포그�
 ## 다운로드 및 설치
 
 - **최신 릴리스 페이지(권장)**: https://github.com/silen2/folio/releases/latest
-- **Windows x64 설치 파일(v0.10.0)**: [`Folio_0.10.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.10.0/Folio_0.10.0_x64-setup.exe)
+- **Windows x64 설치 파일(v0.11.0)**: [`Folio_0.11.0_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.11.0/Folio_0.11.0_x64-setup.exe)
 - 관리자 권한 창 없이 빠르게 설치되는 `currentUser` 모드를 사용하며 `.md`, `.json`, `.csv`, `.txt` 파일 연결 및 단일 인스턴스 새 탭 바로 열기를 지원합니다.
 
 > 네트워크 환경상 GitHub 접근에 프록시가 필요하다면 앱의 **환경설정(`Ctrl+,`) → 일반 → 앱 업데이트**에서 「업데이트 프록시(선택 사항)」(예: `http://127.0.0.1:7890`)를 입력하세요.
