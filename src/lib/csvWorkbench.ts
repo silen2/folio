@@ -1239,7 +1239,13 @@ export interface CsvCellPatch {
 
 export type CsvHistoryEntry =
   | { kind: "cells"; patches: CsvCellPatch[] }
-  | { kind: "snapshot"; before: CsvTable; after: CsvTable };
+  | {
+      kind: "snapshot";
+      before: CsvTable;
+      after: CsvTable;
+      colKeyMap?: Array<[string, string]>;
+      removedHiddenKeys?: string[];
+    };
 
 export function applyCsvHistoryEntry(
   table: CsvTable,
@@ -1425,4 +1431,49 @@ export function computeCsvGroupBy(
       sum: b.numericCount > 0 ? b.sum : undefined,
       avg: b.numericCount > 0 ? b.sum / b.numericCount : undefined,
     }));
+}
+
+/**
+ * Re-indexes a mutated CsvTable's column keys back to positional `column_0..N-1`
+ * (matching `parseCsv` output) while returning the old-key -> new-key mapping
+ * so callers can keep `hiddenColKeys` and focus state accurately synchronized
+ * across delete / move / split / merge operations on both small and >= 200 KB CSVs.
+ */
+export function normalizePositionalCsvTable(table: CsvTable): {
+  table: CsvTable;
+  oldToNewKey: Map<string, string>;
+  remapped: boolean;
+} {
+  const alreadyPositional = table.keys.every((k, i) => k === `column_${i}`);
+  const oldToNewKey = new Map<string, string>();
+  if (alreadyPositional) {
+    table.keys.forEach((k) => oldToNewKey.set(k, k));
+    return { table, oldToNewKey, remapped: false };
+  }
+  const newKeys = table.keys.map((_, i) => `column_${i}`);
+  table.keys.forEach((oldKey, i) => oldToNewKey.set(oldKey, newKeys[i]));
+  const rows = table.rows.map((row) => {
+    const nextRow: CsvGridRow = { __rowId: row.__rowId };
+    table.keys.forEach((oldKey, i) => {
+      nextRow[newKeys[i]] = row[oldKey] ?? "";
+    });
+    return nextRow;
+  });
+  return {
+    table: { ...table, keys: newKeys, rows },
+    oldToNewKey,
+    remapped: true,
+  };
+}
+
+export function remapHiddenColumnKeys(
+  prevHidden: Set<string>,
+  oldToNewKey: Map<string, string>,
+): Set<string> {
+  const next = new Set<string>();
+  for (const key of prevHidden) {
+    const mapped = oldToNewKey.get(key);
+    if (mapped) next.add(mapped);
+  }
+  return next;
 }

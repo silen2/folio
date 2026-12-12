@@ -61,7 +61,7 @@ function serializeYamlNode(value: unknown, indent: number): string {
           const firstLineStripped = nested.slice(indent + 2);
           return `${pad}- ${firstLineStripped}`;
         }
-        return `${pad}- ${serializeYamlNode(item, indent + 2)}`;
+        return `${pad}- ${serializeYamlNode(item, indent)}`;
       })
       .join("\n");
   }
@@ -106,7 +106,11 @@ function stripYamlInlineComment(raw: string): string {
       continue;
     }
     if (inSingle) {
-      if (ch === "'") inSingle = false;
+      if (ch === "'" && raw[i + 1] === "'") {
+        i += 1;
+      } else if (ch === "'") {
+        inSingle = false;
+      }
       continue;
     }
     if (ch === '"') inDouble = true;
@@ -389,7 +393,8 @@ export function yamlToJson(yamlText: string): unknown {
     if (blockHeader) {
       return readBlockScalar(ownerIndent, blockHeader);
     }
-    if (!valRaw) {
+    const cleanedVal = stripYamlInlineComment(valRaw).trim();
+    if (!cleanedVal) {
       skipIgnored();
       const nextLine = idx < lines.length ? lines[idx] : undefined;
       const isZeroIndentedSeq =
@@ -400,7 +405,7 @@ export function yamlToJson(yamlText: string): unknown {
         ? parseBlock(nextLine.indent)
         : null;
     }
-    return parseYamlScalar(valRaw);
+    return parseYamlScalar(cleanedVal);
   };
 
   const parseBlock = (minIndent: number): unknown => {
@@ -421,8 +426,9 @@ export function yamlToJson(yamlText: string): unknown {
         const afterDash = cur.content.slice(1);
         const leadingAfterDash = afterDash.length - afterDash.trimStart().length;
         const rest = afterDash.trim();
+        const cleanedRest = stripYamlInlineComment(rest).trim();
         idx += 1;
-        if (!rest) {
+        if (!cleanedRest) {
           skipIgnored();
           arr.push(
             idx < lines.length && lines[idx].indent > seqIndent
@@ -436,12 +442,12 @@ export function yamlToJson(yamlText: string): unknown {
           arr.push(readBlockScalar(seqIndent, seqBlockHeader));
           continue;
         }
-        const colonIdx = findYamlKeyColon(rest);
+        const colonIdx = findYamlKeyColon(cleanedRest);
         if (colonIdx > 0) {
           // Inline object start inside sequence item: `- id: 1` (supports `-   id: 1` too)
           const obj: Record<string, unknown> = {};
-          const k = unquoteYamlKey(rest.slice(0, colonIdx));
-          const valRaw = rest.slice(colonIdx + 1).trim();
+          const k = unquoteYamlKey(cleanedRest.slice(0, colonIdx));
+          const valRaw = cleanedRest.slice(colonIdx + 1).trim();
           const itemIndent = seqIndent + 1 + Math.max(1, leadingAfterDash);
           obj[k] = parseValueAfterKey(itemIndent, valRaw);
           while (idx < lines.length) {

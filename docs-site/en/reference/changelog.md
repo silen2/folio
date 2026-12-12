@@ -2,6 +2,25 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.2 (2026-12-12)
+
+### 🎨 Experience & Polish
+- **Cross-Layer Contract Guardrails**: Added an automated `contracts.test.ts` suite verifying 100% alignment between frontend export extensions (including dynamic bindings) and Rust backend allowlists, rejection handling on every export call, `chooseDocumentFile` vs Rust `supported()` parity, Tauri CSP vs opt-in remote HTTPS `$schema` support, and `docs.yml` path triggers for shared `src/` imports.
+- **Main Menu & Column Manager Polish**: Added a zero-gap hover anchor bridge for the "Recent Workspaces" submenu so diagonal/horizontal pointer travel no longer collapses it; disabled misleading column renaming in headerless CSV mode and scoped `Escape` inside `CsvColumnsModal` header inputs so it reverts drafts locally without closing the modal.
+
+### 🐛 Bug Fixes
+- **Security Hardening & Rust Backend**:
+  - Sandboxed local JSON `$schema` resolution (blocking UNC shares, absolute paths, `file://`, percent-encoded escapes, and workspace traversal) and enforced supported text extensions in Rust `read_text_file`, closing arbitrary file read and Windows NTLMv2 leak vectors.
+  - Updated Tauri CSP `connect-src` to allow opt-in HTTPS remote `$schema` fetching; added `.yaml`, `.yml`, and `.java` to Rust `export_text_file` allowlist and added `.catch()` error notifications to all export calls in `JsonEditor` and `JsonTreeView`.
+  - Blocked symlink / dangling-symlink escapes and overwrites across `save_workspace_image`, `create_workspace_entry` (`create_new`), `resolve_workspace_path`, `copy_image_to_workspace_assets`, and `rename_workspace_entry`; rejected trailing dots and Windows reserved DOS device names (`CON`/`NUL`/`COM1`–`COM9`/`LPT1`–`LPT9`) in `valid_entry_name`, and fixed Unicode case-only renames (`café.md` → `CAFÉ.md`).
+  - Normalized external URLs with WHATWG `Url::parse` (Punycode IDN hosts + UTF-8 percent-encoded paths/spaces) so Windows `rundll32` no longer mangles Unicode links; fixed UTF-16LE/BE double BOM sniffing (`decode_without_bom_handling`), atomic temp file handle release before `fs::rename` with PID+counter unique names, UTF-8 BOM stripping in `.gitignore`, and watcher `.gitignore` filtering inside ignored directories plus non-blocking `stop_flag` shutdown outside the mutex.
+- **Core State, CSV, JSON, YAML & Demo Fixes**:
+  - Updated `tabsRef.current` synchronously before `setTabs` to eliminate React 18 deferred-updater races in `Ctrl+S` CSV Formula Bar flushes, concurrent save dedup, and Windows case-insensitive tab activation; fixed the optimistic CSV cache key mismatch for auto-detected `≥200 KB` CSV files.
+  - Fixed multi-row paste order on sorted CSV grids, cleared AG Grid filter/sort/selection on Excel sheet switch, enabled `maxNumConditions: 3` so Group By `∅ (NULL / Empty)` retains `\\N` rows, and synchronized hidden column keys across delete/move/split/merge plus Undo/Redo.
+  - Fixed YAML inline `#` comments on mapping keys/sequence items and leading-space array multiline indentation round-trips, JSON Schema autocomplete forward-scan quote parity (including unclosed strings before newlines), nullable nested schema merging (`properties`/`items`/`required`) in `generateJsonSchemaFromSample`, `demoWorkspace` folder rename & non-empty folder deletion, mixed Windows `\\?\` verbatim slicing in `rewriteMovedPath`, `docs.yml` shared `src/lib/` paths, and deterministic SSR `toLocaleString("en-US")` in `ThemeWidthPreview`.
+
+---
+
 ## v0.13.1 (2026-12-12)
 
 ### 🎨 Experience & Polish

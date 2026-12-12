@@ -41,6 +41,8 @@ import { formatJsonPath, JsonTreeView } from "./editors/JsonTreeView";
 import { JsonEditor } from "./editors/JsonEditor";
 import { SplitCompareView } from "./editors/SplitCompareView";
 import { CsvEditor } from "./editors/CsvEditor";
+import { CsvColumnsModal } from "./editors/CsvWorkbenchOverlays";
+import { MainMenu } from "./chrome/MainMenu";
 import { parseCsvTable } from "../lib/csv";
 import type { AgGridReact } from "ag-grid-react";
 import type { CsvGridRow } from "../types/workspace";
@@ -1090,5 +1092,70 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     expect(diffTable).toHaveTextContent("Hello");
     expect(diffTable).toHaveTextContent("Hi there");
     expect(screen.getByText(/新增列：ja/)).toBeInTheDocument();
+  });
+
+  it("reverts CsvColumnsModal header draft on Escape without closing, disables headerless rename, and renders MainMenu hover bridge", () => {
+    const tbl = parseCsvTable("id,name\n1,Alice", true, "zh-CN");
+    const onChangeTable = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender, unmount } = render(
+      <CsvColumnsModal
+        table={tbl}
+        hasHeader={true}
+        hiddenColKeys={new Set()}
+        freezeCount={0}
+        onChangeTable={onChangeTable}
+        onToggleHiddenCol={vi.fn()}
+        onChangeFreezeCount={vi.fn()}
+        onClose={onClose}
+        t={t}
+      />,
+    );
+
+    const nameInput = screen.getByLabelText("name") as HTMLInputElement;
+    nameInput.focus();
+    fireEvent.change(nameInput, { target: { value: "renamed_draft" } });
+    expect(nameInput.value).toBe("renamed_draft");
+
+    // Pressing Escape inside header input must revert draft locally WITHOUT closing modal or committing on blur
+    fireEvent.keyDown(nameInput, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onChangeTable).not.toHaveBeenCalled();
+    expect(nameInput.value).toBe("name");
+
+    // Headerless CSV disables header renaming inputs cleanly
+    rerender(
+      <CsvColumnsModal
+        table={tbl}
+        hasHeader={false}
+        hiddenColKeys={new Set()}
+        freezeCount={0}
+        onChangeTable={onChangeTable}
+        onToggleHiddenCol={vi.fn()}
+        onChangeFreezeCount={vi.fn()}
+        onClose={onClose}
+        t={t}
+      />,
+    );
+    expect(screen.getByLabelText("name")).toBeDisabled();
+    unmount();
+
+    // MainMenu wraps submenu inside hover-bridged .menu-submenu-anchor inside .menu-submenu-item
+    const { container } = render(
+      <MainMenu
+        hasWorkspace={true}
+        recentFolders={["D:\\Docs\\ProjectA"]}
+        onNewEntry={vi.fn()}
+        onOpenFolder={vi.fn()}
+        onOpenFolderNewWindow={vi.fn()}
+        onOpenRecent={vi.fn()}
+        onReturnWelcome={vi.fn()}
+        onOpenSettings={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "最近的工作区" }));
+    expect(container.querySelector(".menu-submenu-item .menu-submenu-anchor .menu-submenu")).not.toBeNull();
   });
 });

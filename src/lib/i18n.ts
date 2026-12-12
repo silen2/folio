@@ -1135,6 +1135,8 @@ const enUS: Record<string, string> = {
   "最大": "Max",
   "目标节点不存在：{id}": "Target node not found: {id}",
   "当前对话节点已不存在，请返回上一步或重头开始": "Current dialogue node no longer exists; go back or restart",
+  "无表头模式（自动命名）": "Headerless mode (auto-named)",
+  "当前无表头模式，请先开启首行表头后再重命名列": "Headerless mode active; enable Header Row first to rename columns",
 };
 
 export const LOCALE_DICTIONARIES: Record<Exclude<Locale, "zh-CN">, Record<string, string>> = {

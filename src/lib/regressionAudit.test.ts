@@ -10,6 +10,7 @@ import {
   relativePosixPath,
   resolveWorkspaceAssetPath,
   resolveWorkspaceLink,
+  rewriteMovedPath,
 } from "./paths";
 import { isTabDirty } from "./tabs";
 import { parseGodotBbcode, validateGodotBbcodeTags } from "./bbcode";
@@ -32,7 +33,9 @@ import { jsonToYaml, yamlToJson } from "./jsonConversions";
 import { coerceEditedTableValue } from "./jsonTable";
 import { generateJavaFromJson } from "./javaJsonTools";
 import {
+  getJsonSchemaCompletions,
   indexJsonSourceLocations,
+  resolveLocalSchemaPath,
   resolveSchemaAtPath,
   type JsonSchemaObject,
 } from "./jsonSchema";
@@ -92,10 +95,23 @@ import {
   analyzeLocalizationCsv,
   batchReplaceCsvCells,
   computeCsvTableDiff,
+  deleteCsvColumn,
   exportCsvToJson,
   exportCsvToSqlInsert,
   exportCsvToSqlUpdate,
+  moveCsvColumn,
+  normalizePositionalCsvTable,
+  remapHiddenColumnKeys,
+  splitCsvColumn,
 } from "./csvWorkbench";
+import {
+  DEMO_WORKSPACE_ROOT,
+  demoCreateEntry,
+  demoDeleteEntry,
+  demoRenameEntry,
+  demoScanWorkspace,
+  demoWriteFile,
+} from "./demoWorkspace";
 import {
   applyRichTextPresetHtml,
   buildStandaloneHtmlDocument,
@@ -661,5 +677,146 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(jpUnicode.found).toBe(true);
     expect(jpUnicode.value).toBe("Folio");
     expect(jpUnicode.matchCount).toBe(1);
+  });
+
+  it("verifies Round-4 fixes (Schema sandbox, YAML comments/indent, autocomplete forward scan, nullable schema merge, CSV col remap, demo folders)", () => {
+    // 1. resolveLocalSchemaPath allows relative workspace paths & blocks UNC / absolute / traversal / percent-encoded escapes
+    expect(
+      resolveLocalSchemaPath("./item.schema.json", "D:\\ws", "D:\\ws\\data\\items.json"),
+    ).toBe("D:\\ws\\data\\item.schema.json");
+    expect(
+      resolveLocalSchemaPath("../schemas/item.schema.json", "D:\\ws", "D:\\ws\\data\\items.json"),
+    ).toBe("D:\\ws\\schemas\\item.schema.json");
+    expect(resolveLocalSchemaPath("//attacker/share/x.json", "D:\\ws", "D:\\ws\\a.json")).toBeNull();
+    expect(resolveLocalSchemaPath("\\\\attacker\\share\\x.json", "D:\\ws", "D:\\ws\\a.json")).toBeNull();
+    expect(resolveLocalSchemaPath("%2f%2fattacker/share/x.json", "D:\\ws", "D:\\ws\\a.json")).toBeNull();
+    expect(resolveLocalSchemaPath("C:\\Windows\\win.ini", "D:\\ws", "D:\\ws\\a.json")).toBeNull();
+    expect(resolveLocalSchemaPath("/etc/passwd", "/ws", "/ws/a.json")).toBeNull();
+    expect(resolveLocalSchemaPath("file:///etc/passwd", "/ws", "/ws/a.json")).toBeNull();
+    expect(resolveLocalSchemaPath("../../outside.json", "D:\\ws", "D:\\ws\\sub\\a.json")).toBeNull();
+    // Standalone file (no workspaceRoot) is bounded to its own directory
+    expect(resolveLocalSchemaPath("./local.schema.json", undefined, "D:\\solo\\a.json")).toBe(
+      "D:\\solo\\local.schema.json",
+    );
+    expect(resolveLocalSchemaPath("../secret.json", undefined, "D:\\solo\\a.json")).toBeNull();
+
+    // 2. YAML inline comments on mapping keys & sequence items + array leading-space multiline roundtrip
+    const yamlWithComments = [
+      "server: # HTTP config",
+      "  port: 8080 # port",
+      "logging: # log config",
+      "  level: INFO",
+      "items:",
+      "  - # first item",
+      "    name: 'it''s # fine' # trailing comment",
+    ].join("\n");
+    expect(yamlToJson(yamlWithComments)).toEqual({
+      server: { port: 8080 },
+      logging: { level: "INFO" },
+      items: [{ name: "it's # fine" }],
+    });
+
+    const leadingSpaceArray = ["  indented\nplain", "normal"];
+    expect(yamlToJson(jsonToYaml(leadingSpaceArray))).toEqual(leadingSpaceArray);
+    const nestedLeadingSpace = { notes: ["  indented\nplain"] };
+    expect(yamlToJson(jsonToYaml(nestedLeadingSpace))).toEqual(nestedLeadingSpace);
+
+    // 3. JSON Schema autocomplete forward-scan handles cursor inside key quotes without flipping parity
+    const schema: JsonSchemaObject = {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        age: { type: "integer" },
+        role: { type: "string" },
+      },
+    };
+    const jsonText = '{"na": "alice", "age": 30}';
+    const cursorInKey = jsonText.indexOf("na") + 2;
+    const keyCompletions = getJsonSchemaCompletions(jsonText, cursorInKey, schema);
+    const labels = (keyCompletions?.items ?? []).map((c) => c.label);
+    expect(labels).toContain("name");
+    expect(labels).not.toContain("age");
+
+    // Unclosed key string before newline must not flip quote parity for subsequent lines
+    const unclosedJson = '{\n  "n\n  "age": 30,\n  "role": "admin"\n}';
+    const unclosedCursor = unclosedJson.indexOf('"n') + 2;
+    const unclosedLabels = (getJsonSchemaCompletions(unclosedJson, unclosedCursor, schema)?.items ?? []).map(
+      (c) => c.label,
+    );
+    expect(unclosedLabels).toContain("name");
+    expect(unclosedLabels).not.toContain("age");
+    expect(unclosedLabels).not.toContain("role");
+
+    // 4. generateJsonSchemaFromSample preserves properties & items when merging already-nullable schemas
+    //    and never promotes optional keys from 0-required inner schemas back to required
+    const nestedNullableSample = [
+      { meta: { id: 1, tag: "a" }, tags: [["x"], null] },
+      { meta: null, tags: [null, ["y"]] },
+      { meta: { id: 2 }, tags: [["z"]] },
+    ];
+    const generated = JSON.parse(generateJsonSchemaFromSample(nestedNullableSample)) as {
+      items: {
+        properties: {
+          meta: { type: string[]; properties?: Record<string, unknown>; required?: string[] };
+          tags: { type: string; items: { type: string[]; items?: { type: string } } };
+        };
+      };
+    };
+    expect(generated.items.properties.meta.type).toContain("object");
+    expect(generated.items.properties.meta.type).toContain("null");
+    expect(generated.items.properties.meta.properties).toHaveProperty("id");
+    expect(generated.items.properties.meta.properties).toHaveProperty("tag");
+    expect(generated.items.properties.meta.required).toEqual(["id"]);
+    expect(generated.items.properties.tags.items.type).toContain("array");
+    expect(generated.items.properties.tags.items.items).toEqual({ type: "string" });
+
+    const disjointNested = JSON.parse(
+      generateJsonSchemaFromSample([[{ a: 1 }, { b: 2 }], [{ a: 3 }, { b: 4 }]]),
+    ) as { items: { items: { required?: string[] } } };
+    expect(disjointNested.items.items.required).toBeUndefined();
+
+    // 5. CSV hidden column key remapping stays aligned across delete / move / split
+    const baseTbl = parseCsvTable("A,B,C\n1,2,3", true, "zh-CN");
+    // Hide A (column_0), then delete A -> B becomes column_0 and must NOT be hidden!
+    const afterDelA = normalizePositionalCsvTable(deleteCsvColumn(baseTbl, "column_0"));
+    expect([...remapHiddenColumnKeys(new Set(["column_0"]), afterDelA.oldToNewKey)]).toEqual([]);
+    // Hide C (column_2), delete B (column_1) -> C shifts to column_1 and stays hidden
+    const afterDelB = normalizePositionalCsvTable(deleteCsvColumn(baseTbl, "column_1"));
+    expect([...remapHiddenColumnKeys(new Set(["column_2"]), afterDelB.oldToNewKey)]).toEqual(["column_1"]);
+    // Hide A (column_0), move A to index 1 -> A shifts to column_1 and stays hidden
+    const afterMoveA = normalizePositionalCsvTable(moveCsvColumn(baseTbl, 0, 1));
+    expect([...remapHiddenColumnKeys(new Set(["column_0"]), afterMoveA.oldToNewKey)]).toEqual(["column_1"]);
+    // Hide B (column_1), split A (column_0) -> B shifts to column_3 and stays hidden
+    const afterSplitA = normalizePositionalCsvTable(splitCsvColumn(baseTbl, "column_0", "-"));
+    expect([...remapHiddenColumnKeys(new Set(["column_1"]), afterSplitA.oldToNewKey)]).toEqual(["column_3"]);
+
+    // 6. demoWorkspace directory rename & non-empty directory delete do not resurrect children
+    const testDir = `${DEMO_WORKSPACE_ROOT}\\round4_folder`;
+    const testChild = `${testDir}\\child.md`;
+    demoCreateEntry(testDir, true);
+    demoWriteFile(testChild, "# hi");
+    const renamedDir = demoRenameEntry(testDir, "round4_moved");
+    expect(renamedDir).toBe(`${DEMO_WORKSPACE_ROOT}\\round4_moved`);
+    const treeAfterRename = demoScanWorkspace(["md", "json", "csv", "text"]);
+    expect(treeAfterRename.some((n) => n.name === "round4_folder")).toBe(false);
+    const movedNode = treeAfterRename.find((n) => n.name === "round4_moved");
+    expect(movedNode?.children?.some((c) => c.name === "child.md")).toBe(true);
+
+    demoDeleteEntry(renamedDir);
+    const treeAfterDelete = demoScanWorkspace(["md", "json", "csv", "text"]);
+    expect(treeAfterDelete.some((n) => n.name === "round4_moved")).toBe(false);
+
+    // Non-existent path rename must NOT create a phantom folder
+    demoRenameEntry(`${DEMO_WORKSPACE_ROOT}\\ghost_missing.md`, "phantom_dir.md");
+    const treeAfterGhost = demoScanWorkspace(["md", "json", "csv", "text"]);
+    expect(treeAfterGhost.some((n) => n.name === "phantom_dir.md")).toBe(false);
+
+    // rewriteMovedPath handles mixed Windows verbatim prefixes (\\?\) cleanly
+    expect(
+      rewriteMovedPath("D:\\ws\\dir\\a.md", "\\\\?\\D:\\ws\\dir", "\\\\?\\D:\\ws\\newdir", true),
+    ).toBe("\\\\?\\D:\\ws\\newdir\\a.md");
+    expect(
+      rewriteMovedPath("\\\\?\\D:\\ws\\dir\\a.md", "D:\\ws\\dir", "D:\\ws\\newdir", true),
+    ).toBe("D:\\ws\\newdir\\a.md");
   });
 });

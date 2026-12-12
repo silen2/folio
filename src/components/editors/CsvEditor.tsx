@@ -69,7 +69,9 @@ import {
   isMostlyNumericColumn,
   isSqlNullCell,
   loadCsvColumnWidths,
+  normalizePositionalCsvTable,
   parseExcelClipboardMatrix,
+  remapHiddenColumnKeys,
   saveCsvColumnWidths,
   serializeRowsToTsv,
   type CsvCellPatch,
@@ -293,7 +295,11 @@ export function CsvEditor({
     setReverseRefs(null);
     setRefPopover(null);
     setSavedColWidths(loadCsvColumnWidths(widthStorageKey));
-  }, [activeXlsxSheet, fileName, widthStorageKey]);
+    const api = gridRef.current?.api;
+    api?.setFilterModel?.(null);
+    api?.applyColumnState?.({ defaultState: { sort: null } });
+    api?.deselectAll?.();
+  }, [activeXlsxSheet, fileName, gridRef, widthStorageKey]);
 
   const focusedCellRecord = useMemo(() => {
     if (!focusedCell) return null;
@@ -312,9 +318,35 @@ export function CsvEditor({
 
   const tableRef = useRef(table);
   tableRef.current = table;
+  const hiddenColKeysRef = useRef(hiddenColKeys);
+  hiddenColKeysRef.current = hiddenColKeys;
 
   const commitTableMutation = useCallback(
     (nextTable: CsvTable, recordHistory = true, cellPatches?: CsvCellPatch[]) => {
+      const keysChanged =
+        nextTable.keys.length !== table.keys.length ||
+        nextTable.keys.some((k, idx) => k !== table.keys[idx]);
+      const normalized = keysChanged
+        ? normalizePositionalCsvTable(nextTable)
+        : { table: nextTable, oldToNewKey: null as Map<string, string> | null, remapped: false };
+      const finalTable = normalized.table;
+      let colKeyMapEntries: Array<[string, string]> | undefined;
+      let removedHiddenKeys: string[] | undefined;
+
+      if (keysChanged && normalized.oldToNewKey) {
+        const keyMap = normalized.oldToNewKey;
+        colKeyMapEntries = Array.from(keyMap.entries());
+        removedHiddenKeys = Array.from(hiddenColKeysRef.current).filter((k) => !keyMap.has(k));
+        setHiddenColKeys((prev) => (prev.size === 0 ? prev : remapHiddenColumnKeys(prev, keyMap)));
+        setSelectedColKey((prev) => keyMap.get(prev) ?? finalTable.keys[0] ?? "column_0");
+        setFocusedCell((prev) => {
+          if (!prev) return prev;
+          const mapped = keyMap.get(prev.colKey);
+          if (!mapped) return null;
+          return mapped === prev.colKey ? prev : { ...prev, colKey: mapped };
+        });
+      }
+
       if (recordHistory) {
         if (cellPatches && cellPatches.length > 0) {
           undoStackRef.current = [
@@ -326,7 +358,15 @@ export function CsvEditor({
         } else if (!(fastMode && table.rows.length > 50_000)) {
           undoStackRef.current = [
             ...undoStackRef.current.slice(-19),
-            { kind: "snapshot", before: cloneCsvTable(table), after: cloneCsvTable(nextTable) },
+            {
+              kind: "snapshot",
+              before: cloneCsvTable(table),
+              after: cloneCsvTable(finalTable),
+              ...(colKeyMapEntries ? { colKeyMap: colKeyMapEntries } : {}),
+              ...(removedHiddenKeys && removedHiddenKeys.length > 0
+                ? { removedHiddenKeys }
+                : {}),
+            },
           ];
           redoStackRef.current = [];
           setHistoryVersion((v) => v + 1);
@@ -338,9 +378,9 @@ export function CsvEditor({
         }
       }
       if (onChangeTable) {
-        onChangeTable(nextTable);
+        onChangeTable(finalTable);
       } else {
-        onRowsChange(nextTable.rows);
+        onRowsChange(finalTable.rows);
       }
     },
     [fastMode, onChangeTable, onRowsChange, table],
@@ -498,6 +538,27 @@ export function CsvEditor({
     redoStackRef.current.push(entry);
     setHistoryVersion((v) => v + 1);
     const prev = applyCsvHistoryEntry(table, entry, "undo");
+    if (entry.kind === "snapshot" && entry.colKeyMap) {
+      const beforeKeySet = new Set(entry.before.keys);
+      const newToOld = new Map<string, string>();
+      for (const [oldKey, newKey] of entry.colKeyMap) {
+        if (beforeKeySet.has(oldKey)) newToOld.set(newKey, oldKey);
+      }
+      setHiddenColKeys((curr) => {
+        const next = remapHiddenColumnKeys(curr, newToOld);
+        for (const restored of entry.removedHiddenKeys ?? []) {
+          if (beforeKeySet.has(restored)) next.add(restored);
+        }
+        return next;
+      });
+      setSelectedColKey((curr) => newToOld.get(curr) ?? prev.keys[0] ?? "column_0");
+      setFocusedCell((curr) => {
+        if (!curr) return curr;
+        const mapped = newToOld.get(curr.colKey);
+        if (!mapped) return null;
+        return mapped === curr.colKey ? curr : { ...curr, colKey: mapped };
+      });
+    }
     if (onChangeTable) {
       onChangeTable(prev);
     } else {
@@ -511,6 +572,17 @@ export function CsvEditor({
     undoStackRef.current.push(entry);
     setHistoryVersion((v) => v + 1);
     const next = applyCsvHistoryEntry(table, entry, "redo");
+    if (entry.kind === "snapshot" && entry.colKeyMap) {
+      const oldToNew = new Map<string, string>(entry.colKeyMap);
+      setHiddenColKeys((curr) => (curr.size === 0 ? curr : remapHiddenColumnKeys(curr, oldToNew)));
+      setSelectedColKey((curr) => oldToNew.get(curr) ?? next.keys[0] ?? "column_0");
+      setFocusedCell((curr) => {
+        if (!curr) return curr;
+        const mapped = oldToNew.get(curr.colKey);
+        if (!mapped) return null;
+        return mapped === curr.colKey ? curr : { ...curr, colKey: mapped };
+      });
+    }
     if (onChangeTable) {
       onChangeTable(next);
     } else {
@@ -615,7 +687,8 @@ export function CsvEditor({
   useEffect(() => {
     const api = gridRef.current?.api;
     const hasGridFilter = Boolean(quickFilter.trim()) || Boolean(api?.isAnyFilterPresent?.());
-    if (!api || !hasGridFilter) {
+    const hasGridSort = Boolean(api?.getColumnState?.().some((col) => Boolean(col.sort)));
+    if (!api || (!hasGridFilter && !hasGridSort)) {
       setDisplayedRows(filteredTableRows);
     }
   }, [filteredTableRows, gridRef, quickFilter]);
@@ -738,6 +811,7 @@ export function CsvEditor({
         editable: true,
         sortable: true,
         filter: true,
+        filterParams: { maxNumConditions: 3 },
         resizable: true,
         wrapText: wrapCells,
         autoHeight: wrapCells,
@@ -1104,9 +1178,26 @@ export function CsvEditor({
     if (matrix.length === 0) return;
     event.preventDefault();
 
-    // When unfiltered and all columns visible, use full matrix paste helper directly
-    const isFilteredOrHidden =
-      displayedRows.length !== table.rows.length || visibleColKeys.length !== table.keys.length;
+    // Query live AG Grid row order (reflects active sort & filters), falling back to displayedRows
+    const liveDisplayedRows = (() => {
+      const api = gridRef.current?.api;
+      if (api && typeof api.forEachNodeAfterFilterAndSort === "function") {
+        const live: CsvGridRow[] = [];
+        api.forEachNodeAfterFilterAndSort((node) => {
+          if (node.data) live.push(node.data);
+        });
+        if (live.length > 0 || Boolean(quickFilter.trim()) || Boolean(api.isAnyFilterPresent?.())) {
+          return live;
+        }
+      }
+      return displayedRows;
+    })();
+
+    // When unfiltered, unsorted, and all columns visible, use full matrix paste helper directly
+    const isRowOrderAligned =
+      liveDisplayedRows.length === table.rows.length &&
+      liveDisplayedRows.every((row, idx) => row.__rowId === table.rows[idx]?.__rowId);
+    const isFilteredOrHidden = !isRowOrderAligned || visibleColKeys.length !== table.keys.length;
 
     if (!isFilteredOrHidden) {
       let startRow = table.rows.length;
@@ -1124,10 +1215,10 @@ export function CsvEditor({
       return;
     }
 
-    // Filtered/hidden view: apply strictly to visible rows & visible columns in displayed order
+    // Filtered/sorted/hidden view: apply strictly to visible rows & visible columns in displayed order
     const startVisRow = focusedCell
-      ? displayedRows.findIndex((r) => r.__rowId === focusedCell.rowId)
-      : displayedRows.length;
+      ? liveDisplayedRows.findIndex((r) => r.__rowId === focusedCell.rowId)
+      : liveDisplayedRows.length;
     if (focusedCell && startVisRow < 0) return;
     const startVisCol = focusedCell ? Math.max(0, visibleColKeys.indexOf(focusedCell.colKey)) : 0;
     const rowIdxById = new Map<string, number>();
@@ -1137,7 +1228,7 @@ export function CsvEditor({
 
     for (let r = 0; r < matrix.length; r += 1) {
       const pasteRow = matrix[r];
-      const visRow = displayedRows[startVisRow + r];
+      const visRow = liveDisplayedRows[startVisRow + r];
       let targetRow: CsvGridRow;
       if (visRow) {
         const rawIdx = rowIdxById.get(visRow.__rowId);
@@ -2209,6 +2300,7 @@ export function CsvEditor({
       {columnsModalOpen && (
         <CsvColumnsModal
           table={table}
+          hasHeader={hasHeader}
           hiddenColKeys={hiddenColKeys}
           freezeCount={freezeCount}
           onChangeTable={(next) => commitTableMutation(next)}

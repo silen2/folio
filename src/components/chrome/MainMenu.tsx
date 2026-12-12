@@ -75,40 +75,44 @@ export function MainMenu({
         <span className="menu-item-label">{t("在新窗口中打开文件夹…")}</span>
       </button>
 
-      <button
-        type="button"
-        className="menu-item"
-        role="menuitem"
-        aria-expanded={recentOpen}
-        onClick={() => setRecentOpen((open) => !open)}
-        onMouseEnter={() => setRecentOpen(true)}
-      >
-        <span className="menu-item-icon"><Clock size={15} strokeWidth={1.85} /></span>
-        <span className="menu-item-label">{t("最近的工作区")}</span>
-        <ChevronRight size={14} strokeWidth={1.85} />
-      </button>
+      <div className="menu-submenu-item">
+        <button
+          type="button"
+          className="menu-item"
+          role="menuitem"
+          aria-expanded={recentOpen}
+          onClick={() => setRecentOpen((open) => !open)}
+          onMouseEnter={() => setRecentOpen(true)}
+        >
+          <span className="menu-item-icon"><Clock size={15} strokeWidth={1.85} /></span>
+          <span className="menu-item-label">{t("最近的工作区")}</span>
+          <ChevronRight size={14} strokeWidth={1.85} />
+        </button>
 
-      {recentOpen && (
-        <div className="menu-submenu" role="menu">
-          {recentFolders.length > 0 ? (
-            recentFolders.map((folder) => (
-              <button
-                key={folder}
-                type="button"
-                className="menu-recent-item"
-                role="menuitem"
-                title={folder}
-                onClick={() => onOpenRecent(folder)}
-              >
-                <strong>{baseName(folder)}</strong>
-                <span>{folder}</span>
-              </button>
-            ))
-          ) : (
-            <div className="menu-empty">{t("暂无最近工作区")}</div>
-          )}
-        </div>
-      )}
+        {recentOpen && (
+          <div className="menu-submenu-anchor">
+            <div className="menu-submenu" role="menu">
+              {recentFolders.length > 0 ? (
+                recentFolders.map((folder) => (
+                  <button
+                    key={folder}
+                    type="button"
+                    className="menu-recent-item"
+                    role="menuitem"
+                    title={folder}
+                    onClick={() => onOpenRecent(folder)}
+                  >
+                    <strong>{baseName(folder)}</strong>
+                    <span>{folder}</span>
+                  </button>
+                ))
+              ) : (
+                <div className="menu-empty">{t("暂无最近工作区")}</div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       {hasWorkspace && (
         <>

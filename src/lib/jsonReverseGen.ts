@@ -58,15 +58,18 @@ function mergeSchemas(schemas: SchemaNode[]): SchemaNode {
   const objectSamples: SchemaNode[] = [];
   const arrayItemSchemas: SchemaNode[] = [];
 
+  const schemaIncludesType = (s: SchemaNode, target: string): boolean =>
+    s.type === target || (Array.isArray(s.type) && s.type.includes(target));
+
   for (const s of schemas) {
     if (typeof s.type === "string") types.add(s.type);
     else if (Array.isArray(s.type)) {
       for (const t of s.type) if (typeof t === "string") types.add(t);
     }
-    if (s.type === "object" && isPlainRecord(s.properties)) {
+    if (schemaIncludesType(s, "object") && isPlainRecord(s.properties)) {
       objectSamples.push(s);
     }
-    if (s.type === "array" && isPlainRecord(s.items)) {
+    if (schemaIncludesType(s, "array") && isPlainRecord(s.items)) {
       arrayItemSchemas.push(s.items);
     }
   }
@@ -84,8 +87,15 @@ function mergeSchemas(schemas: SchemaNode[]): SchemaNode {
     const keyCounts = new Map<string, number>();
     for (const sample of objectSamples) {
       const props = sample.properties as Record<string, SchemaNode>;
+      const reqSet = new Set(
+        Array.isArray(sample.required)
+          ? sample.required.filter((r): r is string => typeof r === "string")
+          : [],
+      );
       for (const [k, v] of Object.entries(props)) {
-        keyCounts.set(k, (keyCounts.get(k) ?? 0) + 1);
+        if (reqSet.has(k)) {
+          keyCounts.set(k, (keyCounts.get(k) ?? 0) + 1);
+        }
         const list = keySchemas.get(k);
         if (list) list.push(v);
         else keySchemas.set(k, [v]);

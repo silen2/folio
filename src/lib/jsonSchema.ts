@@ -1,5 +1,10 @@
 import type { FileNode } from "../types/workspace";
-import { normalizePathKey, resolveWorkspaceLink } from "./paths";
+import {
+  isPathInsideWorkspace,
+  normalizePathKey,
+  parentDir,
+  resolveWorkspaceLink,
+} from "./paths";
 import { isPlainObject } from "./jsonShared";
 
 export interface JsonSchemaObject {
@@ -780,18 +785,38 @@ export function isRemoteSchemaRef(schemaRef: string): boolean {
 
 export function resolveLocalSchemaPath(
   schemaRef: string,
-  _workspaceRoot?: string,
+  workspaceRoot?: string,
   currentFilePath?: string,
 ): string | null {
   const trimmed = schemaRef.trim();
   if (!trimmed || isRemoteSchemaRef(trimmed)) return null;
-  if (/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("/")) {
-    return trimmed;
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed.split(/[?#]/)[0]);
+  } catch {
+    decoded = trimmed;
   }
-  if (currentFilePath) {
-    return resolveWorkspaceLink(currentFilePath, trimmed);
+  const isDisallowedRef = (candidate: string) =>
+    candidate.startsWith("//") ||
+    candidate.startsWith("\\\\") ||
+    /^[A-Za-z]:[\\/]/.test(candidate) ||
+    candidate.startsWith("/") ||
+    candidate.startsWith("\\") ||
+    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(candidate);
+  if (isDisallowedRef(trimmed) || isDisallowedRef(decoded)) {
+    return null;
   }
-  return null;
+  if (!currentFilePath) return null;
+  const resolved = resolveWorkspaceLink(currentFilePath, trimmed);
+  if (!resolved) return null;
+  const boundary =
+    workspaceRoot && isPathInsideWorkspace(workspaceRoot, currentFilePath)
+      ? workspaceRoot
+      : parentDir(currentFilePath);
+  if (!boundary || !isPathInsideWorkspace(boundary, resolved)) {
+    return null;
+  }
+  return resolved;
 }
 
 export function listWorkspaceSchemaFiles(nodes: FileNode[]): FileNode[] {
@@ -1073,18 +1098,23 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
   const existingKeys = new Set(top.existingKeys);
   if (top.kind === "object") {
     let depth = 0;
-    let scanStr = false;
-    let scanEsc = false;
-    let scanStart = -1;
+    let scanStr = inString;
+    let scanEsc = inString ? escaped : false;
+    let scanStart = inString ? stringStart : -1;
     let j = limit;
     while (j < rawJson.length && depth >= 0) {
       const c = rawJson[j];
       if (scanStr) {
-        if (scanEsc) scanEsc = false;
-        else if (c === "\\") scanEsc = true;
-        else if (c === '"') {
+        if (c === "\n" || c === "\r") {
           scanStr = false;
-          if (depth === 0) {
+          scanEsc = false;
+        } else if (scanEsc) {
+          scanEsc = false;
+        } else if (c === "\\") {
+          scanEsc = true;
+        } else if (c === '"') {
+          scanStr = false;
+          if (depth === 0 && !(inString && scanStart === stringStart)) {
             let k = j + 1;
             while (k < rawJson.length && /\s/.test(rawJson[k])) k += 1;
             if (rawJson[k] === ":") {
@@ -1092,6 +1122,15 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
             }
           }
         }
+      } else if (c === "/" && rawJson[j + 1] === "/") {
+        j += 2;
+        while (j < rawJson.length && rawJson[j] !== "\n") j += 1;
+        continue;
+      } else if (c === "/" && rawJson[j + 1] === "*") {
+        j += 2;
+        while (j + 1 < rawJson.length && !(rawJson[j] === "*" && rawJson[j + 1] === "/")) j += 1;
+        j = Math.min(rawJson.length, j + 2);
+        continue;
       } else if (c === '"') {
         scanStr = true;
         scanStart = j;

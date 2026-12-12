@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -52,6 +52,7 @@ import { GodotBbcodeView } from "./GodotDialogueOverlays";
 
 export interface CsvColumnsModalProps {
   table: CsvTable;
+  hasHeader?: boolean;
   hiddenColKeys: Set<string>;
   freezeCount: number;
   onChangeTable: (next: CsvTable) => void;
@@ -63,6 +64,7 @@ export interface CsvColumnsModalProps {
 
 export function CsvColumnsModal({
   table,
+  hasHeader = true,
   hiddenColKeys,
   freezeCount,
   onChangeTable,
@@ -74,8 +76,13 @@ export function CsvColumnsModal({
   const [newColName, setNewColName] = useState("");
   const [newColDefault, setNewColDefault] = useState("");
   const [headerDrafts, setHeaderDrafts] = useState<Record<string, string>>({});
+  const cancellingHeaderKeyRef = useRef<string | null>(null);
 
   const commitHeaderDraft = (colKey: string) => {
+    if (cancellingHeaderKeyRef.current === colKey) {
+      cancellingHeaderKeyRef.current = null;
+      return;
+    }
     const draft = headerDrafts[colKey];
     if (draft === undefined) return;
     setHeaderDrafts((prev) => {
@@ -83,6 +90,7 @@ export function CsvColumnsModal({
       delete next[colKey];
       return next;
     });
+    if (!hasHeader) return;
     const trimmed = draft.trim();
     const idx = table.keys.indexOf(colKey);
     if (trimmed && idx >= 0 && trimmed !== table.headers[idx]) {
@@ -138,8 +146,9 @@ export function CsvColumnsModal({
               <input
                 type="text"
                 className="csv-modal-input"
-                placeholder={t("新列名")}
-                value={newColName}
+                placeholder={hasHeader ? t("新列名") : t("无表头模式（自动命名）")}
+                disabled={!hasHeader}
+                value={hasHeader ? newColName : ""}
                 onChange={(e) => setNewColName(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") handleAddColumn();
@@ -182,6 +191,9 @@ export function CsvColumnsModal({
                       type="text"
                       className="csv-col-name-input"
                       aria-label={table.headers[idx]}
+                      disabled={!hasHeader}
+                      title={!hasHeader ? t("当前无表头模式，请先开启首行表头后再重命名列") : undefined}
+                      data-escape-scope="local"
                       value={headerDrafts[key] ?? table.headers[idx]}
                       onChange={(e) =>
                         setHeaderDrafts((prev) => ({ ...prev, [key]: e.target.value }))
@@ -192,11 +204,15 @@ export function CsvColumnsModal({
                           commitHeaderDraft(key);
                           (e.currentTarget as HTMLInputElement).blur();
                         } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancellingHeaderKeyRef.current = key;
                           setHeaderDrafts((prev) => {
                             const next = { ...prev };
                             delete next[key];
                             return next;
                           });
+                          (e.currentTarget as HTMLInputElement).blur();
                         }
                       }}
                     />

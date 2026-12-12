@@ -8,6 +8,8 @@ on:
       - "docs-site/**"
       - "CHANGELOG.md"
       - "package.json"
+      - "src/lib/jsonPath.ts"
+      - "src/lib/jsonShared.ts"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 

@@ -3,14 +3,39 @@ use serde::Serialize;
 use std::{
     collections::HashSet,
     env,
-    fs::{self, File},
+    fmt::Write as FmtWrite,
+    fs::{self, File, OpenOptions},
     io::Write,
     path::{Component, Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const MAX_TRAVERSAL_DEPTH: usize = 64;
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn next_temp_suffix() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{pid}-{nanos}-{seq}")
+}
+
+fn create_unique_temp_file(parent: &Path, prefix: &str) -> Result<(PathBuf, File), String> {
+    for _ in 0..8 {
+        let candidate = parent.join(format!("{prefix}{}.tmp", next_temp_suffix()));
+        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("Could not allocate a unique temporary file.".into())
+}
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct FileNode {
@@ -46,7 +71,7 @@ pub struct DecodedTextFile {
 pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
     let byte_len = bytes.len() as u64;
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        let (cow, _, _) = encoding_rs::UTF_8.decode(rest);
+        let (cow, _) = encoding_rs::UTF_8.decode_without_bom_handling(rest);
         return DecodedTextFile {
             content: cow.into_owned(),
             encoding: "utf-8-bom".into(),
@@ -54,7 +79,7 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         };
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        let (cow, _, _) = encoding_rs::UTF_16LE.decode(rest);
+        let (cow, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(rest);
         return DecodedTextFile {
             content: cow.into_owned(),
             encoding: "utf-16le".into(),
@@ -62,7 +87,7 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         };
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let (cow, _, _) = encoding_rs::UTF_16BE.decode(rest);
+        let (cow, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(rest);
         return DecodedTextFile {
             content: cow.into_owned(),
             encoding: "utf-16be".into(),
@@ -341,6 +366,9 @@ fn ensure_workspace_image_dir(root: &Path, dir: &Path) -> Result<PathBuf, String
         let mut cursor = dir;
         let mut missing_segments: Vec<String> = Vec::new();
         while !cursor.exists() {
+            if cursor.symlink_metadata().is_ok() {
+                return Err("Cannot operate on a broken symbolic link.".into());
+            }
             let dir_name = cursor
                 .file_name()
                 .ok_or("Invalid image directory name.")?
@@ -391,6 +419,11 @@ pub fn save_workspace_image_in_workspace(
     }
 
     let target = canonical_dir.join(file_name);
+    if let Ok(meta) = target.symlink_metadata() {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to overwrite a symbolic link.".into());
+        }
+    }
     fs::write(&target, &bytes).map_err(|error| error.to_string())?;
     Ok(strip_verbatim_prefix(&target))
 }
@@ -442,12 +475,17 @@ pub fn copy_image_to_workspace_assets_in_workspace(
         .canonicalize()
         .map_err(|error| error.to_string())?;
     if canonical_source.parent() == Some(canonical_dir.as_path()) {
-        return Ok(orig_name);
+        let canonical_name = canonical_source
+            .file_name()
+            .ok_or("Invalid source image name.")?
+            .to_string_lossy()
+            .into_owned();
+        return Ok(canonical_name);
     }
 
     let mut candidate_name = orig_name;
     let mut counter = 2u32;
-    while canonical_dir.join(&candidate_name).exists() {
+    while canonical_dir.join(&candidate_name).symlink_metadata().is_ok() {
         candidate_name = format!("{stem}-{counter}.{ext}");
         counter += 1;
     }
@@ -595,15 +633,13 @@ pub fn write_binary_file_in_workspace(
     let parent = canonical_path
         .parent()
         .ok_or("The file has no parent directory.")?;
-    let suffix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
-    let temporary = parent.join(format!(".folio-bin-{suffix}.tmp"));
+    let (temporary, file) = create_unique_temp_file(parent, ".folio-bin-")?;
     let result = (|| -> Result<(), String> {
-        let mut file = File::create(&temporary).map_err(|error| error.to_string())?;
-        file.write_all(&bytes).map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
+        {
+            let mut file = file;
+            file.write_all(&bytes).map_err(|error| error.to_string())?;
+            file.sync_all().map_err(|error| error.to_string())?;
+        }
         fs::rename(&temporary, &canonical_path).map_err(|error| error.to_string())?;
         Ok(())
     })();
@@ -658,10 +694,25 @@ pub fn export_text_file_to_path_with_encoding(
         .unwrap_or_default();
     if !matches!(
         ext.as_str(),
-        "html" | "htm" | "csv" | "tsv" | "md" | "txt" | "json" | "jsonl" | "jsonc" | "sql" | "svg" | "gd" | "ts"
+        "html"
+            | "htm"
+            | "csv"
+            | "tsv"
+            | "md"
+            | "txt"
+            | "json"
+            | "jsonl"
+            | "jsonc"
+            | "sql"
+            | "svg"
+            | "gd"
+            | "ts"
+            | "yaml"
+            | "yml"
+            | "java"
     ) {
         return Err(
-            "Export target must use a supported text extension (.html, .csv, .tsv, .md, .txt, .json, .jsonl, .sql, .svg, .gd, .ts)."
+            "Export target must use a supported text extension (.html, .csv, .tsv, .md, .txt, .json, .jsonl, .sql, .svg, .gd, .ts, .yaml, .yml, .java)."
                 .into(),
         );
     }
@@ -739,6 +790,19 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
     }
 }
 
+fn percent_encode_external_url(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for byte in url.as_bytes() {
+        match byte {
+            b' ' | b'"' | b'<' | b'>' | 0x80..=0xFF => {
+                let _ = write!(&mut out, "%{byte:02X}");
+            }
+            _ => out.push(*byte as char),
+        }
+    }
+    out
+}
+
 pub fn validate_external_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
     if trimmed.is_empty()
@@ -747,14 +811,15 @@ pub fn validate_external_url(url: &str) -> Result<String, String> {
     {
         return Err("Invalid external URL.".into());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("https://")
-        || lower.starts_with("http://")
-        || lower.starts_with("mailto:"))
-    {
+    let parsed = tauri::Url::parse(trimmed).map_err(|_| "Invalid external URL.".to_string())?;
+    if !matches!(parsed.scheme(), "https" | "http" | "mailto") {
         return Err("Only http://, https://, and mailto: links can be opened externally.".into());
     }
-    Ok(trimmed.to_string())
+    let encoded = percent_encode_external_url(parsed.as_str());
+    if encoded.len() > 4096 {
+        return Err("Invalid external URL.".into());
+    }
+    Ok(encoded)
 }
 
 #[tauri::command]
@@ -895,6 +960,12 @@ pub fn read_text_file_decoded(path: &Path) -> Result<DecodedTextFile, String> {
     if !path.is_file() {
         return Err("Target file does not exist.".into());
     }
+    if is_xlsx_file(path) || supported(path, &allowed_extensions()).is_none() {
+        return Err(
+            "Only supported text document formats (.md, .json, .csv, .tsv, .txt, .log, .ini, .cfg, .conf, .properties, .env, .sql) can be read as text."
+                .into(),
+        );
+    }
     let meta = path.metadata().map_err(|error| error.to_string())?;
     if meta.len() > MAX_TEXT_FILE_BYTES {
         return Err("File exceeds the 100 MB text reader limit.".into());
@@ -933,16 +1004,14 @@ pub fn write_text_file_in_workspace_with_encoding(
     }
     let bytes = encode_text_bytes(content, encoding)?;
     let parent = path.parent().ok_or("The file has no parent directory.")?;
-    let suffix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
-    let temporary = parent.join(format!(".folio-{suffix}.tmp"));
+    let (temporary, file) = create_unique_temp_file(parent, ".folio-")?;
     let result = (|| -> Result<(), String> {
-        let mut file = File::create(&temporary).map_err(|error| error.to_string())?;
-        file.write_all(&bytes)
-            .map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
+        {
+            let mut file = file;
+            file.write_all(&bytes)
+                .map_err(|error| error.to_string())?;
+            file.sync_all().map_err(|error| error.to_string())?;
+        }
         fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
         Ok(())
     })();
@@ -974,8 +1043,9 @@ fn allowed_extensions() -> Vec<String> {
 }
 fn resolve_workspace_path(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf), String> {
     let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let path = if path.exists() {
-        path.canonicalize().map_err(|error| error.to_string())?
+    let path = if path.symlink_metadata().is_ok() {
+        path.canonicalize()
+            .map_err(|_| "Cannot operate on a broken or external symbolic link.".to_string())?
     } else {
         let parent = path
             .parent()
@@ -992,16 +1062,46 @@ fn resolve_workspace_path(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf)
     }
     Ok((root, path))
 }
+fn is_windows_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
 fn valid_entry_name(name: &str) -> bool {
     let trimmed = name.trim();
     if trimmed.is_empty()
         || trimmed != name
         || name == "."
         || name == ".."
+        || name.ends_with('.')
         || name.contains('/')
         || name.contains('\\')
         || name.contains(':')
         || name.chars().any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"' | '|' | '?' | '*'))
+        || is_windows_reserved_device_name(name)
     {
         return false;
     }
@@ -1022,7 +1122,7 @@ pub fn create_workspace_entry_in_workspace(
         return Err("The name must not contain a path or invalid characters.".into());
     }
     let (_, path) = resolve_workspace_path(root, path)?;
-    if path.exists() {
+    if path.symlink_metadata().is_ok() {
         return Err("A file or folder with this name already exists.".into());
     }
     if is_dir {
@@ -1030,7 +1130,10 @@ pub fn create_workspace_entry_in_workspace(
     } else if is_xlsx_file(&path) || supported(&path, &allowed_extensions()).is_none() {
         Err("New files must use a supported format (.md, .json, .jsonl, .jsonc, .csv, .tsv, .txt, .log, .ini, .cfg, .conf, .properties, .env, or .sql).".into())
     } else {
-        File::create(&path)
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
             .and_then(|file| file.sync_all())
             .map_err(|error| error.to_string())
     }
@@ -1060,8 +1163,16 @@ pub fn rename_workspace_entry_in_workspace(
         return Ok(strip_verbatim_prefix(&path));
     }
     let target = parent.join(new_name);
-    let is_case_only_rename = current_name.eq_ignore_ascii_case(new_name);
-    if !is_case_only_rename && target.exists() {
+    let target_meta = target.symlink_metadata().ok();
+    let target_is_symlink = target_meta
+        .as_ref()
+        .is_some_and(|meta| meta.file_type().is_symlink());
+    let same_underlying_entry = !target_is_symlink
+        && target
+            .canonicalize()
+            .ok()
+            .is_some_and(|canon_target| canon_target == path);
+    if !same_underlying_entry && target_meta.is_some() {
         return Err("A file or folder with this name already exists.".into());
     }
     if path.is_file() {
@@ -1072,12 +1183,11 @@ pub fn rename_workspace_entry_in_workspace(
             return Err("Cannot change file extension between binary .xlsx and text formats.".into());
         }
     }
-    if is_case_only_rename {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_nanos();
-        let temp = parent.join(format!(".folio-rename-{suffix}.tmp"));
+    if same_underlying_entry {
+        let mut temp = parent.join(format!(".folio-rename-{}.tmp", next_temp_suffix()));
+        while temp.symlink_metadata().is_ok() {
+            temp = parent.join(format!(".folio-rename-{}.tmp", next_temp_suffix()));
+        }
         fs::rename(&path, &temp).map_err(|error| error.to_string())?;
         if let Err(err) = fs::rename(&temp, &target) {
             let _ = fs::rename(&temp, &path);
@@ -1877,6 +1987,93 @@ mod tests {
             .expect("spaced search");
         assert_eq!(exact_hits.len(), 1);
         assert_eq!(exact_hits[0].line, 2);
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn hardens_round4_exports_read_allowlist_utf16_bom_windows_names_and_urls() {
+        let root = fixture();
+
+        // 1. YAML & Java exports are allowed while dangerous binaries remain blocked
+        let yaml_target = root.join("application.yaml");
+        export_text_file_to_path(&yaml_target, "server:\n  port: 8080\n").expect("export yaml");
+        assert!(yaml_target.exists());
+        let yml_target = root.join("config.yml");
+        export_text_file_to_path(&yml_target, "enabled: true\n").expect("export yml");
+        assert!(yml_target.exists());
+        let java_target = root.join("User.java");
+        export_text_file_to_path(&java_target, "public class User {}\n").expect("export java");
+        assert!(java_target.exists());
+
+        // 2. read_text_file_decoded enforces supported text document extensions (blocks arbitrary binary/system reads)
+        let secret_key = root.join("id_rsa");
+        fs::write(&secret_key, "PRIVATE KEY").expect("write key");
+        assert!(read_text_file_decoded(&secret_key).is_err());
+        let exe_file = root.join("tool.exe");
+        fs::write(&exe_file, "MZ").expect("write exe");
+        assert!(read_text_file_decoded(&exe_file).is_err());
+        let xlsx_file = root.join("sheet.xlsx");
+        fs::write(&xlsx_file, "PK").expect("write xlsx");
+        assert!(read_text_file_decoded(&xlsx_file).is_err());
+        let env_file = root.join(".env.local");
+        fs::write(&env_file, "PORT=8080\n").expect("write env");
+        assert_eq!(read_text_file_decoded(&env_file).expect("read env").content, "PORT=8080\n");
+
+        // 3. valid_entry_name rejects trailing dots and Windows reserved DOS device names
+        assert!(!valid_entry_name("note."));
+        assert!(!valid_entry_name("folder."));
+        assert!(!valid_entry_name("CON"));
+        assert!(!valid_entry_name("con.md"));
+        assert!(!valid_entry_name("NUL.txt"));
+        assert!(!valid_entry_name("com1.json"));
+        assert!(!valid_entry_name("LPT9.csv"));
+        assert!(valid_entry_name("config.json"));
+        assert!(valid_entry_name("console.md"));
+        assert!(valid_entry_name(".env"));
+        assert!(valid_entry_name(".env.production"));
+
+        // 4. validate_external_url encodes IDN hostnames to Punycode and percent-encodes UTF-8 paths & spaces
+        assert_eq!(
+            validate_external_url("https://zh.wikipedia.org/wiki/星河").expect("zh url"),
+            "https://zh.wikipedia.org/wiki/%E6%98%9F%E6%B2%B3"
+        );
+        assert_eq!(
+            validate_external_url("https://例え.jp/路径").expect("idn url"),
+            "https://xn--r8jz45g.jp/%E8%B7%AF%E5%BE%84"
+        );
+        assert_eq!(
+            validate_external_url("https://example.com/a b?q=1&x=%20#top").expect("space url"),
+            "https://example.com/a%20b?q=1&x=%20#top"
+        );
+        assert_eq!(
+            validate_external_url("mailto:hi@example.com?subject=hello world").expect("mailto url"),
+            "mailto:hi@example.com?subject=hello%20world"
+        );
+
+        // 5. decode_text_bytes avoids BOM double-sniffing on UTF-16LE whose payload starts with EF BB BF ("믯겿")
+        let utf16_tricky = "\u{BBEF}\u{ACBF}";
+        let encoded_u16le = encode_text_bytes(utf16_tricky, Some("utf-16le")).expect("enc u16le");
+        assert_eq!(&encoded_u16le[2..5], &[0xEF, 0xBB, 0xBF]);
+        let decoded_u16le = decode_text_bytes(&encoded_u16le);
+        assert_eq!(decoded_u16le.encoding, "utf-16le");
+        assert_eq!(decoded_u16le.content, utf16_tricky);
+
+        // UTF-16BE preserves a literal leading U+FEFF inside content without double-stripping
+        let encoded_u16be = encode_text_bytes("\u{FEFF}hi", Some("utf-16be")).expect("enc u16be");
+        let decoded_u16be = decode_text_bytes(&encoded_u16be);
+        assert_eq!(decoded_u16be.encoding, "utf-16be");
+        assert_eq!(decoded_u16be.content, "\u{FEFF}hi");
+
+        // 6. Unicode case-only rename succeeds on case-insensitive filesystems (café.md -> CAFÉ.md)
+        let cafe = root.join("café.md");
+        fs::write(&cafe, "hello").expect("write cafe");
+        let renamed_cafe =
+            rename_workspace_entry_in_workspace(&root, &cafe, "CAFÉ.md").expect("unicode case rename");
+        assert_eq!(
+            renamed_cafe.file_name().and_then(|n| n.to_str()),
+            Some("CAFÉ.md")
+        );
 
         fs::remove_dir_all(root).expect("cleanup");
     }

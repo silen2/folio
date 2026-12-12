@@ -2,6 +2,25 @@
 
 이 문서에는 **Folio**의 모든 버전별 새 기능, 사용성·시각 개선 및 버그 수정 내역이 기록되어 있습니다. 새 버전이 배포되면 GitHub Releases 페이지와 앱 내 변경 기록에도 동일한 내용이 동기화됩니다.
 
+## v0.13.2 (2026-12-12)
+
+### 🎨 사용성 개선 및 최적화
+- **프론트엔드⇄Rust 크로스 레이어 계약 테스트 도입**: `contracts.test.ts`를 신설해 프론트엔드 전체 내보내기 확장자(동적 바인딩 포함)와 Rust 백엔드 허용 목록 일치, 모든 내보내기 호출의 예외 처리, `chooseDocumentFile`과 Rust 지원 형식 일치, Tauri CSP와 원격 HTTPS `$schema` 정합성, 문서 CI의 공유 `src/` 경로 감시를 자동 검증합니다.
+- **메인 메뉴 서브메뉴 및 열 관리 모달 개선**: 「최근 워크스페이스」 서브메뉴에 간격 없는 호버 브리지를 추가해 마우스를 옆으로 이동할 때 닫히지 않도록 개선했으며, 헤더 없음 CSV 모드에서는 열 이름 입력을 비활성화하고 `CsvColumnsModal` 입력창에서 `Escape`를 누르면 모달 전체가 닫히지 않고 초안만 되돌리도록 보완했습니다.
+
+### 🐛 버그 수정
+- **보안 강화 및 Rust 백엔드**:
+  - 로컬 JSON `$schema` 경로 해석을 워크스페이스 경계 내로 제한(UNC 공유, 절대 경로, `file://`, 퍼센트 인코딩 우회, 상위 디렉터리 탈출 차단)하고 Rust `read_text_file`에 지원 텍스트 확장자 검증을 강제해 임의 파일 읽기 및 Windows NTLMv2 유출 위험을 차단했습니다.
+  - Tauri CSP `connect-src`에 `https:`를 허용해 옵트인 원격 `$schema` 가져오기를 복구했으며, Rust `export_text_file` 허용 목록에 `.yaml`/`.yml`/`.java`를 추가하고 `JsonEditor`·`JsonTreeView`의 모든 내보내기 호출에 `.catch()` 오류 알림을 보강했습니다.
+  - `save_workspace_image`, `create_workspace_entry`, `resolve_workspace_path`, `copy_image_to_workspace_assets`, `rename_workspace_entry` 전반에서 심볼릭 링크/끊어진 링크 탈출 및 덮어쓰기를 차단했습니다. `valid_entry_name`에서 끝 점(`.`)과 Windows 예약 장치명(`CON`/`NUL`/`COM1`–`COM9`/`LPT1`–`LPT9`)을 거부하고 유니코드 대소문자 전용 이름 변경(`café.md` → `CAFÉ.md`)을 지원합니다.
+  - 외부 URL 검증에 WHATWG `Url::parse`(IDN Punycode 변환 + UTF-8 퍼센트 인코딩)를 적용해 Windows `rundll32` 깨짐을 해결하고, UTF-16LE/BE 이중 BOM 스니핑 손상(`decode_without_bom_handling`), 원자적 쓰기 시 `rename` 전 핸들 닫기 및 PID+시퀀스 임시 파일명, `.gitignore` UTF-8 BOM 제거, `node_modules/*/.gitignore` 감시 제외 및 `stop_flag` 기반 락 외부 즉시 종료를 수정했습니다.
+- **프론트엔드 상태·CSV / JSON / YAML / Demo 수정**:
+  - `setTabs` 호출 전 `tabsRef.current`를 동기 갱신해 React 18 지연 배치로 인한 `Ctrl+S` CSV 수식 바 누락, 동시 저장 중복, Windows 대소문자 탭 전환 문제를 해결하고, 자동 구분자 감지 200 KB 이상 CSV의 낙관적 캐시 키 불일치를 수정했습니다.
+  - 정렬된 CSV 그리드 다중 행 붙여넣기 행 밀림, Excel 시트 전환 시 필터/정렬/선택 잔류, Group By `∅ (NULL / Empty)` 필터의 `\N` 누락(`maxNumConditions: 3`), 열 삭제/이동/분할/병합 및 Undo/Redo 시 숨김 열 키 어긋남을 수정했습니다.
+  - YAML 매핑 키/배열 항목 뒤 인라인 `#` 주석 및 배열 선행 공백 여러 줄 들여쓰기 왕복, JSON Schema 자동 완성 전방 스캔 따옴표 상태(줄바꿈 전 미종료 문자열 포함), `generateJsonSchemaFromSample`의 Nullable 중첩 병합(`properties`/`items`/`required`), `demoWorkspace` 폴더 이름 변경/비어 있지 않은 폴더 삭제, `rewriteMovedPath`의 Windows `\\?\` 접두사 슬라이싱, `docs.yml`의 `src/lib/` 감시 경로 및 `ThemeWidthPreview`의 SSR 로캘 고정을 수정했습니다.
+
+---
+
 ## v0.13.1 (2026-12-12)
 
 ### 🎨 사용성 개선 및 최적화

@@ -8,8 +8,9 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
-        Mutex,
+        Arc, Mutex,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -33,13 +34,16 @@ enum WatchSignal {
 
 struct ActiveWatch {
     root: PathBuf,
-    _watcher: RecommendedWatcher,
+    watcher: Option<RecommendedWatcher>,
+    stop_flag: Arc<AtomicBool>,
     signal_tx: Sender<WatchSignal>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Drop for ActiveWatch {
     fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        let _ = self.watcher.take();
         let _ = self.signal_tx.send(WatchSignal::Stop);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
@@ -52,9 +56,8 @@ pub struct WorkspaceWatcher(Mutex<HashMap<String, ActiveWatch>>);
 
 impl WorkspaceWatcher {
     pub fn unwatch_label(&self, label: &str) {
-        if let Ok(mut map) = self.0.lock() {
-            map.remove(label);
-        }
+        let removed = self.0.lock().ok().and_then(|mut map| map.remove(label));
+        drop(removed);
     }
 }
 
@@ -118,18 +121,15 @@ pub fn should_ignore_watch_path(root: &Path, path: &Path) -> bool {
     if is_temp_atomic_file(path) {
         return true;
     }
-    if path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
-    {
-        return false;
-    }
     let norm_root = strip_verbatim_prefix(root);
     let parts = relative_watch_parts(&norm_root, path);
     if parts.is_empty() {
         return false;
     }
+
+    let is_gitignore_file = parts
+        .last()
+        .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"));
 
     let mut current_dir = norm_root.clone();
     let mut stack = IgnoreStack::for_root(&norm_root);
@@ -141,6 +141,9 @@ pub fn should_ignore_watch_path(root: &Path, path: &Path) -> bool {
 
         if is_dir && is_context_ignored_dir(&current_dir, part) {
             return true;
+        }
+        if is_last && is_gitignore_file && !is_dir {
+            return false;
         }
         if stack.is_gitignored(&next_path, is_dir) {
             return true;
@@ -175,6 +178,7 @@ pub fn filter_watch_paths(root: &Path, paths: &[PathBuf]) -> Vec<String> {
 fn spawn_debounce_worker<F>(
     root: PathBuf,
     root_label: String,
+    stop_flag: Arc<AtomicBool>,
     rx: mpsc::Receiver<WatchSignal>,
     mut on_emit: F,
 ) -> JoinHandle<()>
@@ -187,6 +191,9 @@ where
         let mut burst_started: Option<Instant> = None;
 
         loop {
+            if stop_flag.load(Ordering::SeqCst) {
+                break;
+            }
             let timeout = match burst_started {
                 Some(started) => {
                     let remaining_burst = MAX_BURST_DELAY.saturating_sub(started.elapsed());
@@ -206,6 +213,10 @@ where
                     Err(_) => break,
                 },
             };
+
+            if stop_flag.load(Ordering::SeqCst) {
+                break;
+            }
 
             match signal {
                 Some(WatchSignal::Stop) => break,
@@ -278,21 +289,30 @@ pub fn watch_workspace(
         .unwrap_or_else(|_| root_path.clone());
     let label = window.label().to_string();
 
-    if let Ok(mut map) = state.0.lock() {
+    let previous = if let Ok(mut map) = state.0.lock() {
         if map
             .get(&label)
             .is_some_and(|active| active.root == canonical)
         {
             return Ok(());
         }
-        map.remove(&label);
-    }
+        map.remove(&label)
+    } else {
+        None
+    };
+    drop(previous);
 
     let (signal_tx, signal_rx) = mpsc::channel::<WatchSignal>();
+    let stop_flag = Arc::new(AtomicBool::new(false));
     let tx_for_cb = signal_tx.clone();
+    let stop_for_cb = stop_flag.clone();
     let mut watcher =
         notify::recommended_watcher(move |result: notify::Result<Event>| match result {
-            Ok(event) if is_relevant_event_kind(&event.kind) && !event.paths.is_empty() => {
+            Ok(event)
+                if !stop_for_cb.load(Ordering::SeqCst)
+                    && is_relevant_event_kind(&event.kind)
+                    && !event.paths.is_empty() =>
+            {
                 let _ = tx_for_cb.send(WatchSignal::Paths(event.paths));
             }
             _ => {}
@@ -304,21 +324,31 @@ pub fn watch_workspace(
         .map_err(|error| error.to_string())?;
 
     let emit_window = window.clone();
-    let worker = spawn_debounce_worker(canonical.clone(), root, signal_rx, move |payload| {
-        let _ = emit_window.emit("workspace-changed", payload);
-    });
+    let worker = spawn_debounce_worker(
+        canonical.clone(),
+        root,
+        stop_flag.clone(),
+        signal_rx,
+        move |payload| {
+            let _ = emit_window.emit("workspace-changed", payload);
+        },
+    );
 
-    if let Ok(mut map) = state.0.lock() {
+    let replaced = if let Ok(mut map) = state.0.lock() {
         map.insert(
             label,
             ActiveWatch {
                 root: canonical,
-                _watcher: watcher,
+                watcher: Some(watcher),
+                stop_flag,
                 signal_tx,
                 worker: Some(worker),
             },
-        );
-    }
+        )
+    } else {
+        None
+    };
+    drop(replaced);
     Ok(())
 }
 
@@ -400,9 +430,15 @@ mod tests {
         let received = Arc::new(Mutex::new(Vec::<WorkspaceChangeEvent>::new()));
         let recv_clone = received.clone();
 
-        let worker = spawn_debounce_worker(root.clone(), "D:\\workspace".into(), rx, move |ev| {
-            recv_clone.lock().expect("lock").push(ev);
-        });
+        let worker = spawn_debounce_worker(
+            root.clone(),
+            "D:\\workspace".into(),
+            Arc::new(AtomicBool::new(false)),
+            rx,
+            move |ev| {
+                recv_clone.lock().expect("lock").push(ev);
+            },
+        );
 
         tx.send(WatchSignal::Paths(vec![
             root.join("a.md"),
@@ -452,6 +488,7 @@ mod tests {
         let worker = spawn_debounce_worker(
             canonical.clone(),
             root.to_string_lossy().into_owned(),
+            Arc::new(AtomicBool::new(false)),
             rx,
             move |ev| {
                 let _ = done_tx.send(ev);
@@ -494,5 +531,44 @@ mod tests {
         let path = PathBuf::from("d:\\i\u{307}docs\\PROJ\\notes\\guide.md");
         let parts = relative_watch_parts(&root, &path);
         assert_eq!(parts, vec!["notes".to_string(), "guide.md".to_string()]);
+    }
+
+    #[test]
+    fn ignores_gitignore_inside_ignored_dirs_and_stops_immediately_on_stop_flag() {
+        let root = PathBuf::from("D:\\workspace");
+        assert!(should_ignore_watch_path(
+            &root,
+            &root.join("node_modules\\pkg\\.gitignore")
+        ));
+        assert!(should_ignore_watch_path(
+            &root,
+            &root.join(".git\\.gitignore")
+        ));
+        assert!(!should_ignore_watch_path(&root, &root.join(".gitignore")));
+        assert!(!should_ignore_watch_path(
+            &root,
+            &root.join("docs\\.gitignore")
+        ));
+
+        // Pre-fill channel with backlog, then set stop_flag before worker drains
+        let (tx, rx) = mpsc::channel::<WatchSignal>();
+        for i in 0..200 {
+            tx.send(WatchSignal::Paths(vec![root.join(format!("file-{i}.md"))]))
+                .expect("send backlog");
+        }
+        let stop_flag = Arc::new(AtomicBool::new(true));
+        let emitted = Arc::new(Mutex::new(0usize));
+        let emitted_clone = emitted.clone();
+        let worker = spawn_debounce_worker(
+            root.clone(),
+            "D:\\workspace".into(),
+            stop_flag,
+            rx,
+            move |_| {
+                *emitted_clone.lock().expect("lock") += 1;
+            },
+        );
+        worker.join().expect("worker should exit immediately");
+        assert_eq!(*emitted.lock().expect("lock"), 0);
     }
 }

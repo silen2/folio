@@ -2,6 +2,25 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.13.2 (2026-12-12)
+
+### 🎨 体验与视觉优化
+- **前后端跨层契约测试护栏**：新增 `contracts.test.ts` 自动化契约测试套件，持续校验前端全部导出扩展名（含动态变量与映射表）与 Rust 后端白名单 100% 对齐、所有导出异步调用均已捕获异常、`chooseDocumentFile` 与后端支持格式一致、Tauri CSP 与远程 JSON Schema 策略一致以及文档站共享模块 CI 监听路径完整。
+- **主菜单子菜单与弹窗交互打磨**：为「最近的工作区」子菜单增加零间隙悬停锚点桥接，鼠标横向滑入子菜单不再意外关闭；`CsvColumnsModal` 在无表头模式下禁用列名重命名并明确提示，在列名输入框按 `Escape` 仅撤销草稿不再误关整个弹窗。
+
+### 🐛 Bug 修复
+- **安全边界与 Rust 后端加固**：
+  - 加固本地 JSON `$schema` 路径解析（禁止 UNC 网络共享、绝对路径、`file://` 与目录穿越）并在 Rust `read_text_file` 层强制校验受支持文本扩展名，彻底堵死恶意 JSON 触发任意文件读取与 Windows NTLMv2 凭据外泄风险。
+  - 修复 Tauri CSP `connect-src` 阻断用户显式开启的远程 HTTPS `$schema` 拉取；在 Rust `export_text_file` 白名单补齐 `.yaml` / `.yml` / `.java`，并在 `JsonEditor` 与 `JsonTreeView` 的全部导出动作补齐 `.catch()` 失败提醒。
+  - 修复 `save_workspace_image`、`create_workspace_entry`、`resolve_workspace_path`、`copy_image_to_workspace_assets` 与 `rename_workspace_entry` 面对符号链接及悬空符号链接的逃逸与覆写漏洞；修复 `valid_entry_name` 拒绝尾部句点与 Windows 保留设备名（`CON`/`NUL`/`COM1`–`COM9`/`LPT1`–`LPT9`），并支持 Unicode 仅改大小写重命名（如 `café.md` → `CAFÉ.md`）。
+  - 修复外部链接打开对 IDN 国际域名与非 ASCII 路径的编码处理（WHATWG Punycode + UTF-8 百分号编码，避免 Windows ANSI `rundll32` 乱码）；修复 UTF-16LE/BE 文本解码二次 BOM 嗅探损坏内容（`decode_without_bom_handling`）、原子写入在 `rename` 前关闭句柄并使用 PID+序号唯一临时名、`.gitignore` UTF-8 BOM 破坏首条规则，以及文件监听忽略 `node_modules/*/.gitignore` 并在释放监听时通过 `stop_flag` 立即退出且在锁外释放避免卡顿。
+- **前端核心状态与 CSV / JSON / YAML / Demo 修复**：
+  - 修复 React 18 延迟批处理导致的 `tabsRef.current` 滞后问题（保障 `Ctrl+S` 保存 CSV 编辑栏、并发保存去重与 Windows 大小写路径切页同步一致）；修复 ≥200 KB 自动检测分隔符 CSV 的乐观缓存键错配导致的 0% 命中率。
+  - 修复已排序 CSV 网格多行粘贴覆写错误行、Excel 工作表切换残留筛选/排序/选区、Group By `∅ (NULL / Empty)` 筛选丢失 `\N` 行（补齐 `maxNumConditions: 3`），以及删除/移动/拆分/合并列及 Undo/Redo 时的隐藏列键位错乱。
+  - 修复 YAML 键/数组项后行内 `#` 注释吃掉嵌套结构及数组多行首行空格缩进往返偏移、JSON Schema 自动补全在引号内及未闭合换行引号时的前瞻状态反转、`generateJsonSchemaFromSample` 合并可空嵌套对象/数组时丢失 `properties`/`items` 与误判 `required`、`demoWorkspace` 目录重命名与非空目录删除复活、以及 `rewriteMovedPath` 混合 Windows `\\?\` 前缀切片偏差；同步补齐 `docs.yml` 监听 `src/lib/jsonPath.ts` / `jsonShared.ts` 并固定 `ThemeWidthPreview` SSR 数字格式化区域。
+
+---
+
 ## v0.13.1 (2026-12-12)
 
 ### 🎨 体验与视觉优化

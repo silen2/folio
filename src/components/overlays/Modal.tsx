@@ -31,6 +31,10 @@ export function Modal({
     if (disableEscape) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      const activeEl = event.target instanceof HTMLElement ? event.target : document.activeElement;
+      if (activeEl instanceof HTMLElement && activeEl.dataset.escapeScope === "local") {
+        return;
+      }
       const backdrops = document.querySelectorAll(".modal-backdrop");
       if (backdrops.length > 1 && backdrops[backdrops.length - 1] !== backdropRef.current) {
         return;

@@ -1,4 +1,5 @@
 import type { FileKind, FileNode, SearchMatch, SearchOptions } from "../types/workspace";
+import { isSameOrDescendantPath, rewriteMovedPath, samePath } from "./paths";
 import { compileSearchRegex } from "./search";
 
 export const DEMO_WORKSPACE_ROOT = "D:\\Documents\\Folio-Guide";
@@ -168,19 +169,63 @@ export function demoCreateEntry(path: string, isDir: boolean): void {
 }
 
 export function demoRenameEntry(path: string, newName: string): string {
-  const parent = path.split("\\").slice(0, -1).join("\\");
-  const nextPath = `${parent}\\${newName}`;
-  if (demoFiles.has(path)) {
-    const val = demoFiles.get(path) ?? "";
-    demoFiles.delete(path);
+  const sep = path.includes("/") && !path.includes("\\") ? "/" : "\\";
+  const parent = path.split(/[\\/]/).slice(0, -1).join(sep);
+  const nextPath = parent ? `${parent}${sep}${newName}` : newName;
+  const matchedFileKey = demoFiles.has(path)
+    ? path
+    : [...demoFiles.keys()].find((key) => samePath(key, path));
+  if (matchedFileKey !== undefined) {
+    const val = demoFiles.get(matchedFileKey) ?? "";
+    demoFiles.delete(matchedFileKey);
     demoFiles.set(nextPath, val);
+    return nextPath;
   }
+
+  const movedFiles: Array<[string, string]> = [];
+  for (const [filePath, content] of [...demoFiles.entries()]) {
+    if (isSameOrDescendantPath(path, filePath, true)) {
+      demoFiles.delete(filePath);
+      movedFiles.push([rewriteMovedPath(filePath, path, nextPath, true), content]);
+    }
+  }
+  for (const [movedPath, content] of movedFiles) {
+    demoFiles.set(movedPath, content);
+  }
+
+  const movedDirs: string[] = [];
+  for (const dir of [...demoDirs]) {
+    if (isSameOrDescendantPath(path, dir, true)) {
+      demoDirs.delete(dir);
+      movedDirs.push(rewriteMovedPath(dir, path, nextPath, true));
+    }
+  }
+  if (movedDirs.length === 0 && movedFiles.length > 0) {
+    movedDirs.push(nextPath);
+  }
+  for (const dir of movedDirs) demoDirs.add(dir);
+
   return nextPath;
 }
 
 export function demoDeleteEntry(path: string): void {
-  demoFiles.delete(path);
-  demoDirs.delete(path);
+  const matchedFileKey = demoFiles.has(path)
+    ? path
+    : [...demoFiles.keys()].find((key) => samePath(key, path));
+  if (matchedFileKey !== undefined) {
+    demoFiles.delete(matchedFileKey);
+    return;
+  }
+  for (const dir of [...demoDirs]) {
+    if (isSameOrDescendantPath(path, dir, true)) {
+      demoDirs.delete(dir);
+    }
+  }
+  for (const filePath of [...demoFiles.keys()]) {
+    if (isSameOrDescendantPath(path, filePath, true)) {
+      demoFiles.delete(filePath);
+    }
+  }
 }
 
 export function demoSearchWorkspace(

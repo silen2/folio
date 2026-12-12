@@ -183,6 +183,7 @@ fn normalize_rel_path(rel: &Path) -> String {
 }
 
 fn parse_gitignore(content: &str) -> Vec<CompiledRule> {
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let mut rules = Vec::new();
     for raw_line in content.lines() {
         let line = raw_line.trim_end_matches('\r');
@@ -401,6 +402,17 @@ mod tests {
         assert!(!stack.is_gitignored(&root.join("notes.md"), false));
         assert!(stack.is_gitignored(&root.join("!important.md"), false));
         assert!(!stack.is_gitignored(&root.join("important.md"), false));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn strips_utf8_bom_before_parsing_first_gitignore_rule() {
+        let root = temp_workspace("bom-gitignore");
+        fs::write(root.join(".gitignore"), "\u{FEFF}secret.md\nother.md\n").expect("gi");
+        let stack = IgnoreStack::for_root(&root);
+        assert!(stack.is_gitignored(&root.join("secret.md"), false));
+        assert!(stack.is_gitignored(&root.join("other.md"), false));
+        assert!(!stack.is_gitignored(&root.join("public.md"), false));
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

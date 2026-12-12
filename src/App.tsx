@@ -37,6 +37,7 @@ import {
   findNodeByPath,
   isImageFilePath,
   isPathInsideWorkspace,
+  isSameOrDescendantPath,
   isTsvPath,
   isXlsxPath,
   joinEntryPath,
@@ -44,6 +45,7 @@ import {
   parentDir,
   relativePath,
   resolveWorkspaceLink,
+  rewriteMovedPath,
   samePath,
   supportedFileKind,
 } from "./lib/paths";
@@ -256,29 +258,6 @@ function getActiveSelectionText(
     }
   }
   return "";
-}
-
-function isSameOrDescendantPath(
-  entryPath: string,
-  candidatePath: string,
-  isDir: boolean,
-): boolean {
-  if (samePath(entryPath, candidatePath)) return true;
-  return isDir && isPathInsideWorkspace(entryPath, candidatePath);
-}
-
-function rewriteMovedPath(
-  candidatePath: string,
-  oldPath: string,
-  newPath: string,
-  isDir: boolean,
-): string {
-  if (samePath(candidatePath, oldPath)) return newPath;
-  if (!isDir || !isPathInsideWorkspace(oldPath, candidatePath)) return candidatePath;
-  const oldTrimmed = oldPath.replace(/[\\/]+$/, "");
-  const newTrimmed = newPath.replace(/[\\/]+$/, "");
-  const suffix = candidatePath.slice(oldTrimmed.length);
-  return `${newTrimmed}${suffix}`;
 }
 
 export function App() {
@@ -545,11 +524,11 @@ export function App() {
 
   const updateTabByPath = useCallback(
     (path: string, updaterFn: (tab: OpenTab) => OpenTab) => {
-      setTabs((prev) => {
-        const next = prev.map((tab) => (samePath(tab.node.path, path) ? updaterFn(tab) : tab));
-        tabsRef.current = next;
-        return next;
-      });
+      const next = tabsRef.current.map((tab) =>
+        samePath(tab.node.path, path) ? updaterFn(tab) : tab,
+      );
+      tabsRef.current = next;
+      setTabs(next);
     },
     [],
   );
@@ -592,6 +571,11 @@ export function App() {
         if (!exists) {
           removeRecentFolder(folder);
           if (!hasAnyDirtyRef.current && rootRef.current === folder) {
+            rootRef.current = undefined;
+            tabsRef.current = [];
+            activeTabPathRef.current = undefined;
+            fileHistoryRef.current = [];
+            fileHistoryIndexRef.current = -1;
             setRoot(undefined);
             setTree([]);
             setTabs([]);
@@ -822,17 +806,13 @@ export function App() {
             csvHasHeader: true,
             csvDelimiterOverride: ",",
           };
-          let canonicalNode = node;
-          setTabs((prev) => {
-            const existingTab = prev.find((tab) => samePath(tab.node.path, node.path));
-            if (existingTab) {
-              canonicalNode = existingTab.node;
-              return prev;
-            }
-            const next = [...prev, newTab];
+          const existingTab = tabsRef.current.find((tab) => samePath(tab.node.path, node.path));
+          const canonicalNode = existingTab ? existingTab.node : node;
+          if (!existingTab) {
+            const next = [...tabsRef.current, newTab];
             tabsRef.current = next;
-            return next;
-          });
+            setTabs(next);
+          }
           if (seq === openFileSeqRef.current) {
             setActiveTabPath(canonicalNode.path);
             setSaveState("idle");
@@ -868,17 +848,13 @@ export function App() {
           csvHasHeader: true,
           ...(isTsvPath(node.path) ? { csvDelimiterOverride: "\t" } : {}),
         };
-        let canonicalNode = node;
-        setTabs((prev) => {
-          const existingTab = prev.find((tab) => samePath(tab.node.path, node.path));
-          if (existingTab) {
-            canonicalNode = existingTab.node;
-            return prev;
-          }
-          const next = [...prev, newTab];
+        const existingTab = tabsRef.current.find((tab) => samePath(tab.node.path, node.path));
+        const canonicalNode = existingTab ? existingTab.node : node;
+        if (!existingTab) {
+          const next = [...tabsRef.current, newTab];
           tabsRef.current = next;
-          return next;
-        });
+          setTabs(next);
+        }
         if (seq === openFileSeqRef.current) {
           setActiveTabPath(canonicalNode.path);
           setSaveState("idle");
@@ -996,11 +972,15 @@ export function App() {
   }, [requestCloseTabs]);
 
   const handleReorderTabs = useCallback((fromPath: string, toPath: string) => {
-    setTabs((prev) => reorderTabs(prev, fromPath, toPath));
+    const next = reorderTabs(tabsRef.current, fromPath, toPath);
+    tabsRef.current = next;
+    setTabs(next);
   }, []);
 
   const handleTogglePinTab = useCallback((targetPath: string) => {
-    setTabs((prev) => toggleTabPinned(prev, targetPath));
+    const next = toggleTabPinned(tabsRef.current, targetPath);
+    tabsRef.current = next;
+    setTabs(next);
   }, []);
 
   const handleToggleCompareTab = useCallback(
@@ -1024,18 +1004,18 @@ export function App() {
     if (!prev) return;
     const [leftPath, rightPath] = prev;
     setComparePair([rightPath, leftPath]);
-    setTabs((currTabs) => {
-      const leftIdx = currTabs.findIndex((tab) => samePath(tab.node.path, leftPath));
-      const rightIdx = currTabs.findIndex((tab) => samePath(tab.node.path, rightPath));
-      if (leftIdx < 0 || rightIdx < 0) return currTabs;
+    const currTabs = tabsRef.current;
+    const leftIdx = currTabs.findIndex((tab) => samePath(tab.node.path, leftPath));
+    const rightIdx = currTabs.findIndex((tab) => samePath(tab.node.path, rightPath));
+    if (leftIdx >= 0 && rightIdx >= 0) {
       // Preserve pinned-tabs-first invariant when swapping compare panes
-      if (Boolean(currTabs[leftIdx].pinned) !== Boolean(currTabs[rightIdx].pinned)) {
-        return currTabs;
+      if (Boolean(currTabs[leftIdx].pinned) === Boolean(currTabs[rightIdx].pinned)) {
+        const copy = [...currTabs];
+        [copy[leftIdx], copy[rightIdx]] = [copy[rightIdx], copy[leftIdx]];
+        tabsRef.current = copy;
+        setTabs(copy);
       }
-      const copy = [...currTabs];
-      [copy[leftIdx], copy[rightIdx]] = [copy[rightIdx], copy[leftIdx]];
-      return copy;
-    });
+    }
   }, []);
 
   const enterWorkspace = useCallback(
@@ -1296,25 +1276,25 @@ export function App() {
     const updatedPaths = initSandboxWorkspace(prefs.locale, { skipPaths: dirtySandboxPaths });
     if (updatedPaths.length === 0) return;
     const updatedKeys = new Set(updatedPaths.map((p) => normalizePathKey(p)));
-    setTabs((prev) =>
-      prev.map((tab) => {
-        if (!updatedKeys.has(normalizePathKey(tab.node.path)) || isTabDirty(tab)) {
-          return tab;
-        }
-        try {
-          const fresh = sandboxReadFile(tab.node.path);
-          return {
-            ...tab,
-            content: fresh,
-            savedContent: fresh,
-            byteSize: estimateUtf8Bytes(fresh),
-            externalChange: undefined,
-          };
-        } catch {
-          return tab;
-        }
-      }),
-    );
+    const nextTabs = tabsRef.current.map((tab) => {
+      if (!updatedKeys.has(normalizePathKey(tab.node.path)) || isTabDirty(tab)) {
+        return tab;
+      }
+      try {
+        const fresh = sandboxReadFile(tab.node.path);
+        return {
+          ...tab,
+          content: fresh,
+          savedContent: fresh,
+          byteSize: estimateUtf8Bytes(fresh),
+          externalChange: undefined,
+        };
+      } catch {
+        return tab;
+      }
+    });
+    tabsRef.current = nextTabs;
+    setTabs(nextTabs);
   }, [isSandboxWorkspace, prefs.locale]);
 
   useEffect(() => {
@@ -2444,18 +2424,25 @@ export function App() {
   }, [activeTab]);
 
   const writeCsv = useCallback(
-    (table: CsvTable, rows = table.rows, header = csvHasHeader, delimiterOverride?: string) => {
-      const serialized = serializeCsv(table, rows, header, delimiterOverride);
+    (
+      table: CsvTable,
+      rows = table.rows,
+      header = csvHasHeader,
+      serializeDelimiter?: string,
+      nextDelimiterOverride: string | undefined = csvDelimiterOverride,
+    ) => {
+      const effectiveDelimiter = serializeDelimiter ?? csvDelimiterOverride ?? table.delimiter;
+      const serialized = serializeCsv(table, rows, header, effectiveDelimiter);
       registerOptimisticCsvTable(
         serialized,
         {
           ...table,
           rows,
-          ...(delimiterOverride ? { delimiter: delimiterOverride } : {}),
+          delimiter: effectiveDelimiter,
         },
         {
           csvHasHeader: header,
-          delimiterOverride: delimiterOverride ?? csvDelimiterOverride,
+          delimiterOverride: nextDelimiterOverride,
           locale: prefs.locale,
         },
       );
@@ -2583,7 +2570,9 @@ export function App() {
           return { ...node, path: updatedPath, name: updatedName, extension: updatedExt };
         };
 
-        setTabs((prev) => prev.map((tab) => ({ ...tab, node: rewriteNode(tab.node) })));
+        const renamedTabs = tabsRef.current.map((tab) => ({ ...tab, node: rewriteNode(tab.node) }));
+        tabsRef.current = renamedTabs;
+        setTabs(renamedTabs);
         if (activeTabPath && isSameOrDescendantPath(oldPath, activeTabPath, isDir)) {
           setActiveTabPath(rewriteMovedPath(activeTabPath, oldPath, nextPath, isDir));
         }
@@ -4545,7 +4534,7 @@ export function App() {
                         }));
                       }}
                       onConvertDelimiter={(nextDelimiter) => {
-                        writeCsv(csvTable, csvTable.rows, csvHasHeader, nextDelimiter);
+                        writeCsv(csvTable, csvTable.rows, csvHasHeader, nextDelimiter, nextDelimiter);
                         updateActiveTab((tab) => ({
                           ...tab,
                           csvDelimiterOverride: nextDelimiter,

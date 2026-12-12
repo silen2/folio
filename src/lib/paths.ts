@@ -203,6 +203,32 @@ export function isPathInsideWorkspace(root: string | undefined, target: string):
   return normTarget.startsWith(`${normRoot}/`);
 }
 
+export function isSameOrDescendantPath(
+  entryPath: string,
+  candidatePath: string,
+  isDir: boolean,
+): boolean {
+  if (samePath(entryPath, candidatePath)) return true;
+  return isDir && isPathInsideWorkspace(entryPath, candidatePath);
+}
+
+export function rewriteMovedPath(
+  candidatePath: string,
+  oldPath: string,
+  newPath: string,
+  isDir: boolean,
+): string {
+  if (samePath(candidatePath, oldPath)) return newPath;
+  if (!isDir || !isPathInsideWorkspace(oldPath, candidatePath)) return candidatePath;
+  const stripVerbatim = (p: string) =>
+    p.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+  const oldTrimmed = stripVerbatim(oldPath).replace(/[\\/]+$/, "");
+  const cleanCandidate = stripVerbatim(candidatePath);
+  const newTrimmed = newPath.replace(/[\\/]+$/, "");
+  const suffix = cleanCandidate.slice(oldTrimmed.length);
+  return `${newTrimmed}${suffix}`;
+}
+
 export function breadcrumbSegments(root: string | undefined, target: string): string[] {
   return relativePath(root, target).split(/[\\/]+/).filter(Boolean);
 }

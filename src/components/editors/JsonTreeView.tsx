@@ -2389,9 +2389,13 @@ export function JsonTreeView({
                       extensions: ["csv"],
                       content: csv,
                       encoding: "utf-8-bom",
-                    }).then((saved) => {
-                      if (saved) onNotify(t("已导出 {rows} 行查询结果", { rows: rowCount }));
-                    });
+                    })
+                      .then((saved) => {
+                        if (saved) onNotify(t("已导出 {rows} 行查询结果", { rows: rowCount }));
+                      })
+                      .catch((reason) => {
+                        onNotify(t("导出失败：{reason}", { reason: String(reason) }));
+                      });
                   } catch {
                     onNotify(t("当前查询结果无法直接转为表格"));
                   }
@@ -2411,9 +2415,13 @@ export function JsonTreeView({
                     filterName: "JSON",
                     extensions: ["json"],
                     content: out,
-                  }).then((saved) => {
-                    if (saved) onNotify(t("已导出 JSONPath 查询结果"));
-                  });
+                  })
+                    .then((saved) => {
+                      if (saved) onNotify(t("已导出 JSONPath 查询结果"));
+                    })
+                    .catch((reason) => {
+                      onNotify(t("导出失败：{reason}", { reason: String(reason) }));
+                    });
                 }}
               >
                 <Download size={11} strokeWidth={2} />

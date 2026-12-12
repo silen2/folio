@@ -374,7 +374,7 @@ function stepZoom(delta: number) {
                 <tbody>
                   <tr v-for="row in t.csvRows" :key="row.name">
                     <td>{{ row.name }}</td>
-                    <td class="is-num">{{ row.users.toLocaleString() }}</td>
+                    <td class="is-num">{{ row.users.toLocaleString("en-US") }}</td>
                     <td class="is-mono">{{ row.latency }}</td>
                     <td><span class="sim-csv-badge">{{ row.status }}</span></td>
                   </tr>

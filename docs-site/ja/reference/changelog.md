@@ -2,6 +2,25 @@
 
 このページでは、**Folio** の各バージョンにおけるすべての新機能、体験・ビジュアル改善、およびバグ修正を記録しています。新しいリリースが公開されると、GitHub Releases ページにも同じ変更内容が自動反映されます。
 
+## v0.13.2 (2026-12-12)
+
+### 🎨 体験改善と最適化
+- **フロントエンド⇄Rust クロスレイヤー契約テストを導入**：`contracts.test.ts` を新設し、フロントエンドのすべての書き出し拡張子（動的変数・マップ含む）と Rust ホワイトリストの一致、全書き出し呼び出しのエラーハンドリング、`chooseDocumentFile` と Rust 対応形式の一致、Tauri CSP とリモート HTTPS `$schema` 取得の整合、およびドキュメント CI の共有モジュール監視を自動検証します。
+- **メインメニューと列管理モーダルの操作改善**：「最近のワークスペース」サブメニューに隙間ゼロのホバーブリッジを追加し、水平移動で意図せず閉じる問題を解消。ヘッダーなし CSV では列名変更入力を無効化して案内し、列名入力中の `Escape` はモーダルを閉じず下書きのみ取り消すよう改善しました。
+
+### 🐛 バグ修正
+- **セキュリティ強化と Rust バックエンド**：
+  - ローカル JSON `$schema` パス解決をワークスペース境界内に厳格制限（UNC 共有・絶対パス・`file://`・パーセントエンコード回避・ディレクトリトラバーサルを遮断）し、Rust `read_text_file` にもサポート拡張子チェックを追加して任意ファイル読み取りおよび Windows NTLMv2 漏洩リスクを根絶しました。
+  - Tauri CSP `connect-src` に `https:` を許可して明示オプトインのリモート `$schema` 取得を復旧。Rust `export_text_file` ホワイトリストへ `.yaml` / `.yml` / `.java` を追加し、`JsonEditor` / `JsonTreeView` の全エクスポート呼び出しに `.catch()` エラー通知を完備しました。
+  - シンボリックリンク／壊れたリンク経由の書込・上書きを `save_workspace_image`・`create_workspace_entry`・`resolve_workspace_path`・`copy_image_to_workspace_assets`・`rename_workspace_entry` 全般で防止。末尾ドットや Windows 予約デバイス名（`CON`/`NUL`/`COM1`–`COM9`/`LPT1`–`LPT9`）を拒否し、Unicode 大文字小文字のみのリネーム（`café.md` → `CAFÉ.md`）に対応しました。
+  - 外部 URL 検証に WHATWG `Url::parse`（IDN Punycode 変換＋UTF-8 パーセントエンコード）を導入し Windows `rundll32` の文字化けを解消。UTF-16LE/BE の二重 BOM 誤判定（`decode_without_bom_handling`）、原子的書込でのリネーム前ファイルハンドル解放＋PID/連番付き一時ファイル名、`.gitignore` の UTF-8 BOM 除去、`node_modules/*/.gitignore` の監視除外と `stop_flag` によるロック外即時停止を修正しました。
+- **フロントエンド状態管理・CSV / JSON / YAML / Demo の修正**：
+  - `setTabs` の前に `tabsRef.current` を同期更新し、React 18 遅延バッチによる `Ctrl+S` 数式バー確定漏れ・同時保存重複・Windows 大文字小文字タブ切替不具合を解消。200 KB 超の自動検出 CSV で楽観キャッシュ命中率が 0% になるキー不一致を修正しました。
+  - ソート済み CSV グリッドでの複数行貼り付け行ズレ、Excel シート切替時のフィルタ／ソート／選択残留、Group By `∅ (NULL / Empty)` フィルタの `\N` 欠落（`maxNumConditions: 3`）、および列削除／移動／分割／結合と Undo/Redo 時の非表示列ズレを修正しました。
+  - YAML マッピングキー／配列要素後の行内 `#` コメントおよび配列内先頭スペース複数行インデント往復、JSON Schema 補完の前方スキャン引用符状態（改行前の未閉鎖文字列含む）、`generateJsonSchemaFromSample` の Nullable ネスト結合、`demoWorkspace` のフォルダ改名／非空フォルダ削除、`rewriteMovedPath` の `\\?\` 接頭辞スライス、さらに `docs.yml` の `src/lib/` 監視と `ThemeWidthPreview` の SSR ロケール固定を修正しました。
+
+---
+
 ## v0.13.1 (2026-12-12)
 
 ### 🎨 体験改善と最適化
