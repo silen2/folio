@@ -185,7 +185,9 @@ export function preprocessWikiLinks(markdown: string): string {
           const clean = body.trim();
           if (!clean || clean.toUpperCase() === "TOC") return whole;
           const pipeIdx = clean.indexOf("|");
-          const targetPart = (pipeIdx >= 0 ? clean.slice(0, pipeIdx) : clean).trim();
+          const targetPart = (
+            pipeIdx >= 0 ? clean.slice(0, pipeIdx).replace(/\\$/, "") : clean
+          ).trim();
           const aliasPart = (pipeIdx >= 0 ? clean.slice(pipeIdx + 1) : "").trim();
           if (!targetPart) return whole;
           const display = aliasPart || targetPart;
@@ -273,8 +275,8 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
     if (updateFenceState(rawLine, fence)) continue;
     if (fence.inFence) continue;
 
-    // Mask inline code spans
-    const cleanLine = rawLine.replace(/`[^`]*`/g, (m) => " ".repeat(m.length));
+    // Mask single- and multi-backtick inline code spans
+    const cleanLine = rawLine.replace(/(`+)[\s\S]*?\1/g, (m) => " ".repeat(m.length));
 
     // Images & standard links: ![alt](<path with spaces>) or ![alt](target "title")
     const linkPattern =
@@ -309,7 +311,7 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
     while ((m = wikiPattern.exec(cleanLine)) !== null) {
       const body = m[1].trim();
       if (!body || body.toUpperCase() === "TOC") continue;
-      const target = body.split("|")[0].split("#")[0].trim();
+      const target = body.split("|")[0].replace(/\\$/, "").split("#")[0].trim();
       if (target) {
         refs.push({
           kind: "wikilink",
@@ -392,7 +394,7 @@ export function auditMarkdownDocumentHealth(options: {
       if (isExternalHref(ref.target)) continue;
       const cleanTarget = ref.target.split("#")[0].split("?")[0];
       if (!cleanTarget) continue;
-      const resolved = resolveWorkspaceLink(docPath, cleanTarget);
+      const resolved = resolveWorkspaceLink(docPath, cleanTarget, workspaceRoot);
       const norm = resolved ? normalizePathKey(resolved) : "";
       if (!norm || (!allFileKeys.has(norm) && !assetKeySet.has(norm))) {
         brokenLinks.push({ kind: "broken-link", target: ref.target, line: ref.line });
@@ -441,7 +443,7 @@ export function findWorkspaceBacklinks(
       } else if (!isExternalHref(ref.target)) {
         const cleanTarget = ref.target.split("#")[0].split("?")[0];
         if (cleanTarget) {
-          const resolved = resolveWorkspaceLink(doc.path, cleanTarget);
+          const resolved = resolveWorkspaceLink(doc.path, cleanTarget, workspaceRoot);
           if (resolved && normalizePathKey(resolved) === targetNorm) {
             matched = true;
           }

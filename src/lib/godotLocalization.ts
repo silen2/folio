@@ -1,9 +1,11 @@
 import Papa from "papaparse";
 import type { FileNode } from "../types/workspace";
-import { normalizePathKey } from "./paths";
+import { isXlsxPath, normalizePathKey } from "./paths";
 import {
   formatJsonPathSegment as formatSegmentPath,
   isPlainObject,
+  isRawBigIntSentinel,
+  unwrapRawBigIntSentinel,
 } from "./jsonShared";
 import { parseJsonFlexible } from "./jsonFormats";
 import {
@@ -105,7 +107,10 @@ export function listWorkspaceCsvTargets(tree: FileNode[]): {
           });
         }
         total += subCount;
-      } else if (node.extension === "csv" || node.name.toLowerCase().endsWith(".csv")) {
+      } else if (
+        !isXlsxPath(node.path) &&
+        (node.extension === "csv" || /\.(?:csv|tsv)$/i.test(node.name))
+      ) {
         csvFiles.push(node);
         total += 1;
       }
@@ -413,6 +418,7 @@ export interface DialogueNodeTarget {
 
 export interface DialogueRefInfo {
   fromPath: string;
+  fromPathSegments: (string | number)[];
   targetId: string;
   valid: boolean;
 }
@@ -436,6 +442,15 @@ const END_SENTINELS = new Set(["end", "exit", "none", "null", "finish", "stop", 
 const ROOT_ENTRY_NAMES = new Set(["start", "root", "entry", "init", "begin", "intro", "0", "main"]);
 
 // isPlainObject & formatSegmentPath imported from ./jsonShared
+
+function toDialogueIdString(value: unknown): string {
+  const rawBig = unwrapRawBigIntSentinel(value);
+  if (rawBig !== null) return rawBig;
+  if (typeof value === "string" || typeof value === "number") {
+    return String(value).trim();
+  }
+  return "";
+}
 
 function looksLikeDialogueNode(obj: Record<string, unknown>): boolean {
   const keys = Object.keys(obj).map((k) => k.toLowerCase());
@@ -490,10 +505,10 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
         const childSegs = [...segments, idx];
         if (isPlainObject(item)) {
           for (const [k, v] of Object.entries(item)) {
-            if (NODE_ID_FIELDS.has(k.toLowerCase()) && (typeof v === "string" || typeof v === "number")) {
-              const idStr = String(v).trim();
+            if (NODE_ID_FIELDS.has(k.toLowerCase())) {
+              const idStr = toDialogueIdString(v);
               if (idStr) registerNode(idStr, childPath, childSegs, item);
-              break;
+              if (idStr || typeof v === "string" || typeof v === "number") break;
             }
           }
         }
@@ -518,11 +533,9 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
 
       for (const [k, child] of entries) {
         const lower = k.toLowerCase();
-        if (
-          (lower === "start_node" || lower === "startnode" || lower === "entry_node" || lower === "entry") &&
-          (typeof child === "string" || typeof child === "number")
-        ) {
-          explicitStartId = String(child).trim();
+        if (lower === "start_node" || lower === "startnode" || lower === "entry_node" || lower === "entry") {
+          const idStr = toDialogueIdString(child);
+          if (idStr) explicitStartId = idStr;
         }
         const childPath = formatSegmentPath(path, k, false);
         collectNodes(child, childPath, [...segments, k]);
@@ -537,6 +550,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
     const collectRefs = (
       val: unknown,
       path: string,
+      segments: (string | number)[],
       parentNodeId?: string,
     ) => {
       const currentNodeId = pathToNodeId.get(path) ?? parentNodeId;
@@ -544,7 +558,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
       if (Array.isArray(val)) {
         val.forEach((item, idx) => {
           const childPath = formatSegmentPath(path, idx, true);
-          collectRefs(item, childPath, currentNodeId);
+          collectRefs(item, childPath, [...segments, idx], currentNodeId);
         });
         return;
       }
@@ -552,6 +566,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
       if (isPlainObject(val)) {
         for (const [k, child] of Object.entries(val)) {
           const childPath = formatSegmentPath(path, k, false);
+          const childSegments = [...segments, k];
           const lowerKey = k.toLowerCase();
 
           // Never treat a node's own id declaration field as an outgoing reference
@@ -560,48 +575,71 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
           }
 
           if (typeof child === "string" || typeof child === "number") {
-            const targetId = String(child).trim();
+            const targetId = toDialogueIdString(child);
             if (!targetId) continue;
 
             const isExplicitRefKey = EXPLICIT_REF_KEY_RE.test(lowerKey);
             if (nodesById.has(targetId) && (isExplicitRefKey || targetId !== currentNodeId)) {
               // Avoid false positives for short generic numbers (e.g. level: 1 matching node "1") unless key is explicit
-              if (isExplicitRefKey || (typeof child === "string" && targetId.length >= 2)) {
-                const info: DialogueRefInfo = { fromPath: childPath, targetId, valid: true };
+              if (
+                isExplicitRefKey ||
+                (typeof child === "string" && !isRawBigIntSentinel(child) && targetId.length >= 2)
+              ) {
+                const info: DialogueRefInfo = {
+                  fromPath: childPath,
+                  fromPathSegments: childSegments,
+                  targetId,
+                  valid: true,
+                };
                 refsByFieldPath.set(childPath, info);
                 referencedIds.add(targetId);
               }
             } else if (isExplicitRefKey && !END_SENTINELS.has(targetId.toLowerCase())) {
-              const info: DialogueRefInfo = { fromPath: childPath, targetId, valid: false };
+              const info: DialogueRefInfo = {
+                fromPath: childPath,
+                fromPathSegments: childSegments,
+                targetId,
+                valid: false,
+              };
               refsByFieldPath.set(childPath, info);
               deadLinks.push(info);
             }
           } else if (Array.isArray(child) && EXPLICIT_REF_KEY_RE.test(lowerKey)) {
             // Array of target IDs, e.g. next_ids: ["node_a", "node_b"]
             child.forEach((item, idx) => {
-              if (typeof item === "string" || typeof item === "number") {
-                const targetId = String(item).trim();
-                if (!targetId) return;
+              const targetId = toDialogueIdString(item);
+              if (targetId) {
                 const itemPath = formatSegmentPath(childPath, idx, true);
+                const itemSegments = [...childSegments, idx];
                 if (nodesById.has(targetId)) {
-                  const info: DialogueRefInfo = { fromPath: itemPath, targetId, valid: true };
+                  const info: DialogueRefInfo = {
+                    fromPath: itemPath,
+                    fromPathSegments: itemSegments,
+                    targetId,
+                    valid: true,
+                  };
                   refsByFieldPath.set(itemPath, info);
                   referencedIds.add(targetId);
                 } else if (!END_SENTINELS.has(targetId.toLowerCase())) {
-                  const info: DialogueRefInfo = { fromPath: itemPath, targetId, valid: false };
+                  const info: DialogueRefInfo = {
+                    fromPath: itemPath,
+                    fromPathSegments: itemSegments,
+                    targetId,
+                    valid: false,
+                  };
                   refsByFieldPath.set(itemPath, info);
                   deadLinks.push(info);
                 }
               }
             });
           } else {
-            collectRefs(child, childPath, currentNodeId);
+            collectRefs(child, childPath, childSegments, currentNodeId);
           }
         }
       }
     };
 
-    collectRefs(root, "$", undefined);
+    collectRefs(root, "$", [], undefined);
   }
 
   // Identify start node and orphan nodes
@@ -640,6 +678,7 @@ export interface PlaythroughChoice {
   labelRaw: string;
   labelResolved: string;
   nextId?: string;
+  endsDialogue?: boolean;
 }
 
 export interface PlaythroughStep {
@@ -677,7 +716,7 @@ export function extractPlaythroughStep(
   let speaker: string | undefined;
   for (const key of ["speaker", "character", "actor", "npc", "name"]) {
     const val = obj[key];
-    if (typeof val === "string" && val.trim()) {
+    if (typeof val === "string" && !isRawBigIntSentinel(val) && val.trim()) {
       speaker = resolveLocalizedText(val.trim(), locIndex, activeLang).text;
       break;
     }
@@ -687,12 +726,12 @@ export function extractPlaythroughStep(
   const lines: { codeOrRaw: string; text: string; missing: boolean }[] = [];
   for (const key of ["text_code", "text_key", "code", "text", "line", "message", "content"]) {
     const val = obj[key];
-    if (typeof val === "string" && val.trim()) {
+    if (typeof val === "string" && !isRawBigIntSentinel(val) && val.trim()) {
       const resolved = resolveLocalizedText(val.trim(), locIndex, activeLang);
       lines.push({ codeOrRaw: val.trim(), text: resolved.text, missing: resolved.missing });
     } else if (Array.isArray(val)) {
       for (const item of val) {
-        if (typeof item === "string" && item.trim()) {
+        if (typeof item === "string" && !isRawBigIntSentinel(item) && item.trim()) {
           const resolved = resolveLocalizedText(item.trim(), locIndex, activeLang);
           lines.push({ codeOrRaw: item.trim(), text: resolved.text, missing: resolved.missing });
         }
@@ -709,24 +748,34 @@ export function extractPlaythroughStep(
       if (!isPlainObject(item)) continue;
       let rawLabel = "";
       for (const lk of ["text_code", "text_key", "code", "text", "label", "title"]) {
-        if (typeof item[lk] === "string" && (item[lk] as string).trim()) {
+        if (typeof item[lk] === "string" && !isRawBigIntSentinel(item[lk]) && (item[lk] as string).trim()) {
           rawLabel = (item[lk] as string).trim();
           break;
         }
       }
       let nextId: string | undefined;
+      let endsDialogue = false;
       for (const nk of ["next", "next_id", "nextId", "target", "target_id", "targetId", "goto", "jump_to"]) {
-        const nv = item[nk];
-        if ((typeof nv === "string" || typeof nv === "number") && String(nv).trim()) {
-          nextId = String(nv).trim();
+        const str = toDialogueIdString(item[nk]);
+        if (str) {
+          if (END_SENTINELS.has(str.toLowerCase())) {
+            endsDialogue = true;
+          } else {
+            nextId = str;
+          }
           break;
         }
       }
-      if (rawLabel || nextId) {
+      if (rawLabel || nextId || endsDialogue) {
         const resolved = rawLabel
           ? resolveLocalizedText(rawLabel, locIndex, activeLang).text
-          : nextId ?? "";
-        choices.push({ labelRaw: rawLabel, labelResolved: resolved, nextId });
+          : nextId ?? (endsDialogue ? "END" : "");
+        choices.push({
+          labelRaw: rawLabel,
+          labelResolved: resolved,
+          nextId,
+          ...(endsDialogue ? { endsDialogue: true } : {}),
+        });
       }
     }
   }
@@ -734,9 +783,8 @@ export function extractPlaythroughStep(
   // Linear next node
   let nextId: string | undefined;
   for (const nk of ["next", "next_id", "nextId", "target", "target_id", "targetId", "goto", "jump_to"]) {
-    const nv = obj[nk];
-    if ((typeof nv === "string" || typeof nv === "number") && String(nv).trim()) {
-      const str = String(nv).trim();
+    const str = toDialogueIdString(obj[nk]);
+    if (str) {
       if (!END_SENTINELS.has(str.toLowerCase())) {
         nextId = str;
       }
@@ -867,12 +915,9 @@ export function scanDialogueReverseReferences(
         const record = node as Record<string, unknown>;
         let currentNodeId = nearestNodeId;
         for (const idField of ["id", "node_id", "nodeId", "name"]) {
-          const candidate = record[idField];
-          if (
-            (typeof candidate === "string" || typeof candidate === "number") &&
-            String(candidate).trim()
-          ) {
-            currentNodeId = String(candidate).trim();
+          const candidateId = toDialogueIdString(record[idField]);
+          if (candidateId) {
+            currentNodeId = candidateId;
             break;
           }
         }

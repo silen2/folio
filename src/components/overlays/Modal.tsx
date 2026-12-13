@@ -31,6 +31,7 @@ export function Modal({
     if (disableEscape) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (event.isComposing || event.keyCode === 229) return;
       const activeEl = event.target instanceof HTMLElement ? event.target : document.activeElement;
       if (activeEl instanceof HTMLElement && activeEl.dataset.escapeScope === "local") {
         return;

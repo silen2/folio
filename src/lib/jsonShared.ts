@@ -299,3 +299,158 @@ export function incrementSmartTokenBigInt(
   }
   return candidate;
 }
+
+const RAW_BIG_INT_PREFIX = "\uE000FOLIO_BIGINT:";
+const RAW_BIG_INT_SUFFIX = "\uE001";
+const RAW_BIG_INT_STRING_RE = /^\uE000FOLIO_BIGINT:(-?[1-9]\d{15,})\uE001$/;
+const RAW_BIG_INT_JSON_QUOTED_RE = /"\uE000FOLIO_BIGINT:(-?[1-9]\d{15,})\uE001"(?!\s*:)/g;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+
+export function isUnsafeJsonIntToken(token: string): boolean {
+  if (!/^-?(?:0|[1-9]\d*)$/.test(token) || token.replace("-", "").length < 16) return false;
+  try {
+    const val = BigInt(token);
+    return val > MAX_SAFE_BIGINT || val < MIN_SAFE_BIGINT;
+  } catch {
+    return false;
+  }
+}
+
+export function isRawBigIntSentinel(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const m = RAW_BIG_INT_STRING_RE.exec(value);
+  return Boolean(m && isUnsafeJsonIntToken(m[1]));
+}
+
+export function unwrapRawBigIntSentinel(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const m = RAW_BIG_INT_STRING_RE.exec(value);
+  return m && isUnsafeJsonIntToken(m[1]) ? m[1] : null;
+}
+
+export function wrapRawBigIntSentinel(rawDigits: string): string {
+  return `${RAW_BIG_INT_PREFIX}${rawDigits}${RAW_BIG_INT_SUFFIX}`;
+}
+
+/**
+ * Exact numeric comparison supporting both JS numbers and lossless 64-bit integer sentinels.
+ * Returns -1, 0, 1 when both operands are numeric, or null if either is non-numeric.
+ */
+export function compareJsonNumeric(a: unknown, b: unknown): number | null {
+  const aBig = unwrapRawBigIntSentinel(a);
+  const bBig = unwrapRawBigIntSentinel(b);
+  const aIsNum = typeof a === "number" || aBig !== null;
+  const bIsNum = typeof b === "number" || bBig !== null;
+  if (!aIsNum || !bIsNum) return null;
+
+  const aIsInt = aBig !== null || (typeof a === "number" && Number.isInteger(a));
+  const bIsInt = bBig !== null || (typeof b === "number" && Number.isInteger(b));
+  if (aIsInt && bIsInt) {
+    const ba = aBig !== null ? BigInt(aBig) : BigInt(a as number);
+    const bb = bBig !== null ? BigInt(bBig) : BigInt(b as number);
+    return ba < bb ? -1 : ba > bb ? 1 : 0;
+  }
+
+  if (aBig !== null && typeof b === "number") {
+    if (!Number.isFinite(b)) return b > 0 ? -1 : b < 0 ? 1 : null;
+    const ba = BigInt(aBig);
+    const bFloor = BigInt(Math.floor(b));
+    return ba <= bFloor ? -1 : 1;
+  }
+
+  if (bBig !== null && typeof a === "number") {
+    if (!Number.isFinite(a)) return a > 0 ? 1 : a < 0 ? -1 : null;
+    const bb = BigInt(bBig);
+    const aFloor = BigInt(Math.floor(a));
+    return aFloor < bb ? -1 : 1;
+  }
+
+  const na = a as number;
+  const nb = b as number;
+  if (Number.isNaN(na) || Number.isNaN(nb)) return null;
+  return na < nb ? -1 : na > nb ? 1 : 0;
+}
+
+/**
+ * Protects integer tokens outside JS safe integer range (> 2^53 - 1) before `JSON.parse`
+ * so Snowflake / Java Long IDs never suffer IEEE-754 double rounding.
+ */
+export function protectUnsafeJsonIntegers(text: string): { text: string; protectedCount: number } {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  let protectedCount = 0;
+  let i = 0;
+
+  while (i < text.length) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "-" || (ch >= "0" && ch <= "9")) {
+      const prev = i > 0 ? text[i - 1] : "";
+      if (!prev || /[\s,:\[]/.test(prev)) {
+        let j = ch === "-" ? i + 1 : i;
+        const digitsStart = j;
+        while (j < text.length && text[j] >= "0" && text[j] <= "9") j += 1;
+        const next = j < text.length ? text[j] : "";
+        const digitCount = j - digitsStart;
+        if (
+          digitCount >= 16 &&
+          next !== "." &&
+          next !== "e" &&
+          next !== "E" &&
+          (!next || /[\s,\]}]/.test(next))
+        ) {
+          // Peek past whitespace to ensure this token is NOT an invalid unquoted object key (followed by ':')
+          let k = j;
+          while (k < text.length && /\s/.test(text[k])) k += 1;
+          const nextNonWs = k < text.length ? text[k] : "";
+          if (!nextNonWs || /[,\]}]/.test(nextNonWs)) {
+            const rawNum = text.slice(i, j);
+            if (isUnsafeJsonIntToken(rawNum)) {
+              out += JSON.stringify(wrapRawBigIntSentinel(rawNum));
+              protectedCount += 1;
+              i = j;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+
+  return { text: out, protectedCount };
+}
+
+export function restoreUnsafeJsonIntegers(serialized: string): string {
+  if (!serialized.includes(RAW_BIG_INT_PREFIX)) return serialized;
+  return serialized.replace(
+    RAW_BIG_INT_JSON_QUOTED_RE,
+    (match, digits: string) => (isUnsafeJsonIntToken(digits) ? digits : match),
+  );
+}
+
+export function parseJsonLossless(text: string): unknown {
+  const { text: safe } = protectUnsafeJsonIntegers(text);
+  return JSON.parse(safe);
+}
+
+export function stringifyJsonLossless(value: unknown, space?: string | number): string {
+  const serialized = JSON.stringify(value, null, space);
+  return serialized === undefined ? "" : restoreUnsafeJsonIntegers(serialized);
+}

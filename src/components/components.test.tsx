@@ -51,6 +51,8 @@ import { SettingsModal } from "./overlays/SettingsModal";
 import { SearchModal } from "./overlays/SearchModal";
 import { EntryModal } from "./overlays/EntryModal";
 import { ConfirmDialog } from "./overlays/ConfirmDialog";
+import { Modal } from "./overlays/Modal";
+import { FindReplaceBar } from "./workspace/FindReplaceBar";
 
 const t = (key: string, values?: Record<string, string | number>) =>
   translate("zh-CN", key, values);
@@ -1157,5 +1159,107 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     );
     fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "最近的工作区" }));
     expect(container.querySelector(".menu-submenu-item .menu-submenu-anchor .menu-submenu")).not.toBeNull();
+  });
+
+  it("hardens Round-5 UI: IME guards in Modal/FindReplaceBar and exclusive diffMode in SplitCompareView", () => {
+    // 1. Modal ignores Escape during IME composition (keyCode 229), closes on normal Escape
+    const onModalClose = vi.fn();
+    const modalView = render(
+      <Modal onClose={onModalClose}>
+        <div role="dialog">Body</div>
+      </Modal>,
+    );
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(onModalClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onModalClose).toHaveBeenCalledTimes(1);
+    modalView.unmount();
+
+    // 2. FindReplaceBar ignores IME Enter/Escape and disabled Replace Enter
+    const onCloseFind = vi.fn();
+    const onNext = vi.fn();
+    const onReplaceCurrent = vi.fn();
+    const onReplaceAll = vi.fn();
+    const findView = render(
+      <FindReplaceBar
+        query="foo"
+        replaceValue="bar"
+        showReplace={true}
+        canReplace={true}
+        caseSensitive={false}
+        regex={false}
+        wholeWord={false}
+        inSelection={false}
+        matchCount={0}
+        activeIndex={0}
+        openSignal={1}
+        onQueryChange={vi.fn()}
+        onReplaceChange={vi.fn()}
+        onToggleReplace={vi.fn()}
+        onToggleCaseSensitive={vi.fn()}
+        onToggleRegex={vi.fn()}
+        onToggleWholeWord={vi.fn()}
+        onToggleInSelection={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={onNext}
+        onReplaceCurrent={onReplaceCurrent}
+        onReplaceAll={onReplaceAll}
+        onSwitchToProjectSearch={vi.fn()}
+        onClose={onCloseFind}
+        t={t}
+      />,
+    );
+    const findInput = screen.getByPlaceholderText("查找…");
+    const replaceInput = screen.getByPlaceholderText("替换为…");
+    fireEvent.keyDown(findInput, { key: "Enter", keyCode: 229 });
+    expect(onNext).not.toHaveBeenCalled();
+    fireEvent.keyDown(findInput, { key: "Escape", keyCode: 229 });
+    expect(onCloseFind).not.toHaveBeenCalled();
+    // matchCount === 0 -> replaceDisabled -> Enter in replace input must NOT invoke onReplaceCurrent/All
+    fireEvent.keyDown(replaceInput, { key: "Enter" });
+    fireEvent.keyDown(replaceInput, { key: "Enter", ctrlKey: true });
+    expect(onReplaceCurrent).not.toHaveBeenCalled();
+    expect(onReplaceAll).not.toHaveBeenCalled();
+    findView.unmount();
+
+    // 3. SplitCompareView keeps diff modes mutually exclusive and shows empty-filter notice
+    const makeJsonTab = (name: string, content: string) => ({
+      node: { name, path: `D:\\ws\\${name}`, is_dir: false, extension: "json" as const },
+      content,
+      savedContent: content,
+      viewMode: "split" as const,
+      jsonViewMode: "code" as const,
+      csvViewMode: "table" as const,
+      csvHasHeader: true,
+      dirty: false,
+      loaded: true,
+    });
+    const leftTab = makeJsonTab("a.json", '{"same": 1, "changed": "old"}');
+    const rightTab = makeJsonTab("b.json", '{"same": 1, "changed": "new"}');
+    const { container } = render(
+      <SplitCompareView
+        leftTab={leftTab}
+        rightTab={rightTab}
+        activePath={leftTab.node.path}
+        workspaceRoot="D:\\ws"
+        resolvedTheme="light"
+        locale="zh-CN"
+        onFocusPane={vi.fn()}
+        onOpenLink={vi.fn()}
+        onSwapPanes={vi.fn()}
+        onExitCompare={vi.fn()}
+        onNotify={vi.fn()}
+        t={t}
+      />,
+    );
+    // Switch to Text Diff, then directly to JSON Diff -> Text Diff panel must unmount cleanly
+    fireEvent.click(screen.getByRole("button", { name: /文本 Diff/ }));
+    expect(container.querySelector(".text-diff-body")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /结构 Diff/ }));
+    expect(container.querySelector(".text-diff-body")).toBeNull();
+    expect(container.querySelector(".json-diff-body")).not.toBeNull();
+    // Filter by "新增" (0 added keys) -> shows empty-filter message instead of blank area
+    fireEvent.click(screen.getByRole("button", { name: /^新增/ }));
+    expect(screen.getByText("当前筛选条件下无匹配结果")).toBeInTheDocument();
   });
 });

@@ -194,9 +194,10 @@ export function SplitCompareView({
   const [splitRatio, setSplitRatio] = useState(50);
   const [dragging, setDragging] = useState(false);
   const [syncScroll, setSyncScroll] = useState(false);
-  const [jsonDiffMode, setJsonDiffMode] = useState(false);
-  const [textDiffMode, setTextDiffMode] = useState(false);
-  const [csvDiffMode, setCsvDiffMode] = useState(false);
+  const [diffMode, setDiffMode] = useState<"split" | "text" | "json" | "csv">("split");
+  const jsonDiffMode = diffMode === "json";
+  const textDiffMode = diffMode === "text";
+  const csvDiffMode = diffMode === "csv";
   const [csvDiffKeyHeader, setCsvDiffKeyHeader] = useState<string | null | undefined>(undefined);
   const [activeCsvDiffIdx, setActiveCsvDiffIdx] = useState(0);
   const [onlyDiffChanges, setOnlyDiffChanges] = useState(false);
@@ -207,6 +208,23 @@ export function SplitCompareView({
 
   const bothCsv =
     leftTab.node.extension === "csv" && rightTab.node.extension === "csv";
+
+  // Reset per-pair diff filters, key column, and incompatible diff modes whenever compared files change
+  useEffect(() => {
+    setCsvDiffKeyHeader(undefined);
+    setDiffFilter("all");
+    setActiveHunkIndex(0);
+    setActiveCsvDiffIdx(0);
+    setDiffMode((prev) => {
+      if (prev === "csv" && !(leftTab.node.extension === "csv" && rightTab.node.extension === "csv")) {
+        return "split";
+      }
+      if (prev === "json" && !(leftTab.node.extension === "json" && rightTab.node.extension === "json")) {
+        return "split";
+      }
+      return prev;
+    });
+  }, [leftTab.node.extension, leftTab.node.path, rightTab.node.extension, rightTab.node.path]);
 
   const csvTableDiff = useMemo(() => {
     if (!bothCsv || !csvDiffMode) return null;
@@ -481,10 +499,7 @@ export function SplitCompareView({
             <button
               type="button"
               className="compare-action-btn"
-              onClick={() => {
-                setCsvDiffMode(false);
-                setTextDiffMode(true);
-              }}
+              onClick={() => setDiffMode("text")}
             >
               <GitCompareArrows size={12.5} strokeWidth={1.9} />
               <span>{t("文本 Diff")}</span>
@@ -493,7 +508,7 @@ export function SplitCompareView({
               type="button"
               className="compare-action-btn is-active"
               aria-pressed="true"
-              onClick={() => setCsvDiffMode(false)}
+              onClick={() => setDiffMode("split")}
             >
               <Table size={12.5} strokeWidth={1.9} />
               <span>{t("表格 Diff")}</span>
@@ -675,10 +690,7 @@ export function SplitCompareView({
               <button
                 type="button"
                 className="compare-action-btn"
-                onClick={() => {
-                  setTextDiffMode(false);
-                  setJsonDiffMode(true);
-                }}
+                onClick={() => setDiffMode("json")}
               >
                 <FileDiff size={12.5} strokeWidth={1.9} />
                 <span>{t("结构 Diff")}</span>
@@ -688,10 +700,7 @@ export function SplitCompareView({
               <button
                 type="button"
                 className="compare-action-btn"
-                onClick={() => {
-                  setTextDiffMode(false);
-                  setCsvDiffMode(true);
-                }}
+                onClick={() => setDiffMode("csv")}
               >
                 <Table size={12.5} strokeWidth={1.9} />
                 <span>{t("表格 Diff")}</span>
@@ -701,7 +710,7 @@ export function SplitCompareView({
               type="button"
               className="compare-action-btn is-active"
               aria-pressed="true"
-              onClick={() => setTextDiffMode(false)}
+              onClick={() => setDiffMode("split")}
             >
               <GitCompareArrows size={12.5} strokeWidth={1.9} />
               <span>{t("文本 Diff")}</span>
@@ -822,7 +831,7 @@ export function SplitCompareView({
               className="compare-action-btn is-active"
               title={t("忽略键顺序与缩进，对比两份 JSON 的结构化字段差异")}
               aria-pressed="true"
-              onClick={() => setJsonDiffMode(false)}
+              onClick={() => setDiffMode("split")}
             >
               <FileDiff size={12.5} strokeWidth={1.9} />
               <span>{t("结构 Diff")}</span>
@@ -855,6 +864,10 @@ export function SplitCompareView({
                 <CheckCircle2 size={24} strokeWidth={1.8} />
               </div>
               <p>{t("两份 JSON 数据完全一致（已忽略键顺序与空白格式）")}</p>
+            </div>
+          ) : filteredDiffEntries.length === 0 ? (
+            <div className="editor-empty">
+              <p>{t("当前筛选条件下无匹配结果")}</p>
             </div>
           ) : (
             <div className="json-diff-list">
@@ -973,9 +986,7 @@ export function SplitCompareView({
                 aria-pressed={csvDiffMode}
                 onClick={(event) => {
                   event.stopPropagation();
-                  setTextDiffMode(false);
-                  setJsonDiffMode(false);
-                  setCsvDiffMode((v) => !v);
+                  setDiffMode((prev) => (prev === "csv" ? "split" : "csv"));
                 }}
               >
                 <Table size={12.5} strokeWidth={1.9} />
@@ -989,8 +1000,7 @@ export function SplitCompareView({
               aria-pressed={textDiffMode}
               onClick={(event) => {
                 event.stopPropagation();
-                setJsonDiffMode(false);
-                setTextDiffMode((v) => !v);
+                setDiffMode((prev) => (prev === "text" ? "split" : "text"));
               }}
             >
               <GitCompareArrows size={12.5} strokeWidth={1.9} />
@@ -1004,8 +1014,7 @@ export function SplitCompareView({
                 aria-pressed={jsonDiffMode}
                 onClick={(event) => {
                   event.stopPropagation();
-                  setTextDiffMode(false);
-                  setJsonDiffMode((v) => !v);
+                  setDiffMode((prev) => (prev === "json" ? "split" : "json"));
                 }}
               >
                 <FileDiff size={12.5} strokeWidth={1.9} />

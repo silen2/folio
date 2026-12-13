@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { EditorView } from "@codemirror/view";
 import { BookOpen, Check, Minus, Monitor, Moon, Plus, Sun } from "lucide-react";
 import type {
   CsvTable,
@@ -92,27 +93,80 @@ export interface SelectionStats {
 }
 
 export function computeSelectionStats(text: string): SelectionStats | null {
-  if (!text) return null;
-  const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? []).length;
-  const latin = (
-    text.replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, " ").match(/[A-Za-z0-9_]+/g) ?? []
-  ).length;
+  return text ? computeSelectionStatsFromTexts([text]) : null;
+}
+
+function computeSelectionStatsFromTexts(
+  texts: string[],
+  totalLines?: number,
+): SelectionStats | null {
+  const nonEmpty = texts.filter((t) => t.length > 0);
+  if (nonEmpty.length === 0) return null;
+  let chars = 0;
+  let words = 0;
+  let lines = 0;
+  for (const text of nonEmpty) {
+    chars += text.length;
+    const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? []).length;
+    const latin = (
+      text.replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, " ").match(/[A-Za-z0-9_]+/g) ?? []
+    ).length;
+    words += cjk + latin;
+    lines += text.split(/\r?\n/).length;
+  }
   return {
-    chars: text.length,
-    words: cjk + latin,
-    lines: text.split(/\r?\n/).length,
+    chars,
+    words,
+    lines: totalLines ?? lines,
   };
 }
 
-function readCurrentDocumentSelection(): string {
+function readCurrentSelectionStats(): SelectionStats | null {
   const active = document.activeElement;
-  if (active instanceof HTMLInputElement) return "";
+  if (active instanceof HTMLInputElement) return null;
   if (active instanceof HTMLTextAreaElement) {
     const start = active.selectionStart ?? 0;
     const end = active.selectionEnd ?? 0;
-    return end > start ? active.value.slice(start, end) : "";
+    const selected = end > start ? active.value.slice(start, end) : "";
+    return selected ? computeSelectionStatsFromTexts([selected]) : null;
   }
-  return window.getSelection?.()?.toString() ?? "";
+  if (active instanceof HTMLElement) {
+    const cmRoot = active.closest<HTMLElement>(".cm-editor");
+    const view = cmRoot ? EditorView.findFromDOM(cmRoot) : null;
+    if (view) {
+      const nonEmptyRanges = view.state.selection.ranges.filter((r) => !r.empty);
+      if (nonEmptyRanges.length === 0) return null;
+      const doc = view.state.doc;
+      const lineIntervals = nonEmptyRanges
+        .map((r) => {
+          const startLine = doc.lineAt(r.from).number;
+          const endPos = r.to > r.from ? r.to - 1 : r.to;
+          const endLine = doc.lineAt(endPos).number;
+          return [startLine, Math.max(startLine, endLine)] as const;
+        })
+        .sort((a, b) => a[0] - b[0]);
+      let distinctLines = 0;
+      let curStart = -1;
+      let curEnd = -1;
+      for (const [s, e] of lineIntervals) {
+        if (curStart === -1) {
+          curStart = s;
+          curEnd = e;
+        } else if (s <= curEnd + 1) {
+          curEnd = Math.max(curEnd, e);
+        } else {
+          distinctLines += curEnd - curStart + 1;
+          curStart = s;
+          curEnd = e;
+        }
+      }
+      if (curStart !== -1) distinctLines += curEnd - curStart + 1;
+      const texts = nonEmptyRanges.map((r) => view.state.sliceDoc(r.from, r.to));
+      return computeSelectionStatsFromTexts(texts, distinctLines);
+    }
+  }
+  const domText = window.getSelection?.()?.toString() ?? "";
+  return domText ? computeSelectionStatsFromTexts([domText]) : null;
 }
 
 function estimateReadingMinutes(text: string): number {
@@ -157,7 +211,7 @@ export function StatusBar({
     const updateSelection = () => {
       window.cancelAnimationFrame(rafId);
       rafId = window.requestAnimationFrame(() => {
-        setSelectionStats(computeSelectionStats(readCurrentDocumentSelection()));
+        setSelectionStats(readCurrentSelectionStats());
       });
     };
     document.addEventListener("selectionchange", updateSelection);
@@ -182,6 +236,7 @@ export function StatusBar({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();

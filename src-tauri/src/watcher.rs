@@ -34,6 +34,7 @@ enum WatchSignal {
 
 struct ActiveWatch {
     root: PathBuf,
+    root_label: String,
     watcher: Option<RecommendedWatcher>,
     stop_flag: Arc<AtomicBool>,
     signal_tx: Sender<WatchSignal>,
@@ -52,11 +53,23 @@ impl Drop for ActiveWatch {
 }
 
 #[derive(Default)]
-pub struct WorkspaceWatcher(Mutex<HashMap<String, ActiveWatch>>);
+struct WatcherState {
+    active: HashMap<String, ActiveWatch>,
+    generations: HashMap<String, u64>,
+}
+
+#[derive(Default)]
+pub struct WorkspaceWatcher(Mutex<WatcherState>);
 
 impl WorkspaceWatcher {
     pub fn unwatch_label(&self, label: &str) {
-        let removed = self.0.lock().ok().and_then(|mut map| map.remove(label));
+        let removed = if let Ok(mut state) = self.0.lock() {
+            let next_gen = state.generations.get(label).copied().unwrap_or(0).wrapping_add(1);
+            state.generations.insert(label.to_string(), next_gen);
+            state.active.remove(label)
+        } else {
+            None
+        };
         drop(removed);
     }
 }
@@ -68,17 +81,18 @@ pub fn is_temp_atomic_file(path: &Path) -> bool {
     name.starts_with(".folio-") && name.ends_with(".tmp")
 }
 
-fn relative_watch_parts(root: &Path, path: &Path) -> Vec<String> {
+fn try_relative_watch_parts(root: &Path, path: &Path) -> Option<Vec<String>> {
     let norm_root = strip_verbatim_prefix(root);
     let norm_path = strip_verbatim_prefix(path);
     if let Ok(rel) = norm_path.strip_prefix(&norm_root) {
-        return rel
-            .components()
-            .filter_map(|component| match component {
-                Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
-                _ => None,
-            })
-            .collect();
+        return Some(
+            rel.components()
+                .filter_map(|component| match component {
+                    Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect(),
+        );
     }
 
     // Case-insensitive fallback on Windows when drive letter or folder casing differs.
@@ -98,16 +112,26 @@ fn relative_watch_parts(root: &Path, path: &Path) -> Vec<String> {
                     comp.as_os_str().to_string_lossy().to_lowercase() == *root_part
                 })
         {
-            return path_components[root_parts.len()..]
-                .iter()
-                .filter_map(|component| match component {
-                    Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
-                    _ => None,
-                })
-                .collect();
+            return Some(
+                path_components[root_parts.len()..]
+                    .iter()
+                    .filter_map(|component| match component {
+                        Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect(),
+            );
         }
     }
 
+    None
+}
+
+fn relative_watch_parts(root: &Path, path: &Path) -> Vec<String> {
+    if let Some(parts) = try_relative_watch_parts(root, path) {
+        return parts;
+    }
+    let norm_path = strip_verbatim_prefix(path);
     norm_path
         .components()
         .filter_map(|component| match component {
@@ -160,19 +184,44 @@ pub fn is_relevant_event_kind(kind: &EventKind) -> bool {
     !matches!(kind, EventKind::Access(_))
 }
 
-pub fn filter_watch_paths(root: &Path, paths: &[PathBuf]) -> Vec<String> {
+pub fn filter_watch_paths_rebased(
+    canonical_root: &Path,
+    logical_root: &Path,
+    paths: &[PathBuf],
+) -> Vec<String> {
+    let norm_canon_root = strip_verbatim_prefix(canonical_root);
+    let norm_logical_root = strip_verbatim_prefix(logical_root);
+    let needs_rebase = norm_canon_root != norm_logical_root;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for path in paths {
-        if should_ignore_watch_path(root, path) {
+        if should_ignore_watch_path(canonical_root, path) {
             continue;
         }
-        let text = strip_verbatim_prefix(path).to_string_lossy().into_owned();
+        let resolved = if needs_rebase {
+            if let Some(rel_parts) = try_relative_watch_parts(&norm_canon_root, path) {
+                let mut rebased = norm_logical_root.clone();
+                for part in rel_parts {
+                    rebased.push(part);
+                }
+                rebased
+            } else {
+                strip_verbatim_prefix(path)
+            }
+        } else {
+            strip_verbatim_prefix(path)
+        };
+        let text = resolved.to_string_lossy().into_owned();
         if seen.insert(text.to_lowercase()) {
             out.push(text);
         }
     }
     out
+}
+
+#[cfg(test)]
+pub fn filter_watch_paths(root: &Path, paths: &[PathBuf]) -> Vec<String> {
+    filter_watch_paths_rebased(root, root, paths)
 }
 
 fn spawn_debounce_worker<F>(
@@ -221,7 +270,7 @@ where
             match signal {
                 Some(WatchSignal::Stop) => break,
                 Some(WatchSignal::Paths(paths)) => {
-                    let filtered = filter_watch_paths(&root, &paths);
+                    let filtered = filter_watch_paths_rebased(&root, Path::new(&root_label), &paths);
                     if filtered.is_empty() {
                         continue;
                     }
@@ -289,16 +338,24 @@ pub fn watch_workspace(
         .unwrap_or_else(|_| root_path.clone());
     let label = window.label().to_string();
 
-    let previous = if let Ok(mut map) = state.0.lock() {
-        if map
+    let (my_gen, previous) = if let Ok(mut guard) = state.0.lock() {
+        if guard
+            .active
             .get(&label)
-            .is_some_and(|active| active.root == canonical)
+            .is_some_and(|active| active.root == canonical && active.root_label == root)
         {
             return Ok(());
         }
-        map.remove(&label)
+        let next_gen = guard
+            .generations
+            .get(&label)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        guard.generations.insert(label.clone(), next_gen);
+        (next_gen, guard.active.remove(&label))
     } else {
-        None
+        return Err("Watcher state lock poisoned.".into());
     };
     drop(previous);
 
@@ -326,7 +383,7 @@ pub fn watch_workspace(
     let emit_window = window.clone();
     let worker = spawn_debounce_worker(
         canonical.clone(),
-        root,
+        root.clone(),
         stop_flag.clone(),
         signal_rx,
         move |payload| {
@@ -334,21 +391,26 @@ pub fn watch_workspace(
         },
     );
 
-    let replaced = if let Ok(mut map) = state.0.lock() {
-        map.insert(
-            label,
-            ActiveWatch {
-                root: canonical,
-                watcher: Some(watcher),
-                stop_flag,
-                signal_tx,
-                worker: Some(worker),
-            },
-        )
-    } else {
-        None
+    let candidate = ActiveWatch {
+        root: canonical,
+        root_label: root,
+        watcher: Some(watcher),
+        stop_flag,
+        signal_tx,
+        worker: Some(worker),
     };
-    drop(replaced);
+
+    let to_drop = if let Ok(mut guard) = state.0.lock() {
+        if guard.generations.get(&label).copied() == Some(my_gen) {
+            guard.active.insert(label, candidate)
+        } else {
+            // A newer watch_workspace or unwatch_workspace superseded this call while setting up.
+            Some(candidate)
+        }
+    } else {
+        Some(candidate)
+    };
+    drop(to_drop);
     Ok(())
 }
 
@@ -570,5 +632,28 @@ mod tests {
         );
         worker.join().expect("worker should exit immediately");
         assert_eq!(*emitted.lock().expect("lock"), 0);
+    }
+
+    #[test]
+    fn rebases_canonical_watch_paths_onto_logical_root_and_tracks_generations() {
+        let canonical = PathBuf::from("D:\\real\\notes");
+        let logical = PathBuf::from("W:\\notes");
+        let kept = filter_watch_paths_rebased(
+            &canonical,
+            &logical,
+            &[
+                canonical.join("docs\\guide.md"),
+                canonical.join(".git\\HEAD"),
+                canonical.join(".folio-tmp-123.tmp"),
+            ],
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0], logical.join("docs\\guide.md").to_string_lossy());
+
+        let watcher = WorkspaceWatcher::default();
+        watcher.unwatch_label("main");
+        watcher.unwatch_label("main");
+        let state = watcher.0.lock().expect("lock");
+        assert_eq!(state.generations.get("main").copied(), Some(2));
     }
 }

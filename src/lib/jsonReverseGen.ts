@@ -1,6 +1,6 @@
 import { toPascalCase } from "./javaJsonTools";
 import { isSnowflakeLikeId } from "./csvWorkbench";
-import { isPlainRecord } from "./jsonShared";
+import { isPlainRecord, isRawBigIntSentinel } from "./jsonShared";
 
 const GDSCRIPT_KEYWORDS = new Set([
   "if", "elif", "else", "for", "while", "match", "break", "continue", "pass", "return",
@@ -137,6 +137,7 @@ function mergeSchemas(schemas: SchemaNode[]): SchemaNode {
 function inferSchemaNode(value: unknown): SchemaNode {
   if (value === null) return { type: "null" };
   if (typeof value === "boolean") return { type: "boolean" };
+  if (isRawBigIntSentinel(value)) return { type: "integer" };
   if (typeof value === "number") {
     return { type: Number.isInteger(value) ? "integer" : "number" };
   }
@@ -238,13 +239,13 @@ export function generateGdscriptFromJson(
     if (nonNull.every((v) => typeof v === "boolean")) {
       return { gdType: "bool", defaultExpr: "false" };
     }
-    if (nonNull.every((v) => typeof v === "number")) {
-      const allInt = nonNull.every((v) => Number.isInteger(v as number));
+    if (nonNull.every((v) => typeof v === "number" || isRawBigIntSentinel(v))) {
+      const allInt = nonNull.every((v) => isRawBigIntSentinel(v) || Number.isInteger(v as number));
       return allInt
         ? { gdType: "int", defaultExpr: "0" }
         : { gdType: "float", defaultExpr: "0.0" };
     }
-    if (nonNull.every((v) => typeof v === "string")) {
+    if (nonNull.every((v) => typeof v === "string" && !isRawBigIntSentinel(v))) {
       return { gdType: "String", defaultExpr: '""' };
     }
     if (nonNull.every(isPlainRecord)) {
@@ -255,11 +256,15 @@ export function generateGdscriptFromJson(
     if (nonNull.every(Array.isArray)) {
       const flat = (nonNull as unknown[][]).flat().filter((x) => x !== null && x !== undefined);
       if (flat.length === 0) return { gdType: "Array", defaultExpr: "[]" };
-      if (flat.every((x) => typeof x === "string")) return { gdType: "Array[String]", defaultExpr: "[]" };
-      if (flat.every((x) => typeof x === "number" && Number.isInteger(x))) {
+      if (flat.every((x) => isRawBigIntSentinel(x) || (typeof x === "number" && Number.isInteger(x)))) {
         return { gdType: "Array[int]", defaultExpr: "[]" };
       }
-      if (flat.every((x) => typeof x === "number")) return { gdType: "Array[float]", defaultExpr: "[]" };
+      if (flat.every((x) => typeof x === "number" || isRawBigIntSentinel(x))) {
+        return { gdType: "Array[float]", defaultExpr: "[]" };
+      }
+      if (flat.every((x) => typeof x === "string" && !isRawBigIntSentinel(x))) {
+        return { gdType: "Array[String]", defaultExpr: "[]" };
+      }
       if (flat.every((x) => typeof x === "boolean")) return { gdType: "Array[bool]", defaultExpr: "[]" };
       if (flat.every(isPlainRecord)) {
         const singular = fieldKey.endsWith("s") && fieldKey.length > 2 ? fieldKey.slice(0, -1) : `${fieldKey}Item`;
@@ -392,7 +397,8 @@ export function generateTypeScriptFromJson(
     const arrItems: unknown[] = [];
 
     for (const v of nonNull) {
-      if (typeof v === "string") parts.add("string");
+      if (isRawBigIntSentinel(v)) parts.add("number");
+      else if (typeof v === "string") parts.add("string");
       else if (typeof v === "number") parts.add("number");
       else if (typeof v === "boolean") parts.add("boolean");
       else if (Array.isArray(v)) arrItems.push(...v);
@@ -492,15 +498,17 @@ export function generateSqlDdlFromJson(
     if (nonNull.length > 0) {
       if (nonNull.every((v) => typeof v === "boolean")) {
         sqlType = dialect === "postgres" ? "BOOLEAN" : "TINYINT(1)";
-      } else if (nonNull.every((v) => typeof v === "number")) {
-        const allInt = nonNull.every((v) => Number.isInteger(v as number));
+      } else if (nonNull.every((v) => typeof v === "number" || isRawBigIntSentinel(v))) {
+        const allInt = nonNull.every((v) => isRawBigIntSentinel(v) || Number.isInteger(v as number));
         if (allInt) {
-          const needsBig = nonNull.some((v) => Math.abs(v as number) > 2_147_483_647);
+          const needsBig = nonNull.some(
+            (v) => isRawBigIntSentinel(v) || Math.abs(v as number) > 2_147_483_647,
+          );
           sqlType = needsBig ? "BIGINT" : "INT";
         } else {
           sqlType = "DECIMAL(18, 4)";
         }
-      } else if (nonNull.every((v) => typeof v === "string")) {
+      } else if (nonNull.every((v) => typeof v === "string" && !isRawBigIntSentinel(v))) {
         const strs = nonNull as string[];
         if (strs.every((s) => isSnowflakeLikeId(s.trim()))) {
           sqlType = "BIGINT";

@@ -575,7 +575,23 @@ pub fn list_workspace_assets_in_workspace(root: &Path, dir: &Path) -> Result<Vec
     if canonical_dir != canonical_root && !canonical_dir.starts_with(&canonical_root) {
         return Err("Asset directory must belong to the current workspace.".into());
     }
-    let ignore = IgnoreStack::for_root(&canonical_dir);
+    let mut ignore = IgnoreStack::for_root(&canonical_root);
+    if canonical_dir != canonical_root {
+        if let Ok(rel_dir) = canonical_dir.strip_prefix(&canonical_root) {
+            let mut cursor = canonical_root.clone();
+            for comp in rel_dir.components() {
+                if let Component::Normal(part) = comp {
+                    let name = part.to_string_lossy();
+                    let next = cursor.join(part);
+                    if ignore.should_ignore(&cursor, &next, &name, true) {
+                        return Ok(Vec::new());
+                    }
+                    ignore = ignore.enter_dir(&next);
+                    cursor = next;
+                }
+            }
+        }
+    }
     let mut visited = HashSet::new();
     visited.insert(canonical_dir.clone());
     let mut results = Vec::new();
@@ -1142,6 +1158,13 @@ pub fn create_workspace_entry_in_workspace(
 pub fn create_workspace_entry(root: String, path: String, is_dir: bool) -> Result<(), String> {
     create_workspace_entry_in_workspace(Path::new(&root), Path::new(&path), is_dir)
 }
+fn rebase_to_logical_root(logical_root: &Path, canon_root: &Path, canon_target: &Path) -> PathBuf {
+    if let Ok(rel) = canon_target.strip_prefix(canon_root) {
+        return strip_verbatim_prefix(logical_root).join(rel);
+    }
+    strip_verbatim_prefix(canon_target)
+}
+
 pub fn rename_workspace_entry_in_workspace(
     root: &Path,
     path: &Path,
@@ -1150,7 +1173,7 @@ pub fn rename_workspace_entry_in_workspace(
     if !valid_entry_name(new_name) {
         return Err("The new name must not contain a path or invalid characters.".into());
     }
-    let (_, path) = resolve_workspace_path(root, path)?;
+    let (canon_root, path) = resolve_workspace_path(root, path)?;
     let parent = path
         .parent()
         .ok_or("The target path has no parent directory.")?;
@@ -1160,7 +1183,7 @@ pub fn rename_workspace_entry_in_workspace(
         .to_string_lossy()
         .into_owned();
     if current_name == new_name {
-        return Ok(strip_verbatim_prefix(&path));
+        return Ok(rebase_to_logical_root(root, &canon_root, &path));
     }
     let target = parent.join(new_name);
     let target_meta = target.symlink_metadata().ok();
@@ -1196,7 +1219,7 @@ pub fn rename_workspace_entry_in_workspace(
     } else {
         fs::rename(&path, &target).map_err(|error| error.to_string())?;
     }
-    Ok(strip_verbatim_prefix(&target))
+    Ok(rebase_to_logical_root(root, &canon_root, &target))
 }
 #[tauri::command]
 pub fn rename_workspace_entry(
@@ -2074,6 +2097,38 @@ mod tests {
             renamed_cafe.file_name().and_then(|n| n.to_str()),
             Some("CAFÉ.md")
         );
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round5_assets_inherit_root_gitignore_and_logical_root_rebasing() {
+        let root = fixture();
+        fs::write(root.join(".gitignore"), "secret_*.png\ndrafts/\n").expect("write gitignore");
+        let sub = root.join("docs").join("sub");
+        let drafts = root.join("docs").join("drafts");
+        fs::create_dir_all(&sub).expect("mkdir sub");
+        fs::create_dir_all(&drafts).expect("mkdir drafts");
+        fs::write(sub.join("ok.png"), b"png").expect("write ok");
+        fs::write(sub.join("secret_1.png"), b"png").expect("write secret");
+        fs::write(drafts.join("draft.png"), b"png").expect("write draft");
+
+        // Scanning a nested subdirectory must inherit root .gitignore rules
+        let assets =
+            list_workspace_assets_in_workspace(&root, &root.join("docs")).expect("list assets");
+        assert_eq!(assets.len(), 1);
+        assert!(assets[0].ends_with("ok.png"));
+        // Scanning a directory directly ignored by root .gitignore returns empty
+        let ignored_dir_assets =
+            list_workspace_assets_in_workspace(&root, &drafts).expect("list ignored dir");
+        assert!(ignored_dir_assets.is_empty());
+
+        let rebased = rebase_to_logical_root(
+            Path::new("W:\\notes"),
+            Path::new("D:\\real\\notes"),
+            Path::new("D:\\real\\notes\\docs\\renamed.md"),
+        );
+        assert_eq!(rebased, PathBuf::from("W:\\notes\\docs\\renamed.md"));
 
         fs::remove_dir_all(root).expect("cleanup");
     }

@@ -9,7 +9,10 @@ import {
 import {
   isPlainRecord,
   isValidJson,
+  parseJsonLossless,
+  stringifyJsonLossless,
   stripJsoncCommentsAndTrailingCommas,
+  unwrapRawBigIntSentinel,
 } from "./jsonShared";
 
 export { isValidJson };
@@ -45,7 +48,7 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
       return serializeJsonlDocument(parsed.records);
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
-    return JSON.stringify(JSON.parse(source), null, 2);
+    return stringifyJsonLossless(parseJsonLossless(source), 2);
   }
   if (action === "minify") {
     if (dialect === "jsonl") {
@@ -57,7 +60,7 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
       return serializeJsonlDocument(parsed.records);
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
-    return JSON.stringify(JSON.parse(source));
+    return stringifyJsonLossless(parseJsonLossless(source));
   }
   if (action === "escape") return JSON.stringify(content).slice(1, -1);
   if (action === "sortKeys") {
@@ -68,7 +71,11 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
         throw new Error(`Line ${first.line}: ${first.message}`);
       }
       return parsed.records
-        .map((rec) => JSON.stringify(JSON.parse(sortJsonKeysDeep(JSON.stringify(rec)))))
+        .map((rec) =>
+          stringifyJsonLossless(
+            parseJsonLossless(sortJsonKeysDeep(stringifyJsonLossless(rec))),
+          ),
+        )
         .join("\n");
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
@@ -85,7 +92,7 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
 
 export function prettyJsonOrRaw(content: string): string {
   try {
-    return JSON.stringify(JSON.parse(content), null, 2);
+    return stringifyJsonLossless(parseJsonLossless(content), 2);
   } catch {
     return content;
   }
@@ -97,7 +104,9 @@ export function prettyJsonOrRaw(content: string): string {
 
 function formatCsvCell(val: unknown): string {
   if (val === null || val === undefined) return "";
-  if (typeof val === "object") return JSON.stringify(val);
+  const rawBigInt = unwrapRawBigIntSentinel(val);
+  if (rawBigInt !== null) return rawBigInt;
+  if (typeof val === "object") return stringifyJsonLossless(val);
   return String(val);
 }
 

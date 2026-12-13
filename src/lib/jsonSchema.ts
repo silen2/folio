@@ -5,7 +5,13 @@ import {
   parentDir,
   resolveWorkspaceLink,
 } from "./paths";
-import { isPlainObject } from "./jsonShared";
+import {
+  compareJsonNumeric,
+  isPlainObject,
+  isRawBigIntSentinel,
+  stringifyJsonLossless,
+  unwrapRawBigIntSentinel,
+} from "./jsonShared";
 
 export interface JsonSchemaObject {
   $id?: string;
@@ -345,6 +351,8 @@ export function indexJsonSourceLocations(rawJson: string): Map<string, JsonSourc
 
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
+  const numCmp = compareJsonNumeric(a, b);
+  if (numCmp !== null) return numCmp === 0;
   if (typeof a !== typeof b || a === null || b === null) return false;
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
@@ -362,6 +370,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
 function getJsonType(value: unknown): string {
   if (value === null) return "null";
   if (Array.isArray(value)) return "array";
+  if (isRawBigIntSentinel(value)) return "integer";
   if (typeof value === "number") return Number.isInteger(value) ? "integer" : "number";
   return typeof value;
 }
@@ -457,7 +466,7 @@ export function validateJsonAgainstSchema(
       valid = false;
       if (collect) {
         pushIssue(pointer, "const", "取值必须等于常量 {expected}", {
-          expected: JSON.stringify(schema.const),
+          expected: stringifyJsonLossless(schema.const),
         });
       }
     }
@@ -467,7 +476,7 @@ export function validateJsonAgainstSchema(
       if (collect) {
         const preview = schema.enum
           .slice(0, 6)
-          .map((item) => JSON.stringify(item))
+          .map((item) => stringifyJsonLossless(item))
           .join(", ");
         pushIssue(pointer, "enum", "取值不在允许的枚举列表中（{values}）", {
           values: schema.enum.length > 6 ? `${preview}, …` : preview,
@@ -490,9 +499,11 @@ export function validateJsonAgainstSchema(
       }
     }
 
-    if (typeof value === "number") {
+    const rawBig = unwrapRawBigIntSentinel(value);
+    if (typeof value === "number" || rawBig !== null) {
       if (typeof schema.minimum === "number") {
-        if (schema.exclusiveMinimum === true ? value <= schema.minimum : value < schema.minimum) {
+        const cmp = compareJsonNumeric(value, schema.minimum);
+        if (cmp !== null && (schema.exclusiveMinimum === true ? cmp <= 0 : cmp < 0)) {
           valid = false;
           if (collect) {
             pushIssue(
@@ -504,16 +515,20 @@ export function validateJsonAgainstSchema(
           }
         }
       }
-      if (typeof schema.exclusiveMinimum === "number" && value <= schema.exclusiveMinimum) {
-        valid = false;
-        if (collect) {
-          pushIssue(pointer, "exclusiveMinimum", "数值必须大于 {limit}", {
-            limit: schema.exclusiveMinimum,
-          });
+      if (typeof schema.exclusiveMinimum === "number") {
+        const cmp = compareJsonNumeric(value, schema.exclusiveMinimum);
+        if (cmp !== null && cmp <= 0) {
+          valid = false;
+          if (collect) {
+            pushIssue(pointer, "exclusiveMinimum", "数值必须大于 {limit}", {
+              limit: schema.exclusiveMinimum,
+            });
+          }
         }
       }
       if (typeof schema.maximum === "number") {
-        if (schema.exclusiveMaximum === true ? value >= schema.maximum : value > schema.maximum) {
+        const cmp = compareJsonNumeric(value, schema.maximum);
+        if (cmp !== null && (schema.exclusiveMaximum === true ? cmp >= 0 : cmp > 0)) {
           valid = false;
           if (collect) {
             pushIssue(
@@ -525,17 +540,40 @@ export function validateJsonAgainstSchema(
           }
         }
       }
-      if (typeof schema.exclusiveMaximum === "number" && value >= schema.exclusiveMaximum) {
-        valid = false;
-        if (collect) {
-          pushIssue(pointer, "exclusiveMaximum", "数值必须小于 {limit}", {
-            limit: schema.exclusiveMaximum,
-          });
+      if (typeof schema.exclusiveMaximum === "number") {
+        const cmp = compareJsonNumeric(value, schema.exclusiveMaximum);
+        if (cmp !== null && cmp >= 0) {
+          valid = false;
+          if (collect) {
+            pushIssue(pointer, "exclusiveMaximum", "数值必须小于 {limit}", {
+              limit: schema.exclusiveMaximum,
+            });
+          }
         }
       }
       if (typeof schema.multipleOf === "number" && schema.multipleOf > 0) {
-        const quotient = value / schema.multipleOf;
-        if (Math.abs(quotient - Math.round(quotient)) > 1e-9) {
+        let isMultiple: boolean;
+        if (rawBig !== null) {
+          if (Number.isInteger(schema.multipleOf)) {
+            isMultiple = BigInt(rawBig) % BigInt(schema.multipleOf) === 0n;
+          } else {
+            const sciMatch = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(schema.multipleOf));
+            if (sciMatch) {
+              const fracDigits = (sciMatch[2]?.length ?? 0) - (sciMatch[3] ? Number(sciMatch[3]) : 0);
+              const scaledDiv = BigInt(sciMatch[1] + (sciMatch[2] ?? ""));
+              const scale = fracDigits > 0 ? 10n ** BigInt(fracDigits) : 1n;
+              const divScale = fracDigits < 0 ? 10n ** BigInt(-fracDigits) : 1n;
+              isMultiple = scaledDiv > 0n && (BigInt(rawBig) * scale) % (scaledDiv * divScale) === 0n;
+            } else {
+              const quotient = Number(rawBig) / schema.multipleOf;
+              isMultiple = Math.abs(quotient - Math.round(quotient)) <= 1e-9;
+            }
+          }
+        } else {
+          const quotient = (value as number) / schema.multipleOf;
+          isMultiple = Math.abs(quotient - Math.round(quotient)) <= 1e-9;
+        }
+        if (!isMultiple) {
           valid = false;
           if (collect) {
             pushIssue(pointer, "multipleOf", "数值必须是 {divisor} 的倍数", {
@@ -546,7 +584,7 @@ export function validateJsonAgainstSchema(
       }
     }
 
-    if (typeof value === "string") {
+    if (typeof value === "string" && !isRawBigIntSentinel(value)) {
       const charLen = Array.from(value).length;
       if (typeof schema.minLength === "number" && charLen < schema.minLength) {
         valid = false;
@@ -1291,29 +1329,39 @@ export function getJsonSchemaCompletions(
   } else {
     for (const s of schemas) {
       if (s.const !== undefined) {
-        const label = ctx.inString && typeof s.const === "string" ? s.const : JSON.stringify(s.const);
-        if (!seenLabels.has(label)) {
-          seenLabels.add(label);
-          items.push({
-            label,
-            insertText: label,
-            detail: "const",
-            info: s.description ?? s.title,
-            kind: "value",
-            boost: 25,
-          });
+        if (!(ctx.inString && typeof s.const !== "string")) {
+          const isStr = typeof s.const === "string";
+          const label = ctx.inString && isStr ? (s.const as string) : JSON.stringify(s.const);
+          const insertText =
+            ctx.inString && isStr
+              ? JSON.stringify(s.const).slice(1, -1)
+              : JSON.stringify(s.const);
+          if (!seenLabels.has(label)) {
+            seenLabels.add(label);
+            items.push({
+              label,
+              insertText,
+              detail: "const",
+              info: s.description ?? s.title,
+              kind: "value",
+              boost: 25,
+            });
+          }
         }
       }
 
       if (Array.isArray(s.enum)) {
         for (const enumVal of s.enum) {
           if (ctx.inString && typeof enumVal !== "string") continue;
-          const label = ctx.inString && typeof enumVal === "string" ? enumVal : JSON.stringify(enumVal);
+          const isStr = typeof enumVal === "string";
+          const label = ctx.inString && isStr ? enumVal : JSON.stringify(enumVal);
+          const insertText =
+            ctx.inString && isStr ? JSON.stringify(enumVal).slice(1, -1) : JSON.stringify(enumVal);
           if (seenLabels.has(label)) continue;
           seenLabels.add(label);
           items.push({
             label,
-            insertText: label,
+            insertText,
             detail: "enum",
             info: s.description ?? s.title,
             kind: "value",
@@ -1324,12 +1372,17 @@ export function getJsonSchemaCompletions(
 
       if (s.default !== undefined) {
         if (!(ctx.inString && typeof s.default !== "string")) {
-          const label = ctx.inString && typeof s.default === "string" ? s.default : JSON.stringify(s.default);
+          const isStr = typeof s.default === "string";
+          const label = ctx.inString && isStr ? (s.default as string) : JSON.stringify(s.default);
+          const insertText =
+            ctx.inString && isStr
+              ? JSON.stringify(s.default).slice(1, -1)
+              : JSON.stringify(s.default);
           if (!seenLabels.has(label)) {
             seenLabels.add(label);
             items.push({
               label,
-              insertText: label,
+              insertText,
               detail: "default",
               info: s.description ?? s.title,
               kind: "value",

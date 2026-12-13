@@ -301,6 +301,18 @@ export function CsvEditor({
     api?.deselectAll?.();
   }, [activeXlsxSheet, fileName, gridRef, widthStorageKey]);
 
+  // Structural view changes (header toggle or delimiter re-parse) invalidate row-N Undo/Redo patches
+  const prevViewSignatureRef = useRef<string>(`${hasHeader}::${delimiterOverride ?? ""}`);
+  useEffect(() => {
+    const sig = `${hasHeader}::${delimiterOverride ?? ""}`;
+    if (prevViewSignatureRef.current === sig) return;
+    prevViewSignatureRef.current = sig;
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    formulaEditTargetRef.current = null;
+    setHistoryVersion((v) => v + 1);
+  }, [delimiterOverride, hasHeader]);
+
   const focusedCellRecord = useMemo(() => {
     if (!focusedCell) return null;
     const rowIdx = table.rows.findIndex((r) => r.__rowId === focusedCell.rowId);
@@ -1344,11 +1356,27 @@ export function CsvEditor({
           <button
             type="button"
             className={`tool-btn ${hasHeader ? "is-active" : ""}`}
-            onClick={onToggleHeader}
+            onClick={() => {
+              flushPendingEdits();
+              undoStackRef.current = [];
+              redoStackRef.current = [];
+              setHistoryVersion((v) => v + 1);
+              onToggleHeader();
+            }}
           >
             {t("首行表头")}
           </button>
-          <button type="button" className="tool-btn" onClick={onFormatCsv}>
+          <button
+            type="button"
+            className="tool-btn"
+            onClick={() => {
+              flushPendingEdits();
+              undoStackRef.current = [];
+              redoStackRef.current = [];
+              setHistoryVersion((v) => v + 1);
+              onFormatCsv();
+            }}
+          >
             {t("规范化")}
           </button>
 
@@ -2326,6 +2354,7 @@ export function CsvEditor({
           showBbcodePreview={qaEnabled}
           onSave={(nextVal) => {
             const beforeVal = cellEditorTarget.value;
+            if (beforeVal === nextVal) return;
             const nextRows = table.rows.map((row) =>
               row.__rowId === cellEditorTarget.rowId
                 ? { ...row, [cellEditorTarget.colKey]: nextVal }

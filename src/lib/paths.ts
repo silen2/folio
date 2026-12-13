@@ -233,7 +233,11 @@ export function breadcrumbSegments(root: string | undefined, target: string): st
   return relativePath(root, target).split(/[\\/]+/).filter(Boolean);
 }
 
-export function resolveWorkspaceLink(currentPath: string, href: string): string {
+export function resolveWorkspaceLink(
+  currentPath: string,
+  href: string,
+  workspaceRoot?: string,
+): string {
   const beforeFragment = href.split(/[?#]/)[0];
   let rawPath = beforeFragment;
   try {
@@ -251,9 +255,17 @@ export function resolveWorkspaceLink(currentPath: string, href: string): string 
   if (/^[A-Za-z]:[\\/]/.test(rawPath)) {
     return rawPath.replaceAll("/", "\\");
   }
-  const baseDir = parentDir(currentPath).replace(/[\\/]+$/, "");
+  const useWorkspaceBase =
+    Boolean(workspaceRoot) &&
+    rawPath.startsWith("/") &&
+    !rawPath.startsWith("//") &&
+    isPathInsideWorkspace(workspaceRoot!, currentPath);
+  const baseDir = (useWorkspaceBase ? workspaceRoot! : parentDir(currentPath)).replace(
+    /[\\/]+$/,
+    "",
+  );
   const isUnc = baseDir.startsWith("\\\\") || baseDir.startsWith("//");
-  const isPosixAbs = !isUnc && currentPath.startsWith("/");
+  const isPosixAbs = !isUnc && (useWorkspaceBase ? workspaceRoot!.startsWith("/") : currentPath.startsWith("/"));
   const strippedBase = isUnc ? baseDir.slice(2) : baseDir;
   const parts = strippedBase
     .split(/[\\/]+/)

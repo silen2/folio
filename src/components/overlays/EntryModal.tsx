@@ -60,6 +60,7 @@ export function EntryModal({
             className="icon-btn"
             aria-label={t("关闭")}
             onClick={onCancel}
+            disabled={submitting}
           >
             <X size={16} strokeWidth={1.9} />
           </button>

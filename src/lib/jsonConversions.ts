@@ -1,4 +1,4 @@
-import { isPlainObject } from "./jsonShared";
+import { isPlainObject, stringifyJsonLossless, unwrapRawBigIntSentinel } from "./jsonShared";
 
 const YAML_SPECIAL_SCALAR =
   /^(?:true|false|yes|no|on|off|null|~|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+)$/i;
@@ -46,6 +46,8 @@ function serializeYamlNode(value: unknown, indent: number): string {
   if (value === null || value === undefined) return "null";
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : "null";
+  const rawBig = unwrapRawBigIntSentinel(value);
+  if (rawBig !== null) return rawBig;
   if (typeof value === "string") return formatYamlString(value, indent);
 
   if (Array.isArray(value)) {
@@ -505,8 +507,11 @@ export function jsonToQueryString(value: unknown): string {
     }
     if (Array.isArray(node)) {
       for (const item of node) {
-        if (isPlainObject(item) || Array.isArray(item)) {
-          params.append(prefix || "item", JSON.stringify(item));
+        const rawItemBig = unwrapRawBigIntSentinel(item);
+        if (rawItemBig !== null) {
+          params.append(prefix || "item", rawItemBig);
+        } else if (isPlainObject(item) || Array.isArray(item)) {
+          params.append(prefix || "item", stringifyJsonLossless(item));
         } else {
           params.append(prefix || "item", String(item ?? ""));
         }
@@ -521,7 +526,8 @@ export function jsonToQueryString(value: unknown): string {
       return;
     }
     if (prefix) {
-      params.append(prefix, String(node));
+      const rawNodeBig = unwrapRawBigIntSentinel(node);
+      params.append(prefix, rawNodeBig !== null ? rawNodeBig : String(node));
     }
   };
   flatten("", value);

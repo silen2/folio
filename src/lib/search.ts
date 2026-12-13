@@ -174,6 +174,12 @@ function expandRegexReplacement(match: RegExpExecArray, replacement: string): st
     if (groupNum >= 1 && groupNum < match.length) {
       return match[groupNum] ?? "";
     }
+    if (token.length === 3) {
+      const singleGroup = Number(token[1]);
+      if (singleGroup >= 1 && singleGroup < match.length) {
+        return (match[singleGroup] ?? "") + token[2];
+      }
+    }
     return token;
   });
 }

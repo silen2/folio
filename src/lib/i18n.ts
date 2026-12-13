@@ -440,6 +440,7 @@ const enUS: Record<string, string> = {
   "下一处差异": "Next diff",
   "仅看差异": "Changes only",
   "两份文件内容完全一致": "Both files have identical content",
+  "当前筛选条件下无匹配结果": "No matching results under the current filter",
   "修改 {count}": "~{count} Modified",
   "固定标签页": "Pin Tab",
   "取消固定标签页": "Unpin Tab",

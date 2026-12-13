@@ -25,6 +25,13 @@ import type { ResolvedTheme } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { formatStatNumber } from "../../lib/csv";
 import { parseJsonFlexible, serializeJsonFlexible } from "../../lib/jsonFormats";
+import {
+  hasJsoncCommentOutsideString,
+  parseJsonLossless,
+  stringifyJsonLossless,
+  stripJsoncCommentsAndTrailingCommas,
+  unwrapRawBigIntSentinel,
+} from "../../lib/jsonShared";
 import { diagnoseJsonSyntax } from "../../lib/jsonTools";
 import {
   addJsonTableRow,
@@ -35,6 +42,7 @@ import {
   deleteJsonTableRows,
   discoverJsonTables,
   duplicateJsonTableRow,
+  readJsonTableCellRawValue,
   type JsonTableColumn,
   type JsonTableRow,
 } from "../../lib/jsonTable";
@@ -77,6 +85,12 @@ function NestedCellModal({
   const [draft, setDraft] = useState(target.initialJson);
   const diag = useMemo(() => diagnoseJsonSyntax(draft), [draft]);
   const isValid = diag === null && draft.trim().length > 0;
+  const parseDraftSafe = (raw: string): unknown => {
+    const cleaned = hasJsoncCommentOutsideString(raw)
+      ? stripJsoncCommentsAndTrailingCommas(raw)
+      : raw;
+    return parseJsonLossless(cleaned);
+  };
 
   return (
     <Modal onClose={onClose}>
@@ -107,7 +121,7 @@ function NestedCellModal({
               disabled={!isValid}
               onClick={() => {
                 try {
-                  setDraft(JSON.stringify(JSON.parse(draft), null, 2));
+                  setDraft(stringifyJsonLossless(parseDraftSafe(draft), 2));
                 } catch {
                   // Invalid JSON already indicated
                 }
@@ -127,7 +141,11 @@ function NestedCellModal({
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && isValid) {
               e.preventDefault();
-              onSave(JSON.parse(draft));
+              try {
+                onSave(parseDraftSafe(draft));
+              } catch {
+                // Diagnostic banner already shows syntax error
+              }
             }
           }}
         />
@@ -151,7 +169,13 @@ function NestedCellModal({
               type="button"
               className="btn btn-primary btn-sm"
               disabled={!isValid}
-              onClick={() => onSave(JSON.parse(draft))}
+              onClick={() => {
+                try {
+                  onSave(parseDraftSafe(draft));
+                } catch {
+                  // Diagnostic banner already shows syntax error
+                }
+              }}
             >
               {t("保存编辑")}
             </button>
@@ -198,6 +222,7 @@ export function JsonTableView({
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
   const jsoncWarnedRef = useRef(false);
+  const rollingBackRef = useRef(false);
 
   // Reset per-file ephemeral UI state & undo/redo stacks when active file changes
   useEffect(() => {
@@ -288,17 +313,24 @@ export function JsonTableView({
       resizable: true,
       minWidth: col.isKeyCol ? 130 : 120,
       flex: col.isKeyCol ? undefined : 1,
-      valueGetter: (params) => params.data?.[col.field],
+      valueGetter: (params) => {
+        const v = params.data?.[col.field];
+        const rawBig = unwrapRawBigIntSentinel(v);
+        return rawBig !== null ? rawBig : v;
+      },
       valueFormatter: (params) => {
         const v = params.value;
         if (v === null) return "null";
         if (v === undefined) return "";
+        const rawBig = unwrapRawBigIntSentinel(v);
+        if (rawBig !== null) return rawBig;
         if (typeof v === "object") {
           return Array.isArray(v) ? `[ ${v.length} ]` : `{ ${Object.keys(v as object).length} }`;
         }
         return String(v);
       },
       cellRenderer: (params: ICellRendererParams<JsonTableRow>) => {
+        const rawOriginal = params.data?.[col.field];
         const v = params.value;
         if (v !== null && typeof v === "object") {
           const isArr = Array.isArray(v);
@@ -315,7 +347,7 @@ export function JsonTableView({
                   rowKey: params.data.__rowKey,
                   field: col.field,
                   label: col.label,
-                  initialJson: JSON.stringify(v, null, 2),
+                  initialJson: stringifyJsonLossless(v, 2),
                 });
               }}
             >
@@ -328,8 +360,12 @@ export function JsonTableView({
         if (typeof v === "boolean") {
           return <span className="json-val is-bool">{String(v)}</span>;
         }
-        if (typeof v === "number") {
-          return <span className="json-val is-number">{String(v)}</span>;
+        if (typeof v === "number" || unwrapRawBigIntSentinel(rawOriginal) !== null) {
+          return (
+            <span className="json-val is-number">
+              {unwrapRawBigIntSentinel(rawOriginal) ?? String(v)}
+            </span>
+          );
         }
         return <span className={col.isKeyCol ? "json-key" : ""}>{v === undefined ? "" : String(v)}</span>;
       },
@@ -367,7 +403,21 @@ export function JsonTableView({
     );
   }
 
+  const rollbackCell = (
+    node: CellValueChangedEvent<JsonTableRow>["node"],
+    field: string,
+    restoreVal: unknown,
+  ) => {
+    rollingBackRef.current = true;
+    try {
+      node.setDataValue(field, restoreVal, "data");
+    } finally {
+      rollingBackRef.current = false;
+    }
+  };
+
   const handleCellValueChanged = (event: CellValueChangedEvent<JsonTableRow>) => {
+    if (rollingBackRef.current || event.source === "data") return;
     if (!event.data || !event.colDef.field) return;
     const field = event.colDef.field;
     const col = model.columns.find((c) => c.field === field);
@@ -383,17 +433,25 @@ export function JsonTableView({
       );
       if (res.error) {
         onNotify(t("键名已存在或不能为空"));
-        event.node.setDataValue(field, event.oldValue);
+        rollbackCell(event.node, field, event.oldValue);
         return;
       }
-      commitNextRoot(res.nextRoot);
+      if (commitNextRoot(res.nextRoot) === "blocked") {
+        rollbackCell(event.node, field, event.oldValue);
+      }
       return;
     }
 
-    const coerced = coerceEditedTableValue(event.newValue, event.oldValue, col.inferredType);
+    const rawOriginal = readJsonTableCellRawValue(
+      parsed.data,
+      activeSource,
+      event.data.__rowKey,
+      field,
+    );
+    const coerced = coerceEditedTableValue(event.newValue, rawOriginal, col.inferredType);
     if (!coerced.ok) {
       onNotify(t("此字段为数字类型，请输入有效数字"));
-      event.node.setDataValue(field, event.oldValue);
+      rollbackCell(event.node, field, rawOriginal);
       return;
     }
 
@@ -404,7 +462,21 @@ export function JsonTableView({
       field,
       coerced.value,
     );
-    commitNextRoot(res.nextRoot);
+    if (commitNextRoot(res.nextRoot) === "blocked") {
+      rollbackCell(event.node, field, rawOriginal);
+    }
+  };
+
+  const getVisibleSelectedRows = (): JsonTableRow[] => {
+    const api = gridRef.current?.api;
+    if (!api) return [];
+    const visibleSelected: JsonTableRow[] = [];
+    api.forEachNodeAfterFilterAndSort((node) => {
+      if (node.isSelected() && node.data) {
+        visibleSelected.push(node.data);
+      }
+    });
+    return visibleSelected;
   };
 
   const handleAddRow = () => {
@@ -415,7 +487,7 @@ export function JsonTableView({
   };
 
   const handleDuplicateSelected = () => {
-    const selected = gridRef.current?.api.getSelectedRows() ?? [];
+    const selected = getVisibleSelectedRows();
     if (selected.length === 0) {
       onNotify(t("请先选择要克隆的行"));
       return;
@@ -427,7 +499,7 @@ export function JsonTableView({
   };
 
   const handleDeleteSelected = () => {
-    const selected = gridRef.current?.api.getSelectedRows() ?? [];
+    const selected = getVisibleSelectedRows();
     if (selected.length === 0) {
       onNotify(t("请先选择要删除的行"));
       return;

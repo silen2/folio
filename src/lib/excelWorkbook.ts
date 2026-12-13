@@ -96,7 +96,7 @@ const XML_NS = "(?:[A-Za-z0-9_-]+:)?";
 function extractTextRunsXml(fragment: string): string {
   // Strip Japanese/CJK phonetic ruby runs (<rPh>...</rPh>) so furigana isn't concatenated into cell text
   const withoutPhonetic = fragment.replace(
-    new RegExp(`<${XML_NS}rPh\\b[^>]*>[\\s\\S]*?<\\/${XML_NS}rPh>`, "g"),
+    new RegExp(`<${XML_NS}rPh\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/${XML_NS}rPh>)`, "g"),
     "",
   );
   // Match both self-closing <t/> and <t ...>text</t> (including namespace-prefixed <x:t>)
@@ -113,10 +113,10 @@ function extractTextRunsXml(fragment: string): string {
 
 function parseSharedStrings(xml: string): string[] {
   const strings: string[] = [];
-  const siPattern = new RegExp(`<${XML_NS}si\\b[^>]*>([\\s\\S]*?)<\\/${XML_NS}si>`, "g");
+  const siPattern = new RegExp(`<${XML_NS}si\\b[^>]*?(?:\\/>|>([\\s\\S]*?)<\\/${XML_NS}si>)`, "g");
   let match: RegExpExecArray | null;
   while ((match = siPattern.exec(xml)) !== null) {
-    strings.push(extractTextRunsXml(match[1]));
+    strings.push(match[1] !== undefined ? extractTextRunsXml(match[1]) : "");
   }
   return strings;
 }
@@ -153,7 +153,7 @@ function parseDateStyleIndices(stylesXml?: string): Set<number> {
     new RegExp(`<${XML_NS}cellXfs\\b[^>]*>([\\s\\S]*?)<\\/${XML_NS}cellXfs>`),
   );
   if (!cellXfsMatch) return dateStyles;
-  const xfPattern = new RegExp(`<${XML_NS}xf\\b([^>]*)(?:\\/>|>[\\s\\S]*?<\\/${XML_NS}xf>)`, "g");
+  const xfPattern = new RegExp(`<${XML_NS}xf\\b([^>]*?)(?:\\/>|>[\\s\\S]*?<\\/${XML_NS}xf>)`, "g");
   let idx = 0;
   while ((m = xfPattern.exec(cellXfsMatch[1])) !== null) {
     const numFmtId = Number.parseInt(parseXmlAttr(m[1], "numFmtId") ?? "0", 10);
@@ -556,9 +556,12 @@ export function buildXlsxBase64FromWorkbookSheets(sheets: XlsxWorkbookSheet[]): 
     sheets.map((s) => {
       // Every worksheet is serialized internally using comma `,` by parseXlsxBase64, so force `,` here
       // to prevent 1-column sheets containing `;`, `|`, or `\t` from splitting into corrupted columns!
-      const parsed = Papa.parse<string[]>(s.csv, { delimiter: ",", skipEmptyLines: false });
+      const normalizedCsv = s.csv.replace(/\r?\n$/, "");
+      const parsed =
+        normalizedCsv.length === 0
+          ? { data: [] as string[][] }
+          : Papa.parse<string[]>(normalizedCsv, { delimiter: ",", skipEmptyLines: false });
       const rows = parsed.data.map((row) => row.map((cell) => cell ?? ""));
-      while (rows.length && rows.at(-1)?.every((c) => !c)) rows.pop();
       return { name: s.name, matrix: rows };
     }),
     { freezeHeader: true, autoWidth: true },

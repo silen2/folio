@@ -80,7 +80,14 @@ export function FindReplaceBar({
 
   useEffect(() => {
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
       // Do not intercept Escape if a modal dialog or floating menu/popover is open above the find bar
       if (
         document.querySelector(
@@ -96,7 +103,12 @@ export function FindReplaceBar({
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [onClose]);
 
+  const hasQuery = Boolean(query.trim());
+  const hasMatches = matchCount > 0 && !regexError;
+  const replaceDisabled = !canReplace || !hasQuery || !hasMatches;
+
   const handleFindKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       onClose();
@@ -110,6 +122,7 @@ export function FindReplaceBar({
   };
 
   const handleReplaceKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       onClose();
@@ -117,14 +130,11 @@ export function FindReplaceBar({
     }
     if (event.key === "Enter") {
       event.preventDefault();
+      if (replaceDisabled) return;
       if (event.ctrlKey || event.metaKey) onReplaceAll();
       else onReplaceCurrent();
     }
   };
-
-  const hasQuery = Boolean(query.trim());
-  const hasMatches = matchCount > 0 && !regexError;
-  const replaceDisabled = !canReplace || !hasQuery || !hasMatches;
 
   return (
     <div

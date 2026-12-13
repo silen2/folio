@@ -17,26 +17,38 @@ import { parseGodotBbcode, validateGodotBbcodeTags } from "./bbcode";
 import {
   incrementSmartTokenBigInt,
   isValidJson,
+  parseJsonLossless,
+  stringifyJsonLossless,
   stripJsoncCommentsAndTrailingCommas,
+  unwrapRawBigIntSentinel,
 } from "./jsonShared";
 import { computeSideBySideDiff } from "./textDiff";
 import { canRecordShortcut, normaliseShortcut } from "./shortcuts";
 import { flattenWorkspaceFiles, rankQuickOpenFiles } from "./quickOpen";
 import {
+  appendJsonArrayItem,
+  convertJsonValueType,
+  detectEmbeddedJsonString,
   diagnoseJsonSyntax,
   duplicateJsonNodeAtPath,
   incrementSmartToken,
   jsonPathAtOffset,
+  smartUnescapeJson,
+  summarizeJsonContainer,
 } from "./jsonTools";
 import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv, transformJson } from "./json";
 import { jsonToYaml, yamlToJson } from "./jsonConversions";
-import { coerceEditedTableValue } from "./jsonTable";
-import { generateJavaFromJson } from "./javaJsonTools";
+import { coerceEditedTableValue, readJsonTableCellRawValue } from "./jsonTable";
+import {
+  computeStructuredJsonDiff,
+  generateJavaFromJson,
+} from "./javaJsonTools";
 import {
   getJsonSchemaCompletions,
   indexJsonSourceLocations,
   resolveLocalSchemaPath,
   resolveSchemaAtPath,
+  validateJsonAgainstSchema,
   type JsonSchemaObject,
 } from "./jsonSchema";
 import {
@@ -52,8 +64,11 @@ import {
 import {
   auditMarkdownDocumentHealth,
   extractMarkdownHeadings,
+  extractMarkdownLinksAndImages,
+  findWorkspaceBacklinks,
   insertOrUpdateMarkdownToc,
   parseWikiLinkHref,
+  preprocessWikiLinks,
 } from "./markdownKnowledge";
 import {
   continueMarkdownListOnEnter,
@@ -90,7 +105,12 @@ import {
   removeBookmarkedLines,
   splitTextBySeparator,
 } from "./plainTextTools";
-import { computeCsvColumnStats, parseCsvTable, sanitizeWorksheetTitle } from "./csv";
+import { computeCsvColumnStats, parseCsvTable, sanitizeWorksheetTitle, serializeCsv } from "./csv";
+import {
+  buildDialogueNodeGraph,
+  extractPlaythroughStep,
+  listWorkspaceCsvTargets,
+} from "./godotLocalization";
 import {
   analyzeLocalizationCsv,
   batchReplaceCsvCells,
@@ -818,5 +838,364 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(
       rewriteMovedPath("\\\\?\\D:\\ws\\dir\\a.md", "D:\\ws\\dir", "D:\\ws\\newdir", true),
     ).toBe("D:\\ws\\newdir\\a.md");
+  });
+
+  it("hardens Round-5 fixes: Excel XML, CSV blank rows, 64-bit JSON lossless, JSONPath, Godot, Pangu, GFM tables & WikiLinks", () => {
+    // 1. Excel self-closing <xf .../> styles, <si/> empty shared strings, greedy <rPh>, and blank rows
+    const craftedZip = zipSync({
+      "[Content_Types].xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>',
+      ),
+      "xl/workbook.xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      ),
+      "xl/styles.xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="2"><xf numFmtId="0" fontId="0"/><xf numFmtId="14" fontId="0"/></cellXfs></styleSheet>',
+      ),
+      "xl/sharedStrings.xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si/><si><t>東京</t><rPh sb="0" eb="1"><t>トウ</t></rPh><rPh sb="1" eb="2"><t>キョウ</t></rPh></si></sst>',
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" s="1"><v>45000</v></c></row></sheetData></worksheet>',
+      ),
+    });
+    const parsedWb = parseXlsxBase64(bytesToB64(craftedZip));
+    expect(parsedWb.sheets[0].csv).toContain(",東京,2023-03-15");
+    expect(parsedWb.sheets[0].csv).not.toContain("トウ");
+    expect(parsedWb.sheets[0].csv).not.toContain("キョウ");
+
+    // 2. CSV blank row preservation (single-column & multi-column) and Excel sheet round-trip
+    const singleCol = parseCsvTable("Name\nAlice\n", true, "zh-CN");
+    const withBlankSingle = serializeCsv(
+      singleCol,
+      [...singleCol.rows, { __rowId: "row-new", column_0: "" }],
+      true,
+      ",",
+    );
+    const reparsedSingle = parseCsvTable(withBlankSingle, true, "zh-CN");
+    expect(reparsedSingle.rows.length).toBe(2);
+    expect(reparsedSingle.rows[1].column_0).toBe("");
+
+    const multiCol = parseCsvTable("A,B\n1,2\n,\n", true, "zh-CN");
+    expect(multiCol.rows.length).toBe(2);
+    const wbWithBlank = buildXlsxBase64FromWorkbookSheets([
+      { name: "Sheet1", csv: "A,B\n1,2\n,\n" },
+    ]);
+    const wbReparsed = parseXlsxBase64(wbWithBlank);
+    expect(parseCsvTable(wbReparsed.sheets[0].csv, true, "zh-CN").rows.length).toBe(2);
+
+    // 3. 64-bit Snowflake lossless preservation across JSON format, minify, sortKeys, repair, YAML, CSV, Diff, Java
+    const snowflakeDoc = '{"b":1,"id":9007199254740993123,"neg":-9007199254740993123,"a":2}';
+    const formattedSnow = transformJson(snowflakeDoc, "format");
+    expect(formattedSnow).toContain("9007199254740993123");
+    expect(formattedSnow).toContain("-9007199254740993123");
+    expect(formattedSnow).not.toContain("\uE000");
+
+    const minifiedSnow = transformJson(formattedSnow, "minify");
+    expect(minifiedSnow).toContain("9007199254740993123");
+    expect(minifiedSnow).not.toContain("\uE000");
+
+    const sortedSnow = transformJson(snowflakeDoc, "sortKeys");
+    expect(sortedSnow).toContain("9007199254740993123");
+    expect(sortedSnow.indexOf('"a"')).toBeLessThan(sortedSnow.indexOf('"id"'));
+
+    const repairedSnow = transformJson("{id: 9007199254740993123,}", "repair");
+    expect(repairedSnow).toContain("9007199254740993123");
+    expect(repairedSnow).not.toContain("\uE000");
+
+    const yamlSnow = jsonToYaml(snowflakeDoc);
+    expect(yamlSnow).toContain("9007199254740993123");
+    expect(yamlSnow).not.toContain("\uE000");
+
+    const csvSnow = jsonToCsv(`[{"id":9007199254740993123}]`);
+    expect(csvSnow.csv).toContain("9007199254740993123");
+    expect(csvSnow.csv).not.toContain("\uE000");
+
+    const diffSnow = computeStructuredJsonDiff(
+      parseJsonLossless('{"id":9007199254740993123}'),
+      parseJsonLossless('{"id":9007199254740993124}'),
+    );
+    expect(diffSnow.identical).toBe(false);
+    expect(diffSnow.changed).toBe(1);
+
+    const javaSnow = generateJavaFromJson('{"orderId":9007199254740993123}', {
+      rootClassName: "Order",
+      style: "record",
+      annotation: "none",
+      camelCase: true,
+      useBigDecimalForDecimals: false,
+    });
+    expect(javaSnow).toContain("Long orderId");
+
+    // 4. Strict .json rejects trailing commas on validate while .jsonc permits them
+    expect(() => transformJson('{"a": 1,}', "validate", "config.json")).toThrow();
+    expect(() => transformJson('{"a": 1,}', "validate", "tsconfig.jsonc")).not.toThrow();
+
+    // 5. JSONPath escaped quotes, backslashes, brackets & quoted commas in unions
+    const jpObj = {
+      'say "hi"': 42,
+      "C:\\path": "win",
+      "a]b": { inner: 7 },
+      "a,b": 1,
+      c: 2,
+    };
+    expect(evaluateJsonPath(jpObj, '$["say \\"hi\\""]').value).toEqual(42);
+    expect(evaluateJsonPath(jpObj, '$["C:\\\\path"]').value).toEqual("win");
+    expect(evaluateJsonPath(jpObj, '$..["a]b"].inner').value).toEqual([7]);
+    expect(evaluateJsonPath(jpObj, '$["a,b","c"]').value).toEqual([1, 2]);
+
+    // 6. JSON Schema const completion respects ctx.inString & escapes special chars
+    const constSchema: JsonSchemaObject = {
+      type: "object",
+      properties: {
+        num: { const: 123 },
+        tag: { const: 'say "hi"' },
+      },
+    };
+    const inStrNum = getJsonSchemaCompletions('{"num": ""}', 9, constSchema);
+    expect((inStrNum?.items ?? []).some((c) => c.label === "123")).toBe(false);
+    const inStrTag = getJsonSchemaCompletions('{"tag": ""}', 9, constSchema);
+    const tagItem = inStrTag?.items.find((c) => c.label === 'say "hi"');
+    expect(tagItem?.insertText).toBe('say \\"hi\\"');
+
+    // 7. Godot localization excludes .xlsx, tracks dead-link fromPathSegments, and marks END_SENTINELS
+    const csvTargets = listWorkspaceCsvTargets([
+      { name: "strings.csv", path: "D:\\ws\\strings.csv", is_dir: false, extension: "csv" },
+      { name: "sheet.xlsx", path: "D:\\ws\\sheet.xlsx", is_dir: false, extension: "csv" },
+    ]);
+    expect(csvTargets.csvFiles.map((f) => f.name)).toEqual(["strings.csv"]);
+
+    const dlgRoot = {
+      nodes: {
+        start: {
+          text: "Hello",
+          choices: [
+            { label: "Broken", next: "missing_node" },
+            { label: "Leave", next: "END" },
+          ],
+        },
+        second: {
+          text: "Next node",
+        },
+      },
+    };
+    const graph = buildDialogueNodeGraph(dlgRoot);
+    expect(graph.deadLinks.length).toBe(1);
+    expect(graph.deadLinks[0].fromPathSegments).toEqual(["nodes", "start", "choices", 0, "next"]);
+    const step = extractPlaythroughStep(graph.nodesById.get("start")!, null, "zh");
+    expect(step?.choices.find((c) => c.labelResolved === "Leave")?.endsDialogue).toBe(true);
+    expect(step?.choices.find((c) => c.labelResolved === "Broken")?.endsDialogue).toBeFalsy();
+
+    // 8. Regex replacement $10-$99 fallback matches JS String.prototype.replace
+    const rep10 = replaceAllInText("foo bar", "(foo)", "$10", { regex: true });
+    expect(rep10.content).toBe("foo0 bar");
+
+    // 9. Root-relative Markdown links resolve against workspaceRoot
+    expect(resolveWorkspaceLink("D:\\ws\\docs\\a.md", "/README.md", "D:\\ws")).toBe(
+      "D:\\ws\\README.md",
+    );
+    expect(resolveWorkspaceLink("/Users/alice/ws/docs/a.md", "/sub/b.md#h", "/Users/alice/ws")).toBe(
+      "/Users/alice/ws/sub/b.md",
+    );
+
+    // 10. Pangu preserves reference link defs, linked images, balanced URL parens, and inline code in link labels
+    const panguInput = [
+      "[ref]: /中文a/guide_(1).md",
+      "[![中文badge](https://img.a/x_(1).svg)](https://example.com/中文_(2))",
+      "[使用`中文a`组件](https://en.wikipedia.org/wiki/Markdown_(lang))",
+    ].join("\n");
+    const panguOut = formatPanguSpacing(panguInput, true).text;
+    expect(panguOut).toContain("[ref]: /中文a/guide_(1).md");
+    expect(panguOut).toContain("[![中文 badge](https://img.a/x_(1).svg)](https://example.com/中文_(2))");
+    expect(panguOut).toContain("[使用`中文a`组件](https://en.wikipedia.org/wiki/Markdown_(lang))");
+
+    // 11. Markdown table formatting escapes pipes inside inline code for GFM; parser handles trailing \| and double backticks
+    const gfmFormatted = formatMarkdownTable({
+      headers: ["Expr", "Note"],
+      alignments: ["none", "none"],
+      rows: [["`a | b`", "ok"]],
+    });
+    expect(gfmFormatted).toContain("`a \\| b`");
+    const parsedTrailingEsc = parseMarkdownTableLines([
+      "| A | B |",
+      "| --- | --- |",
+      "| x | ends with \\|",
+    ]);
+    expect(parsedTrailingEsc?.rows[0]).toEqual(["x", "ends with \\|"]);
+    const doubleTickDoc = "| Col1 | Col2 |\n| --- | --- |\n| ``a ` | b`` | hit |";
+    expect(findMarkdownTableAtOffset(doubleTickDoc, doubleTickDoc.indexOf("hit"))?.activeColIndex).toBe(1);
+    const backslashCodeDoc = "| Col1 | Col2 |\n| --- | --- |\n| `C:\\` | hit |";
+    expect(findMarkdownTableAtOffset(backslashCodeDoc, backslashCodeDoc.indexOf("hit"))?.activeColIndex).toBe(1);
+
+    // 12. Markdown knowledge masks multi-backtick code spans and unescapes GFM table WikiLinks [[Doc\|Alias]]
+    const refs = extractMarkdownLinksAndImages("See ``[fake](missing.md)`` and | [[Guide\\|手册]] |");
+    expect(refs.some((r) => r.target === "missing.md")).toBe(false);
+    expect(refs.some((r) => r.kind === "wikilink" && r.target === "Guide")).toBe(true);
+    const preWiki = preprocessWikiLinks("| [[Guide\\|手册]] |");
+    expect(preWiki).toContain("[手册](folio-wikilink://Guide)");
+
+    // 13. Self-audit hardening: BigInt sentinel isolation, Pangu bare URL parens, root-relative health/backlinks
+    expect(() => parseJsonLossless("{9007199254740993 : 1}")).toThrow();
+    expect(stringifyJsonLossless(undefined)).toBe("");
+    expect(
+      stringifyJsonLossless(parseJsonLossless('{"\\uE000FOLIO_BIGINT:123\\uE001": 1}')),
+    ).toBe('{"\uE000FOLIO_BIGINT:123\uE001":1}');
+    const mixedSentinel = stringifyJsonLossless(
+      parseJsonLossless('{"msg":"\uE000FOLIO_BIGINT:123\uE001","id":9007199254740993123}'),
+    );
+    expect(mixedSentinel).toContain('"msg":"\uE000FOLIO_BIGINT:123\uE001"');
+    expect(mixedSentinel).toContain('"id":9007199254740993123');
+
+    const summaryObj = summarizeJsonContainer(
+      parseJsonLossless('{"id":9007199254740993123,"name":"Order"}') as Record<string, unknown>,
+    );
+    expect(summaryObj.some((c) => c.value === "9007199254740993123")).toBe(true);
+    expect(summaryObj.some((c) => c.value.includes("\uE000"))).toBe(false);
+    const summaryArr = summarizeJsonContainer(parseJsonLossless("[9007199254740993123]") as unknown[]);
+    expect(summaryArr[0]?.value).toBe("9007199254740993123");
+
+    const bigSentinelVal = parseJsonLossless("9007199254740993123");
+    expect(convertJsonValueType(bigSentinelVal, "string")).toBe("9007199254740993123");
+    expect(convertJsonValueType(bigSentinelVal, "boolean")).toBe(true);
+    expect(unwrapRawBigIntSentinel(convertJsonValueType(bigSentinelVal, "number"))).toBe(
+      "9007199254740993123",
+    );
+    expect(convertJsonValueType(parseJsonLossless('{"id":9007199254740993123}'), "string")).toBe(
+      '{"id":9007199254740993123}',
+    );
+    const appendedBig = appendJsonArrayItem(
+      parseJsonLossless('[{"id":9007199254740993123,"trace_id":9007199254740993123}]'),
+      [],
+    );
+    expect(stringifyJsonLossless(appendedBig.nextRoot)).toContain(
+      '{"id":9007199254740993124,"trace_id":0}',
+    );
+    const embeddedBig = detectEmbeddedJsonString('{"id":9007199254740993123}');
+    expect(embeddedBig?.formatted).toContain("9007199254740993123");
+
+    const filterData = parseJsonLossless(
+      '{"items":[{"id":9007199254740993123},{"id":9007199254740992},{"id":-9007199254740993123}]}',
+    );
+    expect(evaluateJsonPath(filterData, "$.items[?(@.id > 100)]").matchCount).toBe(2);
+    expect(evaluateJsonPath(filterData, "$.items[?(@.id == 9007199254740992)]").matchCount).toBe(1);
+    expect(evaluateJsonPath(filterData, "$.items[?(@.id =~ /^9007/)]").matchCount).toBe(2);
+    expect(evaluateJsonPath(filterData, '$.items[?(@.id contains "FOLIO")]').found).toBe(false);
+    expect(evaluateJsonPath(filterData, '$.items[?(@.id > "a")]').found).toBe(false);
+
+    const negBigJson = '{"id":-9007199254740993123}';
+    const schemaIssuesNeg = validateJsonAgainstSchema(negBigJson, parseJsonLossless(negBigJson), {
+      type: "object",
+      properties: { id: { type: "integer", minimum: 0 } },
+    });
+    expect(schemaIssuesNeg.some((i) => i.keyword === "minimum")).toBe(true);
+    const exactBigJson = '{"id":9007199254740992}';
+    const schemaIssuesConst = validateJsonAgainstSchema(exactBigJson, parseJsonLossless(exactBigJson), {
+      type: "object",
+      properties: { id: { const: 9007199254740992, multipleOf: 2 } },
+    });
+    expect(schemaIssuesConst).toEqual([]);
+
+    const tblRoot = parseJsonLossless('[{"id":9007199254740993123}]');
+    const rawCell = readJsonTableCellRawValue(
+      tblRoot,
+      { id: "root", pathSegments: [], kind: "array", rowCount: 1, label: "root" },
+      0,
+      "id",
+    );
+    expect(coerceEditedTableValue("not-a-num", rawCell, "number").ok).toBe(false);
+    const editedBigCell = coerceEditedTableValue("9007199254740993124", rawCell, "number");
+    expect(editedBigCell.ok && unwrapRawBigIntSentinel(editedBigCell.value)).toBe("9007199254740993124");
+    const editedSmallCell = coerceEditedTableValue("42", rawCell, "number");
+    expect(editedSmallCell.ok && editedSmallCell.value).toBe(42);
+
+    const gdArr = generateGdscriptFromJson(
+      parseJsonLossless('{"ids":[9007199254740993123,9007199254740993124]}'),
+    );
+    expect(gdArr).toContain("var ids: Array[int] = []");
+    const javaMixedFloat = generateJavaFromJson(
+      '[{"val":9007199254740993123},{"val":1.5}]',
+      {
+        rootClassName: "Item",
+        style: "record",
+        annotation: "none",
+        camelCase: true,
+        useBigDecimalForDecimals: false,
+      },
+    );
+    expect(javaMixedFloat).toContain("Double val");
+    const javaMixedStr = generateJavaFromJson(
+      '[{"val":9007199254740993123},{"val":"hi"}]',
+      {
+        rootClassName: "Item",
+        style: "record",
+        annotation: "none",
+        camelCase: true,
+        useBigDecimalForDecimals: false,
+      },
+    );
+    expect(javaMixedStr).toContain("Object val");
+
+    const bigDlg = buildDialogueNodeGraph(
+      parseJsonLossless(
+        '[{"id":9007199254740993123,"text":"Hi","next":9007199254740993124},{"id":9007199254740993124,"text":"Bye","next":9007199254740993999}]',
+      ),
+    );
+    expect(bigDlg.nodesById.has("9007199254740993123")).toBe(true);
+    expect(bigDlg.deadLinks[0]?.targetId).toBe("9007199254740993999");
+
+    expect(formatPanguSpacing("参见 https://example.com/wiki/A_(1)_B测试", true).text).toBe(
+      "参见 https://example.com/wiki/A_(1)_B测试",
+    );
+
+    const wsTree: FileNode[] = [
+      { name: "README.md", path: "D:\\ws\\README.md", is_dir: false, extension: "md" },
+      {
+        name: "docs",
+        path: "D:\\ws\\docs",
+        is_dir: true,
+        children: [{ name: "guide.md", path: "D:\\ws\\docs\\guide.md", is_dir: false, extension: "md" }],
+      },
+    ];
+    const healthRootRel = auditMarkdownDocumentHealth({
+      doc: "See [Home](/README.md)",
+      docPath: "D:\\ws\\docs\\guide.md",
+      workspaceRoot: "D:\\ws",
+      workspaceTree: wsTree,
+      assetsFiles: [],
+    });
+    expect(healthRootRel.brokenLinks).toEqual([]);
+    const backlinksRootRel = findWorkspaceBacklinks("D:\\ws\\README.md", "D:\\ws", [
+      { path: "D:\\ws\\docs\\guide.md", name: "guide.md", content: "See [Home](/README.md)" },
+    ]);
+    expect(backlinksRootRel.length).toBe(1);
+
+    // 14. Pass-2 hardening: top-level BigInt smartUnescape, scientific multipleOf, numeric code in Godot playthrough
+    expect(smartUnescapeJson("9007199254740993")).toEqual({ result: "9007199254740993", layers: 0 });
+    // 9007199254740993 is divisible by 3 (digit sum 78) -> exact multiple of 3e-7; 9007199254740994 is NOT
+    const sciMultipleValid = validateJsonAgainstSchema(
+      '{"id":9007199254740993}',
+      parseJsonLossless('{"id":9007199254740993}'),
+      { type: "object", properties: { id: { multipleOf: 0.0000003 } } },
+    );
+    expect(sciMultipleValid).toEqual([]);
+    const sciMultipleInvalid = validateJsonAgainstSchema(
+      '{"id":9007199254740994}',
+      parseJsonLossless('{"id":9007199254740994}'),
+      { type: "object", properties: { id: { multipleOf: 0.0000003 } } },
+    );
+    expect(sciMultipleInvalid.some((i) => i.keyword === "multipleOf")).toBe(true);
+    const numCodeDlgRoot = parseJsonLossless(
+      '[{"id":9007199254740993,"code":9007199254740995,"text":"Welcome!","choices":[{"code":9007199254740996,"text":"Continue","next_id":9007199254740994}]},{"id":9007199254740994,"text":"Done"}]',
+    );
+    const numCodeStep = extractPlaythroughStep(
+      buildDialogueNodeGraph(numCodeDlgRoot).nodesById.get("9007199254740993")!,
+      null,
+      "en",
+    );
+    expect(numCodeStep.lines[0]?.text).toBe("Welcome!");
+    expect(numCodeStep.choices[0]?.labelResolved).toBe("Continue");
   });
 });

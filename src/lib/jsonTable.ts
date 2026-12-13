@@ -10,6 +10,9 @@ import {
 import {
   formatJsonPathSegment as formatPath,
   isPlainObject,
+  isRawBigIntSentinel,
+  isUnsafeJsonIntToken,
+  wrapRawBigIntSentinel,
 } from "./jsonShared";
 
 export type JsonTableSourceKind = "es-hits" | "array" | "dict" | "kv";
@@ -197,7 +200,7 @@ function inferColumnType(values: unknown[]): ColumnInferredType {
   for (const val of values) {
     if (val === null || val === undefined) continue;
     if (typeof val === "object") seen.add("object");
-    else if (typeof val === "number") seen.add("number");
+    else if (typeof val === "number" || isRawBigIntSentinel(val)) seen.add("number");
     else if (typeof val === "boolean") seen.add("boolean");
     else seen.add("string");
   }
@@ -357,7 +360,9 @@ export function coerceEditedTableValue(
   const trimmed = rawInput.trim();
   const targetType =
     originalValue !== null && originalValue !== undefined
-      ? typeof originalValue
+      ? isRawBigIntSentinel(originalValue)
+        ? "number"
+        : typeof originalValue
       : inferredType;
 
   if (targetType === "number") {
@@ -370,7 +375,13 @@ export function coerceEditedTableValue(
     }
     // Never silently round 64-bit Snowflake/BigInt IDs beyond JS safe integer precision
     if (/^-?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(parsed)) {
-      return { ok: true, value: trimmed };
+      return {
+        ok: true,
+        value:
+          isRawBigIntSentinel(originalValue) && isUnsafeJsonIntToken(trimmed)
+            ? wrapRawBigIntSentinel(trimmed)
+            : trimmed,
+      };
     }
     return { ok: true, value: parsed };
   }
@@ -404,6 +415,31 @@ export function coerceEditedTableValue(
     }
   }
   return { ok: true, value: rawInput };
+}
+
+export function readJsonTableCellRawValue(
+  root: unknown,
+  source: JsonTableSource,
+  rowKey: string | number,
+  field: string,
+): unknown {
+  if (source.kind === "kv") {
+    if (field === "__key") return String(rowKey);
+    return getJsonValueAtPath(root, [...source.pathSegments, String(rowKey)]);
+  }
+  if (source.kind === "dict") {
+    if (field === "__key") return String(rowKey);
+    return getJsonValueAtPath(root, [...source.pathSegments, String(rowKey), field]);
+  }
+  if (source.kind === "es-hits") {
+    const idx = Number(rowKey);
+    if (field.startsWith("__es_")) {
+      return getJsonValueAtPath(root, [...source.pathSegments, idx, field.slice(5)]);
+    }
+    return getJsonValueAtPath(root, [...source.pathSegments, idx, "_source", field]);
+  }
+  const idx = Number(rowKey);
+  return getJsonValueAtPath(root, [...source.pathSegments, idx, field]);
 }
 
 export function applyJsonTableCellEdit(

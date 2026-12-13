@@ -54,6 +54,7 @@ import type { Translator } from "../../lib/i18n";
 import { chooseDocumentFile, isDesktopRuntime, readTextFile, saveExportedTextFile } from "../../lib/desktop";
 import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv } from "../../lib/json";
 import { parseJsonFlexible } from "../../lib/jsonFormats";
+import { parseJsonLossless, stringifyJsonLossless } from "../../lib/jsonShared";
 import { baseName, relativePath } from "../../lib/paths";
 import {
   diagnoseJsonSyntax,
@@ -1017,8 +1018,8 @@ export function JsonEditor({
                     }
                     const fragment = view.state.doc.sliceString(main.from, main.to);
                     try {
-                      const parsedFrag = JSON.parse(fragment);
-                      const formatted = JSON.stringify(parsedFrag, null, tabSize);
+                      const parsedFrag = parseJsonLossless(fragment);
+                      const formatted = stringifyJsonLossless(parsedFrag, tabSize);
                       view.dispatch({
                         changes: { from: main.from, to: main.to, insert: formatted },
                         selection: { anchor: main.from, head: main.from + formatted.length },
@@ -1327,13 +1328,13 @@ export function JsonEditor({
                   })}
                 </span>
                 <code className="json-path-preview">
-                  {JSON.stringify(jsonPathEval.value)?.slice(0, 160)}
+                  {stringifyJsonLossless(jsonPathEval.value).slice(0, 160)}
                 </code>
                 <button
                   type="button"
                   className="json-action-pill"
                   onClick={() => {
-                    const out = JSON.stringify(jsonPathEval.value, null, 2);
+                    const out = stringifyJsonLossless(jsonPathEval.value, 2);
                     void navigator.clipboard?.writeText(out);
                     onNotify?.(t("已复制 JSONPath 查询结果"));
                   }}
@@ -1346,7 +1347,7 @@ export function JsonEditor({
                   className="json-action-pill"
                   onClick={() => {
                     try {
-                      const { csv, rowCount } = jsonToCsv(JSON.stringify(jsonPathEval.value));
+                      const { csv, rowCount } = jsonToCsv(stringifyJsonLossless(jsonPathEval.value));
                       void saveExportedTextFile({
                         title: t("导出查询结果为 CSV"),
                         defaultPath: "jsonpath-result.csv",
@@ -1373,7 +1374,7 @@ export function JsonEditor({
                   type="button"
                   className="json-action-pill"
                   onClick={() => {
-                    const out = JSON.stringify(jsonPathEval.value, null, 2);
+                    const out = stringifyJsonLossless(jsonPathEval.value, 2);
                     void saveExportedTextFile({
                       title: t("导出结果 JSON"),
                       defaultPath: "jsonpath-result.json",

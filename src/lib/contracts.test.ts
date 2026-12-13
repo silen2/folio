@@ -272,7 +272,7 @@ describe("Frontend <-> Rust / Tauri / CI cross-layer contracts", () => {
       }
     }
     // Sanity check that dynamic calls (JavaCodegenModal + CsvWorkbenchOverlays) were actually resolved!
-    for (const expectedDynamic of ["gd", "ts", "sql", "md", "yaml", "yml", "txt", "csv", "json"]) {
+    for (const expectedDynamic of ["gd", "ts", "sql", "md", "yaml", "yml", "java", "csv", "json"]) {
       expect(verifiedTextExts.has(expectedDynamic)).toBe(true);
     }
 

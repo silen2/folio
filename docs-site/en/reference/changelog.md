@@ -2,6 +2,27 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.3 (2026-12-13)
+
+### 🎨 Experience & Polish
+- **End-to-End Lossless 64-Bit Integer Pipeline**: Added a zero-dependency lossless 64-bit integer protection pipeline so Java Snowflake IDs and 64-bit longs retain full precision—with zero sentinel leakage—across JSON formatting, minifying, recursive key sorting, dirty-JSON repair, Tree View inline editing & summary chips, Table View editing & async rollback protection, JSONPath filter evaluation & export, JSON Schema `minimum`/`maximum`/`const`/`enum`/scientific-notation `multipleOf` validation, structured JSON Diff, YAML/CSV conversion, Java/GDScript/TypeScript/SQL codegen, and Godot dialogue graphs.
+- **Exact CodeMirror Virtual Selection & Large-File Polish**: Connected Status Bar selection stats directly to CodeMirror (`EditorView.findFromDOM`) so `Ctrl+A` and multi-cursor selections on large virtualized documents report exact characters, words, and distinct lines; unified mutually exclusive diff modes with an empty-filter notice in `SplitCompareView`, added optimistic in-place updates for ≥400 KB JSON Tree View edits to prevent scroll resets and rapid-edit races, and changed Java entity exports to default to `.java`.
+
+### 🐛 Bug Fixes
+- **Excel (.xlsx) & CSV Engine**:
+  - Fixed OOXML `<xf .../>` self-closing style tags spanning across nodes and misaligning date/number formats, `<si/>` self-closing empty shared strings shifting indices, and greedy `<rPh>` phonetic regex stripping CJK text.
+  - Preserved trailing single-column and multi-column blank rows across `parseCsvTable`, `serializeCsv`, and `.xlsx` saves; fixed CSV delimiter conversion preserving multi-column `.tsv`/`;`-CSV sources across delimiter switches, cleared stale CSV undo stacks on header/delimiter/normalize changes, and skipped dirty-flagging unchanged cell modal saves.
+- **JSON, JSONPath, Schema, Godot & Split Compare**:
+  - Enforced strict `.json` trailing-comma rejection in `validate` mode; fixed JSONPath escaped quotes/backslashes/brackets and quoted union commas; fixed JSON Schema `const` completion inside strings and escaping; scoped Table View duplicate/delete actions to visible filtered rows; added JSONC-safe parsing in embedded JSON modals; preserved Tree View external search on mount and guarded AG Grid v36 async rollback re-entry in `JsonTableView`.
+  - Excluded binary `.xlsx` files from Godot CSV localization targets, enabled dead-link ancestor expansion & cycling, and prevented `END` sentinel choices from flagging as broken links in Playthrough mode; reset diff filters/indices cleanly on tab switch in `SplitCompareView`.
+- **Workspace Core, Search, Markdown & Rust Backend**:
+  - Blocked silent Auto-Save from overwriting external disk conflicts; isolated Project Search results and Replace-in-Files across workspace switches and returns to Welcome; guarded disabled Replace Enter; matched JS `String.prototype.replace` fallback for `$10`–`$99` regex backreferences; fixed Markdown Preview project-search jump index & line-only jumps, ≥200 KB CSV async search focus, `EntryModal` submission Promise & close lock, deleted-tab close polluting `Ctrl+Shift+T`, and Zen Mode reset on deleted workspaces.
+  - Blocked global shortcuts and `Ctrl+Wheel` zoom from firing behind child `<Modal>` dialogs or Mermaid lightboxes; added IME composition guards (`isComposing` / `keyCode 229`) across `Modal`, `FindReplaceBar`, `ImageLightbox`, `MermaidBlock`, and Zen Escape, plus modal/modifier guards in lightboxes.
+  - Fixed local relative images in externally opened Markdown files, allowed safe raster `data:image/*;base64,` images with proper fallback for empty sources, prevented single-image failures from aborting multi-image drops (plus `.ico` MIME mapping), and resolved root-relative Markdown links (`/README.md`) consistently across Preview, Health Audit, and Backlinks; hardened Pangu spacing (reference link defs, linked badge images, balanced-paren bare/link URLs, inline code/math in labels), GFM table pipe escaping inside code spans & trailing `\|` & multi-backtick parsing, and multi-backtick masking plus `[[Doc\|Alias]]` WikiLinks.
+  - Fixed Rust watcher generation races on concurrent workspace switches, rebased canonical watcher events and rename outputs onto logical workspace roots (Windows `subst`/mapped drives/junctions), and inherited root `.gitignore` rules when listing nested workspace assets.
+
+---
+
 ## v0.13.2 (2026-12-12)
 
 ### 🎨 Experience & Polish

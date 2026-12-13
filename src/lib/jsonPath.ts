@@ -1,4 +1,10 @@
-import { isPlainRecord } from "./jsonShared";
+import {
+  compareJsonNumeric,
+  isPlainRecord,
+  isUnsafeJsonIntToken,
+  unwrapRawBigIntSentinel,
+  wrapRawBigIntSentinel,
+} from "./jsonShared";
 
 export interface JsonPathResult {
   active: boolean;
@@ -75,6 +81,9 @@ function parseFilterLiteral(token: string): unknown {
   if (t === "true") return true;
   if (t === "false") return false;
   if (t === "null") return null;
+  if (/^-?\d+$/.test(t)) {
+    return isUnsafeJsonIntToken(t) ? wrapRawBigIntSentinel(t) : Number(t);
+  }
   if (/^-?\d+(?:\.\d+)?$/.test(t)) return Number(t);
   return t;
 }
@@ -248,7 +257,8 @@ function evaluateFilterExpression(node: unknown, rawExpr: string): boolean {
     if (!resolved.exists || resolved.value === null || resolved.value === undefined) return false;
     try {
       const re = new RegExp(regexMatch[1], regexMatch[2]);
-      return re.test(String(resolved.value));
+      const targetStr = unwrapRawBigIntSentinel(resolved.value) ?? String(resolved.value);
+      return re.test(targetStr);
     } catch {
       return false;
     }
@@ -274,29 +284,65 @@ function evaluateFilterExpression(node: unknown, rawExpr: string): boolean {
 
     const lv = left.value;
     const rv = rightResolved.value;
+    const numCmp = compareJsonNumeric(lv, rv);
     switch (op) {
       case "==":
-        return lv === rv;
+        return numCmp !== null ? numCmp === 0 : lv === rv;
       case "!=":
-        return lv !== rv;
+        return numCmp !== null ? numCmp !== 0 : lv !== rv;
       case ">":
-        if (typeof lv === "number" && typeof rv === "number") return lv > rv;
-        if (typeof lv === "string" && typeof rv === "string") return lv > rv;
+        if (numCmp !== null) return numCmp > 0;
+        if (
+          typeof lv === "string" &&
+          typeof rv === "string" &&
+          unwrapRawBigIntSentinel(lv) === null &&
+          unwrapRawBigIntSentinel(rv) === null
+        ) {
+          return lv > rv;
+        }
         return false;
       case ">=":
-        if (typeof lv === "number" && typeof rv === "number") return lv >= rv;
-        if (typeof lv === "string" && typeof rv === "string") return lv >= rv;
+        if (numCmp !== null) return numCmp >= 0;
+        if (
+          typeof lv === "string" &&
+          typeof rv === "string" &&
+          unwrapRawBigIntSentinel(lv) === null &&
+          unwrapRawBigIntSentinel(rv) === null
+        ) {
+          return lv >= rv;
+        }
         return false;
       case "<":
-        if (typeof lv === "number" && typeof rv === "number") return lv < rv;
-        if (typeof lv === "string" && typeof rv === "string") return lv < rv;
+        if (numCmp !== null) return numCmp < 0;
+        if (
+          typeof lv === "string" &&
+          typeof rv === "string" &&
+          unwrapRawBigIntSentinel(lv) === null &&
+          unwrapRawBigIntSentinel(rv) === null
+        ) {
+          return lv < rv;
+        }
         return false;
       case "<=":
-        if (typeof lv === "number" && typeof rv === "number") return lv <= rv;
-        if (typeof lv === "string" && typeof rv === "string") return lv <= rv;
+        if (numCmp !== null) return numCmp <= 0;
+        if (
+          typeof lv === "string" &&
+          typeof rv === "string" &&
+          unwrapRawBigIntSentinel(lv) === null &&
+          unwrapRawBigIntSentinel(rv) === null
+        ) {
+          return lv <= rv;
+        }
         return false;
       case "contains":
-        if (typeof lv !== "string" || typeof rv !== "string") return false;
+        if (
+          typeof lv !== "string" ||
+          typeof rv !== "string" ||
+          unwrapRawBigIntSentinel(lv) !== null ||
+          unwrapRawBigIntSentinel(rv) !== null
+        ) {
+          return false;
+        }
         return lv.toLowerCase().includes(rv.toLowerCase());
       default:
         return false;
@@ -304,6 +350,90 @@ function evaluateFilterExpression(node: unknown, rawExpr: string): boolean {
   }
 
   return false;
+}
+
+function parseJsonPathQuotedKey(token: string): string | null {
+  if (token.length < 2) return null;
+  if (token.startsWith('"') && token.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(token);
+      return typeof parsed === "string" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (token.startsWith("'") && token.endsWith("'")) {
+    let out = "";
+    for (let i = 1; i < token.length - 1; i += 1) {
+      const ch = token[i];
+      if (ch === "\\") {
+        if (i + 1 >= token.length - 1) return null;
+        const next = token[i + 1];
+        if (next === "n") out += "\n";
+        else if (next === "r") out += "\r";
+        else if (next === "t") out += "\t";
+        else out += next;
+        i += 1;
+      } else if (ch === "'") {
+        return null;
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }
+  return null;
+}
+
+function splitJsonPathUnionTokens(inner: string): string[] | null {
+  const tokens: string[] = [];
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < inner.length) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ",") {
+      tokens.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (quote) return null;
+  tokens.push(inner.slice(start).trim());
+  return tokens;
+}
+
+function findMatchingBracketClose(text: string, openIdx: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < text.length) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "[") {
+      depth += 1;
+    } else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
 }
 
 function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
@@ -319,14 +449,12 @@ function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
         continue;
       }
       if (trimmed[cursor] === "[") {
-        const closeIdx = trimmed.indexOf("]", cursor);
+        const closeIdx = findMatchingBracketClose(trimmed, cursor);
         if (closeIdx < 0) return null;
         const inner = trimmed.slice(cursor + 1, closeIdx).trim();
-        if (
-          (inner.startsWith("'") && inner.endsWith("'")) ||
-          (inner.startsWith('"') && inner.endsWith('"'))
-        ) {
-          segments.push({ kind: "recursive-key", key: inner.slice(1, -1) });
+        const quoted = parseJsonPathQuotedKey(inner);
+        if (quoted !== null) {
+          segments.push({ kind: "recursive-key", key: quoted });
           cursor = closeIdx + 1;
           continue;
         }
@@ -415,11 +543,9 @@ function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
         segments.push({ kind: "index", index: Number.parseInt(inner, 10) });
         continue;
       }
-      if (
-        (inner.startsWith('"') && inner.endsWith('"') && !inner.slice(1, -1).includes('"')) ||
-        (inner.startsWith("'") && inner.endsWith("'") && !inner.slice(1, -1).includes("'"))
-      ) {
-        segments.push({ kind: "key", key: inner.slice(1, -1) });
+      const singleQuotedKey = parseJsonPathQuotedKey(inner);
+      if (singleQuotedKey !== null) {
+        segments.push({ kind: "key", key: singleQuotedKey });
         continue;
       }
       if (/^-?\d*:-?\d*(?::-?\d*)?$/.test(inner)) {
@@ -432,18 +558,19 @@ function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
         continue;
       }
       if (inner.includes(",")) {
+        const rawTokens = splitJsonPathUnionTokens(inner);
+        if (!rawTokens) return null;
         const items: Array<string | number> = [];
-        const rawTokens = inner.split(",").map((s) => s.trim());
         for (const tok of rawTokens) {
           if (/^-?\d+$/.test(tok)) {
             items.push(Number.parseInt(tok, 10));
-          } else if (
-            (tok.startsWith("'") && tok.endsWith("'")) ||
-            (tok.startsWith('"') && tok.endsWith('"'))
-          ) {
-            items.push(tok.slice(1, -1));
           } else {
-            return null;
+            const parsedKey = parseJsonPathQuotedKey(tok);
+            if (parsedKey !== null) {
+              items.push(parsedKey);
+            } else {
+              return null;
+            }
           }
         }
         segments.push({ kind: "union", items });

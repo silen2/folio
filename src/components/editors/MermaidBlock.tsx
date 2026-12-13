@@ -281,11 +281,14 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
   useEffect(() => {
     if (!lightboxOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (document.querySelector(".modal-backdrop")) return;
       if (event.key === "Escape") {
-        if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         setLightboxOpen(false);
+      } else if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
       } else if (event.key === "+" || event.key === "=") {
         event.preventDefault();
         setZoom((z) => Math.min(5, Number((z + 0.25).toFixed(2))));

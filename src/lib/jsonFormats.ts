@@ -1,6 +1,12 @@
 import { isJsoncPath, isJsonlPath } from "./paths";
 import { formatJsonWithDetectedIndent } from "./jsonTools";
-import { stripJsoncCommentsAndTrailingCommas } from "./jsonShared";
+import {
+  hasJsoncCommentOutsideString,
+  isKnownJsoncFilePath,
+  parseJsonLossless,
+  stringifyJsonLossless,
+  stripJsoncCommentsAndTrailingCommas,
+} from "./jsonShared";
 
 export { stripJsoncCommentsAndTrailingCommas };
 
@@ -44,7 +50,7 @@ export function parseJsonlDocument(text: string): {
     if (!trimmed) continue;
     nonEmptyCount += 1;
     try {
-      records.push(JSON.parse(trimmed));
+      records.push(parseJsonLossless(trimmed));
     } catch (err) {
       invalidLines.push({
         line: idx + 1,
@@ -59,15 +65,15 @@ export function parseJsonlDocument(text: string): {
 
 export function detectJsonDialect(filePath?: string, text?: string): JsonDialect {
   if (filePath && isJsonlPath(filePath)) return "jsonl";
-  if (filePath && isJsoncPath(filePath)) return "jsonc";
+  if (filePath && (isJsoncPath(filePath) || isKnownJsoncFilePath(filePath))) return "jsonc";
   if (!text || !text.trim()) return "json";
 
   try {
     JSON.parse(text);
     return "json";
   } catch {
-    // Try JSONC first if comments or trailing commas appear
-    if (/\/\/|\/\*|,\s*[}\]]/.test(text)) {
+    // Only fall back to JSONC when actual comments exist outside strings (aligned with diagnoseJsonSyntax & isValidJson)
+    if (hasJsoncCommentOutsideString(text)) {
       try {
         JSON.parse(stripJsoncCommentsAndTrailingCommas(text));
         return "jsonc";
@@ -126,7 +132,7 @@ export function parseJsonFlexible(text: string, filePath?: string): FlexibleJson
       return {
         ok: true,
         dialect: "jsonc",
-        data: JSON.parse(stripped),
+        data: parseJsonLossless(stripped),
       };
     } catch (err) {
       return {
@@ -141,7 +147,7 @@ export function parseJsonFlexible(text: string, filePath?: string): FlexibleJson
     return {
       ok: true,
       dialect: "json",
-      data: JSON.parse(text),
+      data: parseJsonLossless(text),
     };
   } catch (err) {
     return {
@@ -153,7 +159,7 @@ export function parseJsonFlexible(text: string, filePath?: string): FlexibleJson
 }
 
 export function serializeJsonlDocument(records: readonly unknown[]): string {
-  return records.map((item) => JSON.stringify(item)).join("\n");
+  return records.map((item) => stringifyJsonLossless(item)).join("\n");
 }
 
 export function serializeJsonFlexible(

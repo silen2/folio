@@ -58,13 +58,39 @@ function padVisualStart(text: string, targetWidth: number): string {
   return diff > 0 ? " ".repeat(diff) + text : text;
 }
 
+function hasMatchingBackticks(text: string, from: number, count: number): boolean {
+  for (let i = from; i < text.length; i += 1) {
+    if (text[i] === "`") {
+      let runEnd = i + 1;
+      while (runEnd < text.length && text[runEnd] === "`") runEnd += 1;
+      if (runEnd - i === count) return true;
+      i = runEnd - 1;
+    }
+  }
+  return false;
+}
+
+function stripUnescapedOuterPipes(trimmed: string): string {
+  let stripped = trimmed.startsWith("|") ? trimmed.slice(1) : trimmed;
+  if (stripped.endsWith("|")) {
+    let backslashes = 0;
+    for (let i = stripped.length - 2; i >= 0 && stripped[i] === "\\"; i -= 1) {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 0) {
+      stripped = stripped.slice(0, -1);
+    }
+  }
+  return stripped;
+}
+
 function splitMdTableRow(line: string): string[] {
   const trimmed = line.trim();
-  const stripped = trimmed.replace(/^\|/, "").replace(/\|$/, "");
+  const stripped = stripUnescapedOuterPipes(trimmed);
   const cells: string[] = [];
   let cur = "";
   let escaped = false;
-  let inCode = false;
+  let codeTicks = 0;
 
   for (let i = 0; i < stripped.length; i += 1) {
     const ch = stripped[i];
@@ -74,15 +100,34 @@ function splitMdTableRow(line: string): string[] {
       continue;
     }
     if (ch === "\\") {
-      escaped = true;
+      if (codeTicks > 0) {
+        if (stripped[i + 1] === "|") {
+          cur += "\\|";
+          i += 1;
+        } else {
+          cur += "\\";
+        }
+      } else {
+        escaped = true;
+      }
       continue;
     }
     if (ch === "`") {
-      inCode = !inCode;
-      cur += ch;
+      let runEnd = i + 1;
+      while (runEnd < stripped.length && stripped[runEnd] === "`") runEnd += 1;
+      const runLen = runEnd - i;
+      if (codeTicks === 0) {
+        if (hasMatchingBackticks(stripped, runEnd, runLen)) {
+          codeTicks = runLen;
+        }
+      } else if (runLen === codeTicks) {
+        codeTicks = 0;
+      }
+      cur += stripped.slice(i, runEnd);
+      i = runEnd - 1;
       continue;
     }
-    if (ch === "|" && !inCode) {
+    if (ch === "|" && codeTicks === 0) {
       cells.push(cur.trim());
       cur = "";
       continue;
@@ -156,31 +201,24 @@ export function parseMarkdownTableLines(lines: string[]): ParsedMdTable | null {
   };
 }
 
-function escapePipesOutsideInlineCode(text: string): string {
+function escapePipesForMarkdownTable(text: string): string {
+  // GFM §4.10 splits table cells on unescaped '|' BEFORE parsing inline code spans,
+  // so every unescaped '|' (even inside backticks) must be escaped as '\|'.
   let out = "";
-  let inCode = false;
-  let escaped = false;
+  let backslashes = 0;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
-    if (escaped) {
-      out += ch;
-      escaped = false;
-      continue;
-    }
     if (ch === "\\") {
-      out += ch;
-      escaped = true;
-      continue;
-    }
-    if (ch === "`") {
-      inCode = !inCode;
+      backslashes += 1;
       out += ch;
       continue;
     }
-    if (ch === "|" && !inCode) {
+    if (ch === "|" && backslashes % 2 === 0) {
       out += "\\|";
+      backslashes = 0;
       continue;
     }
+    backslashes = 0;
     out += ch;
   }
   return out;
@@ -189,7 +227,7 @@ function escapePipesOutsideInlineCode(text: string): string {
 export function formatMarkdownTable(table: ParsedMdTable): string {
   const colCount = Math.max(1, table.headers.length);
   const sanitize = (raw: string) =>
-    escapePipesOutsideInlineCode(raw.replace(/\r?\n/g, " "));
+    escapePipesForMarkdownTable(raw.replace(/\r?\n/g, " "));
   const cleanHeaders = Array.from({ length: colCount }, (_, c) => sanitize(table.headers[c] ?? ""));
   const cleanRows = table.rows.map((row) =>
     Array.from({ length: colCount }, (_, c) => sanitize(row[c] ?? "")),
@@ -318,26 +356,41 @@ export function findMarkdownTableAtOffset(doc: string, offset: number): MdTableM
       const colInLine = Math.max(0, clamped - spans[lineIdx].start);
       // Count unescaped '|' outside inline code spans before cursor (ignoring leading '|')
       let pipes = 0;
-      let inCode = false;
+      let codeTicks = 0;
       let escaped = false;
       const trimmedLead = lineText.indexOf("|");
       const scanStart =
         trimmedLead >= 0 && lineText.slice(0, trimmedLead).trim() === "" ? trimmedLead + 1 : 0;
-      for (let c = scanStart; c < Math.min(colInLine, lineText.length); c += 1) {
+      const scanLimit = Math.min(colInLine, lineText.length);
+      for (let c = scanStart; c < scanLimit; c += 1) {
         const ch = lineText[c];
         if (escaped) {
           escaped = false;
           continue;
         }
         if (ch === "\\") {
-          escaped = true;
+          if (codeTicks > 0) {
+            if (lineText[c + 1] === "|") c += 1;
+          } else {
+            escaped = true;
+          }
           continue;
         }
         if (ch === "`") {
-          inCode = !inCode;
+          let runEnd = c + 1;
+          while (runEnd < lineText.length && lineText[runEnd] === "`") runEnd += 1;
+          const runLen = runEnd - c;
+          if (codeTicks === 0) {
+            if (hasMatchingBackticks(lineText, runEnd, runLen)) {
+              codeTicks = runLen;
+            }
+          } else if (runLen === codeTicks) {
+            codeTicks = 0;
+          }
+          c = runEnd - 1;
           continue;
         }
-        if (ch === "|" && !inCode) pipes += 1;
+        if (ch === "|" && codeTicks === 0) pipes += 1;
       }
       const activeColIndex = Math.max(0, Math.min(block.table.headers.length - 1, pipes));
       const rel = lineIdx - block.startLine;

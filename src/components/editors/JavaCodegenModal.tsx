@@ -115,7 +115,7 @@ export function JavaCodegenModal({
     if (!generated.ok) return;
     const baseStem = (fileName ?? rootClassName ?? "model").replace(/\.[^.]+$/, "");
     const extMap: Record<CodegenTarget, { ext: string; name: string; defaultName: string }> = {
-      java: { ext: "txt", name: "Java / Text", defaultName: `${rootClassName || "RootDto"}.txt` },
+      java: { ext: "java", name: "Java", defaultName: `${rootClassName || "RootDto"}.java` },
       schema: { ext: "json", name: "JSON Schema", defaultName: `${baseStem}.schema.json` },
       gdscript: { ext: "gd", name: "GDScript", defaultName: `${baseStem}.gd` },
       typescript: { ext: "ts", name: "TypeScript", defaultName: `${baseStem}.ts` },

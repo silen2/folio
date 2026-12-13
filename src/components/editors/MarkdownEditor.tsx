@@ -100,7 +100,9 @@ import {
   type BacklinkHit,
 } from "../../lib/markdownKnowledge";
 import {
+  isPathInsideWorkspace,
   normalizePathKey,
+  parentDir,
   relativePath,
   relativePosixPath,
   resolveWorkspaceAssetPath,
@@ -498,25 +500,33 @@ function LocalMarkdownImage({
   onOpenImage?: (resolvedSrc: string, alt?: string) => void;
   t: Translator;
 }) {
+  const effectiveImageRoot = useMemo(
+    () =>
+      workspaceRoot && filePath && !isPathInsideWorkspace(workspaceRoot, filePath)
+        ? parentDir(filePath)
+        : workspaceRoot,
+    [filePath, workspaceRoot],
+  );
   const localPath = useMemo(
-    () => resolveWorkspaceAssetPath(workspaceRoot, filePath, src),
-    [filePath, src, workspaceRoot],
+    () => resolveWorkspaceAssetPath(effectiveImageRoot, filePath, src),
+    [effectiveImageRoot, filePath, src],
   );
   const [resolvedSrc, setResolvedSrc] = useState<string | undefined>(() =>
-    localPath ? undefined : src,
+    localPath ? undefined : src?.trim() || undefined,
   );
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(() => !localPath && !src?.trim());
 
   useEffect(() => {
-    if (!localPath || !workspaceRoot) {
-      setResolvedSrc(src);
-      setFailed(false);
+    if (!localPath || !effectiveImageRoot) {
+      const cleanSrc = src?.trim() || undefined;
+      setResolvedSrc(cleanSrc);
+      setFailed(!cleanSrc);
       return;
     }
     let active = true;
     setFailed(false);
     setResolvedSrc(undefined);
-    void readWorkspaceImage(workspaceRoot, localPath)
+    void readWorkspaceImage(effectiveImageRoot, localPath)
       .then((dataUrl) => {
         if (active) setResolvedSrc(dataUrl);
       })
@@ -526,7 +536,7 @@ function LocalMarkdownImage({
     return () => {
       active = false;
     };
-  }, [localPath, src, workspaceRoot]);
+  }, [effectiveImageRoot, localPath, src]);
 
   if (failed) {
     return (
@@ -894,9 +904,20 @@ export function MarkdownPreviewArticle({
         remarkPlugins={remarkPlugins as never}
         remarkRehypeOptions={remarkRehypeOptions}
         rehypePlugins={rehypePlugins as never}
-        urlTransform={(url) =>
-          url.startsWith(WIKILINK_PROTOCOL) ? url : defaultUrlTransform(url)
-        }
+        urlTransform={(url, key, node) => {
+          if (url.startsWith(WIKILINK_PROTOCOL)) return url;
+          const trimmed = url.trim();
+          if (
+            key === "src" &&
+            node?.tagName === "img" &&
+            /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon);base64,/i.test(
+              trimmed,
+            )
+          ) {
+            return trimmed;
+          }
+          return defaultUrlTransform(url);
+        }}
         components={components as never}
       >
         {markdownBody}
@@ -1739,11 +1760,19 @@ export function MarkdownEditor({
             if (filePathRef.current !== originFilePath) return;
             const extMatch = file.type.match(/^image\/([a-z0-9+.-]+)$/i);
             const rawExt = (extMatch?.[1] ?? "png").toLowerCase();
-            const ext = rawExt === "jpeg" ? "jpg" : rawExt.includes("svg") ? "svg" : rawExt;
+            const ext =
+              rawExt === "jpeg"
+                ? "jpg"
+                : rawExt.includes("svg")
+                  ? "svg"
+                  : rawExt === "x-icon" || rawExt === "vnd.microsoft.icon"
+                    ? "ico"
+                    : rawExt;
             const base64Data = await readAsBase64(file);
             if (!base64Data) continue;
             const relSrc = await pasteCb({ base64Data, ext });
-            if (!relSrc || filePathRef.current !== originFilePath) return;
+            if (filePathRef.current !== originFilePath) return;
+            if (!relSrc) continue;
             const altName = escapeMarkdownAlt(file.name.replace(/\.[^.]+$/, "") || tRef.current("截图"));
             snippets.push(`![${altName}](${formatMarkdownImageDestination(relSrc)})`);
           }

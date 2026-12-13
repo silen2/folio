@@ -23,10 +23,14 @@ export function ImageLightbox({ src, alt, onClose, t }: ImageLightboxProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (document.querySelector(".modal-backdrop")) return;
       if (event.key === "Escape") {
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         onClose();
+      } else if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
       } else if (event.key === "+" || event.key === "=") {
         event.preventDefault();
         setScale((prev) => clampScale(prev + STEP));

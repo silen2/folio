@@ -33,15 +33,48 @@ function spacePlainSegment(segment: string): { text: string; changes: number } {
   return { text: out, changes };
 }
 
+// Inline protected constructs inside link labels (code spans, math, bare URLs, raw HTML)
+const INLINE_LABEL_RE =
+  /(`+)([\s\S]*?)\1|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$|<https?:\/\/[^>\s]+>|https?:\/\/(?:\([^()\s]*\)|[^\s)>\]])+|mailto:[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>/g;
+
+function spaceLabelSegment(label: string): { text: string; changes: number } {
+  let result = "";
+  let totalChanges = 0;
+  let cursor = 0;
+
+  INLINE_LABEL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_LABEL_RE.exec(label)) !== null) {
+    if (match.index > cursor) {
+      const spaced = spacePlainSegment(label.slice(cursor, match.index));
+      result += spaced.text;
+      totalChanges += spaced.changes;
+    }
+    result += match[0];
+    cursor = match.index + match[0].length;
+  }
+
+  if (cursor < label.length) {
+    const spaced = spacePlainSegment(label.slice(cursor));
+    result += spaced.text;
+    totalChanges += spaced.changes;
+  }
+
+  return { text: result, changes: totalChanges };
+}
+
 // Inline protected constructs in Markdown:
 // 1. Inline code spans (`code` or ``code``)
 // 2. Inline KaTeX math ($...$)
 // 3. WikiLinks ([[Doc#Heading|Alias]]) & GFM Footnote refs/defs ([^id])
-// 4. Markdown images / links (![alt](url) or [label](url)) -> format label only, protect url
-// 5. Autolinks & bare URLs / emails
-// 6. Raw HTML tags (<tag ...>)
+// 4. Linked Markdown images ([![alt](imgUrl)](linkUrl)) -> format inner alt, protect both URLs
+// 5. Markdown images / links (![alt](url) or [label](url)) -> format label preserving code/math, protect url (incl. balanced parens)
+// 6. Autolinks & bare URLs / emails
+// 7. Raw HTML tags (<tag ...>)
 const INLINE_TOKEN_RE =
-  /(`+)([\s\S]*?)\1|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$|\[\[[^[\]\n]+\]\]|\[\^[^\]\s]+\]|(!?)\[([^\]]*)\]\(([^)\n]+)\)|<https?:\/\/[^>\s]+>|https?:\/\/[^\s)>\]]+|mailto:[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>/g;
+  /(`+)([\s\S]*?)\1|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$|\[\[[^[\]\n]+\]\]|\[\^[^\]\s]+\]|\[!\[([^\]]*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)\]\(((?:[^()\n]|\([^()\n]*\))+)\)|(!?)\[([^\]]*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)|<https?:\/\/[^>\s]+>|https?:\/\/(?:\([^()\s]*\)|[^\s)>\]])+|mailto:[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>/g;
+
+const REFERENCE_LINK_DEF_RE = /^\s{0,3}\[(?!\^)[^\]]+\]:\s*\S/;
 
 function spaceMarkdownLine(line: string): { text: string; changes: number } {
   let result = "";
@@ -59,12 +92,15 @@ function spaceMarkdownLine(line: string): { text: string; changes: number } {
     }
 
     const full = match[0];
-    const isLinkOrImage = match[5] !== undefined && match[6] !== undefined;
-    if (isLinkOrImage) {
-      const bang = match[4] ?? "";
-      const label = match[5];
-      const href = match[6];
-      const spacedLabel = spacePlainSegment(label);
+    if (match[4] !== undefined && match[5] !== undefined && match[6] !== undefined) {
+      const spacedAlt = spaceLabelSegment(match[4]);
+      result += `[![${spacedAlt.text}](${match[5]})](${match[6]})`;
+      totalChanges += spacedAlt.changes;
+    } else if (match[8] !== undefined && match[9] !== undefined) {
+      const bang = match[7] ?? "";
+      const label = match[8];
+      const href = match[9];
+      const spacedLabel = spaceLabelSegment(label);
       result += `${bang}[${spacedLabel.text}](${href})`;
       totalChanges += spacedLabel.changes;
     } else {
@@ -158,7 +194,13 @@ export function formatPanguSpacing(
       continue;
     }
 
-    // 4. Format normal Markdown prose line
+    // 4. Preserve Markdown reference link definitions ([id]: https://... "title")
+    if (REFERENCE_LINK_DEF_RE.test(line)) {
+      outLines.push(line);
+      continue;
+    }
+
+    // 5. Format normal Markdown prose line
     const spaced = spaceMarkdownLine(line);
     outLines.push(spaced.text);
     totalChanges += spaced.changes;

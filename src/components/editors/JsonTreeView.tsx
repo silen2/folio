@@ -33,6 +33,15 @@ import { readTextFile } from "../../lib/desktop";
 import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv } from "../../lib/json";
 import { parseJsonFlexible, serializeJsonFlexible } from "../../lib/jsonFormats";
 import { parseJsonFlexibleAsync } from "../../lib/jsonAsync";
+import {
+  hasJsoncCommentOutsideString,
+  isUnsafeJsonIntToken,
+  parseJsonLossless,
+  stringifyJsonLossless,
+  stripJsoncCommentsAndTrailingCommas,
+  unwrapRawBigIntSentinel,
+  wrapRawBigIntSentinel,
+} from "../../lib/jsonShared";
 import { saveExportedTextFile } from "../../lib/desktop";
 import { normalizePathKey } from "../../lib/paths";
 import {
@@ -158,7 +167,7 @@ function subtreeMatchesQuery(key: string | number | undefined, val: unknown, nee
     return true;
   }
   if (!isContainer(val)) {
-    return String(val).toLocaleLowerCase().includes(needle);
+    return (unwrapRawBigIntSentinel(val) ?? String(val)).toLocaleLowerCase().includes(needle);
   }
   if (Array.isArray(val)) {
     return val.some((item, idx) => subtreeMatchesQuery(idx, item, needle));
@@ -202,10 +211,16 @@ function EmbeddedJsonInspectorModal({
   const [draft, setDraft] = useState(target.meta.formatted);
   const diag = useMemo(() => diagnoseJsonSyntax(draft), [draft]);
   const isValid = diag === null && draft.trim().length > 0;
+  const parseDraftSafe = (raw: string): unknown => {
+    const cleaned = hasJsoncCommentOutsideString(raw)
+      ? stripJsoncCommentsAndTrailingCommas(raw)
+      : raw;
+    return parseJsonLossless(cleaned);
+  };
 
   const handleFormat = () => {
     try {
-      setDraft(JSON.stringify(JSON.parse(draft), null, 2));
+      setDraft(stringifyJsonLossless(parseDraftSafe(draft), 2));
     } catch {
       // Diagnostic banner already shows syntax error
     }
@@ -213,7 +228,7 @@ function EmbeddedJsonInspectorModal({
 
   const handleMinify = () => {
     try {
-      setDraft(JSON.stringify(JSON.parse(draft)));
+      setDraft(stringifyJsonLossless(parseDraftSafe(draft)));
     } catch {
       // Diagnostic banner already shows syntax error
     }
@@ -367,11 +382,13 @@ function InlineValueEditor({
   const [kind, setKind] = useState<JsonValueKind>(() => getJsonValueKind(initialValue));
   const [draft, setDraft] = useState<string>(() => {
     if (initialValue === null || initialValue === undefined) return "";
+    const rawBig = unwrapRawBigIntSentinel(initialValue);
+    if (rawBig !== null) return rawBig;
     if (typeof initialValue === "string") return initialValue;
     if (typeof initialValue === "number" || typeof initialValue === "boolean") {
       return String(initialValue);
     }
-    return JSON.stringify(initialValue);
+    return stringifyJsonLossless(initialValue);
   });
   const [boolVal, setBoolVal] = useState<boolean>(() => Boolean(initialValue));
 
@@ -394,6 +411,10 @@ function InlineValueEditor({
     }
     if (kind === "number") {
       const trimmed = draft.trim();
+      if (isUnsafeJsonIntToken(trimmed)) {
+        onSave(wrapRawBigIntSentinel(trimmed));
+        return;
+      }
       const num = Number(trimmed);
       if (
         !trimmed ||
@@ -611,7 +632,7 @@ interface TreeNodeProps {
   onPickColor: (segments: (string | number)[], meta: HexColorMeta, pickedHex6: string) => void;
   onInspectEmbedded: (target: EmbeddedInspectionTarget) => void;
   onEditTranslation: (code: string, entry?: LocalizationEntry) => void;
-  onJumpToNode: (targetId: string, fromPath: string) => void;
+  onJumpToNode: (targetId: string, fromPath?: string, fromSegments?: (string | number)[]) => void;
   onStartEditValue: (path: string) => void;
   onCancelEditValue: () => void;
   onCommitEditValue: (segments: (string | number)[], nextVal: unknown) => void;
@@ -710,7 +731,7 @@ function JsonTreeNode({
   const primitiveMatches =
     Boolean(needle) &&
     !container &&
-    String(val).toLocaleLowerCase().includes(needle);
+    (unwrapRawBigIntSentinel(val) ?? String(val)).toLocaleLowerCase().includes(needle);
 
   const summaryChips =
     container && !isExpanded && showSemantics ? summarizeJsonContainer(val) : [];
@@ -765,7 +786,7 @@ function JsonTreeNode({
           title={t("跳转到节点 {id}", { id: refInfo.targetId })}
           onClick={(event) => {
             event.stopPropagation();
-            onJumpToNode(refInfo.targetId, path);
+            onJumpToNode(refInfo.targetId, path, pathSegments);
           }}
         >
           <ArrowUpRight size={11.5} strokeWidth={2.2} />
@@ -808,7 +829,8 @@ function JsonTreeNode({
         </span>
       );
     }
-    if (typeof val === "string") {
+    const rawBigInt = unwrapRawBigIntSentinel(val);
+    if (typeof val === "string" && rawBigInt === null) {
       return (
         <>
           {colorMeta && (
@@ -948,7 +970,7 @@ function JsonTreeNode({
         </>
       );
     }
-    if (typeof val === "number") {
+    if (typeof val === "number" || rawBigInt !== null) {
       return (
         <>
           <span
@@ -956,7 +978,7 @@ function JsonTreeNode({
             title={canEdit ? t("双击编辑值") : undefined}
             onDoubleClick={canEdit ? () => onStartEditValue(path) : undefined}
           >
-            {String(val)}
+            {rawBigInt ?? String(val)}
           </span>
           {renderRefChip()}
           {timestampMeta && (
@@ -1340,6 +1362,8 @@ export function JsonTreeView({
   t,
 }: JsonTreeViewProps) {
   const [filter, setFilter] = useState(() => externalSearchQuery ?? "");
+  const externalSearchRef = useRef(externalSearchQuery);
+  externalSearchRef.current = externalSearchQuery;
   const prevExternalQueryRef = useRef<string | undefined>(externalSearchQuery);
   useEffect(() => {
     const prev = prevExternalQueryRef.current;
@@ -1360,7 +1384,10 @@ export function JsonTreeView({
   );
   const [playtestOpen, setPlaytestOpen] = useState(false);
   const [highlightedPath, setHighlightedPath] = useState<string | undefined>(undefined);
-  const [jumpHistory, setJumpHistory] = useState<{ path: string; label: string }[]>([]);
+  const [jumpHistory, setJumpHistory] = useState<
+    { path: string; segments?: (string | number)[]; label: string }[]
+  >([]);
+  const [deadLinkCursor, setDeadLinkCursor] = useState(0);
 
   // Module 4 in-place editor states + undo/redo stack
   const [editingValuePath, setEditingValuePath] = useState<string | null>(null);
@@ -1380,7 +1407,7 @@ export function JsonTreeView({
   useEffect(() => {
     setUndoStack([]);
     setRedoStack([]);
-    setFilter("");
+    setFilter(externalSearchRef.current ?? "");
     setEditingValuePath(null);
     setEditingKeyPath(null);
     setAddingFieldPath(null);
@@ -1389,6 +1416,7 @@ export function JsonTreeView({
     setPlaytestOpen(false);
     setCsvBindModalOpen(false);
     setAnomalyCursor(0);
+    setDeadLinkCursor(0);
     setJumpHistory([]);
     setHighlightedPath(undefined);
     pendingJumpPathRef.current = null;
@@ -1541,6 +1569,9 @@ export function JsonTreeView({
       setAsyncParsed(null);
       return;
     }
+    if (asyncParsed && asyncParsed.filePath === filePath && asyncParsed.sourceValue === value) {
+      return;
+    }
     let cancelled = false;
     const reqValue = value;
     const reqPath = filePath;
@@ -1564,19 +1595,23 @@ export function JsonTreeView({
     return () => {
       cancelled = true;
     };
+    // Intentionally exclude asyncParsed from deps; we only want to skip redundant worker parses
+    // when an optimistic in-place edit already synchronized asyncParsed to the incoming value.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filePath, isLargeJson, value]);
 
-  const isAsyncParsing =
-    isLargeJson &&
-    (!asyncParsed || asyncParsed.sourceValue !== value || asyncParsed.filePath !== filePath);
+  // Keep previous parsed result mounted while re-parsing in-place edits of the SAME large JSON file
+  // so <div ref={scrollRef}> never unmounts & resets scrollTop to 0 during virtualized scrolling.
+  const hasSameFileAsyncResult = Boolean(asyncParsed && asyncParsed.filePath === filePath);
+  const isAsyncParsing = isLargeJson && !hasSameFileAsyncResult;
 
   const parsed = useMemo(() => {
     if (!isLargeJson && syncParsed) return syncParsed;
-    if (asyncParsed && asyncParsed.sourceValue === value && asyncParsed.filePath === filePath) {
+    if (asyncParsed && asyncParsed.filePath === filePath) {
       return asyncParsed.result;
     }
     return { ok: true as const, dialect: "json" as const, data: {}, count: 0, invalidLines: undefined };
-  }, [asyncParsed, filePath, isLargeJson, syncParsed, value]);
+  }, [asyncParsed, filePath, isLargeJson, syncParsed]);
 
   const dialogueGraph = useMemo(
     () => (parsed.ok && !isLargeJson ? buildDialogueNodeGraph(parsed.data) : buildDialogueNodeGraph(null)),
@@ -1778,12 +1813,16 @@ export function JsonTreeView({
   };
 
   const handleCopyValue = (val: unknown) => {
-    copyText(typeof val === "string" ? val : JSON.stringify(val, null, 2));
+    const rawBig = unwrapRawBigIntSentinel(val);
+    copyText(
+      rawBig !== null ? rawBig : typeof val === "string" ? val : stringifyJsonLossless(val, 2),
+    );
     onNotify(t("已复制值"));
   };
 
   const commitNextRoot = (nextRoot: unknown): "changed" | "unchanged" | "blocked" => {
     if (!onChange) return "blocked";
+    if (isLargeJson && asyncParsed?.sourceValue !== value) return "blocked";
     if (parsed.dialect === "jsonl" && parsed.invalidLines && parsed.invalidLines.length > 0) {
       onNotify(
         t("JSONL 检测到 {count} 行格式错误（首处第 {line} 行：{msg}）", {
@@ -1800,6 +1839,19 @@ export function JsonTreeView({
     }
     const nextText = serializeJsonFlexible(value, nextRoot, parsed.dialect);
     if (nextText === value) return "unchanged";
+    if (isLargeJson) {
+      setAsyncParsed({
+        filePath,
+        sourceValue: nextText,
+        result: {
+          ok: true,
+          dialect: parsed.dialect,
+          data: nextRoot,
+          count: countNodes(nextRoot),
+          invalidLines: parsed.invalidLines,
+        },
+      });
+    }
     setUndoStack((prev) => [...prev.slice(-49), value]);
     setRedoStack([]);
     onChange(nextText);
@@ -1850,25 +1902,36 @@ export function JsonTreeView({
 
   const handleSaveEmbeddedReEscaped = (editedText: string) => {
     if (!embeddedTarget) return;
-    const reEscaped = reEscapeEmbeddedJson(editedText, embeddedTarget.meta.layers);
-    const status = commitPathUpdate(embeddedTarget.pathSegments, reEscaped);
-    if (status !== "blocked") {
-      setEmbeddedTarget(null);
-      if (status === "changed") {
-        onNotify(t("已将内嵌 JSON 重新转义并写回"));
+    try {
+      const reEscaped = reEscapeEmbeddedJson(editedText, embeddedTarget.meta.layers);
+      const status = commitPathUpdate(embeddedTarget.pathSegments, reEscaped);
+      if (status !== "blocked") {
+        setEmbeddedTarget(null);
+        if (status === "changed") {
+          onNotify(t("已将内嵌 JSON 重新转义并写回"));
+        }
       }
+    } catch {
+      // Syntax error already surfaced inside modal
     }
   };
 
   const handleUnwrapEmbeddedNative = (editedText: string) => {
     if (!embeddedTarget) return;
-    const nextParsed: unknown = JSON.parse(editedText);
-    const status = commitPathUpdate(embeddedTarget.pathSegments, nextParsed);
-    if (status !== "blocked") {
-      setEmbeddedTarget(null);
-      if (status === "changed") {
-        onNotify(t("已将内嵌字符串展开为原生 JSON 节点"));
+    try {
+      const cleaned = hasJsoncCommentOutsideString(editedText)
+        ? stripJsoncCommentsAndTrailingCommas(editedText)
+        : editedText;
+      const nextParsed: unknown = parseJsonLossless(cleaned);
+      const status = commitPathUpdate(embeddedTarget.pathSegments, nextParsed);
+      if (status !== "blocked") {
+        setEmbeddedTarget(null);
+        if (status === "changed") {
+          onNotify(t("已将内嵌字符串展开为原生 JSON 节点"));
+        }
       }
+    } catch {
+      // Syntax error already surfaced inside modal
     }
   };
 
@@ -2021,11 +2084,18 @@ export function JsonTreeView({
     }
   };
 
-  const handleJumpToNode = (targetId: string, fromPath?: string) => {
+  const handleJumpToNode = (
+    targetId: string,
+    fromPath?: string,
+    fromSegments?: (string | number)[],
+  ) => {
     const target = dialogueGraph.nodesById.get(targetId);
     if (!target) return;
     if (fromPath) {
-      setJumpHistory((prev) => [...prev.slice(-14), { path: fromPath, label: fromPath }]);
+      setJumpHistory((prev) => [
+        ...prev.slice(-14),
+        { path: fromPath, segments: fromSegments, label: fromPath },
+      ]);
     }
     scrollAndHighlightPath(target.path, target.pathSegments);
     onNotify(t("已跳转到节点：{id}", { id: targetId }));
@@ -2035,7 +2105,7 @@ export function JsonTreeView({
     const last = jumpHistory.at(-1);
     if (!last) return;
     setJumpHistory((prev) => prev.slice(0, -1));
-    scrollAndHighlightPath(last.path);
+    scrollAndHighlightPath(last.path, last.segments);
   };
 
   const handleSaveCsvTranslation = async (
@@ -2298,7 +2368,12 @@ export function JsonTreeView({
                 <button
                   type="button"
                   className="godot-ctx-pill is-danger"
-                  onClick={() => scrollAndHighlightPath(dialogueGraph.deadLinks[0].fromPath)}
+                  onClick={() => {
+                    const idx = deadLinkCursor % dialogueGraph.deadLinks.length;
+                    const dead = dialogueGraph.deadLinks[idx];
+                    setDeadLinkCursor((idx + 1) % dialogueGraph.deadLinks.length);
+                    scrollAndHighlightPath(dead.fromPath, dead.fromPathSegments);
+                  }}
                 >
                   <AlertTriangle size={11.5} strokeWidth={2} />
                   <span>{t("死链引用：{count} 处", { count: dialogueGraph.deadLinks.length })}</span>
@@ -2364,9 +2439,7 @@ export function JsonTreeView({
           ) : jsonPathEval.found ? (
             <>
               <code className="json-path-preview">
-                {typeof jsonPathEval.value === "string"
-                  ? JSON.stringify(jsonPathEval.value)
-                  : JSON.stringify(jsonPathEval.value)}
+                {stringifyJsonLossless(jsonPathEval.value)}
               </code>
               <button
                 type="button"
@@ -2381,7 +2454,7 @@ export function JsonTreeView({
                 className="json-action-pill"
                 onClick={() => {
                   try {
-                    const { csv, rowCount } = jsonToCsv(JSON.stringify(jsonPathEval.value));
+                    const { csv, rowCount } = jsonToCsv(stringifyJsonLossless(jsonPathEval.value));
                     void saveExportedTextFile({
                       title: t("导出查询结果为 CSV"),
                       defaultPath: "jsonpath-result.csv",
@@ -2408,7 +2481,7 @@ export function JsonTreeView({
                 type="button"
                 className="json-action-pill"
                 onClick={() => {
-                  const out = JSON.stringify(jsonPathEval.value, null, 2);
+                  const out = stringifyJsonLossless(jsonPathEval.value, 2);
                   void saveExportedTextFile({
                     title: t("导出结果 JSON"),
                     defaultPath: "jsonpath-result.json",

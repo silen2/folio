@@ -17,14 +17,15 @@ export function parseCsvTable(
   locale: Locale,
   delimiterOverride?: string,
 ): CsvTable {
-  const parsed = Papa.parse<string[]>(text, {
-    skipEmptyLines: false,
-    ...(delimiterOverride ? { delimiter: delimiterOverride } : {}),
-  });
+  const normalized = text.replace(/\r?\n$/, "");
+  const parsed =
+    normalized.length === 0
+      ? { data: [] as string[][], meta: { delimiter: delimiterOverride || "," } }
+      : Papa.parse<string[]>(normalized, {
+          skipEmptyLines: false,
+          ...(delimiterOverride ? { delimiter: delimiterOverride } : {}),
+        });
   const sourceRows = parsed.data.map((row) => row.map((cell) => cell ?? ""));
-  while (sourceRows.length && sourceRows.at(-1)?.every((cell) => !cell)) {
-    sourceRows.pop();
-  }
   let width = 1;
   for (let i = 0; i < sourceRows.length; i += 1) {
     if (sourceRows[i].length > width) width = sourceRows[i].length;
@@ -62,9 +63,20 @@ export function serializeCsv(
   delimiterOverride?: string,
 ): string {
   const output = rows.map((row) => table.keys.map((key) => row[key] ?? ""));
-  return Papa.unparse(hasHeader ? [table.headers, ...output] : output, {
+  const matrix = hasHeader ? [table.headers, ...output] : output;
+  const raw = Papa.unparse(matrix, {
     delimiter: delimiterOverride ?? table.delimiter,
   });
+  // Preserve explicit trailing blank rows on 1-column CSVs across EOF newline stripping
+  if (
+    table.keys.length === 1 &&
+    output.length > 0 &&
+    (output[output.length - 1]?.[0] ?? "") === ""
+  ) {
+    if (matrix.length === 1) return '""';
+    return raw.replace(/\r?\n$/, (nl) => `${nl}""`);
+  }
+  return raw;
 }
 
 export interface CsvColumnStats {

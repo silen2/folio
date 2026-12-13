@@ -544,6 +544,7 @@ export function DialoguePlaythroughModal({
   t,
 }: DialoguePlaythroughModalProps) {
   const [history, setHistory] = useState<string[]>([initialNodeId]);
+  const [endedByChoice, setEndedByChoice] = useState(false);
   const currentId = history[history.length - 1];
   const target = graph.nodesById.get(currentId);
   const step = useMemo(
@@ -553,14 +554,20 @@ export function DialoguePlaythroughModal({
 
   const goTo = (nextId: string) => {
     if (!graph.nodesById.has(nextId)) return;
+    setEndedByChoice(false);
     setHistory((prev) => [...prev, nextId]);
   };
 
   const goBack = () => {
+    if (endedByChoice) {
+      setEndedByChoice(false);
+      return;
+    }
     setHistory((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev));
   };
 
   const restart = () => {
+    setEndedByChoice(false);
     setHistory([initialNodeId]);
   };
 
@@ -603,7 +610,7 @@ export function DialoguePlaythroughModal({
             <button
               type="button"
               className="tool-btn"
-              disabled={history.length <= 1}
+              disabled={history.length <= 1 && !endedByChoice}
               onClick={goBack}
             >
               <ArrowLeft size={12} strokeWidth={2} />
@@ -629,7 +636,11 @@ export function DialoguePlaythroughModal({
           </div>
         </div>
 
-        {step ? (
+        {endedByChoice ? (
+          <div className="godot-playtest-stage">
+            <div className="godot-playtest-end">{t("对话结束")}</div>
+          </div>
+        ) : step ? (
           <div className="godot-playtest-stage">
             {step.speaker && <div className="godot-playtest-speaker">{step.speaker}</div>}
             <div className="godot-playtest-box">
@@ -647,23 +658,38 @@ export function DialoguePlaythroughModal({
             {step.choices.length > 0 ? (
               <div className="godot-playtest-choices">
                 {step.choices.map((choice, idx) => {
-                  const canJump = Boolean(choice.nextId && graph.nodesById.has(choice.nextId));
+                  const canJump = Boolean(
+                    choice.endsDialogue || (choice.nextId && graph.nodesById.has(choice.nextId)),
+                  );
                   return (
                     <button
                       key={`${choice.labelRaw}-${idx}`}
                       type="button"
                       className="godot-playtest-choice-btn"
                       disabled={!canJump}
-                      onClick={() => choice.nextId && goTo(choice.nextId)}
+                      onClick={() => {
+                        if (choice.endsDialogue) {
+                          setEndedByChoice(true);
+                        } else if (choice.nextId) {
+                          goTo(choice.nextId);
+                        }
+                      }}
                     >
                       <span className="godot-playtest-choice-label">
                         <GodotBbcodeView text={choice.labelResolved} mode="rendered" t={t} />
                       </span>
-                      {choice.nextId && (
-                        <span className={`godot-playtest-choice-target ${canJump ? "" : "is-broken"}`}>
+                      {choice.endsDialogue ? (
+                        <span className="godot-playtest-choice-target">
                           <ArrowRight size={11.5} strokeWidth={2} />
-                          <span>{choice.nextId}</span>
+                          <span>{t("对话结束")}</span>
                         </span>
+                      ) : (
+                        choice.nextId && (
+                          <span className={`godot-playtest-choice-target ${canJump ? "" : "is-broken"}`}>
+                            <ArrowRight size={11.5} strokeWidth={2} />
+                            <span>{choice.nextId}</span>
+                          </span>
+                        )
                       )}
                     </button>
                   );

@@ -62,7 +62,7 @@ import {
 import { sanitizeImageSubdir } from "./lib/markdownCore";
 import type { CursorPosition } from "./lib/cmShared";
 import { recordLocalSnapshot } from "./lib/localHistory";
-import { sanitizeWorksheetTitle, serializeCsv } from "./lib/csv";
+import { parseCsvTable, sanitizeWorksheetTitle, serializeCsv } from "./lib/csv";
 import { formatPanguSpacing } from "./lib/pangu";
 import { slugifyHeading } from "./lib/markdownCore";
 import {
@@ -376,6 +376,7 @@ export function App() {
   const jsonEditorRef = useRef<ReactCodeMirrorRef>(null);
   const plainTextEditorRef = useRef<ReactCodeMirrorRef>(null);
   const csvGridRef = useRef<AgGridReact<CsvGridRow>>(null);
+  const prevCsvDelimiterRef = useRef<Record<string, string | undefined>>({});
   const editorViewportRef = useRef<HTMLDivElement>(null);
   const prevAnimTabRef = useRef<string | undefined>(undefined);
   const tabsRef = useRef<OpenTab[]>(tabs);
@@ -393,6 +394,14 @@ export function App() {
   const rescanSeqRef = useRef(0);
   const openFileSeqRef = useRef(0);
   const projectSearchSeqRef = useRef(0);
+  const findActiveIndexOverrideRef = useRef<{
+    query: string;
+    caseSensitive: boolean;
+    regex: boolean;
+    wholeWord: boolean;
+    inSelection: boolean;
+    index: number;
+  } | null>(null);
 
   const activeTab = useMemo(
     () => tabs.find((tab) => samePath(tab.node.path, activeTabPath)),
@@ -586,10 +595,19 @@ export function App() {
             setFileHistoryIndex(-1);
             closedTabsRef.current = [];
             setClosedTabsCount(0);
+            projectSearchSeqRef.current += 1;
+            setProjectSearchMatches([]);
+            setProjectSearchedSignature("");
+            setProjectSearchError(undefined);
             setProjectSearchOpen(false);
             setFindBarOpen(false);
             setShortcutsOpen(false);
             setQuickOpenVisible(false);
+            if (zenModeRef.current) {
+              zenModeRef.current = false;
+              setZenMode(false);
+              void setDesktopFullscreen(false);
+            }
           }
           setErrorMessage(
             t("当前工作区文件夹不存在或已被删除：{path}", { path: folder }),
@@ -1040,6 +1058,10 @@ export function App() {
       setStartupFilePath(fileToOpen);
       closedTabsRef.current = [];
       setClosedTabsCount(0);
+      projectSearchSeqRef.current += 1;
+      setProjectSearchMatches([]);
+      setProjectSearchedSignature("");
+      setProjectSearchError(undefined);
       setProjectSearchOpen(false);
       setFindBarOpen(false);
       setShortcutsOpen(false);
@@ -1740,6 +1762,10 @@ export function App() {
     setFileHistoryIndex(-1);
     closedTabsRef.current = [];
     setClosedTabsCount(0);
+    projectSearchSeqRef.current += 1;
+    setProjectSearchMatches([]);
+    setProjectSearchedSignature("");
+    setProjectSearchError(undefined);
     setProjectSearchOpen(false);
     setFindBarOpen(false);
     setShortcutsOpen(false);
@@ -1751,6 +1777,7 @@ export function App() {
     setGoToLineOpen(false);
     setLightboxImage(null);
     if (zenModeRef.current) {
+      zenModeRef.current = false;
       setZenMode(false);
       void setDesktopFullscreen(false);
     }
@@ -1792,6 +1819,7 @@ export function App() {
       const currentRoot = rootRef.current;
       const target = tabsRef.current.find((tab) => samePath(tab.node.path, path));
       if (!currentRoot || !target) return true;
+      if (silent && target.externalChange) return false;
       const targetEncoding = target.encoding ?? "utf-8";
       if (!isTabDirty(target)) return true;
 
@@ -1906,7 +1934,7 @@ export function App() {
   // Optional debounced Auto-Save for active dirty tab
   useEffect(() => {
     if (!prefs.textTypes.autoSave || !root || !activeTab) return;
-    if (!isTabDirty(activeTab)) {
+    if (!isTabDirty(activeTab) || activeTab.externalChange) {
       return;
     }
     const targetPath = activeTab.node.path;
@@ -1949,6 +1977,10 @@ export function App() {
       setFileHistoryIndex(-1);
       closedTabsRef.current = [];
       setClosedTabsCount(0);
+      projectSearchSeqRef.current += 1;
+      setProjectSearchMatches([]);
+      setProjectSearchedSignature("");
+      setProjectSearchError(undefined);
       setProjectSearchOpen(false);
       setFindBarOpen(false);
       setShortcutsOpen(false);
@@ -2046,8 +2078,14 @@ export function App() {
         entryModal ||
         deleteTarget ||
         pendingAction ||
-        errorMessage
+        errorMessage ||
+        Boolean(document.querySelector(".mermaid-lightbox-backdrop"))
       ) {
+        return;
+      }
+
+      const navModalOpen = quickOpenVisible || projectSearchOpen || shortcutsOpen;
+      if (!navModalOpen && document.querySelector(".modal-backdrop")) {
         return;
       }
 
@@ -2055,6 +2093,8 @@ export function App() {
         root &&
         zenMode &&
         event.key === "Escape" &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
         !event.defaultPrevented &&
         !menuOpen &&
         !shortcutsOpen &&
@@ -2070,7 +2110,6 @@ export function App() {
       }
 
       const key = normaliseShortcut(event);
-      const navModalOpen = quickOpenVisible || projectSearchOpen || shortcutsOpen;
 
       if (root && key === "Ctrl+P") {
         event.preventDefault();
@@ -2333,6 +2372,7 @@ export function App() {
     const onWheel = (event: WheelEvent) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       if (lightboxImage) return;
+      if (document.querySelector(".modal-backdrop, .mermaid-lightbox-backdrop")) return;
       if (
         !root ||
         settingsOpen ||
@@ -2655,7 +2695,7 @@ export function App() {
     }
   };
 
-  const projectSearchSignature = `${projectSearchQuery}\0${projectCaseSensitive ? 1 : 0}\0${projectRegex ? 1 : 0}\0${[...projectSearchKinds].sort().join(",")}`;
+  const projectSearchSignature = `${root ?? ""}\0${projectSearchQuery}\0${projectCaseSensitive ? 1 : 0}\0${projectRegex ? 1 : 0}\0${[...projectSearchKinds].sort().join(",")}`;
 
   const runProjectSearch = useCallback(async () => {
     const seq = ++projectSearchSeqRef.current;
@@ -2683,12 +2723,12 @@ export function App() {
         caseSensitive: projectCaseSensitive,
         regex: projectRegex,
       });
-      if (seq !== projectSearchSeqRef.current) return;
+      if (seq !== projectSearchSeqRef.current || rootRef.current !== root) return;
       setProjectSearchError(undefined);
       setProjectSearchMatches(matches);
       setProjectSearchedSignature(signature);
     } catch (reason) {
-      if (seq !== projectSearchSeqRef.current) return;
+      if (seq !== projectSearchSeqRef.current || rootRef.current !== root) return;
       setProjectSearchMatches([]);
       setProjectSearchError(String(reason));
       setProjectSearchedSignature(signature);
@@ -2743,7 +2783,8 @@ export function App() {
       const opts = { caseSensitive: projectCaseSensitive, regex: projectRegex };
 
       for (const filePath of paths) {
-        if (isXlsxPath(filePath)) continue;
+        if (rootRef.current !== root) break;
+        if (isXlsxPath(filePath) || !isPathInsideWorkspace(root, filePath)) continue;
         const pathKey = normalizePathKey(filePath);
         try {
           const openTab = tabsRef.current.find((tab) => samePath(tab.node.path, filePath));
@@ -2881,6 +2922,19 @@ export function App() {
   }, [findBarOpen, isMarkdownPreviewOnly]);
 
   useEffect(() => {
+    const override = findActiveIndexOverrideRef.current;
+    findActiveIndexOverrideRef.current = null;
+    if (
+      override &&
+      override.query === findQuery &&
+      override.caseSensitive === findCaseSensitive &&
+      override.regex === findRegex &&
+      override.wholeWord === findWholeWord &&
+      override.inSelection === findInSelection
+    ) {
+      setFindActiveIndex(override.index);
+      return;
+    }
     setFindActiveIndex(0);
   }, [findQuery, findCaseSensitive, findRegex, findWholeWord, findInSelection]);
 
@@ -3201,14 +3255,14 @@ export function App() {
       regex: projectRegex,
     });
     setProjectSearchOpen(false);
-    if (target.path !== current?.path) {
+    if (!samePath(target.path, current?.path)) {
       setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(target.path)]));
       void openFileInTab(target);
     }
   };
 
   useEffect(() => {
-    if (!pendingSearchFocus || current?.path !== pendingSearchFocus.path) return;
+    if (!pendingSearchFocus || !samePath(current?.path, pendingSearchFocus.path)) return;
     const focusOpts = {
       caseSensitive: Boolean(pendingSearchFocus.caseSensitive),
       regex: Boolean(pendingSearchFocus.regex),
@@ -3218,17 +3272,18 @@ export function App() {
     const { regex: matcher } = compileSearchRegex(pendingSearchFocus.query, focusOpts);
     const hit = matcher ? matcher.exec(lineText) : null;
     const matchOffset = hit ? hit.index : 0;
-    const matchLength = hit && hit[0].length > 0 ? hit[0].length : Math.max(1, pendingSearchFocus.query.length);
+    const matchLength = hit && hit[0].length > 0 ? hit[0].length : pendingSearchFocus.query.length;
     const from = start + Math.max(0, matchOffset);
-    const to = from + matchLength;
+    const to = Math.min(end, from + matchLength);
     const lfFrom = rawOffsetToLfOffset(content, from);
     const lfTo = rawOffsetToLfOffset(content, to);
 
     if (current?.extension === "csv" && csvViewMode === "table") {
+      if (!csvTable) return;
       const rowIndex = pendingSearchFocus.line - (csvHasHeader ? 2 : 1);
-      const row = csvTable?.rows[rowIndex];
+      const row = csvTable.rows[rowIndex];
       const key = row
-        ? csvTable?.keys.find((col) => {
+        ? csvTable.keys.find((col) => {
             const cell = row[col] ?? "";
             if (!matcher) return false;
             matcher.lastIndex = 0;
@@ -3248,7 +3303,7 @@ export function App() {
           t(rowIndex < 0 ? "命中表头，已保留搜索结果" : "未能定位到对应单元格"),
         );
       }
-    } else if (current?.extension === "md" && viewMode === "preview") {
+    } else if (current?.extension === "md" && viewMode === "preview" && pendingSearchFocus.query.trim()) {
       // Keep the user in reading mode and highlight + scroll straight to the matching occurrence!
       setCsvSearchCell(undefined);
       const { matches: allHits } = findAllMatchesInText(
@@ -3257,18 +3312,32 @@ export function App() {
         focusOpts,
       );
       const targetIdx = allHits.findIndex((item) => item.line >= pendingSearchFocus.line);
+      const nextIdx = targetIdx >= 0 ? targetIdx : 0;
+      findActiveIndexOverrideRef.current = {
+        query: pendingSearchFocus.query,
+        caseSensitive: focusOpts.caseSensitive,
+        regex: focusOpts.regex,
+        wholeWord: false,
+        inSelection: false,
+        index: nextIdx,
+      };
       setFindQuery(pendingSearchFocus.query);
       setFindCaseSensitive(focusOpts.caseSensitive);
       setFindRegex(focusOpts.regex);
+      setFindWholeWord(false);
+      setFindInSelection(false);
+      setFindSelectionRange(null);
       setFindBarOpen(true);
-      setFindActiveIndex(targetIdx >= 0 ? targetIdx : 0);
+      setFindActiveIndex(nextIdx);
       setFindFocusNonce((n) => n + 1);
     } else {
       setCsvSearchCell(undefined);
       if (isComparingActive) {
         setComparePair(null);
       }
-      if (current?.extension === "json" && jsonViewMode !== "code") {
+      if (current?.extension === "md" && viewMode === "preview") {
+        updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
+      } else if (current?.extension === "json" && jsonViewMode !== "code") {
         updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }));
       } else if (current?.extension === "text" && activeTab?.textViewMode === "analyze") {
         updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
@@ -3394,7 +3463,7 @@ export function App() {
       return;
     }
 
-    const targetPath = resolveWorkspaceLink(sourcePath, href);
+    const targetPath = resolveWorkspaceLink(sourcePath, href, root);
     const existingNode = findNodeByPath(tree, targetPath);
     if (existingNode && !existingNode.is_dir) {
       setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(existingNode.path)]));
@@ -3677,7 +3746,9 @@ export function App() {
 
   const handleOpenFileAtLine = useCallback(
     (path: string, line: number, query = "") => {
-      const targetNode = findNodeByPath(tree, path);
+      const targetNode =
+        findNodeByPath(tree, path) ??
+        tabsRef.current.find((tab) => samePath(tab.node.path, path))?.node;
       if (!targetNode || targetNode.is_dir) return;
       setPendingSearchFocus({ path: targetNode.path, line, query });
       void openFileInTab(targetNode);
@@ -4086,7 +4157,7 @@ export function App() {
                       externalChange: undefined,
                     }));
                   }}
-                  onCloseTab={() => removeTabNow(activeTab.node.path)}
+                  onCloseTab={() => removeTabNow(activeTab.node.path, false)}
                   t={t}
                 />
               )}
@@ -4528,13 +4599,41 @@ export function App() {
                         writeCsv(nextTable, nextTable.rows, csvHasHeader, nextTable.delimiter);
                       }}
                       onChangeDelimiter={(nextDelimiter) => {
+                        if (activeTab && csvTable.keys.length > 1) {
+                          prevCsvDelimiterRef.current[normalizePathKey(activeTab.node.path)] =
+                            csvTable.delimiter;
+                        }
                         updateActiveTab((tab) => ({
                           ...tab,
                           csvDelimiterOverride: nextDelimiter,
                         }));
                       }}
                       onConvertDelimiter={(nextDelimiter) => {
-                        writeCsv(csvTable, csvTable.rows, csvHasHeader, nextDelimiter, nextDelimiter);
+                        const pathKey = activeTab ? normalizePathKey(activeTab.node.path) : "";
+                        const priorDelimiter = pathKey ? prevCsvDelimiterRef.current[pathKey] : undefined;
+                        let sourceTable = csvTable;
+                        if (csvTable.keys.length <= 1 && priorDelimiter !== undefined) {
+                          if (priorDelimiter !== nextDelimiter) {
+                            const prevParsed = parseCsvTable(content, csvHasHeader, prefs.locale, priorDelimiter);
+                            if (prevParsed.keys.length > sourceTable.keys.length) {
+                              sourceTable = prevParsed;
+                            }
+                          }
+                          if (sourceTable.keys.length <= 1) {
+                            const autoParsed = parseCsvTable(content, csvHasHeader, prefs.locale);
+                            if (autoParsed.keys.length > sourceTable.keys.length) {
+                              sourceTable = autoParsed;
+                            }
+                          }
+                        }
+                        if (pathKey) delete prevCsvDelimiterRef.current[pathKey];
+                        writeCsv(
+                          sourceTable,
+                          sourceTable.rows,
+                          csvHasHeader,
+                          nextDelimiter,
+                          nextDelimiter,
+                        );
                         updateActiveTab((tab) => ({
                           ...tab,
                           csvDelimiterOverride: nextDelimiter,
@@ -5046,7 +5145,7 @@ export function App() {
                 : entryModal.node.extension ?? "text"
               : "md"
           }
-          onConfirm={(name, kind) => void handleSubmitEntry(name, kind)}
+          onConfirm={(name, kind) => handleSubmitEntry(name, kind)}
           onCancel={() => setEntryModal(undefined)}
           t={t}
         />

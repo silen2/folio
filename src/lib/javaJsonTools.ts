@@ -3,7 +3,13 @@
              & Structured JSON Diff Engine
    ============================================================================ */
 
-import { isPlainObject } from "./jsonShared";
+import {
+  isPlainObject,
+  isRawBigIntSentinel,
+  parseJsonLossless,
+  stringifyJsonLossless,
+  unwrapRawBigIntSentinel,
+} from "./jsonShared";
 
 export type JavaClassStyle = "lombok" | "record" | "pojo";
 export type JavaAnnotationStyle = "fastjson2" | "fastjson" | "jackson" | "none";
@@ -102,7 +108,7 @@ function mergeObjectSamples(samples: Record<string, unknown>[]): Record<string, 
 }
 
 export function generateJavaFromJson(jsonText: string, options: JavaGenOptions): string {
-  const parsed: unknown = JSON.parse(jsonText);
+  const parsed: unknown = parseJsonLossless(jsonText);
   const rootName = toPascalCase(options.rootClassName || "RootDto");
   const imports = new Set<string>();
   const nestedClasses: ClassSpec[] = [];
@@ -127,10 +133,9 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
     const allBool = nonNull.every((v) => typeof v === "boolean");
     if (allBool) return "Boolean";
 
-    const allNum = nonNull.every((v) => typeof v === "number");
+    const allNum = nonNull.every((v) => typeof v === "number" || isRawBigIntSentinel(v));
     if (allNum) {
-      const nums = nonNull as number[];
-      const allInt = nums.every((n) => Number.isInteger(n));
+      const allInt = nonNull.every((v) => isRawBigIntSentinel(v) || Number.isInteger(v as number));
       if (!allInt) {
         if (options.useBigDecimalForDecimals) {
           imports.add("java.math.BigDecimal");
@@ -138,13 +143,17 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
         }
         return "Double";
       }
+      if (nonNull.some((v) => isRawBigIntSentinel(v))) {
+        return "Long";
+      }
+      const nums = nonNull as number[];
       const needsLong =
         nums.some((n) => n > 2_147_483_647 || n < -2_147_483_648) ||
         (/(id|time|at|timestamp)$/i.test(fieldHint) && nums.some((n) => Math.abs(n) >= 1_000_000_000));
       return needsLong ? "Long" : "Integer";
     }
 
-    const allString = nonNull.every((v) => typeof v === "string");
+    const allString = nonNull.every((v) => typeof v === "string" && !isRawBigIntSentinel(v));
     if (allString) return "String";
 
     const allArray = nonNull.every(Array.isArray);
@@ -348,6 +357,7 @@ function formatDiffPath(parent: string, key: string | number, isArrayItem: boole
 function valueKindTag(val: unknown): string {
   if (val === null) return "null";
   if (Array.isArray(val)) return "array";
+  if (isRawBigIntSentinel(val)) return "number";
   return typeof val;
 }
 
@@ -427,10 +437,12 @@ export function computeStructuredJsonDiff(
 
 export function formatDiffValuePreview(val: unknown): string {
   if (val === undefined) return "";
+  const rawBig = unwrapRawBigIntSentinel(val);
+  if (rawBig !== null) return rawBig;
   if (typeof val === "string") {
     const compact = JSON.stringify(val);
     return compact.length > 96 ? `${compact.slice(0, 93)}…"` : compact;
   }
-  const serialized = JSON.stringify(val);
+  const serialized = stringifyJsonLossless(val);
   return serialized.length > 96 ? `${serialized.slice(0, 93)}…` : serialized;
 }

@@ -4,7 +4,13 @@ import {
   incrementSmartTokenBigInt,
   isKnownJsoncFilePath,
   isPlainObject,
+  isRawBigIntSentinel,
+  isUnsafeJsonIntToken,
+  parseJsonLossless,
+  stringifyJsonLossless,
   stripJsoncCommentsAndTrailingCommas,
+  unwrapRawBigIntSentinel,
+  wrapRawBigIntSentinel,
 } from "./jsonShared";
 import { isJsoncPath, isJsonlPath } from "./paths";
 
@@ -87,8 +93,8 @@ function sortValueDeep(value: unknown): unknown {
 }
 
 export function sortJsonKeysDeep(text: string): string {
-  const parsed: unknown = JSON.parse(text);
-  return JSON.stringify(sortValueDeep(parsed), null, 2);
+  const parsed: unknown = parseJsonLossless(text);
+  return stringifyJsonLossless(sortValueDeep(parsed), 2);
 }
 
 export function smartUnescapeJson(text: string): { result: string; layers: number } {
@@ -112,15 +118,15 @@ export function smartUnescapeJson(text: string): { result: string; layers: numbe
   }
 
   if (current === undefined) {
-    current = JSON.parse(trimmed);
+    current = parseJsonLossless(trimmed);
   }
 
   // Peel nested JSON string layers (up to 5 layers for double/triple Redis escaping)
-  while (typeof current === "string" && layers < 5) {
+  while (typeof current === "string" && !isRawBigIntSentinel(current) && layers < 5) {
     const inner = current.trim();
     if (!inner) break;
     try {
-      const next: unknown = JSON.parse(inner);
+      const next: unknown = parseJsonLossless(inner);
       current = next;
       layers += 1;
     } catch {
@@ -128,19 +134,19 @@ export function smartUnescapeJson(text: string): { result: string; layers: numbe
     }
   }
 
-  if (typeof current === "string" && layers === 0) {
+  if (typeof current === "string" && !isRawBigIntSentinel(current) && layers === 0) {
     throw new Error("当前字符串不包含可解析的嵌套 JSON。");
   }
 
   return {
-    result: JSON.stringify(current, null, 2),
+    result: stringifyJsonLossless(current, 2),
     layers,
   };
 }
 
 export function minifyAndEscapeJson(text: string): string {
-  const parsed: unknown = JSON.parse(text);
-  const minified = JSON.stringify(parsed);
+  const parsed: unknown = parseJsonLossless(text);
+  const minified = stringifyJsonLossless(parsed);
   return JSON.stringify(minified).slice(1, -1);
 }
 
@@ -301,8 +307,8 @@ export function repairDirtyJson(text: string): string {
     j += 1;
   }
 
-  const parsed: unknown = JSON.parse(pass2);
-  return JSON.stringify(parsed, null, 2);
+  const parsed: unknown = parseJsonLossless(pass2);
+  return stringifyJsonLossless(parsed, 2);
 }
 
 export function isEscapedJsonStringPayload(text: string): boolean {
@@ -618,7 +624,7 @@ export function setJsonValueAtPath(
 
 export function formatJsonWithDetectedIndent(originalText: string, data: unknown): string {
   const indent = detectJsonIndent(originalText);
-  return JSON.stringify(data, null, indent);
+  return stringifyJsonLossless(data, indent);
 }
 
 export interface JsonContainerSummaryChip {
@@ -685,6 +691,8 @@ const SUMMARY_META_KEYS = [
 
 function formatSummaryScalar(val: unknown, maxLen = 26): string | null {
   if (val === null || val === undefined) return null;
+  const rawBig = unwrapRawBigIntSentinel(val);
+  if (rawBig !== null) return rawBig;
   if (typeof val === "string") {
     const compact = val.replace(/\s+/g, " ").trim();
     if (!compact) return null;
@@ -729,7 +737,9 @@ export function summarizeJsonContainer(
         allScalarSample = false;
         break;
       }
-      primitiveSamples.push(typeof val[i] === "string" ? `"${formatted}"` : formatted);
+      primitiveSamples.push(
+        typeof val[i] === "string" && !isRawBigIntSentinel(val[i]) ? `"${formatted}"` : formatted,
+      );
     }
     if (allScalarSample && primitiveSamples.length > 0) {
       const suffix = val.length > primitiveSamples.length ? `, +${val.length - primitiveSamples.length}` : "";
@@ -951,7 +961,7 @@ export function detectEmbeddedJsonString(val: unknown): EmbeddedJsonMeta | null 
       break;
     }
     try {
-      current = JSON.parse(candidate);
+      current = parseJsonLossless(candidate);
       layers += 1;
     } catch {
       break;
@@ -967,7 +977,7 @@ export function detectEmbeddedJsonString(val: unknown): EmbeddedJsonMeta | null 
     : Object.keys(current as Record<string, unknown>).length;
   return {
     parsed: current,
-    formatted: JSON.stringify(current, null, 2),
+    formatted: stringifyJsonLossless(current, 2),
     kind: Array.isArray(current) ? "array" : "object",
     count,
     layers,
@@ -975,8 +985,11 @@ export function detectEmbeddedJsonString(val: unknown): EmbeddedJsonMeta | null 
 }
 
 export function reEscapeEmbeddedJson(editedText: string, layers: number): string {
-  const parsed: unknown = JSON.parse(editedText);
-  let encoded = JSON.stringify(parsed);
+  const cleaned = hasJsoncCommentOutsideString(editedText)
+    ? stripJsoncCommentsAndTrailingCommas(editedText)
+    : editedText;
+  const parsed: unknown = parseJsonLossless(cleaned);
+  let encoded = stringifyJsonLossless(parsed);
   const depth = Math.max(1, Math.min(layers, 5));
   for (let i = 1; i < depth; i += 1) {
     encoded = JSON.stringify(encoded);
@@ -1055,30 +1068,35 @@ export function getJsonValueKind(val: unknown): JsonValueKind {
   if (val === null) return "null";
   if (Array.isArray(val)) return "array";
   if (typeof val === "object") return "object";
-  if (typeof val === "number") return "number";
+  if (typeof val === "number" || isRawBigIntSentinel(val)) return "number";
   if (typeof val === "boolean") return "boolean";
   return "string";
 }
 
 export function convertJsonValueType(current: unknown, target: JsonValueKind): unknown {
+  const rawBig = unwrapRawBigIntSentinel(current);
   if (target === "null") return null;
   if (target === "object") return isPlainObject(current) ? current : {};
   if (target === "array") return Array.isArray(current) ? current : [];
   if (target === "boolean") {
     if (typeof current === "boolean") return current;
+    if (rawBig !== null) return BigInt(rawBig) !== 0n;
     if (typeof current === "string") return current.trim().toLowerCase() === "true";
     return Boolean(current);
   }
   if (target === "number") {
-    if (typeof current === "number") return current;
+    if (typeof current === "number" || rawBig !== null) return current;
     if (typeof current === "boolean") return current ? 1 : 0;
-    const parsed = Number(String(current ?? "").trim());
+    const trimmed = String(current ?? "").trim();
+    if (isUnsafeJsonIntToken(trimmed)) return wrapRawBigIntSentinel(trimmed);
+    const parsed = Number(trimmed);
     return Number.isFinite(parsed) ? parsed : 0;
   }
   // string
+  if (rawBig !== null) return rawBig;
   if (typeof current === "string") return current;
   if (current === null || current === undefined) return "";
-  return typeof current === "object" ? JSON.stringify(current) : String(current);
+  return typeof current === "object" ? stringifyJsonLossless(current) : String(current);
 }
 
 function deepCloneJson<T>(value: T): T {
@@ -1098,7 +1116,23 @@ function smartIncrementObjectIds(
   for (const [key, val] of Object.entries(cloned)) {
     if (!SMART_INCREMENT_ID_KEYS.has(key.toLowerCase())) continue;
 
-    if (typeof val === "number" && Number.isSafeInteger(val)) {
+    const rawBig = unwrapRawBigIntSentinel(val);
+    if (rawBig !== null) {
+      let maxBig = BigInt(rawBig);
+      for (const sib of siblingObjects) {
+        const sv = sib[key];
+        const sibBig = unwrapRawBigIntSentinel(sv);
+        if (sibBig !== null) {
+          const parsedBig = BigInt(sibBig);
+          if (parsedBig > maxBig) maxBig = parsedBig;
+        } else if (typeof sv === "number" && Number.isSafeInteger(sv)) {
+          const parsedBig = BigInt(sv);
+          if (parsedBig > maxBig) maxBig = parsedBig;
+        }
+      }
+      const nextStr = (maxBig + 1n).toString();
+      cloned[key] = isUnsafeJsonIntToken(nextStr) ? wrapRawBigIntSentinel(nextStr) : Number(nextStr);
+    } else if (typeof val === "number" && Number.isSafeInteger(val)) {
       let maxVal = val;
       for (const sib of siblingObjects) {
         const sv = sib[key];
@@ -1109,10 +1143,12 @@ function smartIncrementObjectIds(
       if (maxVal < Number.MAX_SAFE_INTEGER) {
         cloned[key] = maxVal + 1;
       }
-    } else if (typeof val === "string" && /\d+$/.test(val)) {
+    } else if (typeof val === "string" && !isRawBigIntSentinel(val) && /\d+$/.test(val)) {
       const existing = new Set<string>([val]);
       for (const sib of siblingObjects) {
-        if (typeof sib[key] === "string") existing.add(sib[key] as string);
+        if (typeof sib[key] === "string" && !isRawBigIntSentinel(sib[key])) {
+          existing.add(sib[key] as string);
+        }
       }
       cloned[key] = incrementSmartToken(val, existing);
     }
@@ -1225,8 +1261,8 @@ export function addJsonObjectField(
 
 function buildSkeletonFromSample(sample: unknown, siblings: Record<string, unknown>[]): unknown {
   if (sample === null) return null;
+  if (isRawBigIntSentinel(sample) || typeof sample === "number") return 0;
   if (typeof sample === "string") return "";
-  if (typeof sample === "number") return 0;
   if (typeof sample === "boolean") return false;
   if (Array.isArray(sample)) return [];
   if (isPlainObject(sample)) {
@@ -1234,10 +1270,10 @@ function buildSkeletonFromSample(sample: unknown, siblings: Record<string, unkno
     for (const [k, v] of Object.entries(sample)) {
       if (SMART_INCREMENT_ID_KEYS.has(k.toLowerCase()) && (typeof v === "number" || typeof v === "string")) {
         skel[k] = v;
+      } else if (isRawBigIntSentinel(v) || typeof v === "number") {
+        skel[k] = 0;
       } else if (typeof v === "string") {
         skel[k] = "";
-      } else if (typeof v === "number") {
-        skel[k] = 0;
       } else if (typeof v === "boolean") {
         skel[k] = false;
       } else if (Array.isArray(v)) {
@@ -1352,6 +1388,7 @@ function levenshteinDistance(a: string, b: string): number {
 function anomalyTypeLabel(val: unknown): string {
   if (val === null) return "null";
   if (Array.isArray(val)) return "array";
+  if (isRawBigIntSentinel(val)) return "number";
   return typeof val;
 }
 
