@@ -16,20 +16,150 @@ export interface FenceState {
   inFence: boolean;
   char: "" | "`" | "~";
   length: number;
+  quoteDepth?: number;
+  minIndent?: number;
+  maxCloseIndent?: number;
+}
+
+export interface UpdateFenceOptions {
+  allowListIndent?: boolean;
+  listContentIndent?: number;
 }
 
 export function createFenceState(): FenceState {
-  return { inFence: false, char: "", length: 0 };
+  return { inFence: false, char: "", length: 0, quoteDepth: 0, minIndent: 0, maxCloseIndent: 3 };
+}
+
+export function countLeadingIndentColumns(line: string): number {
+  let cols = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === " ") cols += 1;
+    else if (ch === "\t") cols += 4 - (cols % 4);
+    else break;
+  }
+  return cols;
+}
+
+export interface IndentedCodeState {
+  canStartIndentedCode: boolean;
+  inIndentedCode: boolean;
+  inList: boolean;
+  listContentIndent: number;
+}
+
+export function createIndentedCodeState(): IndentedCodeState {
+  return { canStartIndentedCode: true, inIndentedCode: false, inList: false, listContentIndent: 0 };
+}
+
+export function resetIndentedCodeStateAfterBlock(
+  state: IndentedCodeState,
+  preserveList = false,
+): void {
+  state.canStartIndentedCode = true;
+  state.inIndentedCode = false;
+  if (!preserveList) {
+    state.inList = false;
+    state.listContentIndent = 0;
+  }
+}
+
+const LIST_ITEM_LINE_RE = /^ {0,3}(?:[-*+]|\d+[.)])(?:[ \t]|$)/;
+const LIST_MARKER_MATCH_RE = /^( {0,3}(?:[-*+]|\d+[.)]))([ \t]+|$)/;
+const BLOCK_BOUNDARY_LINE_RE =
+  /^\s{0,3}(?:#{1,6}(?:\s|$)|(?:-\s*){3,}$|(?:\*\s*){3,}$|(?:_\s*){3,}$)/;
+
+function computeListItemContentIndent(line: string): number {
+  const m = LIST_MARKER_MATCH_RE.exec(line);
+  if (!m) return 2;
+  const markerEnd = m[1].length;
+  const ws = m[2];
+  if (!ws || m[0].length === line.length) return markerEnd + 1;
+  let cols = markerEnd;
+  for (let i = 0; i < ws.length; i += 1) {
+    cols += ws[i] === "\t" ? 4 - (cols % 4) : 1;
+  }
+  // Per CommonMark §5.2, 5+ spaces after marker starts an indented code block inside the item, so content column is markerEnd + 1
+  return cols - markerEnd >= 5 ? markerEnd + 1 : cols;
 }
 
 /**
- * Updates fenced code block state per CommonMark rules (closing fence must match
- * fence char and have at least as many characters, with only optional trailing whitespace).
+ * Advances CommonMark §4.4 indented-code-block tracking for a non-fenced line.
+ * Returns true when the line belongs to an indented code block (4+ leading columns
+ * not continuing a paragraph or active list).
+ */
+export function advanceIndentedCodeState(line: string, state: IndentedCodeState): boolean {
+  if (line.trim() === "") {
+    state.canStartIndentedCode = true;
+    return false;
+  }
+  const indent = countLeadingIndentColumns(line);
+  if (indent >= 4) {
+    if (state.inIndentedCode || (state.canStartIndentedCode && !state.inList)) {
+      state.inIndentedCode = true;
+      state.canStartIndentedCode = false;
+      return true;
+    }
+    state.canStartIndentedCode = false;
+    return false;
+  }
+  state.inIndentedCode = false;
+  if (BLOCK_BOUNDARY_LINE_RE.test(line)) {
+    state.inList = false;
+    state.listContentIndent = 0;
+    state.canStartIndentedCode = true;
+  } else if (LIST_ITEM_LINE_RE.test(line)) {
+    const nextContentIndent = computeListItemContentIndent(line);
+    state.listContentIndent = state.inList
+      ? Math.min(state.listContentIndent || nextContentIndent, nextContentIndent)
+      : nextContentIndent;
+    state.inList = true;
+    state.canStartIndentedCode = false;
+  } else if (/^ {0,3}>/.test(line)) {
+    state.inList = false;
+    state.listContentIndent = 0;
+    state.canStartIndentedCode = false;
+  } else {
+    if (state.canStartIndentedCode && (!state.inList || indent < state.listContentIndent)) {
+      state.inList = false;
+      state.listContentIndent = 0;
+    }
+    state.canStartIndentedCode = false;
+  }
+  return false;
+}
+
+function stripBlockquotePrefixes(line: string): { depth: number; rest: string } {
+  let rest = line;
+  let depth = 0;
+  while (true) {
+    const m = /^ {0,3}>[ \t]?/.exec(rest);
+    if (!m) break;
+    depth += 1;
+    rest = rest.slice(m[0].length);
+  }
+  return { depth, rest };
+}
+
+/**
+ * Updates fenced code block state per CommonMark §4.5 rules, including fences nested
+ * inside blockquotes (`> ``` `) and indented inside list items (`allowListIndent`).
  * Returns true if this line opened or closed a fence.
  */
-export function updateFenceState(line: string, state: FenceState): boolean {
-  const trimmed = line.trim();
+export function updateFenceState(
+  line: string,
+  state: FenceState,
+  options?: UpdateFenceOptions,
+): boolean {
+  const { depth, rest } = stripBlockquotePrefixes(line);
+
   if (!state.inFence) {
+    const indent = countLeadingIndentColumns(rest);
+    const baseListIndent =
+      depth === 0 && options?.allowListIndent ? Math.max(2, options.listContentIndent ?? 2) : 0;
+    const isListNested = baseListIndent > 0 && indent >= baseListIndent;
+    if (!isListNested && indent > 3) return false;
+    const trimmed = rest.trim();
     const open = trimmed.match(/^(`{3,}|~{3,})/);
     if (open) {
       const ch = open[1][0] as "`" | "~";
@@ -40,17 +170,74 @@ export function updateFenceState(line: string, state: FenceState): boolean {
       state.inFence = true;
       state.char = ch;
       state.length = open[1].length;
+      state.quoteDepth = depth;
+      state.minIndent = isListNested ? baseListIndent : 0;
+      state.maxCloseIndent = isListNested ? Math.max(baseListIndent + 3, indent) : 3;
       return true;
     }
     return false;
   }
 
+  const targetQuoteDepth = state.quoteDepth ?? 0;
+  if (targetQuoteDepth > 0) {
+    if (depth < targetQuoteDepth) {
+      // Blockquote ended; close the nested fence and re-evaluate this line outside it
+      state.inFence = false;
+      state.char = "";
+      state.length = 0;
+      state.quoteDepth = 0;
+      state.minIndent = 0;
+      state.maxCloseIndent = 3;
+      return updateFenceState(line, state, options);
+    }
+    let inner = line;
+    for (let d = 0; d < targetQuoteDepth; d += 1) {
+      const m = /^ {0,3}>[ \t]?/.exec(inner);
+      if (!m) break;
+      inner = inner.slice(m[0].length);
+    }
+    if (countLeadingIndentColumns(inner) <= 3) {
+      const closeRe = state.char === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
+      const close = inner.trim().match(closeRe);
+      if (close && close[1].length >= state.length) {
+        state.inFence = false;
+        state.char = "";
+        state.length = 0;
+        state.quoteDepth = 0;
+        state.minIndent = 0;
+        state.maxCloseIndent = 3;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const minIndent = state.minIndent ?? 0;
+  const maxCloseIndent = state.maxCloseIndent ?? 3;
+  const indent = countLeadingIndentColumns(line);
+  if (minIndent > 0 && line.trim() !== "" && indent < minIndent) {
+    const closeRe = state.char === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
+    const close = line.trim().match(closeRe);
+    const closedByLine = Boolean(close && close[1].length >= state.length);
+    state.inFence = false;
+    state.char = "";
+    state.length = 0;
+    state.quoteDepth = 0;
+    state.minIndent = 0;
+    state.maxCloseIndent = 3;
+    return closedByLine ? true : updateFenceState(line, state, options);
+  }
+
+  if (indent > maxCloseIndent) return false;
   const closeRe = state.char === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
-  const close = trimmed.match(closeRe);
+  const close = line.trim().match(closeRe);
   if (close && close[1].length >= state.length) {
     state.inFence = false;
     state.char = "";
     state.length = 0;
+    state.quoteDepth = 0;
+    state.minIndent = 0;
+    state.maxCloseIndent = 3;
     return true;
   }
   return false;
@@ -58,44 +245,290 @@ export function updateFenceState(line: string, state: FenceState): boolean {
 
 /**
  * Returns the 0-based line index immediately after valid YAML frontmatter if present, else 0.
- * Validates that at least one YAML `key:` line exists before closing `---`/`...` so leading
- * horizontal rules (`---\n- [ ] task\n---`) are not mistakenly treated as frontmatter.
+ * Strictly validates that the opening delimiter has no leading indentation, every non-blank
+ * non-comment line is valid YAML (key:value, list item under a list key, or indented continuation),
+ * and at least one non-empty entry exists so leading `---` rules with body prose/tasks are never swallowed.
  */
 export function findFrontmatterEndLine(lines: readonly string[]): number {
-  if (lines[0]?.trim() !== "---") return 0;
-  let hasYamlKey = false;
+  if (!lines.length || !/^---[ \t]*\r?$/.test(lines[0])) return 0;
+  let hasValue = false;
+  let acceptsList = false;
+  let acceptsIndented = false;
+
   for (let i = 1; i < lines.length; i += 1) {
-    const t = lines[i].trim();
-    if (t === "---" || t === "...") {
-      return hasYamlKey ? i + 1 : 0;
+    const raw = lines[i].replace(/\r$/, "");
+    if (/^(?:---|\.\.\.)[ \t]*$/.test(raw)) {
+      return hasValue ? i + 1 : 0;
     }
-    if (!t || t.startsWith("#")) continue;
-    if (/^[A-Za-z0-9_.\-\u4e00-\u9fa5]+\s*:/.test(t)) {
-      hasYamlKey = true;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+
+    // Indented continuation (block scalar, nested map, or indented list item) — must run BEFORE '#' checks
+    // so indented Markdown headings inside YAML block scalars (`description: |\n  ## Subheading`) stay valid!
+    if (/^[ \t]+/.test(raw)) {
+      if (!acceptsIndented) return 0;
+      if (trimmed.startsWith("#") && !acceptsList) {
+        hasValue = true;
+      } else if (!trimmed.startsWith("#")) {
+        hasValue = true;
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith("#")) continue;
+
+    // Unindented YAML sequence item (`- item`) is only valid under an empty-value list key
+    if (/^-\s+\S/.test(raw)) {
+      if (!acceptsList) return 0;
+      hasValue = true;
+      continue;
+    }
+
+    // Top-level YAML `key: value` (require whitespace or EOL after ':' so URLs like `https://...` are rejected)
+    const kvMatch = /^([\p{L}\p{N}_.-]+)\s*:(?:[ \t]+(.*)|[ \t]*)$/u.exec(raw);
+    if (!kvMatch) return 0;
+
+    const val = (kvMatch[2] ?? "").trim();
+    if (!val) {
+      acceptsList = true;
+      acceptsIndented = true;
+    } else if (/^[|>][+-]?\d*$/.test(val)) {
+      acceptsList = false;
+      acceptsIndented = true;
+    } else {
+      acceptsList = false;
+      acceptsIndented = true;
+      if (val !== "[]" && val !== "{}" && val !== '""' && val !== "''") {
+        hasValue = true;
+      }
     }
   }
   return 0;
 }
 
+export interface InlineCodeSpan {
+  start: number;
+  end: number;
+  body: string;
+}
+
 /**
- * Strips inline Markdown syntax (links, emphasis, code spans) to produce clean heading plain text.
+ * Finds inline code spans per CommonMark §6.1 in strict O(n) time:
+ * an opening run of N unescaped backticks closes ONLY at the next run of EXACTLY N backticks.
+ */
+export function findInlineCodeSpans(text: string): InlineCodeSpan[] {
+  const spans: InlineCodeSpan[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== "`" || isEscapedAt(text, i)) {
+      i += 1;
+      continue;
+    }
+    const openStart = i;
+    while (i < text.length && text[i] === "`") i += 1;
+    const tickLen = i - openStart;
+    const bodyStart = i;
+    let j = bodyStart;
+    let closedAt = -1;
+    while (j < text.length) {
+      if (text[j] !== "`") {
+        j += 1;
+        continue;
+      }
+      const closeStart = j;
+      while (j < text.length && text[j] === "`") j += 1;
+      if (j - closeStart === tickLen) {
+        closedAt = closeStart;
+        break;
+      }
+    }
+    if (closedAt >= 0) {
+      let body = text.slice(bodyStart, closedAt);
+      if (body.length >= 2 && body.startsWith(" ") && body.endsWith(" ") && body.trim().length > 0) {
+        body = body.slice(1, -1);
+      }
+      spans.push({ start: openStart, end: closedAt + tickLen, body });
+      i = closedAt + tickLen;
+    }
+  }
+  return spans;
+}
+
+export function maskInlineCodeSpans(line: string): string {
+  const spans = findInlineCodeSpans(line);
+  if (spans.length === 0) return line;
+  let out = "";
+  let cursor = 0;
+  for (const span of spans) {
+    out += line.slice(cursor, span.start);
+    out += " ".repeat(span.end - span.start);
+    cursor = span.end;
+  }
+  out += line.slice(cursor);
+  return out;
+}
+
+function isEscapedAt(text: string, idx: number): boolean {
+  let slashes = 0;
+  for (let i = idx - 1; i >= 0 && text[i] === "\\"; i -= 1) {
+    slashes += 1;
+  }
+  return slashes % 2 === 1;
+}
+
+const CM_PUNCT_RE = /[\p{P}\p{S}\uE000]/u;
+
+function readPrevCodePointChar(text: string, idx: number): string {
+  if (idx <= 0) return "";
+  const lo = text.charCodeAt(idx - 1);
+  if (idx >= 2 && lo >= 0xdc00 && lo <= 0xdfff) {
+    const hi = text.charCodeAt(idx - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) {
+      return text.slice(idx - 2, idx);
+    }
+  }
+  return text[idx - 1];
+}
+
+function readNextCodePointChar(text: string, idx: number): string {
+  if (idx >= text.length) return "";
+  const hi = text.charCodeAt(idx);
+  if (idx + 1 < text.length && hi >= 0xd800 && hi <= 0xdbff) {
+    const lo = text.charCodeAt(idx + 1);
+    if (lo >= 0xdc00 && lo <= 0xdfff) {
+      return text.slice(idx, idx + 2);
+    }
+  }
+  return text[idx];
+}
+
+/**
+ * Strips matched `*` / `_` emphasis delimiters per CommonMark §6.2 delimiter-stack rules
+ * in O(n) time, preserving intraword underscores (`snake_case`, `foo__bar__baz`) and unmatched runs.
+ */
+function stripCommonMarkEmphasis(text: string): string {
+  interface DelimRun {
+    ch: "*" | "_";
+    start: number;
+    end: number;
+    origLen: number;
+    canOpen: boolean;
+    canClose: boolean;
+  }
+
+  const runs: DelimRun[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if ((ch === "*" || ch === "_") && !isEscapedAt(text, i)) {
+      const start = i;
+      while (i < text.length && text[i] === ch) i += 1;
+      const before = readPrevCodePointChar(text, start);
+      const after = readNextCodePointChar(text, i);
+      const beforeSpace = !before || /\s/.test(before);
+      const afterSpace = !after || /\s/.test(after);
+      const beforePunct = Boolean(before) && CM_PUNCT_RE.test(before);
+      const afterPunct = Boolean(after) && CM_PUNCT_RE.test(after);
+      const leftFlanking = !afterSpace && (!afterPunct || beforeSpace || beforePunct);
+      const rightFlanking = !beforeSpace && (!beforePunct || afterSpace || afterPunct);
+      const canOpen =
+        ch === "*" ? leftFlanking : leftFlanking && (!rightFlanking || beforePunct);
+      const canClose =
+        ch === "*" ? rightFlanking : rightFlanking && (!leftFlanking || afterPunct);
+      if (canOpen || canClose) {
+        runs.push({ ch, start, end: i, origLen: i - start, canOpen, canClose });
+      }
+      continue;
+    }
+    i += 1;
+  }
+
+  if (runs.length < 2) return text;
+
+  const removed = new Uint8Array(text.length);
+  const openers: DelimRun[] = [];
+
+  for (const closer of runs) {
+    if (closer.canClose) {
+      while (closer.start < closer.end) {
+        let matchIdx = -1;
+        for (let k = openers.length - 1; k >= 0; k -= 1) {
+          const o = openers[k];
+          if (o.ch !== closer.ch || o.start >= o.end) continue;
+          if (
+            (o.canClose || closer.canOpen) &&
+            (o.origLen + closer.origLen) % 3 === 0 &&
+            (o.origLen % 3 !== 0 || closer.origLen % 3 !== 0)
+          ) {
+            continue;
+          }
+          matchIdx = k;
+          break;
+        }
+        if (matchIdx < 0) break;
+        const opener = openers[matchIdx];
+        const openerLen = opener.end - opener.start;
+        const closerLen = closer.end - closer.start;
+        const use = openerLen >= 2 && closerLen >= 2 ? 2 : 1;
+        for (let u = 0; u < use; u += 1) {
+          removed[opener.end - 1 - u] = 1;
+          removed[closer.start + u] = 1;
+        }
+        opener.end -= use;
+        closer.start += use;
+        openers.length = opener.start < opener.end ? matchIdx + 1 : matchIdx;
+      }
+    }
+    if (closer.canOpen && closer.start < closer.end) {
+      openers.push(closer);
+    }
+  }
+
+  let out = "";
+  for (let idx = 0; idx < text.length; idx += 1) {
+    if (!removed[idx]) out += text[idx];
+  }
+  return out;
+}
+
+/**
+ * Strips inline Markdown syntax (links, emphasis, code spans) to produce clean heading plain text
+ * while preserving intraword underscores (`snake_case`) and content inside inline code spans.
  */
 export function stripMarkdownHeadingInline(text: string): string {
-  return text
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+  const spans = findInlineCodeSpans(text);
+  const codeSpans: string[] = [];
+  let withCodePlaceholders = "";
+  let cursor = 0;
+  for (const span of spans) {
+    withCodePlaceholders += text.slice(cursor, span.start);
+    const idx = codeSpans.length;
+    codeSpans.push(span.body);
+    withCodePlaceholders += `\uE000${idx}\uE000`;
+    cursor = span.end;
+  }
+  withCodePlaceholders += text.slice(cursor);
+
+  const withoutLinks = withCodePlaceholders
+    .replace(/!\[((?:\\.|[^\]\\])*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, "$1")
+    .replace(/\[((?:\\.|[^\]\\])+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, "$1")
     .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2")
     .replace(/\[\[([^\]]+)\]\]/g, "$1")
-    .replace(/[`*_~]/g, "")
+    .replace(/~~(?!\s)([^\n]+?)(?<!\s)~~/g, "$1");
+
+  const stripped = stripCommonMarkEmphasis(withoutLinks);
+
+  return stripped
+    .replace(/\uE000(\d+)\uE000/g, (_m, idxStr: string) => codeSpans[Number(idxStr)] ?? "")
     .trim();
 }
 
 /**
- * Deterministic, Unicode-friendly heading slugifier.
- * Matches GitHub/VitePress-style anchor generation consistently across TOC, preview, and HTML export.
+ * Slugifies already-rendered plain heading text (e.g. HAST / HTML textContent)
+ * without re-running Markdown inline stripping.
  */
-export function slugifyHeading(text: string): string {
-  return stripMarkdownHeadingInline(text)
+export function slugifyPlainText(plainText: string): string {
+  return plainText
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s-]/gu, "")
     .replace(/\s+/g, "-")
@@ -104,13 +537,23 @@ export function slugifyHeading(text: string): string {
 }
 
 /**
+ * Deterministic, Unicode-friendly heading slugifier.
+ * Matches GitHub/VitePress-style anchor generation consistently across TOC, preview, and HTML export.
+ */
+export function slugifyHeading(text: string): string {
+  return slugifyPlainText(stripMarkdownHeadingInline(text));
+}
+
+/**
  * Tracks duplicate heading slugs in document order (`setup`, `setup-1`, `setup-2`)
  * so identical heading texts still resolve to unique IDs.
+ * Pass `plainText = true` when inputs are already rendered DOM/HAST text rather than raw Markdown.
  */
-export function createSlugAllocator(): (text: string) => string {
+export function createSlugAllocator(plainText = false): (text: string) => string {
   const seen = new Map<string, number>();
+  const slugger = plainText ? slugifyPlainText : slugifyHeading;
   return (text: string) => {
-    const base = slugifyHeading(text) || "section";
+    const base = slugger(text) || "section";
     const count = seen.get(base) ?? 0;
     seen.set(base, count + 1);
     return count === 0 ? base : `${base}-${count}`;
@@ -118,23 +561,39 @@ export function createSlugAllocator(): (text: string) => string {
 }
 
 /**
- * Extracts ATX headings (`#` .. `######`) outside YAML frontmatter and fenced code blocks.
+ * Extracts ATX headings (`#` .. `######`) outside YAML frontmatter, fenced code blocks,
+ * and CommonMark indented code blocks (including tab-indented lines).
  * Per CommonMark, optional closing `#` sequence must be preceded by whitespace so `## C#` stays `C#`.
  */
 export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingItem[] {
   const lines = markdown.split(/\r?\n/);
   const headings: MarkdownHeadingItem[] = [];
   const fence = createFenceState();
+  const indentState = createIndentedCodeState();
   const allocSlug = createSlugAllocator();
   const startLine = findFrontmatterEndLine(lines);
 
   for (let i = startLine; i < lines.length; i += 1) {
     const raw = lines[i];
-    if (updateFenceState(raw, fence)) continue;
+    const wasListFence = (fence.minIndent ?? 0) > 0;
+    if (
+      updateFenceState(raw, fence, {
+        allowListIndent: indentState.inList,
+        listContentIndent: indentState.listContentIndent,
+      })
+    ) {
+      resetIndentedCodeStateAfterBlock(
+        indentState,
+        wasListFence || (fence.minIndent ?? 0) > 0,
+      );
+      continue;
+    }
     if (fence.inFence) continue;
+    if (advanceIndentedCodeState(raw, indentState)) continue;
+    if (countLeadingIndentColumns(raw) > 3) continue;
 
-    // CommonMark ATX heading: up to 3 leading spaces, 1-6 '#', whitespace, content, optional space + closing '#'s
-    const m = raw.match(/^\s{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/);
+    // CommonMark ATX heading: up to 3 leading spaces (never a tab), 1-6 '#', whitespace, content, optional space + closing '#'s
+    const m = raw.match(/^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/);
     if (m) {
       const text = m[2].trim();
       if (!text) continue;

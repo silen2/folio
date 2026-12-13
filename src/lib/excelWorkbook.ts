@@ -121,57 +121,99 @@ function parseSharedStrings(xml: string): string[] {
   return strings;
 }
 
-function isDateFormatCode(rawCode: string): boolean {
-  // Strip [Color]/[Locale] brackets, quoted text "...", backslash-escaped literals,
-  // and Excel width-padding/repeat tokens (_x / *x like `#,##0_s` or `0.00_m`).
-  const stripped = rawCode
-    .replace(/"[^"]*"/g, "")
-    .replace(/\[[^\]]*\]/g, "")
-    .replace(/\\./g, "")
-    .replace(/[_*]./g, "")
-    .toLowerCase();
-  return /[ymdhs]/.test(stripped) && !/^[0#.,%\s+-/()*_@;?]+$/.test(stripped);
+type ExcelTemporalKind = "date" | "time" | "duration";
+
+function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null {
+  // Replace quoted literals with a space so adjacent tokens (e.g. `mm"分"ss"秒"`) don't glue together
+  const withoutQuoted = rawCode.replace(/"[^"]*"/g, " ");
+  if (/\[(?:h+|m+|s+)\]/i.test(withoutQuoted)) {
+    return "duration";
+  }
+  // Strip [Color]/[Locale] brackets, backslash-escaped literals,
+  // Excel width-padding/repeat tokens (_x / *x like `#,##0_s` or `0.00_m`),
+  // and non-temporal General/Standard keywords (e.g. `Standard` contains `d`).
+  const stripped = withoutQuoted
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\\./g, " ")
+    .replace(/[_*]./g, " ")
+    .toLowerCase()
+    .replace(/\b(?:general|standard)\b/g, " ");
+  if (!/[ymdhs]/.test(stripped) || /^[0#.,%\s+-/()*_@;?]+$/.test(stripped)) {
+    return null;
+  }
+  if (/[yd]/.test(stripped)) {
+    return "date";
+  }
+  if (/h|:|am\/pm|a\/p|\bss\b|\bm{1,2}ss\b/.test(stripped)) {
+    return "time";
+  }
+  if (/\bm+\b/.test(stripped) && !/[0#]/.test(stripped)) {
+    return "date";
+  }
+  return null;
 }
 
-function parseDateStyleIndices(stylesXml?: string): Set<number> {
-  const dateStyles = new Set<number>();
-  if (!stylesXml) return dateStyles;
+function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalKind> {
+  const styleMap = new Map<number, ExcelTemporalKind>();
+  if (!stylesXml) return styleMap;
 
-  const customDateIds = new Set<number>();
+  const customFormats = new Map<number, ExcelTemporalKind>();
   const numFmtPattern = new RegExp(`<${XML_NS}numFmt\\b([^>]*)\\/?>`, "g");
   let m: RegExpExecArray | null;
   while ((m = numFmtPattern.exec(stylesXml)) !== null) {
     const idStr = parseXmlAttr(m[1], "numFmtId");
     const code = parseXmlAttr(m[1], "formatCode") ?? "";
     const id = idStr ? Number.parseInt(idStr, 10) : NaN;
-    if (Number.isFinite(id) && isDateFormatCode(code)) {
-      customDateIds.add(id);
+    if (Number.isFinite(id)) {
+      const kind = classifyExcelTemporalFormat(code);
+      if (kind) customFormats.set(id, kind);
     }
   }
 
   const cellXfsMatch = stylesXml.match(
     new RegExp(`<${XML_NS}cellXfs\\b[^>]*>([\\s\\S]*?)<\\/${XML_NS}cellXfs>`),
   );
-  if (!cellXfsMatch) return dateStyles;
+  if (!cellXfsMatch) return styleMap;
   const xfPattern = new RegExp(`<${XML_NS}xf\\b([^>]*?)(?:\\/>|>[\\s\\S]*?<\\/${XML_NS}xf>)`, "g");
   let idx = 0;
   while ((m = xfPattern.exec(cellXfsMatch[1])) !== null) {
     const numFmtId = Number.parseInt(parseXmlAttr(m[1], "numFmtId") ?? "0", 10);
-    if (
-      (numFmtId >= 14 && numFmtId <= 22) ||
-      (numFmtId >= 45 && numFmtId <= 47) ||
-      customDateIds.has(numFmtId)
-    ) {
-      dateStyles.add(idx);
+    let kind: ExcelTemporalKind | undefined = customFormats.get(numFmtId);
+    if (!kind) {
+      if (
+        (numFmtId >= 14 && numFmtId <= 17) ||
+        numFmtId === 22 ||
+        (numFmtId >= 27 && numFmtId <= 31) ||
+        (numFmtId >= 34 && numFmtId <= 36) ||
+        (numFmtId >= 50 && numFmtId <= 58)
+      ) {
+        kind = "date";
+      } else if (
+        (numFmtId >= 18 && numFmtId <= 21) ||
+        numFmtId === 32 ||
+        numFmtId === 33 ||
+        numFmtId === 45 ||
+        numFmtId === 47
+      ) {
+        kind = "time";
+      } else if (numFmtId === 46) {
+        kind = "duration";
+      }
+    }
+    if (kind) {
+      styleMap.set(idx, kind);
     }
     idx += 1;
   }
-  return dateStyles;
+  return styleMap;
 }
 
-function formatExcelSerialDate(serial: number): string {
-  // Excel epoch: 1899-12-30 UTC (accounting for the historic 1900 leap-year bug)
-  const utcMs = Math.round((serial - 25569) * 86400 * 1000);
+function formatExcelSerialDate(serial: number, date1904 = false): string {
+  // 1904 system (classic Mac Excel): epoch is 1904-01-01 UTC (24107 days before 1970-01-01).
+  // 1900 system: Excel treats 1900 as a leap year (serial 60 = fake 1900-02-29), so
+  // serials 1..59 use 1899-12-31 (25568) while serials >= 60 use 1899-12-30 (25569).
+  const epochOffset = date1904 ? 24107 : serial >= 1 && serial < 60 ? 25568 : 25569;
+  const utcMs = Math.round((serial - epochOffset) * 86400 * 1000);
   const d = new Date(utcMs);
   if (Number.isNaN(d.getTime())) return String(serial);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -181,10 +223,41 @@ function formatExcelSerialDate(serial: number): string {
   return `${datePart} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 }
 
+function formatExcelSerialTime(serial: number): string {
+  const frac = ((serial % 1) + 1) % 1;
+  const totalSec = Math.round(frac * 86400) % 86400;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${pad(h)}:${pad(m)}:${pad(s)}`;
+}
+
+function formatExcelSerialDuration(serial: number): string {
+  const totalSec = Math.round(Math.abs(serial) * 86400);
+  const sign = serial < 0 && totalSec > 0 ? "-" : "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${sign}${pad(h)}:${pad(m)}:${pad(s)}`;
+}
+
+function formatExcelTemporalValue(
+  serial: number,
+  kind: ExcelTemporalKind,
+  date1904 = false,
+): string {
+  if (kind === "time") return formatExcelSerialTime(serial);
+  if (kind === "duration") return formatExcelSerialDuration(serial);
+  return formatExcelSerialDate(serial, date1904);
+}
+
 function parseWorksheetMatrix(
   sheetXml: string,
   sharedStrings: string[],
-  dateStyleIndices: Set<number>,
+  temporalStyleMap: Map<number, ExcelTemporalKind>,
+  date1904 = false,
 ): string[][] {
   const rows: string[][] = [];
   let maxCols = 0;
@@ -241,9 +314,12 @@ function parseWorksheetMatrix(
           val = rawV === "" ? "" : rawV === "1" ? "TRUE" : "FALSE";
         } else if (cellType === "str" || cellType === "e") {
           val = rawV;
-        } else if (rawV !== "" && dateStyleIndices.has(styleIdx)) {
+        } else if (rawV !== "" && temporalStyleMap.has(styleIdx)) {
           const num = Number(rawV);
-          val = Number.isFinite(num) ? formatExcelSerialDate(num) : rawV;
+          const temporalKind = temporalStyleMap.get(styleIdx)!;
+          val = Number.isFinite(num)
+            ? formatExcelTemporalValue(num, temporalKind, date1904)
+            : rawV;
         } else {
           val = rawV;
         }
@@ -273,10 +349,13 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
 
   const sharedStringsXml = readText("xl/sharedStrings.xml");
   const sharedStrings = sharedStringsXml ? parseSharedStrings(sharedStringsXml) : [];
-  const dateStyleIndices = parseDateStyleIndices(readText("xl/styles.xml"));
+  const temporalStyleMap = parseTemporalStyleMap(readText("xl/styles.xml"));
 
   const workbookXml = readText("xl/workbook.xml") ?? "";
   const relsXml = readText("xl/_rels/workbook.xml.rels") ?? "";
+  const workbookPrMatch = workbookXml.match(new RegExp(`<${XML_NS}workbookPr\\b([^>]*)\\/?>`));
+  const date1904Attr = workbookPrMatch ? parseXmlAttr(workbookPrMatch[1], "date1904") : undefined;
+  const isDate1904 = date1904Attr === "1" || date1904Attr?.toLowerCase() === "true";
 
   const resolveZipTarget = (rawTarget: string): string => {
     const slashNorm = rawTarget.replace(/\\/g, "/");
@@ -286,7 +365,13 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
       if (seg === "..") {
         baseParts.pop();
       } else {
-        baseParts.push(seg);
+        let decoded = seg;
+        try {
+          decoded = decodeURIComponent(seg);
+        } catch {
+          // Keep raw segment if percent-encoding is malformed
+        }
+        baseParts.push(decoded);
       }
     }
     return baseParts.join("/");
@@ -307,12 +392,21 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
   const sheetPattern = new RegExp(`<${XML_NS}sheet\\b([^>]*)\\/?>`, "g");
   while ((m = sheetPattern.exec(workbookXml)) !== null) {
     const name = parseXmlAttr(m[1], "name") || `Sheet${sheets.length + 1}`;
-    const rId = parseXmlAttr(m[1], "r:id") ?? parseXmlAttr(m[1], "id");
+    const nsRelMatch = m[1].match(/(?:^|\s)[A-Za-z0-9_-]+:id\s*=\s*(?:"([^"]*)"|'([^']*)')/);
+    const rId =
+      (nsRelMatch ? unescapeXml(nsRelMatch[1] ?? nsRelMatch[2] ?? "") : undefined) ??
+      parseXmlAttr(m[1], "id");
     const target = (rId ? relTargets.get(rId) : undefined) ?? `xl/worksheets/sheet${sheets.length + 1}.xml`;
     const sheetXml = readText(target);
     if (!sheetXml) continue;
-    const matrix = parseWorksheetMatrix(sheetXml, sharedStrings, dateStyleIndices);
-    const csv = matrix.length > 0 ? Papa.unparse(matrix) : "";
+    const matrix = parseWorksheetMatrix(sheetXml, sharedStrings, temporalStyleMap, isDate1904);
+    let csv = matrix.length > 0 ? Papa.unparse(matrix) : "";
+    if (matrix.length > 1 && matrix[0].length === 1 && matrix[matrix.length - 1][0] === "") {
+      const eol = csv.includes("\r\n") ? "\r\n" : "\n";
+      if (csv.endsWith(eol)) {
+        csv = `${csv}""`;
+      }
+    }
     sheets.push({ name, csv });
   }
 

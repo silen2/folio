@@ -26,7 +26,6 @@ type JsonPathSegment =
   | { kind: "filter"; expr: string };
 
 const DOT_KEY_RE = /^([\p{L}\p{N}_$-]+)/u;
-const RELATIVE_SEGMENT_RE = /\.([\p{L}\p{N}_$-]+)|\[(\d+|"[^"]*"|'[^']*')\]/gu;
 
 function collectDescendants(node: unknown, out: unknown[]): void {
   out.push(node);
@@ -45,38 +44,49 @@ function readRelativePath(node: unknown, pathExpr: string): { exists: boolean; v
   }
   let cur: unknown = node;
   let pos = 1;
-  RELATIVE_SEGMENT_RE.lastIndex = 1;
-  let m: RegExpExecArray | null;
-  while ((m = RELATIVE_SEGMENT_RE.exec(trimmed)) !== null) {
-    if (m.index !== pos) return { exists: false, value: undefined };
-    pos = m.index + m[0].length;
-    if (m[1] !== undefined) {
-      if (!isPlainRecord(cur) || !Object.prototype.hasOwnProperty.call(cur, m[1])) {
-        return { exists: false, value: undefined };
-      }
-      cur = cur[m[1]];
-    } else if (/^\d+$/.test(m[2])) {
-      const idx = Number.parseInt(m[2], 10);
-      if (!Array.isArray(cur) || idx < 0 || idx >= cur.length) {
-        return { exists: false, value: undefined };
-      }
-      cur = cur[idx];
-    } else {
-      const key = m[2].slice(1, -1);
+  while (pos < trimmed.length) {
+    const ch = trimmed[pos];
+    if (ch === ".") {
+      const m = DOT_KEY_RE.exec(trimmed.slice(pos + 1));
+      if (!m) return { exists: false, value: undefined };
+      const key = m[1];
       if (!isPlainRecord(cur) || !Object.prototype.hasOwnProperty.call(cur, key)) {
         return { exists: false, value: undefined };
       }
       cur = cur[key];
+      pos += 1 + m[0].length;
+    } else if (ch === "[") {
+      const closeIdx = findMatchingBracketClose(trimmed, pos);
+      if (closeIdx < 0) return { exists: false, value: undefined };
+      const inner = trimmed.slice(pos + 1, closeIdx).trim();
+      if (/^-?\d+$/.test(inner)) {
+        const rawIdx = Number.parseInt(inner, 10);
+        if (!Array.isArray(cur)) return { exists: false, value: undefined };
+        const idx = rawIdx < 0 ? cur.length + rawIdx : rawIdx;
+        if (idx < 0 || idx >= cur.length) {
+          return { exists: false, value: undefined };
+        }
+        cur = cur[idx];
+      } else {
+        const key = parseJsonPathQuotedKey(inner);
+        if (key === null || !isPlainRecord(cur) || !Object.prototype.hasOwnProperty.call(cur, key)) {
+          return { exists: false, value: undefined };
+        }
+        cur = cur[key];
+      }
+      pos = closeIdx + 1;
+    } else {
+      return { exists: false, value: undefined };
     }
   }
-  if (pos !== trimmed.length) return { exists: false, value: undefined };
   return { exists: true, value: cur };
 }
 
 function parseFilterLiteral(token: string): unknown {
   const t = token.trim();
   if ((t.startsWith("'") && t.endsWith("'")) || (t.startsWith('"') && t.endsWith('"'))) {
-    return t.slice(1, -1);
+    const parsed = parseJsonPathQuotedKey(t);
+    return parsed !== null ? parsed : t.slice(1, -1);
   }
   if (t === "true") return true;
   if (t === "false") return false;
@@ -84,7 +94,10 @@ function parseFilterLiteral(token: string): unknown {
   if (/^-?\d+$/.test(t)) {
     return isUnsafeJsonIntToken(t) ? wrapRawBigIntSentinel(t) : Number(t);
   }
-  if (/^-?\d+(?:\.\d+)?$/.test(t)) return Number(t);
+  if (/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(t)) {
+    const num = Number(t);
+    if (Number.isFinite(num)) return num;
+  }
   return t;
 }
 
@@ -251,7 +264,9 @@ function evaluateFilterExpression(node: unknown, rawExpr: string): boolean {
     return resolved.exists && Boolean(resolved.value);
   }
 
-  const regexMatch = lhs.rest.match(/^=~\s*\/((?:\\.|[^\\/])+)\/([gimsuy]*)$/);
+  const regexMatch = lhs.rest.match(
+    /^=~\s*\/((?:\\.|\[(?:\\.|[^\]\\])*\]|[^\\/[])+)\/([gimsuy]*)$/,
+  );
   if (regexMatch) {
     const resolved = readRelativePath(node, lhs.pathExpr);
     if (!resolved.exists || resolved.value === null || resolved.value === undefined) return false;
@@ -548,12 +563,19 @@ function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
         segments.push({ kind: "key", key: singleQuotedKey });
         continue;
       }
-      if (/^-?\d*:-?\d*(?::-?\d*)?$/.test(inner)) {
+      if (/^(?:-?\d+)?:(?:-?\d+)?(?::(?:-?\d+)?)?$/.test(inner)) {
         const parts = inner.split(":");
         const start = parts[0] === "" ? undefined : Number.parseInt(parts[0], 10);
         const end = parts[1] === "" ? undefined : Number.parseInt(parts[1], 10);
         const step = parts[2] === undefined || parts[2] === "" ? 1 : Number.parseInt(parts[2], 10);
-        if (step === 0) return null;
+        if (
+          (start !== undefined && Number.isNaN(start)) ||
+          (end !== undefined && Number.isNaN(end)) ||
+          !Number.isFinite(step) ||
+          step === 0
+        ) {
+          return null;
+        }
         segments.push({ kind: "slice", start, end, step });
         continue;
       }
@@ -587,7 +609,7 @@ function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
 
 export function isMultiMatchJsonPath(expression: string): boolean {
   const trimmed = expression.trim();
-  if (trimmed === "$") return false;
+  if (!trimmed.startsWith("$.") && !trimmed.startsWith("$[")) return false;
   const segments = parseJsonPathSegments(trimmed);
   if (!segments) return false;
   return segments.some(
@@ -623,13 +645,17 @@ export function evaluateJsonPath(data: unknown, expression: string): JsonPathRes
     for (const node of current) {
       if (seg.kind === "wildcard") {
         isMulti = true;
-        if (Array.isArray(node)) next.push(...node);
-        else if (isPlainRecord(node)) next.push(...Object.values(node));
+        if (Array.isArray(node)) {
+          for (let i = 0; i < node.length; i += 1) next.push(node[i]);
+        } else if (isPlainRecord(node)) {
+          const vals = Object.values(node);
+          for (let i = 0; i < vals.length; i += 1) next.push(vals[i]);
+        }
       } else if (seg.kind === "recursive-wildcard") {
         isMulti = true;
         const all: unknown[] = [];
         collectDescendants(node, all);
-        next.push(...all.slice(1));
+        for (let i = 1; i < all.length; i += 1) next.push(all[i]);
       } else if (seg.kind === "recursive-key") {
         isMulti = true;
         const all: unknown[] = [];

@@ -756,7 +756,11 @@ function JsonTreeNode({
     !container && typeof val === "string" && locIndex && showSemantics
       ? locIndex.entries.get(val.trim())
       : undefined;
-  const activeTranslation = locEntry ? locEntry.translations[activeLang] ?? "" : "";
+  const rawActiveTranslation =
+    locEntry && Object.prototype.hasOwnProperty.call(locEntry.translations, activeLang)
+      ? locEntry.translations[activeLang]
+      : "";
+  const activeTranslation = typeof rawActiveTranslation === "string" ? rawActiveTranslation : "";
   const isDeadCode = Boolean(
     !container &&
       typeof val === "string" &&

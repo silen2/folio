@@ -151,7 +151,11 @@ export function jsonToCsv(
     }
     const matrix = [
       columns,
-      ...records.map((row) => columns.map((col) => formatCsvCell(row[col]))),
+      ...records.map((row) =>
+        columns.map((col) =>
+          formatCsvCell(Object.prototype.hasOwnProperty.call(row, col) ? row[col] : undefined),
+        ),
+      ),
     ];
     return {
       csv: Papa.unparse(matrix),

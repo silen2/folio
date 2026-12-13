@@ -241,7 +241,7 @@ export function buildLocalizationIndex(
       if (!code) return;
       totalRows += 1;
 
-      const translations: Record<string, string> = {};
+      const translations: Record<string, string> = Object.create(null) as Record<string, string>;
       headers.forEach((header, colIdx) => {
         if (colIdx === keyIdx) return;
         translations[header] = row[colIdx] ?? "";
@@ -435,7 +435,7 @@ export interface DialogueGraphAnalysis {
 const NODE_ID_FIELDS = new Set(["id", "node_id", "nodeid"]);
 
 const EXPLICIT_REF_KEY_RE =
-  /^(next|next_id|nextid|next_node|nextnode|target|target_id|targetid|target_node|goto|jump|jump_to|jumpto|branch|branch_id|branchid|to_node|to_id|toid|start_node|startnode|entry_node|entrynode|fallback|fallback_id|on_true|on_false|true_id|false_id|true_next|false_next|success_id|fail_id|link|link_id)$/i;
+  /^(next|next_id|nextid|next_ids|nextids|next_node|nextnode|target|target_id|targetid|target_ids|targetids|target_node|goto|goto_ids|jump|jump_to|jumpto|branch|branch_id|branchid|branch_ids|branchids|to_node|to_id|toid|to_ids|toids|start_node|startnode|entry_node|entrynode|fallback|fallback_id|on_true|on_false|true_id|false_id|true_next|false_next|success_id|fail_id|link|link_id|link_ids|linkids)$/i;
 
 const END_SENTINELS = new Set(["end", "exit", "none", "null", "finish", "stop", "close", "-1"]);
 
@@ -605,12 +605,12 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
               deadLinks.push(info);
             }
           } else if (Array.isArray(child) && EXPLICIT_REF_KEY_RE.test(lowerKey)) {
-            // Array of target IDs, e.g. next_ids: ["node_a", "node_b"]
+            // Array of target IDs (e.g. next_ids: ["node_a", "node_b"]) or nested branch objects
             child.forEach((item, idx) => {
+              const itemPath = formatSegmentPath(childPath, idx, true);
+              const itemSegments = [...childSegments, idx];
               const targetId = toDialogueIdString(item);
               if (targetId) {
-                const itemPath = formatSegmentPath(childPath, idx, true);
-                const itemSegments = [...childSegments, idx];
                 if (nodesById.has(targetId)) {
                   const info: DialogueRefInfo = {
                     fromPath: itemPath,
@@ -630,6 +630,8 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
                   refsByFieldPath.set(itemPath, info);
                   deadLinks.push(info);
                 }
+              } else if (item && typeof item === "object") {
+                collectRefs(item, itemPath, itemSegments, currentNodeId);
               }
             });
           } else {
@@ -698,12 +700,53 @@ function resolveLocalizedText(
   if (!locIndex) return { text: raw, missing: false };
   const entry = locIndex.entries.get(raw);
   if (!entry) return { text: raw, missing: false };
-  const translated = entry.translations[activeLang] ?? "";
+  const rawTrans = Object.prototype.hasOwnProperty.call(entry.translations, activeLang)
+    ? entry.translations[activeLang]
+    : "";
+  const translated = typeof rawTrans === "string" ? rawTrans : "";
   if (!translated.trim()) {
     return { text: raw, missing: true };
   }
   return { text: translated, missing: false };
 }
+
+function getOwnPropCaseInsensitive(
+  obj: Record<string, unknown>,
+  lowerCandidates: readonly string[],
+): unknown {
+  const lowerMap = new Map<string, unknown>();
+  for (const [k, v] of Object.entries(obj)) {
+    const lk = k.toLowerCase();
+    if (!lowerMap.has(lk)) lowerMap.set(lk, v);
+  }
+  for (const cand of lowerCandidates) {
+    if (lowerMap.has(cand)) return lowerMap.get(cand);
+  }
+  return undefined;
+}
+
+const PLAYTHROUGH_REF_KEYS = [
+  "next",
+  "next_id",
+  "nextid",
+  "next_node",
+  "nextnode",
+  "target",
+  "target_id",
+  "targetid",
+  "target_node",
+  "goto",
+  "jump",
+  "jump_to",
+  "jumpto",
+  "branch_id",
+  "branchid",
+  "to_node",
+  "to_id",
+  "toid",
+  "link",
+  "link_id",
+];
 
 export function extractPlaythroughStep(
   target: DialogueNodeTarget,
@@ -712,20 +755,25 @@ export function extractPlaythroughStep(
 ): PlaythroughStep {
   const obj = target.value;
 
-  // Speaker
+  // Speaker (case-insensitive)
   let speaker: string | undefined;
   for (const key of ["speaker", "character", "actor", "npc", "name"]) {
-    const val = obj[key];
+    const val = getOwnPropCaseInsensitive(obj, [key]);
     if (typeof val === "string" && !isRawBigIntSentinel(val) && val.trim()) {
       speaker = resolveLocalizedText(val.trim(), locIndex, activeLang).text;
       break;
     }
   }
 
-  // Dialogue text lines
+  // Dialogue text lines (case-insensitive)
   const lines: { codeOrRaw: string; text: string; missing: boolean }[] = [];
-  for (const key of ["text_code", "text_key", "code", "text", "line", "message", "content"]) {
-    const val = obj[key];
+  const lowerEntries = new Map<string, unknown>();
+  for (const [k, v] of Object.entries(obj)) {
+    const lk = k.toLowerCase();
+    if (!lowerEntries.has(lk)) lowerEntries.set(lk, v);
+  }
+  for (const key of ["text_code", "text_key", "code", "text", "line", "lines", "message", "content", "dialogue"]) {
+    const val = lowerEntries.get(key);
     if (typeof val === "string" && !isRawBigIntSentinel(val) && val.trim()) {
       const resolved = resolveLocalizedText(val.trim(), locIndex, activeLang);
       lines.push({ codeOrRaw: val.trim(), text: resolved.text, missing: resolved.missing });
@@ -739,24 +787,25 @@ export function extractPlaythroughStep(
     }
   }
 
-  // Choices / Options
+  // Choices / Options (case-insensitive)
   const choices: PlaythroughChoice[] = [];
-  for (const key of ["choices", "options", "branches", "answers", "responses"]) {
-    const arr = obj[key];
+  for (const key of ["choices", "options", "branches", "branch", "answers", "responses"]) {
+    const arr = lowerEntries.get(key);
     if (!Array.isArray(arr)) continue;
     for (const item of arr) {
       if (!isPlainObject(item)) continue;
       let rawLabel = "";
       for (const lk of ["text_code", "text_key", "code", "text", "label", "title"]) {
-        if (typeof item[lk] === "string" && !isRawBigIntSentinel(item[lk]) && (item[lk] as string).trim()) {
-          rawLabel = (item[lk] as string).trim();
+        const lv = getOwnPropCaseInsensitive(item, [lk]);
+        if (typeof lv === "string" && !isRawBigIntSentinel(lv) && lv.trim()) {
+          rawLabel = lv.trim();
           break;
         }
       }
       let nextId: string | undefined;
       let endsDialogue = false;
-      for (const nk of ["next", "next_id", "nextId", "target", "target_id", "targetId", "goto", "jump_to"]) {
-        const str = toDialogueIdString(item[nk]);
+      for (const nk of PLAYTHROUGH_REF_KEYS) {
+        const str = toDialogueIdString(getOwnPropCaseInsensitive(item, [nk]));
         if (str) {
           if (END_SENTINELS.has(str.toLowerCase())) {
             endsDialogue = true;
@@ -780,10 +829,10 @@ export function extractPlaythroughStep(
     }
   }
 
-  // Linear next node
+  // Linear next node (case-insensitive, aligned with buildDialogueNodeGraph)
   let nextId: string | undefined;
-  for (const nk of ["next", "next_id", "nextId", "target", "target_id", "targetId", "goto", "jump_to"]) {
-    const str = toDialogueIdString(obj[nk]);
+  for (const nk of PLAYTHROUGH_REF_KEYS) {
+    const str = toDialogueIdString(lowerEntries.get(nk));
     if (str) {
       if (!END_SENTINELS.has(str.toLowerCase())) {
         nextId = str;

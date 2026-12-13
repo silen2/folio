@@ -211,6 +211,10 @@ function inferColumnType(values: unknown[]): ColumnInferredType {
   return "mixed";
 }
 
+function readOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 export function buildJsonTableModel(
   root: unknown,
   source: JsonTableSource,
@@ -239,7 +243,7 @@ export function buildJsonTableModel(
     const colOrder: string[] = [];
     const colSet = new Set<string>();
     const metaFields = ["_id", "_score", "_index"].filter((m) =>
-      target.some((item) => isPlainObject(item) && item[m] !== undefined),
+      target.some((item) => isPlainObject(item) && readOwnProp(item, m) !== undefined),
     );
 
     const rows: JsonTableRow[] = [];
@@ -259,7 +263,7 @@ export function buildJsonTableModel(
         __rawObject: src,
       };
       for (const m of metaFields) {
-        row[`__es_${m}`] = item[m];
+        row[`__es_${m}`] = readOwnProp(item, m);
       }
       rows.push(row);
     });
@@ -268,13 +272,13 @@ export function buildJsonTableModel(
       ...metaFields.map((m) => ({
         field: `__es_${m}`,
         label: m,
-        inferredType: inferColumnType(rows.map((r) => r[`__es_${m}`])),
+        inferredType: inferColumnType(rows.map((r) => readOwnProp(r, `__es_${m}`))),
         isEsMeta: true,
       })),
       ...colOrder.map((field) => ({
         field,
         label: field,
-        inferredType: inferColumnType(rows.map((r) => r[field])),
+        inferredType: inferColumnType(rows.map((r) => readOwnProp(r, field))),
       })),
     ];
 
@@ -305,7 +309,7 @@ export function buildJsonTableModel(
     const columns: JsonTableColumn[] = colOrder.map((field) => ({
       field,
       label: field,
-      inferredType: inferColumnType(rows.map((r) => r[field])),
+      inferredType: inferColumnType(rows.map((r) => readOwnProp(r, field))),
     }));
 
     return { source, columns, rows };
@@ -338,7 +342,7 @@ export function buildJsonTableModel(
       ...colOrder.map((field) => ({
         field,
         label: field,
-        inferredType: inferColumnType(rows.map((r) => r[field])),
+        inferredType: inferColumnType(rows.map((r) => readOwnProp(r, field))),
       })),
     ];
 
@@ -436,7 +440,11 @@ export function readJsonTableCellRawValue(
     if (field.startsWith("__es_")) {
       return getJsonValueAtPath(root, [...source.pathSegments, idx, field.slice(5)]);
     }
-    return getJsonValueAtPath(root, [...source.pathSegments, idx, "_source", field]);
+    const rowObj = getJsonValueAtPath(root, [...source.pathSegments, idx]);
+    if (isPlainObject(rowObj) && isPlainObject(rowObj._source)) {
+      return getJsonValueAtPath(root, [...source.pathSegments, idx, "_source", field]);
+    }
+    return getJsonValueAtPath(root, [...source.pathSegments, idx, field]);
   }
   const idx = Number(rowKey);
   return getJsonValueAtPath(root, [...source.pathSegments, idx, field]);
@@ -477,12 +485,18 @@ export function applyJsonTableCellEdit(
         nextRoot: setJsonValueAtPath(root, [...source.pathSegments, idx, metaKey], nextValue),
       };
     }
+    const rowObj = getJsonValueAtPath(root, [...source.pathSegments, idx]);
+    if (isPlainObject(rowObj) && isPlainObject(rowObj._source)) {
+      return {
+        nextRoot: setJsonValueAtPath(
+          root,
+          [...source.pathSegments, idx, "_source", field],
+          nextValue,
+        ),
+      };
+    }
     return {
-      nextRoot: setJsonValueAtPath(
-        root,
-        [...source.pathSegments, idx, "_source", field],
-        nextValue,
-      ),
+      nextRoot: setJsonValueAtPath(root, [...source.pathSegments, idx, field], nextValue),
     };
   }
 
@@ -571,7 +585,7 @@ export function computeJsonColumnStats(
   let max = Number.NEGATIVE_INFINITY;
 
   for (const row of rows) {
-    const val = row[col.field];
+    const val = readOwnProp(row, col.field);
     if (val === null || val === undefined || val === "") continue;
     nonEmpty += 1;
     unique.add(typeof val === "object" ? JSON.stringify(val) : String(val));

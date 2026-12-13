@@ -26,28 +26,45 @@ import { computeSideBySideDiff } from "./textDiff";
 import { canRecordShortcut, normaliseShortcut } from "./shortcuts";
 import { flattenWorkspaceFiles, rankQuickOpenFiles } from "./quickOpen";
 import {
+  addJsonObjectField,
   appendJsonArrayItem,
   convertJsonValueType,
+  deleteJsonNodeAtPath,
   detectEmbeddedJsonString,
   diagnoseJsonSyntax,
   duplicateJsonNodeAtPath,
+  getJsonValueAtPath,
   incrementSmartToken,
   jsonPathAtOffset,
+  renameJsonKeyAtPath,
+  setJsonValueAtPath,
   smartUnescapeJson,
   summarizeJsonContainer,
 } from "./jsonTools";
 import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv, transformJson } from "./json";
-import { jsonToYaml, yamlToJson } from "./jsonConversions";
-import { coerceEditedTableValue, readJsonTableCellRawValue } from "./jsonTable";
+import { detectJsonDialect } from "./jsonFormats";
+import { jsonToYaml, queryStringToJson, yamlToJson } from "./jsonConversions";
+import {
+  applyJsonTableCellEdit,
+  buildJsonTableModel,
+  coerceEditedTableValue,
+  computeJsonColumnStats,
+  discoverJsonTables,
+  readJsonTableCellRawValue,
+} from "./jsonTable";
 import {
   computeStructuredJsonDiff,
   generateJavaFromJson,
 } from "./javaJsonTools";
 import {
+  extractDeclaredSchemaRef,
   getJsonSchemaCompletions,
+  getJsonSchemaHover,
   indexJsonSourceLocations,
+  loadStoredSchemaBinding,
   resolveLocalSchemaPath,
   resolveSchemaAtPath,
+  resolveSchemaRef,
   validateJsonAgainstSchema,
   type JsonSchemaObject,
 } from "./jsonSchema";
@@ -69,11 +86,26 @@ import {
   insertOrUpdateMarkdownToc,
   parseWikiLinkHref,
   preprocessWikiLinks,
+  resolveWikiLinkTarget,
 } from "./markdownKnowledge";
 import {
+  createFenceState,
+  createSlugAllocator,
+  extractMarkdownHeadingsCore,
+  findFrontmatterEndLine,
+  findInlineCodeSpans,
+  slugifyPlainText,
+  stripMarkdownHeadingInline,
+  updateFenceState,
+} from "./markdownCore";
+import {
   continueMarkdownListOnEnter,
+  extractFrontmatter,
   indentMarkdownLines,
+  insertMarkdownLink,
+  toggleMarkdownLinePrefix,
   toggleTaskListCheckbox,
+  toggleTaskListCheckboxAtLine,
 } from "./markdownHelpers";
 import {
   findMarkdownTableAtOffset,
@@ -83,10 +115,14 @@ import {
 } from "./markdownTable";
 import { formatPanguSpacing } from "./pangu";
 import {
+  buildCenteredSnippet,
   findAllMatchesInText,
   replaceAllInRange,
   replaceAllInText,
+  replaceSingleOccurrence,
+  splitHighlightSegments,
 } from "./search";
+import { filterRecentFoldersKeepingUnchecked } from "../hooks/usePreferences";
 import {
   SANDBOX_SAMPLE_PATHS,
   SANDBOX_WORKSPACE_ROOT,
@@ -104,26 +140,45 @@ import {
   keepOnlyBookmarkedLines,
   removeBookmarkedLines,
   splitTextBySeparator,
+  transformTextCase,
 } from "./plainTextTools";
-import { computeCsvColumnStats, parseCsvTable, sanitizeWorksheetTitle, serializeCsv } from "./csv";
+import {
+  computeCsvColumnStats,
+  mapCsvOffsetToCell,
+  mapCsvPhysicalLineToRowIndex,
+  parseCsvTable,
+  sanitizeWorksheetTitle,
+  scoreCsvDelimiterParse,
+  serializeCsv,
+} from "./csv";
 import {
   buildDialogueNodeGraph,
+  buildLocalizationIndex,
   extractPlaythroughStep,
   listWorkspaceCsvTargets,
 } from "./godotLocalization";
 import {
   analyzeLocalizationCsv,
   batchReplaceCsvCells,
+  computeCsvGroupBy,
   computeCsvTableDiff,
   deleteCsvColumn,
   exportCsvToJson,
+  exportCsvToMarkdownTable,
   exportCsvToSqlInsert,
   exportCsvToSqlUpdate,
+  extractPlaceholders,
   moveCsvColumn,
   normalizePositionalCsvTable,
   remapHiddenColumnKeys,
   splitCsvColumn,
 } from "./csvWorkbench";
+import {
+  analyzeLogLines,
+  classifyLogLine,
+  decodeUnicodeEscapes,
+  parseKeyValueConfig,
+} from "./plainTextAnalysis";
 import {
   DEMO_WORKSPACE_ROOT,
   demoCreateEntry,
@@ -489,7 +544,8 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     const parsedYaml = yamlToJson(yaml) as Record<string, unknown>;
     expect(parsedYaml.items).toEqual(["line 1 # not a comment\nline 2"]);
     expect(parsedYaml.meta).toEqual({ a: 1, b: "hello:world" });
-    expect(parsedYaml.neg_id).toBe("-7351982345678901234");
+    expect(unwrapRawBigIntSentinel(parsedYaml.neg_id)).toBe("-7351982345678901234");
+    expect(stringifyJsonLossless(parsedYaml)).toContain('"neg_id":-7351982345678901234');
     expect(jsonToYaml({ note: "a\nb\n" })).toContain("note: |");
 
     // Snowflake 64-bit integer protection in table editing & smart increment
@@ -1197,5 +1253,1156 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     );
     expect(numCodeStep.lines[0]?.text).toBe("Welcome!");
     expect(numCodeStep.choices[0]?.labelResolved).toBe("Continue");
+  });
+
+  it("hardens Round-6 CSV, Excel time/duration, Search range/snippet, Text camelCase, and recent folder race", () => {
+    // 1. Delimiter consistency scoring prefers the real multi-column delimiter even when cells contain another delimiter
+    const commaWithSemiCell = 'id,note,val\n1,"a;b",10\n2,"c;d",20';
+    expect(scoreCsvDelimiterParse(commaWithSemiCell, ",").isClean).toBe(true);
+    expect(scoreCsvDelimiterParse(commaWithSemiCell, ";").isClean).toBe(false);
+    const semiCsv = "id;name;val\n1;Alice;10\n2;Bob;20";
+    expect(scoreCsvDelimiterParse(semiCsv, ";").isClean).toBe(true);
+    expect(scoreCsvDelimiterParse(semiCsv, ",").isClean).toBe(false);
+
+    // 2. RFC 4180 physical-line -> CSV data-row mapping across multi-line quoted cells
+    const multiLineCsv = 'id,msg\n1,"lineA\nlineB\nlineC"\n2,single';
+    expect(mapCsvPhysicalLineToRowIndex(multiLineCsv, 1, true)).toBe(-1);
+    expect(mapCsvPhysicalLineToRowIndex(multiLineCsv, 2, true)).toBe(0);
+    expect(mapCsvPhysicalLineToRowIndex(multiLineCsv, 4, true)).toBe(0);
+    expect(mapCsvPhysicalLineToRowIndex(multiLineCsv, 5, true)).toBe(1);
+    expect(mapCsvPhysicalLineToRowIndex(multiLineCsv, 5, false)).toBe(2);
+
+    // 3. findAllMatchesInText respects range starting past the 2,000-match cap
+    const manyFoo = "foo\n".repeat(2100) + "TARGET_foo_END";
+    const rangeStart = manyFoo.indexOf("TARGET_foo_END");
+    const ranged = findAllMatchesInText(manyFoo, "foo", {}, undefined, {
+      from: rangeStart,
+      to: manyFoo.length,
+    });
+    expect(ranged.matches.length).toBe(1);
+    expect(ranged.matches[0].start).toBe(rangeStart + "TARGET_".length);
+
+    // 4. buildCenteredSnippet handles matches longer than maxChars cleanly (never skips past matchStart)
+    const longMatch = "A".repeat(200);
+    const snippet = buildCenteredSnippet(`${"x".repeat(40)}_${longMatch}_suffix`, longMatch, {}, 60);
+    expect(snippet.snippet.length).toBe(60);
+    expect(snippet.snippet.startsWith("AAAA")).toBe(true);
+    expect(snippet.truncatedStart).toBe(true);
+    expect(snippet.truncatedEnd).toBe(true);
+
+    // 5. Excel time-only & duration formats never turn into 1899-12-30
+    const timeXlsxBytes = zipSync({
+      "xl/workbook.xml": strToU8(
+        '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Times" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      ),
+      "xl/styles.xml": strToU8(
+        '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+          '<numFmts count="1"><numFmt numFmtId="164" formatCode="[h]:mm:ss"/></numFmts>' +
+          '<cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="21"/><xf numFmtId="46"/><xf numFmtId="164"/></cellXfs>' +
+          "</styleSheet>",
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"><c r="A1" t="inlineStr"><is><t>t</t></is></c><c r="B1" t="inlineStr"><is><t>d1</t></is></c><c r="C1" t="inlineStr"><is><t>d2</t></is></c></row>' +
+          '<row r="2"><c r="A2" s="1"><v>0.5</v></c><c r="B2" s="2"><v>1.5</v></c><c r="C2" s="3"><v>1.25</v></c></row>' +
+          "</sheetData></worksheet>",
+      ),
+    });
+    const parsedTimeBook = parseXlsxBase64(bytesToB64(timeXlsxBytes));
+    const timeRow = parsedTimeBook.sheets[0].csv.split("\n")[1];
+    expect(timeRow).toBe("12:00:00,36:00:00,30:00:00");
+    expect(timeRow).not.toContain("1899");
+
+    // 6. transformTextCase("camel") preserves ISO dates / numeric ranges & converts PascalCase / kebab-case
+    expect(transformTextCase("2026-12-13 UserProfile foo-bar 100-200", "camel")).toBe(
+      "2026-12-13 userProfile fooBar 100-200",
+    );
+
+    // 7. filterRecentFoldersKeepingUnchecked preserves newly added folders not in the pruning snapshot
+    expect(
+      filterRecentFoldersKeepingUnchecked(
+        ["D:\\new_ws", "D:\\kept", "D:\\gone"],
+        ["D:\\kept"],
+        ["D:\\kept", "D:\\gone"],
+      ),
+    ).toEqual(["D:\\new_ws", "D:\\kept"]);
+  });
+
+  it("hardens Round-6 JSON, Schema, JSONPath, Godot, and Markdown fixes", () => {
+    // 1. Object.prototype keys never crash Java codegen or leak native functions in CSV/table/path
+    const protoSample = '{"constructor":"init","toString":"label","user_id":1,"userId":2,"true":3}';
+    const javaProto = generateJavaFromJson(protoSample, {
+      rootClassName: "Sample",
+      style: "pojo",
+      annotation: "none",
+      camelCase: true,
+      useBigDecimalForDecimals: false,
+    });
+    expect(javaProto).toContain("private Integer trueValue");
+    expect(javaProto).not.toContain("function Object");
+    const getterMatches = javaProto.match(/public Integer getUserId\(/g) ?? [];
+    expect(getterMatches.length).toBe(1);
+
+    const protoRows = JSON.parse('[{"a":1,"toString":"ok"},{"a":2}]') as unknown[];
+    const csvProto = jsonToCsv(JSON.stringify(protoRows));
+    expect(csvProto.csv).not.toContain("[native code]");
+    const protoSources = discoverJsonTables(protoRows);
+    const tableModel = buildJsonTableModel(protoRows, protoSources[0]);
+    const toStrCol = tableModel.columns.find((c) => c.field === "toString");
+    expect(toStrCol).toBeDefined();
+    expect(computeJsonColumnStats(tableModel.rows, toStrCol!).nonEmpty).toBe(1);
+    expect(getJsonValueAtPath({ a: 1 }, ["toString"])).toBeUndefined();
+
+    // 2. Structured JSON diff treats identical numeric representations as equal
+    const numDiff = computeStructuredJsonDiff(
+      parseJsonLossless('{"id": 9007199254740993123}'),
+      parseJsonLossless('{"id": 9007199254740993123}'),
+    );
+    expect(numDiff.identical).toBe(true);
+
+    // 3. YAML flow BigInt, trailing commas, compact flow objects, root block scalars, "---"/"..." quoting
+    const yamlFlowBig = yamlToJson(
+      'flow: [9007199254740993123, {"id": 9007199254740993124}]\ntrail: [a, b, ]\ncompact: {\'x\':1, \'y\':2}',
+    ) as Record<string, unknown>;
+    const yamlFlowJson = stringifyJsonLossless(yamlFlowBig);
+    expect(yamlFlowJson).toContain("9007199254740993123");
+    expect(yamlFlowJson).toContain("9007199254740993124");
+    expect(yamlFlowBig.trail).toEqual(["a", "b"]);
+    expect(yamlFlowBig.compact).toEqual({ x: 1, y: 2 });
+    expect(yamlToJson("|\n  hello\n  world")).toBe("hello\nworld\n");
+    const sepYaml = jsonToYaml({ sep: "---", end: "..." });
+    expect(yamlToJson(sepYaml)).toEqual({ sep: "---", end: "..." });
+
+    // 4. es-hits row lacking _source reads & edits directly on row object
+    const esDoc = {
+      hits: {
+        hits: [
+          { _id: "1", _source: { name: "A" } },
+          { _id: "2", _source: { name: "B" } },
+          { _id: "3", name: "C" },
+        ],
+      },
+    };
+    const esSources = discoverJsonTables(esDoc);
+    const esSource = esSources.find((s) => s.kind === "es-hits")!;
+    expect(readJsonTableCellRawValue(esDoc, esSource, 2, "name")).toBe("C");
+    const editedEsRes = applyJsonTableCellEdit(esDoc, esSource, 2, "name", "C2");
+    const editedEs = editedEsRes.nextRoot as {
+      hits: { hits: Array<Record<string, unknown>> };
+    };
+    expect(editedEs.hits.hits[2].name).toBe("C2");
+
+    // 5. repairDirtyJson does not fuse tokens across /* ... */ comments
+    const repairedComment = transformJson('{"a":1/*c*/,"b":2}', "repair");
+    expect(JSON.parse(repairedComment)).toEqual({ a: 1, b: 2 });
+    expect(() => transformJson("[1/*c*/2]", "repair")).toThrow();
+
+    // 6. JSON Schema lossless 64-bit bounds/const/completions/hover, items: false, JSONC $schema, %20 & array $ref
+    const bigSchema = parseJsonLossless(
+      '{"type":"object","properties":{"id":{"const":9007199254740993123,"minimum":9007199254740993120},"tuple":{"type":"array","prefixItems":[{"type":"string"}],"items":false},"item":{"$ref":"#/$defs/my%20type"},"first":{"$ref":"#/allOf/0"}},"$defs":{"my type":{"type":"integer"}},"allOf":[{"type":"object","properties":{"ok":{"type":"boolean"}}}]}',
+    ) as JsonSchemaObject;
+    const bigValid = validateJsonAgainstSchema(
+      '{"id":9007199254740993123,"tuple":["a"],"item":5,"first":{"ok":true}}',
+      parseJsonLossless('{"id":9007199254740993123,"tuple":["a"],"item":5,"first":{"ok":true}}'),
+      bigSchema,
+    );
+    expect(bigValid).toEqual([]);
+    const bigInvalid = validateJsonAgainstSchema(
+      '{"id":9007199254740993119,"tuple":["a","extra"],"item":"bad"}',
+      parseJsonLossless('{"id":9007199254740993119,"tuple":["a","extra"],"item":"bad"}'),
+      bigSchema,
+    );
+    expect(bigInvalid.some((i) => i.keyword === "const")).toBe(true);
+    expect(bigInvalid.some((i) => i.keyword === "minimum")).toBe(true);
+    expect(bigInvalid.some((i) => i.keyword === "items")).toBe(true);
+    expect(bigInvalid.some((i) => i.pointer === "/item" && i.keyword === "type")).toBe(true);
+
+    const bigComp = getJsonSchemaCompletions('{"id": }', 7, bigSchema);
+    expect(bigComp?.items.some((i) => i.insertText === "9007199254740993123")).toBe(true);
+    expect(bigComp?.items.some((i) => i.insertText.includes("\uE000"))).toBe(false);
+    const bigHover = getJsonSchemaHover('{"id": 9007199254740993123}', 10, bigSchema);
+    expect(bigHover?.typeLabel).toBe("const 9007199254740993123");
+
+    expect(extractDeclaredSchemaRef('// "$schema": "./fake.json"\n{"nested":{"$schema":"./inner.json"}}')).toBeNull();
+    expect(extractDeclaredSchemaRef('{\n  // comment\n  "$schema": "./real.schema.json",\n  "a": 1,\n}')).toBe(
+      "./real.schema.json",
+    );
+    expect(extractDeclaredSchemaRef('{"nested": {"$schema": "./inner.json"}, "broken": ')).toBeNull();
+    expect(resolveSchemaRef({ $ref: "#/$defs/my%20type" }, bigSchema).type).toBe("integer");
+    expect(resolveSchemaRef({ $ref: "#/allOf/0" }, bigSchema).type).toBe("object");
+
+    // 7. JSONPath escaped filter quotes, regex slash in char class, invalid slice rejection
+    const jpData = [
+      { 'a"b': 'say "hi"', "it's": "o'k", path: "api/v1/users" },
+      { 'a"b': "no", "it's": "no", path: "bad!path" },
+    ];
+    expect(evaluateJsonPath(jpData, '$[?(@["a\\"b"] == "say \\"hi\\"")].path').value).toEqual([
+      "api/v1/users",
+    ]);
+    expect(evaluateJsonPath(jpData, "$[?(@['it\\'s'] == 'o\\'k')].path").value).toEqual([
+      "api/v1/users",
+    ]);
+    expect(evaluateJsonPath(jpData, "$[?(@.path =~ /^[a-z0-9/]+$/)].path").value).toEqual([
+      "api/v1/users",
+    ]);
+    expect(evaluateJsonPath([1, 2, 3], "$[::-]").found).toBe(false);
+
+    // 8. Godot dialogue graph follows plural next_ids and recurses into object arrays under branch
+    const godotGraph = buildDialogueNodeGraph({
+      nodes: {
+        start: {
+          text: "Begin",
+          next_ids: ["n2", "ghost"],
+          branch: [{ cond: "flag", next: "n3" }],
+        },
+        n2: { text: "Two" },
+        n3: { text: "Three" },
+      },
+    });
+    expect(godotGraph.orphanNodeIds.has("n2")).toBe(false);
+    expect(godotGraph.orphanNodeIds.has("n3")).toBe(false);
+    expect(godotGraph.deadLinks.some((d) => d.targetId === "ghost")).toBe(true);
+
+    // 9. Markdown fences (<=3 spaces), heading inline snake_case, frontmatter ... & 0-indent, indented code skipping
+    const fState = createFenceState();
+    expect(updateFenceState("    ```js", fState)).toBe(false);
+    expect(fState.inFence).toBe(false);
+    expect(updateFenceState("   ```js", fState)).toBe(true);
+    expect(fState.inFence).toBe(true);
+
+    expect(stripMarkdownHeadingInline("`get_user_info` snake_case [docs (v2)](https://a.com/x_(1)) _em_")).toBe(
+      "get_user_info snake_case docs (v2) em",
+    );
+
+    const fmDots = extractFrontmatter("---\ntitle: Hello\ntags:\n- rust\n- tauri\n...\nBody");
+    expect(fmDots?.entries).toEqual([
+      { key: "title", value: "Hello" },
+      { key: "tags", value: ["rust", "tauri"] },
+    ]);
+
+    const taskIndentedDoc = "Intro\n\n    - [ ] CodeTask\n\n- [ ] Parent\n    - [ ] Child";
+    const toggled0 = toggleTaskListCheckbox(taskIndentedDoc, 0);
+    expect(toggled0).toContain("    - [ ] CodeTask");
+    expect(toggled0).toContain("- [x] Parent");
+    const toggled1 = toggleTaskListCheckbox(taskIndentedDoc, 1);
+    expect(toggled1).toContain("    - [x] Child");
+
+    expect(insertMarkdownLink("", 0, 0, "Link text").value).toBe("[Link text](https://)");
+
+    const indentedTblDoc = "Example:\n\n    | A | B |\n    |---|---|\n    | 1 | 2 |\n\n| X | Y |\n|---|---|\n| 3 | 4 |";
+    const fmtTbl = formatAllMarkdownTables(indentedTblDoc);
+    expect(fmtTbl.text).toContain("    | A | B |");
+    expect(fmtTbl.formattedCount).toBe(1);
+
+    // 10. Markdown links/images (frontmatter skip, escaped alt, badge, parens) & WikiLinks (no [[1]](url), math, .markdown)
+    const mdRefsDoc = [
+      "---",
+      "ref: [fm](fm.md)",
+      "---",
+      "![alt \\[1\\]](assets/fig_(1).png)",
+      "[![Build](assets/badge.svg)](./ci.md)",
+      "See [[RFC 9110]](https://httpwg.org) and $[[1, 0]]$ and [[Guide]]",
+      "$$",
+      "[[Matrix]]",
+      "$$",
+      "",
+      "    [[IndentedCode]]",
+    ].join("\n");
+    const extractedRefs = extractMarkdownLinksAndImages(mdRefsDoc);
+    expect(extractedRefs.some((r) => r.target === "fm.md")).toBe(false);
+    expect(extractedRefs.some((r) => r.kind === "image" && r.target === "assets/fig_(1).png")).toBe(true);
+    expect(extractedRefs.some((r) => r.kind === "image" && r.target === "assets/badge.svg")).toBe(true);
+    expect(extractedRefs.some((r) => r.kind === "link" && r.target === "./ci.md")).toBe(true);
+    expect(extractedRefs.some((r) => r.kind === "link" && r.target === "https://httpwg.org")).toBe(true);
+    expect(extractedRefs.filter((r) => r.kind === "wikilink").map((r) => r.target)).toEqual(["Guide"]);
+
+    const preWikiDoc = preprocessWikiLinks(mdRefsDoc);
+    expect(preWikiDoc).toContain("[[RFC 9110]](https://httpwg.org)");
+    expect(preWikiDoc).toContain("$[[1, 0]]$");
+    expect(preWikiDoc).toContain("[[Matrix]]");
+    expect(preWikiDoc).toContain("    [[IndentedCode]]");
+    expect(preWikiDoc).toContain("[Guide](folio-wikilink://Guide)");
+
+    const mdTree: FileNode[] = [
+      {
+        name: "docs",
+        path: "D:\\ws\\docs",
+        is_dir: true,
+        children: [{ name: "setup.markdown", path: "D:\\ws\\docs\\setup.markdown", is_dir: false, extension: "md" }],
+      },
+      { name: "dup.md", path: "D:\\ws\\a\\dup.md", is_dir: false, extension: "md" },
+      { name: "dup.md", path: "D:\\ws\\b\\dup.md", is_dir: false, extension: "md" },
+    ];
+    expect(resolveWikiLinkTarget("docs/setup", mdTree)?.path).toBe("D:\\ws\\docs\\setup.markdown");
+    expect(resolveWikiLinkTarget("dup", mdTree)?.path).toBe("D:\\ws\\a\\dup.md");
+
+    // 11. Pangu preserves escaped brackets / code in alt URLs and protects reference-style link IDs
+    const panguR6 = formatPanguSpacing(
+      "![示例\\[1\\]](assets/示例1.png) 参考[中文1][文档v2]和[文档v2][]",
+      true,
+    ).text;
+    expect(panguR6).toContain("(assets/示例1.png)");
+    expect(panguR6).toContain("[中文 1][文档v2]");
+    expect(panguR6).toContain("[文档v2][]");
+  });
+
+  it("hardens Round-6 self-audit pass: ReDoS, CSV quotes, search parity, YAML root indent, Pangu/Markdown math & nested images", () => {
+    // 1. JSONPath regex filter has linear O(n) runtime on repeated [...] without ReDoS backtracking
+    const t0 = Date.now();
+    const redosRes = evaluateJsonPath([{ a: "x" }], `$[?(@.a =~ /${"[a]".repeat(24)}/x)]`);
+    expect(Date.now() - t0).toBeLessThan(200);
+    expect(redosRes.found).toBe(false);
+
+    // 2. Root YAML block scalar with explicit indent indicator round-trips cleanly with jsonToYaml
+    expect(yamlToJson("|2\n  hello\n  world")).toBe("hello\nworld\n");
+    expect(yamlToJson(jsonToYaml("  indented\nplain"))).toBe("  indented\nplain");
+
+    // 3. Pangu does not hijack [tag][label](url) as a reference link or corrupt its URL
+    expect(formatPanguSpacing("标签[重要][查看文档v2](docs/中文v2.md)", true).text).toBe(
+      "标签[重要][查看文档 v2](docs/中文v2.md)",
+    );
+
+    // 4. Indented $$ inside 4-space code block never enables inBlockMath; multi-span $$a$$ ... $$b$$ works
+    const indentedMathDoc = "Example:\n\n    $$\n    x = 1\n\nSee [[Doc]] and [guide](guide.md)";
+    expect(preprocessWikiLinks(indentedMathDoc)).toContain("[Doc](folio-wikilink://Doc)");
+    expect(extractMarkdownLinksAndImages(indentedMathDoc).map((r) => r.target)).toEqual([
+      "Doc",
+      "guide.md",
+    ]);
+    expect(preprocessWikiLinks("$$a$$ and [[Doc]] and $$b$$")).toBe(
+      "$$a$$ and [Doc](folio-wikilink://Doc) and $$b$$",
+    );
+    expect(extractMarkdownLinksAndImages("$$a$$ [guide](guide.md) $$b$$").map((r) => r.target)).toEqual([
+      "guide.md",
+    ]);
+
+    // 5. buildJsonTableModel dict branch uses own-property lookup for Object.prototype keys
+    const dictProto = { row1: { constructor: 42, title: "a" }, row2: { title: "b" } };
+    const [dictSrc] = discoverJsonTables(dictProto);
+    const dictModel = buildJsonTableModel(dictProto, dictSrc);
+    expect(dictModel.columns.find((c) => c.field === "constructor")?.inferredType).toBe("number");
+
+    // 6. Spaced thematic breaks (- - -, * * *) do not masquerade as list items before 4-space indented code
+    expect(preprocessWikiLinks("- - -\n\n    [[NotWiki]]")).toBe("- - -\n\n    [[NotWiki]]");
+    expect(extractMarkdownLinksAndImages("* * *\n\n    [fake](missing.md)")).toEqual([]);
+    expect(toggleTaskListCheckbox("- - -\n\n    - [ ] code", 0)).toBe("- - -\n\n    - [ ] code");
+
+    // 7. stripMarkdownHeadingInline handles nested emphasis and _snake_case_ cleanly
+    expect(stripMarkdownHeadingInline("**bold *italic***")).toBe("bold italic");
+    expect(stripMarkdownHeadingInline("*italic **bold***")).toBe("italic bold");
+    expect(stripMarkdownHeadingInline("__bold _italic___")).toBe("bold italic");
+    expect(stripMarkdownHeadingInline("_foo_bar_")).toBe("foo_bar");
+
+    // 8. extractMarkdownLinksAndImages extracts nested images inside link labels with text or multiple badges
+    const badgeWithText = extractMarkdownLinksAndImages("[![logo](logo.png) Home](https://example.com)");
+    expect(badgeWithText.map((r) => `${r.kind}:${r.target}`)).toEqual([
+      "image:logo.png",
+      "link:https://example.com",
+    ]);
+    const multiBadges = extractMarkdownLinksAndImages(
+      "[![a](a.png) and ![b](b.png)](https://example.com)",
+    );
+    expect(multiBadges.map((r) => `${r.kind}:${r.target}`)).toEqual([
+      "image:a.png",
+      "image:b.png",
+      "link:https://example.com",
+    ]);
+
+    // 9. mapCsvPhysicalLineToRowIndex ignores unquoted mid-field quotes (e.g. 24" monitor)
+    const inchCsv = 'id,name,price\n1,24" monitor,100\n2,keyboard,50\n3,mouse,25';
+    expect(mapCsvPhysicalLineToRowIndex(inchCsv, 3, true, ",")).toBe(1);
+    expect(mapCsvPhysicalLineToRowIndex(inchCsv, 4, true, ",")).toBe(2);
+
+    // 10. Find-in-Selection, replaceAllInRange, and replaceSingleOccurrence stay in strict parity
+    const parityPlain = findAllMatchesInText("aaa", "aa", {}, 2000, { from: 1, to: 3 });
+    const parityPlainRep = replaceAllInRange("aaa", 1, 3, "aa", "B");
+    expect(parityPlain.matches.length).toBe(parityPlainRep.count);
+
+    const parityRegex = findAllMatchesInText("foobar foo", "(\\w+)", { regex: true }, 2000, {
+      from: 3,
+      to: 10,
+    });
+    const parityRegexRep = replaceAllInRange("foobar foo", 3, 10, "(\\w+)", "[$1]", {
+      regex: true,
+    });
+    expect(parityRegex.matches.length).toBe(1);
+    expect(parityRegexRep.count).toBe(1);
+    expect(parityRegexRep.content).toBe("foobar [foo]");
+    expect(
+      replaceSingleOccurrence("foobar foo", "(\\w+)", parityRegex.matches[0], "[$1]", {
+        regex: true,
+      }),
+    ).toBe("foobar [foo]");
+
+    // 11. transformTextCase("camel") preserves all-caps alphanumeric acronyms and ISO-8601 timestamps
+    expect(transformTextCase("B2B P2P H2O W3C I18N K8S 2026-12-13T120000Z UserProfile", "camel")).toBe(
+      "B2B P2P H2O W3C I18N K8S 2026-12-13T120000Z userProfile",
+    );
+
+    // 12. Excel duration formatting never emits "-00:00:00" for tiny negative serials
+    const negZeroDurXlsx = zipSync({
+      "xl/workbook.xml": strToU8(
+        '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Dur" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      ),
+      "xl/styles.xml": strToU8(
+        '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="46"/></cellXfs></styleSheet>',
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"><c r="A1" t="inlineStr"><is><t>d</t></is></c></row>' +
+          '<row r="2"><c r="A2" s="1"><v>-0.000001</v></c></row>' +
+          "</sheetData></worksheet>",
+      ),
+    });
+    expect(parseXlsxBase64(bytesToB64(negZeroDurXlsx)).sheets[0].csv.split("\n")[1]).toBe("00:00:00");
+
+    // 13. Pass-2 confirmation hardening: heading intraword __ / spaced **, root YAML ... markers, escaped \$
+    expect(stripMarkdownHeadingInline("foo__bar__baz")).toBe("foo__bar__baz");
+    expect(stripMarkdownHeadingInline("_foo__bar_")).toBe("foo__bar");
+    expect(stripMarkdownHeadingInline("a ** b ** c")).toBe("a ** b ** c");
+    expect(stripMarkdownHeadingInline("a __ b __ c")).toBe("a __ b __ c");
+    expect(stripMarkdownHeadingInline("a***b")).toBe("a***b");
+    expect(stripMarkdownHeadingInline("___")).toBe("___");
+    expect(stripMarkdownHeadingInline("***a* b**")).toBe("a b");
+    expect(stripMarkdownHeadingInline("🔥_Title_🔥")).toBe("🔥Title🔥");
+    expect(stripMarkdownHeadingInline("🚀__Launch__")).toBe("🚀Launch");
+    expect(stripMarkdownHeadingInline("`code`_em_")).toBe("codeem");
+    expect(stripMarkdownHeadingInline("a*`code`*b")).toBe("a*code*b");
+
+    expect(yamlToJson("---\n|\nhello\nworld\n...")).toBe("hello\nworld\n");
+    expect(yamlToJson("---\n|-\nline1\nline2\n...\n# trailing comment")).toBe("line1\nline2");
+    expect(yamlToJson("|\nhello\n...\t# end\nworld")).toBe("hello\n");
+    expect(yamlToJson("---\n|\n...")).toBe("");
+    expect(yamlToJson("note: |\n  ---\n  ...")).toEqual({ note: "---\n...\n" });
+
+    expect(preprocessWikiLinks("Price is $5 and [[Guide]] costs \\$10")).toBe(
+      "Price is $5 and [Guide](folio-wikilink://Guide) costs \\$10",
+    );
+    expect(
+      extractMarkdownLinksAndImages("Price is $5 and [[Guide]] costs \\$10").map((r) => r.target),
+    ).toEqual(["Guide"]);
+    expect(preprocessWikiLinks("$a\\\\$ and [[Guide]]")).toBe(
+      "$a\\\\$ and [Guide](folio-wikilink://Guide)",
+    );
+  });
+
+  it("hardens Round-7 Scope A & B: missingOnDisk dirty state, __proto__ safety, JSONPath/YAML/Schema/Godot fixes", () => {
+    // A: missingOnDisk marks tab dirty even when content === savedContent
+    const deletedTab: OpenTab = {
+      node: { name: "gone.md", path: "D:\\ws\\gone.md", is_dir: false, extension: "md" },
+      content: "keep",
+      savedContent: "keep",
+      missingOnDisk: true,
+      viewMode: "split",
+      jsonViewMode: "code",
+      csvViewMode: "table",
+      csvHasHeader: true,
+    };
+    expect(isTabDirty(deletedTab)).toBe(true);
+
+    // B1: "__proto__" own-property safety across JSON tools, YAML, query string, reverse schema & CSV->JSON
+    const protoJson = '{"b":1,"__proto__":{"polluted":true},"a":2}';
+    const sortedProto = transformJson(protoJson, "sortKeys");
+    expect(sortedProto).toContain('"__proto__"');
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    const setProto = setJsonValueAtPath(JSON.parse('{"x":1}'), ["__proto__"], { safe: 1 }) as Record<
+      string,
+      unknown
+    >;
+    expect(Object.prototype.hasOwnProperty.call(setProto, "__proto__")).toBe(true);
+    expect(({} as Record<string, unknown>).safe).toBeUndefined();
+
+    const addedProto = addJsonObjectField({}, [], "__proto__", "v").nextRoot as Record<
+      string,
+      unknown
+    >;
+    expect(Object.prototype.hasOwnProperty.call(addedProto, "__proto__")).toBe(true);
+
+    const renamedProto = renameJsonKeyAtPath({ old: 1 }, [], "old", "__proto__").nextRoot as Record<
+      string,
+      unknown
+    >;
+    expect(Object.prototype.hasOwnProperty.call(renamedProto, "__proto__")).toBe(true);
+
+    const delProto = deleteJsonNodeAtPath(
+      Object.defineProperty({ keep: 1 }, "__proto__", {
+        value: 2,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      }),
+      ["__proto__"],
+    ) as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(delProto, "__proto__")).toBe(false);
+    expect(delProto.keep).toBe(1);
+
+    const dupProto = duplicateJsonNodeAtPath(
+      Object.defineProperty({ a: 1 }, "__proto__", {
+        value: 9,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      }),
+      [],
+      "a",
+    ).nextRoot as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(dupProto, "__proto__")).toBe(true);
+
+    const yamlProto = yamlToJson("__proto__:\n  admin: true\nname: ok") as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(yamlProto, "__proto__")).toBe(true);
+    expect(({} as Record<string, unknown>).admin).toBeUndefined();
+
+    const qsProto = queryStringToJson("__proto__=yes&a=1");
+    expect(Object.prototype.hasOwnProperty.call(qsProto, "__proto__")).toBe(true);
+
+    const revProto = JSON.parse(
+      generateJsonSchemaFromSample([
+        Object.defineProperty({ ok: 1 }, "__proto__", {
+          value: "x",
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        }),
+      ]),
+    );
+    expect(revProto.items.properties).toHaveProperty("__proto__");
+
+    // B2: detectJsonDialect does not misclassify broken multiline JSON container as JSONL
+    expect(detectJsonDialect("broken.json", '[\n  {"a": 1}\n  {"b": 2}\n]')).toBe("json");
+    expect(detectJsonDialect("broken.json", '{\n  "a": 1\n  "b": 2\n}')).toBe("json");
+    expect(detectJsonDialect("stream.json", '{"a": 1}\n{"b": 2}')).toBe("jsonl");
+
+    // B3: generateSqlDdlFromJson throws cleanly on 0-column objects
+    expect(() => generateSqlDdlFromJson([{}], { tableName: "empty_tbl" })).toThrow();
+
+    // B4-B6: JSONPath scientific filter, $ prefix in isMultiMatchJsonPath, and 150k array without stack overflow
+    expect(evaluateJsonPath([{ v: 500 }, { v: 1500 }], "$[?(@.v > 1e3)]").value).toEqual([
+      { v: 1500 },
+    ]);
+    expect(isMultiMatchJsonPath("items[*]")).toBe(false);
+    expect(isMultiMatchJsonPath("$[*]")).toBe(true);
+    const bigArr = Array.from({ length: 150_000 }, (_, i) => i);
+    const bigRes = evaluateJsonPath(bigArr, "$[*]");
+    expect(bigRes.found).toBe(true);
+    expect(bigRes.matchCount).toBe(150_000);
+
+    // B7-B10: YAML comment with colon, control-char multiline roundtrip, folded scalar blank lines, nested `- - a`
+    expect(yamlToJson("- hello # note: keep\n- world")).toEqual(["hello", "world"]);
+    expect(yamlToJson(jsonToYaml("a\x01b\nc"))).toBe("a\x01b\nc");
+    expect(yamlToJson("text: >\n  para1\n\n  para2\n")).toEqual({ text: "para1\npara2\n" });
+    expect(yamlToJson("text: >\n  para1\n\n\n  para2\n")).toEqual({ text: "para1\n\npara2\n" });
+    expect(yamlToJson("text: |\n  a\n    \n  b\n")).toEqual({ text: "a\n  \nb\n" });
+    expect(yamlToJson("- - a\n  - b\n- - c")).toEqual([["a", "b"], ["c"]]);
+
+    // B11-B16: JSON Schema empty key pointer, cyclic $ref + siblings, oneOf->allOf, exact multipleOf, cursor context, key escaping
+    const emptyKeySchema: JsonSchemaObject = {
+      type: "object",
+      properties: { "": { type: "number" } },
+    };
+    const emptyKeyDoc = '{"": "bad"}';
+    const emptyKeyIssues = validateJsonAgainstSchema(
+      emptyKeyDoc,
+      JSON.parse(emptyKeyDoc),
+      emptyKeySchema,
+    );
+    expect(emptyKeyIssues[0]?.jsonPath).toBe('$[""]');
+
+    const cyclicSchema: JsonSchemaObject = {
+      $defs: {
+        node: {
+          type: "object",
+          properties: {
+            name: { $ref: "#/$defs/nameStr", minLength: 5 },
+            next: { $ref: "#/$defs/node" },
+          },
+        },
+        nameStr: { type: "string" },
+      },
+      $ref: "#/$defs/node",
+    };
+    const cyclicDoc = '{"name": "hi", "next": {"name": "ok"}}';
+    const cyclicIssues = validateJsonAgainstSchema(
+      cyclicDoc,
+      JSON.parse(cyclicDoc),
+      cyclicSchema,
+    );
+    expect(cyclicIssues.length).toBe(2);
+
+    const decimalSchema: JsonSchemaObject = {
+      type: "object",
+      properties: {
+        a: { type: "number", multipleOf: 0.1 },
+        b: { type: "number", multipleOf: 0.01 },
+      },
+    };
+    const decOkDoc = '{"a": 0.3, "b": 1.15}';
+    const decBadDoc = '{"a": 0.35, "b": 1.155}';
+    expect(validateJsonAgainstSchema(decOkDoc, JSON.parse(decOkDoc), decimalSchema)).toEqual([]);
+    expect(validateJsonAgainstSchema(decBadDoc, JSON.parse(decBadDoc), decimalSchema).length).toBe(2);
+
+    const compSchema: JsonSchemaObject = {
+      oneOf: [
+        {
+          allOf: [
+            { properties: { 'k"quote': { type: "string" } } },
+            { properties: { ok: { type: "boolean" } } },
+          ],
+        },
+      ],
+    };
+    expect(getJsonSchemaCompletions('{"ok": true ', 12, compSchema)).toBeNull();
+    expect(getJsonSchemaCompletions('{"ok" ', 6, compSchema)).toBeNull();
+    const keyComp = getJsonSchemaCompletions('{"', 2, compSchema);
+    const quoteItem = keyComp?.items.find((i) => i.label === 'k"quote');
+    expect(quoteItem?.insertText).toBe('k\\"quote');
+    expect(loadStoredSchemaBinding("toString")).toBeNull();
+    expect(loadStoredSchemaBinding("__proto__")).toBeNull();
+
+    // B17-B18: Godot localization prototype column names & case-insensitive playthrough step
+    const protoLoc = buildLocalizationIndex([
+      { path: "loc.csv", name: "loc.csv", content: "keys,toString,__proto__,en\nHELLO,ts,pr,Hi" },
+    ]);
+    expect(protoLoc.entries.get("HELLO")?.translations.toString).toBe("ts");
+    expect(protoLoc.entries.get("HELLO")?.translations.en).toBe("Hi");
+    const step = extractPlaythroughStep(
+      {
+        id: "node_1",
+        path: "$.nodes.node_1",
+        pathSegments: ["nodes", "node_1"],
+        value: { Speaker: "Hero", Text: "HELLO", next_node: "node_2" },
+      },
+      protoLoc,
+      "en",
+    );
+    expect(step.speaker).toBe("Hero");
+    expect(step.lines[0]?.text).toBe("Hi");
+    expect(step.nextId).toBe("node_2");
+  });
+
+  it("hardens Round-7 Scope C: CSV cell offset map, Excel 1904/CJK/URI, Unicode search, Log/Config & CSV Workbench", () => {
+    // C2: mapCsvOffsetToCell locates exact (rowIndex, colIndex) across multiline quoted cells
+    const multiCsv = 'id,note,tag\n1,"line1\nmatch_here",ok\n2,plain,second_match';
+    const firstHit = multiCsv.indexOf("match_here");
+    expect(mapCsvOffsetToCell(multiCsv, firstHit, true, ",")).toEqual({ rowIndex: 0, colIndex: 1 });
+    const secondHit = multiCsv.indexOf("second_match");
+    expect(mapCsvOffsetToCell(multiCsv, secondHit, true, ",")).toEqual({ rowIndex: 1, colIndex: 2 });
+    expect(mapCsvOffsetToCell(multiCsv, 3, true, ",")).toEqual({ rowIndex: -1, colIndex: 1 });
+
+    // C4, C5, C17: Excel date1904, 1900 pre-March-1 serials, CJK numFmtId=31, non-temporal Standard/0.0s, URI target, ns0:id, 1-col trailing blank
+    const xlsx1904 = zipSync({
+      "xl/workbook.xml": strToU8(
+        '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:ns0="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="1"/><sheets><sheet name="Mac" sheetId="1" ns0:id="rId1"/></sheets></workbook>',
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet%201.xml"/></Relationships>',
+      ),
+      "xl/styles.xml": strToU8(
+        '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="Standard"/><numFmt numFmtId="165" formatCode="0.0s"/></numFmts><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="31"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs></styleSheet>',
+      ),
+      "xl/worksheets/sheet 1.xml": strToU8(
+        '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"><c r="A1" t="inlineStr"><is><t>d</t></is></c><c r="B1" t="inlineStr"><is><t>std</t></is></c><c r="C1" t="inlineStr"><is><t>sec</t></is></c></row>' +
+          '<row r="2"><c r="A2" s="1"><v>1</v></c><c r="B2" s="2"><v>42</v></c><c r="C2" s="3"><v>1.5</v></c></row>' +
+          "</sheetData></worksheet>",
+      ),
+    });
+    const parsed1904 = parseXlsxBase64(bytesToB64(xlsx1904));
+    expect(parsed1904.sheets[0].csv.split(/\r?\n/)[1]).toBe("1904-01-02,42,1.5");
+
+    const xlsx1900Early = zipSync({
+      "xl/workbook.xml": strToU8(
+        '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Early" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      ),
+      "xl/styles.xml": strToU8(
+        '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"><c r="A1" s="1"><v>1</v></c></row>' +
+          '<row r="2"><c r="A2" s="1"><v>59</v></c></row>' +
+          '<row r="3"><c r="A3" s="1"><v>61</v></c></row>' +
+          '<row r="4"><c r="A4" t="inlineStr"><is><t></t></is></c></row>' +
+          "</sheetData></worksheet>",
+      ),
+    });
+    const parsedEarly = parseXlsxBase64(bytesToB64(xlsx1900Early));
+    const earlyRows = parseCsvTable(parsedEarly.sheets[0].csv, false, "zh-CN").rows;
+    expect(earlyRows.map((r) => r.column_0)).toEqual(["1900-01-01", "1900-02-28", "1900-03-01", ""]);
+
+    // C6, C9, C10: Unicode whole-word, whitespace-only search, named capture $<name>, zero-length snippet
+    expect(findAllMatchesInText("欢迎中文测试 中文 结束", "中文", { wholeWord: true }).matches.length).toBe(1);
+    expect(findAllMatchesInText("a  b  c", "  ").matches.length).toBe(2);
+    const namedRep = replaceAllInText("foo=123", "(?<k>\\w+)=(?<v>\\d+)", "$<v>:$<k>", { regex: true });
+    expect(namedRep.content).toBe("123:foo");
+    const longSnippet = buildCenteredSnippet(`${"x".repeat(160)} TARGET`, "^|TARGET", { regex: true }, 60);
+    expect(longSnippet.snippet).toContain("TARGET");
+
+    // C13, C14, C18: structured lowercase log levels, collapsed stack search match, even-backslash unicode, config parsing
+    const logs = analyzeLogLines(
+      '{"level":"error","msg":"boom"}\nerror_handler initialized ok\nlevel=warn slow',
+      { levels: new Set(), query: "", excludeQuery: "", collapseStacks: false },
+    );
+    expect(logs.items[0].severity).toBe("error");
+    expect(logs.items[1].severity).toBe("other");
+    expect(logs.items[2].severity).toBe("warn");
+
+    const stackDoc = [
+      "2026-01-01 ERROR Crash",
+      "    at foo.Bar.topFrame(Bar.java:10)",
+      "    at foo.Bar.deepFrame(Bar.java:42)",
+    ].join("\n");
+    const stackRes = analyzeLogLines(stackDoc, {
+      levels: new Set(),
+      query: "deepFrame",
+      excludeQuery: "",
+      contextLines: 2,
+      collapseStacks: true,
+    });
+    const stackGroup = stackRes.items.find((item) => item.kind === "stack-group");
+    expect(stackGroup).toBeDefined();
+    expect(stackGroup?.isMatch).toBe(true);
+    expect(stackGroup?.isContext).toBe(false);
+
+    expect(decodeUnicodeEscapes("\\\\u0041 and \\u0042")).toBe("\\\\u0041 and B");
+
+    const cfg = parseKeyValueConfig(
+      '[database] # prod\nurl = "jdbc:mysql://host#1/db" # inline\nplain = a:b',
+    );
+    expect(cfg[0].name).toBe("database");
+    expect(cfg[0].entries[0].key).toBe("url");
+    expect(cfg[0].entries[0].rawValue).toBe("jdbc:mysql://host#1/db");
+    expect(cfg[0].entries[1].key).toBe("plain");
+    expect(cfg[0].entries[1].rawValue).toBe("a:b");
+
+    // C7, C15, C16, C19: placeholder multiset & escapes, fillEmptyOnly no-op, __proto__ JSON export, \\| MD escape, strict GroupBy numeric
+    expect(extractPlaceholders("{{literal}} 100%% %s and %s")).toEqual(["%s", "%s"]);
+    const locTbl = parseCsvTable("keys,en,zh\nK1,%s to %s,%s", true, "zh-CN");
+    const qa = analyzeLocalizationCsv(locTbl, {
+      keyColKey: "column_0",
+      baseLangKey: "column_1",
+      langColKeys: ["column_1", "column_2"],
+    });
+    expect(qa.placeholderErrorCount).toBe(1);
+
+    const emptyFill = batchReplaceCsvCells(parseCsvTable("a\n\n", true, "zh-CN"), {
+      colKey: "__ALL__",
+      find: "",
+      replace: "",
+      fillEmptyOnly: true,
+    });
+    expect(emptyFill.replacedCount).toBe(0);
+
+    const protoCsv = parseCsvTable("__proto__,val\n__proto__,1", true, "zh-CN");
+    expect(exportCsvToJson(protoCsv, protoCsv.rows, { mode: "array" })).toContain('"__proto__"');
+    expect(exportCsvToJson(protoCsv, protoCsv.rows, { mode: "dict" })).toContain('"__proto__"');
+
+    const pipeCsv = parseCsvTable("expr\na\\|b", true, "zh-CN");
+    expect(exportCsvToMarkdownTable(pipeCsv, pipeCsv.rows)).toContain("a\\\\\\|b");
+
+    const grpTbl = parseCsvTable(
+      "cat,val\nA,0x10\nA,-1234567890123456\nA,\"1,2\"\nA,\"1,234.50\"",
+      true,
+      "zh-CN",
+    );
+    const grp = computeCsvGroupBy(grpTbl.rows, "column_0", "column_1");
+    expect(grp[0].numericCount).toBe(1);
+    expect(grp[0].sum).toBe(1234.5);
+  });
+
+  it("hardens Round-7 Scope D: strict frontmatter, exact backticks, Pangu, Health Audit, Tasks, Backlinks & Math tables", () => {
+    // D1: Leading horizontal rule with prose/tasks is NOT swallowed as YAML frontmatter
+    const fakeFm = "---\nNote: body text\n\n- [ ] Hidden task\n---\nAfter";
+    expect(extractFrontmatter(fakeFm)).toBeNull();
+    expect(findFrontmatterEndLine(fakeFm.split("\n"))).toBe(0);
+    expect(toggleTaskListCheckbox(fakeFm, 0)).toContain("- [x] Hidden task");
+
+    const urlRule = "---\nhttps://example.com\n---";
+    expect(extractFrontmatter(urlRule)).toBeNull();
+    expect(findFrontmatterEndLine(urlRule.split("\n"))).toBe(0);
+
+    const validFm = "---\ntitle: Guide\ntags:\n  - md\ndesc: |\n  line1\n---\n# Body";
+    const parsedFm = extractFrontmatter(validFm);
+    expect(parsedFm?.entries.map((e) => e.key)).toEqual(["title", "tags", "desc"]);
+    expect(findFrontmatterEndLine(validFm.split("\n"))).toBe(7);
+
+    // D2 & D3: Pangu indented code, inline $$...$$, escaped \$, balanced [...] in label, exact-N backticks, blockquote/list fences
+    expect(formatPanguSpacing("Intro:\n\n    const 中文1 = 2;\n\n正文v2").text).toBe(
+      "Intro:\n\n    const 中文1 = 2;\n\n正文 v2",
+    );
+    expect(formatPanguSpacing("$$a+b$$中文v2$$c+d$$").text).toBe("$$a+b$$中文 v2$$c+d$$");
+    expect(formatPanguSpacing("价格$a\\$中文1$结束v2").text).toBe("价格$a\\$中文1$结束 v2");
+    expect(formatPanguSpacing("[项目[v2]文档](./文档v2.md)").text).toBe(
+      "[项目[v2]文档](./文档v2.md)",
+    );
+    expect(formatPanguSpacing("``中文`测试`v2``正文v3").text).toBe("``中文`测试`v2``正文 v3");
+    expect(formatPanguSpacing("> ```\n> 中文v1\n> ```\n中文v2").text).toBe(
+      "> ```\n> 中文v1\n> ```\n中文 v2",
+    );
+
+    // D3: CommonMark §6.1 exact-N backticks
+    const spans = findInlineCodeSpans("``foo `bar` baz`` and `ok`");
+    expect(spans.map((s) => s.body)).toEqual(["foo `bar` baz", "ok"]);
+    expect(stripMarkdownHeadingInline("Use `` [[Target|Alias]] `x` `` now")).toBe(
+      "Use [[Target|Alias]] `x` now",
+    );
+    expect(preprocessWikiLinks("``[[NotLink]] `x` `` and [[Real]]")).toBe(
+      "``[[NotLink]] `x` `` and [Real](folio-wikilink://Real)",
+    );
+
+    // D4 & D6: Reference-style links/images, inline math masking, // and asset: external URLs, blockquote/list fences
+    const healthDoc = [
+      "Math $f[x](missing.md)$ should not break.",
+      "![logo][brand]",
+      "[Read Guide][g]",
+      "![cdn](//cdn.example.com/a.png)",
+      "![tauri](asset://localhost/b.png)",
+      "> ```md",
+      "> [fake](nope.md)",
+      "> [[Ghost]]",
+      "> ```",
+      "- item",
+      "",
+      "    ```md",
+      "    [fake2](nope2.md)",
+      "    ```",
+      "",
+      "[brand]: ./assets/logo.png",
+      "[g]: ./guide.md",
+    ].join("\n");
+    const extracted = extractMarkdownLinksAndImages(healthDoc);
+    expect(extracted.map((r) => `${r.kind}:${r.target}`)).toEqual([
+      "image:./assets/logo.png",
+      "link:./guide.md",
+      "image://cdn.example.com/a.png",
+      "image:asset://localhost/b.png",
+    ]);
+    const tree: FileNode[] = [
+      { name: "index.md", path: "D:\\ws\\index.md", is_dir: false, extension: "md" },
+      { name: "guide.md", path: "D:\\ws\\guide.md", is_dir: false, extension: "md" },
+    ];
+    const report = auditMarkdownDocumentHealth({
+      doc: healthDoc,
+      docPath: "D:\\ws\\index.md",
+      workspaceRoot: "D:\\ws",
+      workspaceTree: tree,
+      assetsFiles: ["D:\\ws\\assets\\logo.png"],
+    });
+    expect(report.brokenLinks).toEqual([]);
+    expect(report.missingImages).toEqual([]);
+    expect(report.orphanAssets).toEqual([]);
+
+    // D5: Task checkbox toggling skips empty `- [ ]`, blockquote fences, list fences, blockquote indented code, HTML comments
+    const taskDoc = [
+      "- [ ]",
+      "<!--",
+      "- [ ] hidden in comment",
+      "-->",
+      "> ```",
+      "> - [ ] in quote fence",
+      "> ```",
+      ">     - [ ] indented code in quote",
+      "- [ ] Real task",
+    ].join("\n");
+    expect(toggleTaskListCheckbox(taskDoc, 0)).toContain("- [x] Real task");
+    expect(toggleTaskListCheckbox(taskDoc, 0)).toContain("- [ ] hidden in comment");
+    expect(toggleTaskListCheckboxAtLine(taskDoc, 9)).toContain("- [x] Real task");
+
+    // D7 & D10: Plain-text slug matches Markdown heading with code span; tab-indented heading ignored
+    const headingDoc = "## Link `[[Target|Alias]]` syntax\n\t# Not a heading\n## Real";
+    const headings = extractMarkdownHeadingsCore(headingDoc);
+    expect(headings.map((h) => h.text)).toEqual(["Link `[[Target|Alias]]` syntax", "Real"]);
+    const plainAlloc = createSlugAllocator(true);
+    expect(plainAlloc("Link [[Target|Alias]] syntax")).toBe(headings[0].slug);
+    expect(slugifyPlainText("Link [[Target|Alias]] syntax")).toBe(headings[0].slug);
+
+    // D9: findWorkspaceBacklinks aligns with resolveWikiLinkTarget (suffix + same-dir disambiguation)
+    const backDocs = [
+      { path: "D:\\ws\\a\\index.md", name: "index.md", content: "# A" },
+      { path: "D:\\ws\\b\\index.md", name: "index.md", content: "# B" },
+      { path: "D:\\ws\\a\\ref.md", name: "ref.md", content: "See [[index]] and [[docs/guide/setup]]" },
+      { path: "D:\\ws\\docs\\guide\\setup.md", name: "setup.md", content: "# Setup" },
+    ];
+    expect(findWorkspaceBacklinks("D:\\ws\\a\\index.md", "D:\\ws", backDocs).map((h) => h.sourcePath)).toEqual([
+      "D:\\ws\\a\\ref.md",
+    ]);
+    expect(findWorkspaceBacklinks("D:\\ws\\b\\index.md", "D:\\ws", backDocs)).toEqual([]);
+    expect(
+      findWorkspaceBacklinks("D:\\ws\\docs\\guide\\setup.md", "D:\\ws", [
+        ...backDocs,
+        { path: "D:\\ws\\notes.md", name: "notes.md", content: "See [[guide/setup]]" },
+      ]).map((h) => h.sourcePath),
+    ).toEqual(["D:\\ws\\a\\ref.md", "D:\\ws\\notes.md"]);
+
+    // D11: indentMarkdownLines & toggleMarkdownLinePrefix never invert selection
+    const outdented = indentMarkdownLines("hello\n    world", 5, 6, true, 2);
+    expect(outdented.selectionStart).toBeLessThanOrEqual(outdented.selectionEnd);
+    const untoggled = toggleMarkdownLinePrefix("> a\n> b", 3, 4, "> ");
+    expect(untoggled.selectionStart).toBeLessThanOrEqual(untoggled.selectionEnd);
+
+    // D12: findMarkdownTableAtOffset & formatAllMarkdownTables skip $$ display math blocks
+    const mathTableDoc = "$$\n|x|\n---\n$$";
+    expect(findMarkdownTableAtOffset(mathTableDoc, 4)).toBeNull();
+    expect(formatAllMarkdownTables(mathTableDoc)).toEqual({ text: mathTableDoc, formattedCount: 0 });
+  });
+
+  it("hardens Round-7 self-audit pass: surrogate search loops, YAML/Schema edges, Excel/Log/Config/CSV CR, Pangu & CommonMark", () => {
+    // Scope C1: Zero-length regex + wholeWord (/u) on UTF-16 surrogate pairs terminates cleanly without infinite loop
+    expect(replaceAllInText("😀 hello", "^", "> ", { regex: true, wholeWord: true }).content).toBe(
+      "> 😀 hello",
+    );
+    expect(
+      findAllMatchesInText("😀 hello", "^", { regex: true, wholeWord: true }).matches.length,
+    ).toBe(1);
+    expect(
+      findAllMatchesInText("😀 hello", "^", { regex: true, wholeWord: true }, 2000, {
+        from: 3,
+        to: 8,
+      }).matches,
+    ).toEqual([]);
+    expect(
+      replaceAllInRange("😀 hello", 3, 8, "^", "> ", { regex: true, wholeWord: true }).count,
+    ).toBe(0);
+    expect(
+      replaceSingleOccurrence(
+        "😀 hello",
+        "^|hello",
+        { index: 0, line: 1, column: 4, start: 3, end: 8, text: "hello" },
+        "hi",
+        { regex: true, wholeWord: true },
+      ),
+    ).toBe("😀 hi");
+    expect(
+      splitHighlightSegments("😀 hello", "^|hello", { regex: true, wholeWord: true }).some(
+        (s) => s.match && s.text === "hello",
+      ),
+    ).toBe(true);
+    expect(
+      buildCenteredSnippet(`😀 ${"x".repeat(120)} TARGET`, "^|TARGET", {
+        regex: true,
+        wholeWord: true,
+      }, 60).snippet,
+    ).toContain("TARGET");
+
+    // Scope C2 & C3: Log severity excludes lowercase *_error: keys; KV config preserves colon-separated URLs & Base64 with '='
+    expect(classifyLogLine("2026-01-01 INFO healthcheck last_error: none").severity).toBe("info");
+    expect(classifyLogLine("2026-01-01 DEBUG config ignore_exception: true").severity).toBe("debug");
+    expect(classifyLogLine("java.lang.NullPointerException: boom").severity).toBe("error");
+    const colonCfg = parseKeyValueConfig(
+      "callback.url: https://example.com/auth?foo=1&bar=2\ntoken: dGVzdA==\nns:key = val",
+    );
+    expect(colonCfg[0].entries[0]).toMatchObject({
+      key: "callback.url",
+      rawValue: "https://example.com/auth?foo=1&bar=2",
+    });
+    expect(colonCfg[0].entries[1]).toMatchObject({ key: "token", rawValue: "dGVzdA==" });
+    expect(colonCfg[0].entries[2]).toMatchObject({ key: "ns:key", rawValue: "val" });
+
+    // Scope C4: Excel CJK time numFmtId 32/33, time 45/47, and quoted-token spacing mm"分"ss"秒" / mmss.0
+    const excelEdge = zipSync({
+      "xl/workbook.xml": strToU8(
+        '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="T" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      ),
+      "xl/styles.xml": strToU8(
+        '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+          '<numFmts count="2"><numFmt numFmtId="164" formatCode="mm&quot;分&quot;ss&quot;秒&quot;"/><numFmt numFmtId="165" formatCode="mmss.0"/></numFmts>' +
+          '<cellXfs count="5"><xf numFmtId="0"/><xf numFmtId="32"/><xf numFmtId="45"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs></styleSheet>',
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"><c r="A1" s="1"><v>0.5</v></c><c r="B1" s="2"><v>45658.5</v></c><c r="C1" s="3"><v>0.5</v></c><c r="D1" s="4"><v>0.25</v></c></row>' +
+          "</sheetData></worksheet>",
+      ),
+    });
+    expect(parseXlsxBase64(bytesToB64(excelEdge)).sheets[0].csv).toBe(
+      "12:00:00,12:00:00,12:00:00,06:00:00",
+    );
+
+    // Scope C5: Standalone CR (\r) CSV line breaks
+    const crCsv = "h1,h2\r1,2\r3,4";
+    expect(mapCsvOffsetToCell(crCsv, 6, true, ",")).toEqual({ rowIndex: 0, colIndex: 0 });
+    expect(mapCsvOffsetToCell(crCsv, 10, true, ",")).toEqual({ rowIndex: 1, colIndex: 0 });
+    expect(mapCsvPhysicalLineToRowIndex(crCsv, 2, true, ",")).toBe(0);
+
+    // Scope B1-B3: YAML leading blank lines in folded scalar, empty block scalar blank lines, flow colon plain keys
+    expect(yamlToJson("a: >\n\n  foo")).toEqual({ a: "\nfoo\n" });
+    expect(yamlToJson("a: >\n\n\n  foo")).toEqual({ a: "\n\nfoo\n" });
+    expect(yamlToJson("a: |\n    \nb: 1")).toEqual({ a: "", b: 1 });
+    expect(yamlToJson("{foo:bar: 1}")).toEqual({ "foo:bar": 1 });
+    expect(yamlToJson("{10:30: meeting}")).toEqual({ "10:30": "meeting" });
+
+    // Scope B4-B7: Schema hover across $ref + sibling overrides, exact BigInt multipleOf extreme shifts, non-pointer #anchor, invalid escape before $schema
+    const hoverSchema: JsonSchemaObject = {
+      $defs: {
+        Port: { title: "TCP Port", type: "integer", enum: [80, 443, 8080], default: 8080 },
+      },
+      type: "object",
+      properties: {
+        port: { $ref: "#/$defs/Port", description: "Server port" },
+        port2: { $ref: "#/$defs/Port", default: 443 },
+      },
+    };
+    const h1 = getJsonSchemaHover('{"port": 80}', 2, hoverSchema);
+    expect(h1?.title).toBe("TCP Port");
+    expect(h1?.description).toBe("Server port");
+    expect(h1?.typeLabel).toBe("enum (3)");
+    expect(h1?.enumValues).toEqual(["80", "443", "8080"]);
+    expect(h1?.defaultValue).toBe("8080");
+    expect(getJsonSchemaHover('{"port2": 80}', 2, hoverSchema)?.defaultValue).toBe("443");
+
+    expect(
+      validateJsonAgainstSchema("1e-201", 1e-201, { type: "number", multipleOf: 1e200 }).length,
+    ).toBe(1);
+    expect(
+      validateJsonAgainstSchema("1e201", 1e201, { type: "number", multipleOf: 1e-200 }),
+    ).toEqual([]);
+    expect(
+      validateJsonAgainstSchema('"hello"', "hello", {
+        y: { type: "number" },
+        $ref: "#xy",
+      } as unknown as JsonSchemaObject),
+    ).toEqual([]);
+    expect(
+      extractDeclaredSchemaRef('{"path": "C:\\Users\\name", "$schema": "./config.schema.json"}'),
+    ).toBe("./config.schema.json");
+
+    // Scope D1: Linear-time GFM task regex (no ReDoS)
+    const tTask0 = Date.now();
+    toggleTaskListCheckboxAtLine(`${">  ".repeat(40)}x`, 1);
+    expect(Date.now() - tTask0).toBeLessThan(50);
+
+    // Scope D2: Pangu protects nested inline/ref image paths & WikiLink vs [[tag]](url)
+    expect(formatPanguSpacing("[![中文v2](./图标v2.png)][ref]").text).toBe(
+      "[![中文 v2](./图标v2.png)][ref]",
+    );
+    expect(formatPanguSpacing("[前缀 ![中文v2](./图标v2.png)](./页面v2.md)").text).toBe(
+      "[前缀 ![中文 v2](./图标v2.png)](./页面v2.md)",
+    );
+    expect(formatPanguSpacing("[![中文v2][图标v2]](https://example.com)").text).toBe(
+      "[![中文 v2][图标v2]](https://example.com)",
+    );
+    expect(formatPanguSpacing("[![中文v2][]](https://example.com)").text).toBe(
+      "[![中文v2][]](https://example.com)",
+    );
+    expect(formatPanguSpacing("[[tag]](./文档v2.md)").text).toBe("[[tag]](./文档v2.md)");
+
+    // Scope D3: CRLF frontmatter & code span inside [[...]] never leak sentinel
+    expect(preprocessWikiLinks("---\r\ntitle: [[MyNote]]\r\n---\r\nSee [[Real]]\r\n")).toBe(
+      "---\r\ntitle: [[MyNote]]\r\n---\r\nSee [Real](folio-wikilink://Real)\r\n",
+    );
+    expect(preprocessWikiLinks("See [[`API`]] and [[foo `bar`]]")).toBe(
+      "See [[`API`]] and [[foo `bar`]]",
+    );
+
+    // Scope D4: Anchored ref-def doesn't swallow prose; nested images/HTML <img> in ref/unresolved links preserved
+    expect(
+      extractMarkdownLinksAndImages(
+        "[Note]: Please read [Guide](guide.md) and ![Img](./a.png)\n\nSee [Note] above.",
+      ).map((r) => `${r.kind}:${r.target}`),
+    ).toEqual(["link:guide.md", "image:./a.png"]);
+    expect(
+      extractMarkdownLinksAndImages("[![Logo](./logo.png)][home]\n\n[home]: ./README.md").map(
+        (r) => `${r.kind}:${r.target}`,
+      ),
+    ).toEqual(["image:./logo.png", "link:./README.md"]);
+    expect(
+      extractMarkdownLinksAndImages("[![Logo](./logo.png)][undef]").map(
+        (r) => `${r.kind}:${r.target}`,
+      ),
+    ).toEqual(["image:./logo.png"]);
+    expect(
+      extractMarkdownLinksAndImages(
+        '[<img src="./logo.png" alt="Logo">](https://example.com)\nSee [<img src="./a.png">] here',
+      ).map((r) => `${r.kind}:${r.target}`),
+    ).toEqual(["image:./logo.png", "link:https://example.com", "image:./a.png"]);
+
+    // Scope D5: Deterministic canonical backlinks tie-breaking even when caller excludes targetPath
+    expect(
+      findWorkspaceBacklinks("D:\\ws\\a\\index.md", "D:\\ws", [
+        { path: "D:\\ws\\b\\index.md", name: "index.md", content: "# B" },
+        { path: "D:\\ws\\c\\note.md", name: "note.md", content: "See [[index]]" },
+      ]).map((h) => h.sourcePath),
+    ).toEqual(["D:\\ws\\c\\note.md"]);
+
+    // Scope D6: List-indented fences preserve list continuation, ignore 2-space body & 8-space nested backticks
+    const listFenceCont =
+      "- item 1\n    ```js\n    code()\n    ```\n    [link](a.md)\n    - [ ] nested task";
+    expect(extractMarkdownLinksAndImages(listFenceCont).map((r) => r.target)).toEqual(["a.md"]);
+    expect(toggleTaskListCheckbox(listFenceCont, 0)).toContain("- [x] nested task");
+    expect(formatPanguSpacing("- item 1\n    ```js\n    code()\n    ```\n    中文123").text).toContain(
+      "    中文 123",
+    );
+    expect(
+      extractMarkdownHeadingsCore("- item 1\n    ```js\n  # not a heading\n    ```"),
+    ).toEqual([]);
+    const nestedFenceInList =
+      "- item 1\n    ```md\n    example:\n        ```\n  # fake heading\n  [fake](a.md)\n  ```\n# Real Heading";
+    expect(extractMarkdownHeadingsCore(nestedFenceInList).map((h) => h.text)).toEqual([
+      "Real Heading",
+    ]);
+    expect(extractMarkdownLinksAndImages(nestedFenceInList)).toEqual([]);
+
+    // Scope D7: Block scalar indented `##`, valid `##` comment, and empty quoted `title: ""` consistency
+    const blockHeadingFm = "---\ntitle: Doc\ndescription: |\n  ## Subheading\n---\n# Body";
+    expect(findFrontmatterEndLine(blockHeadingFm.split("\n"))).toBe(5);
+    expect(extractFrontmatter(blockHeadingFm)?.entries.length).toBe(2);
+    expect(findFrontmatterEndLine(["---", "## Metadata", "title: Hello", "---"])).toBe(4);
+    expect(findFrontmatterEndLine('---\ntitle: ""\n---\n# Hi'.split("\n"))).toBe(0);
+    expect(extractFrontmatter('---\ntitle: ""\n---\n# Hi')).toBeNull();
+
+    // Scope D8: Task HTML comments (inline code `<!--`, `<!-->`, mid-line comment, trailing-space `- [ ] `, multiline continuation)
+    expect(toggleTaskListCheckbox("Use `<!--` syntax\n\n- [ ] Task 1", 0)).toContain("- [x] Task 1");
+    expect(toggleTaskListCheckbox("- [ ] Task 1 <!-- todo:\nmore -->\n- [ ] Task 2", 0)).toContain(
+      "- [x] Task 1",
+    );
+    expect(toggleTaskListCheckbox("<!-->\n- [ ] Task 1", 0)).toContain("- [x] Task 1");
+    expect(toggleTaskListCheckbox("- [ ] \n- [ ] Real", 0)).toBe("- [ ] \n- [x] Real");
+    expect(toggleTaskListCheckboxAtLine("- [ ]\n  continuation\n- [ ] second", 1)).toBe(
+      "- [x]\n  continuation\n- [ ] second",
+    );
+
+    // Scope D9: Pipe-less table with inline $$...$$ & list-indented code fence containing pipe table
+    const mathCellTable = "Formula | Description\n--- | ---\n$$x^2$$ | Square\n$$y^2$$ | Square of y";
+    expect(findMarkdownTableAtOffset(mathCellTable, 0)?.table.rows.length).toBe(2);
+    const fencedTableInList = "- item\n    ```md\n  | A | B |\n  | --- | --- |\n  | 1 | 2 |\n    ```";
+    expect(formatAllMarkdownTables(fencedTableInList).formattedCount).toBe(0);
+
+    // Pass-2 confirmation fixes: ordered list marker width, mid-line <!-- precedence, canonical suffix WikiLink sort
+    expect(
+      formatPanguSpacing('1. item\n\n  Para\n\n    const x = "中文123";').text,
+    ).toBe('1. item\n\n  Para\n\n    const x = "中文123";');
+    expect(
+      toggleTaskListCheckbox("1. item\n\n  Para\n\n    - [ ] CodeTask\n\n- [ ] RealTask", 0),
+    ).toBe("1. item\n\n  Para\n\n    - [ ] CodeTask\n\n- [x] RealTask");
+    expect(
+      extractMarkdownHeadingsCore("100. item\n     ```js\n     code\n   ## Real Heading").map(
+        (h) => h.text,
+      ),
+    ).toEqual(["Real Heading"]);
+    expect(toggleTaskListCheckbox("Note: <!--\n\n- [ ] Task 1", 0)).toBe(
+      "Note: <!--\n\n- [x] Task 1",
+    );
+    expect(toggleTaskListCheckbox("Hello <!-- comment\n- [ ] Task 2\n-->", 0)).toBe(
+      "Hello <!-- comment\n- [x] Task 2\n-->",
+    );
+    const suffixTree: FileNode[] = [
+      { name: "setup.md", path: "D:\\ws\\z\\guide\\setup.md", is_dir: false, extension: "md" },
+      { name: "setup.md", path: "D:\\ws\\a\\guide\\setup.md", is_dir: false, extension: "md" },
+    ];
+    expect(resolveWikiLinkTarget("guide/setup", suffixTree, "D:\\ws\\index.md")?.path).toBe(
+      "D:\\ws\\a\\guide\\setup.md",
+    );
   });
 });

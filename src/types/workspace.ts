@@ -91,6 +91,7 @@ export interface OpenTab {
   csvDelimiterOverride?: string;
   pinned?: boolean;
   externalChange?: ExternalChangeState;
+  missingOnDisk?: boolean;
 }
 
 export interface SearchOptions {

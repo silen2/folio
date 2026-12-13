@@ -117,10 +117,11 @@ export function useWorkspaceWatcher({
 
             const savedSheets = latest.savedXlsxWorkbook?.sheets ?? [];
             if (areXlsxSheetsEqual(parsedWb.sheets, savedSheets)) {
-              if (latest.externalChange) {
+              if (latest.externalChange || latest.missingOnDisk) {
                 updateTabByPath(latest.node.path, (item) => ({
                   ...item,
                   externalChange: undefined,
+                  missingOnDisk: undefined,
                 }));
               }
               continue;
@@ -146,6 +147,7 @@ export function useWorkspaceWatcher({
                   activeSheet: targetSheet.name,
                 },
                 externalChange: undefined,
+                missingOnDisk: undefined,
               }));
               if (
                 samePath(latest.node.path, activeTabPath) ||
@@ -179,10 +181,11 @@ export function useWorkspaceWatcher({
             nextNormalized === latest.savedContent &&
             decoded.encoding === (latest.savedEncoding ?? "utf-8")
           ) {
-            if (latest.externalChange) {
+            if (latest.externalChange || latest.missingOnDisk) {
               updateTabByPath(latest.node.path, (item) => ({
                 ...item,
                 externalChange: undefined,
+                missingOnDisk: undefined,
               }));
             }
             continue;
@@ -197,6 +200,7 @@ export function useWorkspaceWatcher({
               savedEncoding: decoded.encoding,
               byteSize,
               externalChange: undefined,
+              missingOnDisk: undefined,
             }));
             if (
               samePath(latest.node.path, activeTabPath) ||

@@ -1,6 +1,7 @@
 import Papa from "papaparse";
 import type { CsvGridRow, CsvTable } from "../types/workspace";
 import { validateGodotBbcodeTags } from "./bbcode";
+import { setOwnProp } from "./jsonShared";
 
 export { validateGodotBbcodeTags };
 
@@ -350,14 +351,19 @@ export function detectGodotLocalizationCsv(table: CsvTable): DetectedLocalizatio
 }
 
 export function extractPlaceholders(text: string): string[] {
-  const found = new Set<string>();
-  // Brace placeholders: {name}, {0}, {count:02d}
-  const braceMatches = text.match(/\{[A-Za-z0-9_.-]+(?::[^}]+)?\}/g) ?? [];
-  for (const m of braceMatches) found.add(m);
-  // Printf-style placeholders: %s, %d, %.2f, %1$s
-  const printfMatches = text.match(/%(?:\d+\$)?[+-]?\d*(?:\.\d+)?[sdifuxXo]/g) ?? [];
-  for (const m of printfMatches) found.add(m);
-  return Array.from(found).sort();
+  const found: string[] = [];
+  // Brace placeholders: {name}, {0}, {count:02d} — skip escaped {{ and }}
+  const braceRe = /\{\{|\}\}|(\{[A-Za-z0-9_.-]+(?::[^}]+)?\})/g;
+  let m: RegExpExecArray | null;
+  while ((m = braceRe.exec(text)) !== null) {
+    if (m[1]) found.push(m[1]);
+  }
+  // Printf-style placeholders: %s, %d, %.2f, %1$s — skip literal %%
+  const printfRe = /%%|(%(?:\d+\$)?[+-]?\d*(?:\.\d+)?[sdifuxXo])/g;
+  while ((m = printfRe.exec(text)) !== null) {
+    if (m[1]) found.push(m[1]);
+  }
+  return found.sort();
 }
 
 // validateGodotBbcodeTags is re-exported from ./bbcode (unified Godot RichTextLabel whitelist)
@@ -430,8 +436,20 @@ export function analyzeLocalizationCsv(
 
       if (options.baseLangKey && langKey !== options.baseLangKey && baseText.trim().length > 0) {
         const targetPlaceholders = extractPlaceholders(cellText);
-        const missingPh = basePlaceholders.filter((p) => !targetPlaceholders.includes(p));
-        const extraPh = targetPlaceholders.filter((p) => !basePlaceholders.includes(p));
+        const baseCounts = new Map<string, number>();
+        for (const p of basePlaceholders) baseCounts.set(p, (baseCounts.get(p) ?? 0) + 1);
+        const targetCounts = new Map<string, number>();
+        for (const p of targetPlaceholders) targetCounts.set(p, (targetCounts.get(p) ?? 0) + 1);
+        const missingPh: string[] = [];
+        const extraPh: string[] = [];
+        for (const [p, bCount] of baseCounts) {
+          const diff = bCount - (targetCounts.get(p) ?? 0);
+          for (let d = 0; d < diff; d += 1) missingPh.push(p);
+        }
+        for (const [p, tCount] of targetCounts) {
+          const diff = tCount - (baseCounts.get(p) ?? 0);
+          for (let d = 0; d < diff; d += 1) extraPh.push(p);
+        }
         if (missingPh.length > 0 || extraPh.length > 0) {
           placeholderErrorCount += 1;
           pushCellIssue(row.__rowId, langKey, {
@@ -633,7 +651,7 @@ export function batchReplaceCsvCells(
     for (const k of targetKeys) {
       const currentVal = next[k] ?? "";
       if (options.fillEmptyOnly) {
-        if (!currentVal.trim()) {
+        if (!currentVal.trim() && currentVal !== options.replace) {
           next[k] = options.replace;
           mutated = true;
           replacedCount += 1;
@@ -899,9 +917,9 @@ export function exportCsvToJson(
       const kName = (row[dictKeyCol] ?? "").trim() || `row_${index + 1}`;
       const entry: Record<string, unknown> = {};
       for (const vk of valueKeys) {
-        entry[headerOf(vk)] = cellValue(row[vk] ?? "");
+        setOwnProp(entry, headerOf(vk), cellValue(row[vk] ?? ""));
       }
-      out[kName] = entry;
+      setOwnProp(out, kName, entry);
     });
     return JSON.stringify(out, null, 2);
   }
@@ -909,7 +927,7 @@ export function exportCsvToJson(
   const list = rows.map((row) => {
     const obj: Record<string, unknown> = {};
     for (const k of keys) {
-      obj[headerOf(k)] = cellValue(row[k] ?? "");
+      setOwnProp(obj, headerOf(k), cellValue(row[k] ?? ""));
     }
     return obj;
   });
@@ -924,7 +942,9 @@ export function exportCsvToMarkdownTable(
   const keys = includeKeys && includeKeys.length > 0 ? includeKeys : table.keys;
   if (keys.length === 0) return "";
   const escapeMdCell = (val: string) =>
-    val.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>");
+    val
+      .replace(/(\\*)\|/g, (_m, slashes: string) => `${slashes}${slashes}\\|`)
+      .replace(/\r?\n/g, "<br>");
   const headers = keys.map((k) => {
     const idx = table.keys.indexOf(k);
     return escapeMdCell(idx >= 0 ? table.headers[idx] : k);
@@ -1409,8 +1429,16 @@ export function computeCsvGroupBy(
     bucket.count += 1;
 
     if (metricColKey) {
-      const mRaw = (row[metricColKey] ?? "").trim().replace(/,/g, "");
-      if (mRaw && !isSnowflakeLikeId(mRaw)) {
+      const rawMetric = (row[metricColKey] ?? "").trim();
+      const mRaw = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(rawMetric)
+        ? rawMetric.replace(/,/g, "")
+        : rawMetric;
+      if (
+        mRaw &&
+        !isSnowflakeLikeId(mRaw) &&
+        !/^[+-]?\d{16,}$/.test(mRaw) &&
+        /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(mRaw)
+      ) {
         const num = Number(mRaw);
         if (Number.isFinite(num)) {
           bucket.numericCount += 1;

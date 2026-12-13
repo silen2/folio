@@ -1,4 +1,12 @@
-import { createFenceState, findFrontmatterEndLine, updateFenceState } from "./markdownCore";
+import {
+  advanceIndentedCodeState,
+  countLeadingIndentColumns,
+  createFenceState,
+  createIndentedCodeState,
+  findFrontmatterEndLine,
+  resetIndentedCodeStateAfterBlock,
+  updateFenceState,
+} from "./markdownCore";
 
 export type MdTableAlign = "none" | "left" | "center" | "right";
 
@@ -288,8 +296,21 @@ function getLineSpans(doc: string): LineSpan[] {
   return spans;
 }
 
+function isDisplayMathLine(line: string): boolean {
+  if (countLeadingIndentColumns(line) > 3) return false;
+  const trimmed = line.trim();
+  if (trimmed === "$$") return true;
+  return (
+    trimmed.startsWith("$$") &&
+    trimmed.endsWith("$$") &&
+    trimmed.length > 4 &&
+    !trimmed.slice(2, -2).includes("$$")
+  );
+}
+
 function isBlockInterruptingLine(line: string): boolean {
   if (/^\s{0,3}(?:`{3,}|~{3,})/.test(line)) return true;
+  if (isDisplayMathLine(line)) return true;
   if (/^\s{0,3}#{1,6}(?:\s|$)/.test(line)) return true;
   if (/^\s{0,3}>/.test(line)) return true;
   if (/^\s{0,3}(?:[-*+]|\d+[.)])\s+/.test(line)) return true;
@@ -303,15 +324,50 @@ function findAllTableBlocks(
   const blocks: Array<{ startLine: number; endLine: number; table: ParsedMdTable }> = [];
   const startLine = findFrontmatterEndLine(spans.map((s) => s.text));
   const fence = createFenceState();
+  const indentState = createIndentedCodeState();
+  let inBlockMath = false;
 
   for (let i = startLine; i < spans.length; i += 1) {
     const raw = spans[i].text;
-    if (updateFenceState(raw, fence)) continue;
+    const wasListFence = (fence.minIndent ?? 0) > 0;
+    if (
+      !inBlockMath &&
+      updateFenceState(raw, fence, {
+        allowListIndent: indentState.inList,
+        listContentIndent: indentState.listContentIndent,
+      })
+    ) {
+      resetIndentedCodeStateAfterBlock(
+        indentState,
+        wasListFence || (fence.minIndent ?? 0) > 0,
+      );
+      continue;
+    }
     if (fence.inFence) continue;
+    const trimmed = raw.trim();
+    if (inBlockMath) {
+      if (trimmed === "$$" && countLeadingIndentColumns(raw) <= 3) {
+        inBlockMath = false;
+        resetIndentedCodeStateAfterBlock(indentState);
+      }
+      continue;
+    }
+    if (advanceIndentedCodeState(raw, indentState)) continue;
+    if (trimmed === "$$" && countLeadingIndentColumns(raw) <= 3) {
+      inBlockMath = true;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (isDisplayMathLine(raw)) {
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (countLeadingIndentColumns(raw) >= 4) continue;
     if (isBlockInterruptingLine(raw)) continue;
 
     if (
       i + 1 < spans.length &&
+      countLeadingIndentColumns(spans[i + 1].text) < 4 &&
       isLikelyTableRow(raw) &&
       isSeparatorLine(spans[i + 1].text, splitMdTableRow(raw).length, raw)
     ) {

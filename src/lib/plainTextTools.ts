@@ -264,7 +264,16 @@ export function transformTextCase(text: string, mode: TextCaseMode): string {
         return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
       });
     case "camel":
-      return text.replace(/[A-Za-z0-9]+(?:[_\-][A-Za-z0-9]+)+/g, (token) => toCamelCaseWord(token));
+      return text.replace(
+        /[A-Za-z][A-Za-z0-9]*(?:[_\-][A-Za-z0-9]+)*|[0-9]+[_\-][A-Za-z][A-Za-z0-9]*(?:[_\-][A-Za-z0-9]+)*/g,
+        (token) => {
+          if (/[_\-]/.test(token)) return toCamelCaseWord(token);
+          if (/^[A-Z][a-z0-9]+[A-Z]/.test(token) && /[a-z]/.test(token)) {
+            return token.charAt(0).toLowerCase() + token.slice(1);
+          }
+          return token;
+        },
+      );
     case "snake":
       return text.replace(/[A-Za-z][A-Za-z0-9\-_]*/g, (token) => toSnakeCaseWord(token));
   }

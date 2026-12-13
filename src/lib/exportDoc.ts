@@ -90,7 +90,7 @@ function injectHtmlHeadingIdsAndToc(articleHtml: string): {
   tocNavHtml: string;
 } {
   const tocItems: { level: number; id: string; text: string }[] = [];
-  const allocSlug = createSlugAllocator();
+  const allocSlug = createSlugAllocator(true);
 
   const htmlWithIds = articleHtml.replace(
     /<h([1-6])([^>]*)>([\s\S]*?)<\/h\1>/gi,

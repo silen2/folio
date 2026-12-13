@@ -1,4 +1,12 @@
-import { createFenceState, findFrontmatterEndLine, updateFenceState } from "./markdownCore";
+import {
+  advanceIndentedCodeState,
+  countLeadingIndentColumns,
+  createFenceState,
+  createIndentedCodeState,
+  findFrontmatterEndLine,
+  resetIndentedCodeStateAfterBlock,
+  updateFenceState,
+} from "./markdownCore";
 
 export interface FrontmatterEntry {
   key: string;
@@ -22,60 +30,87 @@ function unquoteYamlScalar(raw: string): string {
 }
 
 export function extractFrontmatter(markdown: string): ParsedFrontmatter | null {
-  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(markdown);
-  if (!match) return null;
+  const allLines = markdown.split(/\r?\n/);
+  const fmEnd = findFrontmatterEndLine(allLines);
+  if (fmEnd <= 1) return null;
 
-  const yamlBlock = match[1];
-  const body = markdown.slice(match[0].length);
-  const lines = yamlBlock.split(/\r?\n/);
+  const lineEnding = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const body = allLines.slice(fmEnd).join(lineEnding);
+  const lines = allLines.slice(1, fmEnd - 1);
   const entries: FrontmatterEntry[] = [];
 
-  let activeListEntry: FrontmatterEntry | null = null;
+  let activeEntry: FrontmatterEntry | null = null;
+  let activeAcceptsList = false;
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!trimmed) continue;
 
-    // Multi-line YAML list item ("  - item")
-    const listItemMatch = /^\s+-\s+(.+)$/.exec(rawLine);
-    if (listItemMatch && activeListEntry) {
+    // Multi-line YAML list item ("- item" or "  - item")
+    const listItemMatch = /^\s*-\s+(.+)$/.exec(rawLine);
+    if (listItemMatch && activeEntry && (activeAcceptsList || /^[ \t]+/.test(rawLine))) {
       const itemVal = unquoteYamlScalar(listItemMatch[1]);
-      if (Array.isArray(activeListEntry.value)) {
-        activeListEntry.value.push(itemVal);
+      if (Array.isArray(activeEntry.value)) {
+        activeEntry.value.push(itemVal);
       } else {
-        activeListEntry.value = activeListEntry.value
-          ? [activeListEntry.value, itemVal]
+        activeEntry.value = activeEntry.value
+          ? [activeEntry.value, itemVal]
           : [itemVal];
       }
       continue;
     }
 
-    const kvMatch = /^([A-Za-z0-9_\-\u4e00-\u9fa5.]+)\s*:\s*(.*)$/.exec(trimmed);
-    if (!kvMatch) {
-      activeListEntry = null;
+    // Indented continuation (block scalar or nested map line — must precede `#` comment check so block scalars keep `## ...`)
+    if (/^[ \t]+/.test(rawLine) && activeEntry) {
+      if (trimmed.startsWith("#") && activeAcceptsList) continue;
+      if (Array.isArray(activeEntry.value)) {
+        activeEntry.value.push(unquoteYamlScalar(trimmed));
+      } else {
+        activeEntry.value = activeEntry.value ? `${activeEntry.value} ${trimmed}` : trimmed;
+      }
       continue;
     }
 
+    if (trimmed.startsWith("#")) continue;
+
+    const kvMatch = /^([\p{L}\p{N}_.-]+)\s*:(?:[ \t]+(.*)|[ \t]*)$/u.exec(rawLine);
+    if (!kvMatch) {
+      return null;
+    }
+
     const key = kvMatch[1].trim();
-    const rawValue = kvMatch[2].trim();
+    const rawValue = (kvMatch[2] ?? "").trim();
 
     if (!rawValue) {
       const entry: FrontmatterEntry = { key, value: [] };
       entries.push(entry);
-      activeListEntry = entry;
+      activeEntry = entry;
+      activeAcceptsList = true;
       continue;
     }
 
-    activeListEntry = null;
+    if (/^[|>][+-]?\d*$/.test(rawValue)) {
+      const entry: FrontmatterEntry = { key, value: "" };
+      entries.push(entry);
+      activeEntry = entry;
+      activeAcceptsList = false;
+      continue;
+    }
+
+    activeAcceptsList = false;
     if (rawValue.startsWith("[") && rawValue.endsWith("]")) {
       const items = rawValue
         .slice(1, -1)
         .split(",")
         .map((part) => unquoteYamlScalar(part))
         .filter(Boolean);
-      entries.push({ key, value: items });
+      const entry: FrontmatterEntry = { key, value: items };
+      entries.push(entry);
+      activeEntry = entry;
     } else {
-      entries.push({ key, value: unquoteYamlScalar(rawValue) });
+      const entry: FrontmatterEntry = { key, value: unquoteYamlScalar(rawValue) };
+      entries.push(entry);
+      activeEntry = entry;
     }
   }
 
@@ -87,32 +122,109 @@ export function extractFrontmatter(markdown: string): ParsedFrontmatter | null {
   return { entries: validEntries, body };
 }
 
+// Linear-time GFM task patterns (zero catastrophic backtracking on repeated `> ` prefixes).
+// Index scanning requires non-whitespace task text after `]` (per GFM spec), whereas
+// line-targeted toggling also accepts `- [ ]\n  continuation` lines already confirmed by DOM AST.
+const GFM_TASK_LINE_PATTERN = /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\][ \t]+\S.*)$/;
+const GFM_TASK_LINE_AT_LINE_PATTERN =
+  /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\](?:[ \t].*|$))$/;
+
+export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based: number): string {
+  if (lineNumber1Based < 1) return markdown;
+  const lineEnding = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const lines = markdown.split(/\r?\n/);
+  const idx = lineNumber1Based - 1;
+  if (idx < 0 || idx >= lines.length) return markdown;
+  const match = GFM_TASK_LINE_AT_LINE_PATTERN.exec(lines[idx]);
+  if (!match) return markdown;
+  const nextMark = match[2].toLowerCase() === "x" ? " " : "x";
+  lines[idx] = `${match[1]}${nextMark}${match[3]}`;
+  return lines.join(lineEnding);
+}
+
 export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number): string {
   if (checkboxIndex < 0) return markdown;
 
   const lineEnding = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
 
-  const startLine = extractFrontmatter(markdown) ? findFrontmatterEndLine(lines) : 0;
+  const startLine = findFrontmatterEndLine(lines);
   const fence = createFenceState();
+  const indentState = createIndentedCodeState();
+  const bqIndentState = createIndentedCodeState();
+  let lastQuoteDepth = 0;
+  let inHtmlComment = false;
   let count = 0;
-  // Matches standard list tasks, ordered `1)` tasks, and tasks inside blockquotes / GitHub alerts
-  const taskPattern = /^((?:\s*>\s*)*\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\](?:\s|$).*)$/;
 
   for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
-    if (updateFenceState(line, fence)) continue;
+    const wasListFence = (fence.minIndent ?? 0) > 0;
+    if (
+      !inHtmlComment &&
+      updateFenceState(line, fence, {
+        allowListIndent: indentState.inList,
+        listContentIndent: indentState.listContentIndent,
+      })
+    ) {
+      resetIndentedCodeStateAfterBlock(
+        indentState,
+        wasListFence || (fence.minIndent ?? 0) > 0,
+      );
+      resetIndentedCodeStateAfterBlock(bqIndentState);
+      lastQuoteDepth = 0;
+      continue;
+    }
     if (fence.inFence) continue;
 
-    const match = taskPattern.exec(line);
-    if (!match) continue;
-
-    if (count === checkboxIndex) {
-      const nextMark = match[2].toLowerCase() === "x" ? " " : "x";
-      lines[i] = `${match[1]}${nextMark}${match[3]}`;
-      return lines.join(lineEnding);
+    if (inHtmlComment) {
+      if (line.includes("-->")) {
+        inHtmlComment = false;
+      }
+      continue;
     }
-    count += 1;
+
+    if (advanceIndentedCodeState(line, indentState)) continue;
+    if (countLeadingIndentColumns(line) >= 4 && !indentState.inList) continue;
+
+    // CommonMark §4.6 type-2 HTML comment block starting at line head (supports short `<!-->` / `<!--->`)
+    const blockCommentMatch = /^ {0,3}<!--/.exec(line);
+    if (blockCommentMatch) {
+      if (line.indexOf("-->", blockCommentMatch[0].length - 2) < 0) {
+        inHtmlComment = true;
+      }
+      continue;
+    }
+
+    // Track indented code blocks nested inside blockquotes (e.g. `>     - [ ] code`)
+    let quoteDepth = 0;
+    let afterQuote = line;
+    while (true) {
+      const qm = /^ {0,3}>[ \t]?/.exec(afterQuote);
+      if (!qm) break;
+      quoteDepth += 1;
+      afterQuote = afterQuote.slice(qm[0].length);
+    }
+    if (quoteDepth > 0) {
+      if (quoteDepth !== lastQuoteDepth) {
+        resetIndentedCodeStateAfterBlock(bqIndentState);
+        lastQuoteDepth = quoteDepth;
+      }
+      if (advanceIndentedCodeState(afterQuote, bqIndentState)) continue;
+      if (countLeadingIndentColumns(afterQuote) >= 4 && !bqIndentState.inList) continue;
+    } else if (lastQuoteDepth > 0) {
+      resetIndentedCodeStateAfterBlock(bqIndentState);
+      lastQuoteDepth = 0;
+    }
+
+    const match = GFM_TASK_LINE_PATTERN.exec(line);
+    if (match) {
+      if (count === checkboxIndex) {
+        const nextMark = match[2].toLowerCase() === "x" ? " " : "x";
+        lines[i] = `${match[1]}${nextMark}${match[3]}`;
+        return lines.join(lineEnding);
+      }
+      count += 1;
+    }
   }
 
   return markdown;
@@ -162,11 +274,12 @@ export function insertMarkdownLink(
   value: string,
   selectionStart: number,
   selectionEnd: number,
+  placeholder = "链接文本",
 ): TextEditResult {
   const selected = value.slice(selectionStart, selectionEnd);
   const isUrl = /^https?:\/\/\S+$/i.test(selected.trim());
   if (isUrl) {
-    const label = "链接文本";
+    const label = placeholder;
     const inserted = `[${label}](${selected.trim()})`;
     return {
       value: value.slice(0, selectionStart) + inserted + value.slice(selectionEnd),
@@ -174,7 +287,7 @@ export function insertMarkdownLink(
       selectionEnd: selectionStart + 1 + label.length,
     };
   }
-  const label = selected || "链接文本";
+  const label = selected || placeholder;
   const urlPlaceholder = "https://";
   const inserted = `[${label}](${urlPlaceholder})`;
   const urlStart = selectionStart + label.length + 3;
@@ -200,12 +313,12 @@ export function indentMarkdownLines(
   const block = value.slice(lineStart, lineEnd);
   const lines = block.split("\n");
   let firstLineDelta = 0;
-  let totalDelta = 0;
+  let lastLineDelta = 0;
 
   const nextLines = lines.map((line, index) => {
     if (!outdent) {
       if (index === 0) firstLineDelta = indentSpaces.length;
-      totalDelta += indentSpaces.length;
+      if (index === lines.length - 1) lastLineDelta = indentSpaces.length;
       return `${indentSpaces}${line}`;
     }
     let stripped = line;
@@ -220,15 +333,26 @@ export function indentMarkdownLines(
     }
     const removed = line.length - stripped.length;
     if (index === 0) firstLineDelta = -removed;
-    totalDelta -= removed;
+    if (index === lines.length - 1) lastLineDelta = -removed;
     return stripped;
   });
 
-  const nextValue = value.slice(0, lineStart) + nextLines.join("\n") + value.slice(lineEnd);
+  const nextBlock = nextLines.join("\n");
+  const nextValue = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+  const origLastNl = block.lastIndexOf("\n");
+  const origLastLineStart = origLastNl >= 0 ? lineStart + origLastNl + 1 : lineStart;
+  const endColInLastLine = Math.max(0, selectionEnd - origLastLineStart);
+  const nextLastNl = nextBlock.lastIndexOf("\n");
+  const nextLastLineStart = nextLastNl >= 0 ? lineStart + nextLastNl + 1 : lineStart;
+  const nextStart = Math.max(lineStart, selectionStart + firstLineDelta);
+  const nextEnd = Math.max(
+    nextStart,
+    nextLastLineStart + Math.max(0, endColInLastLine + lastLineDelta),
+  );
   return {
     value: nextValue,
-    selectionStart: Math.max(lineStart, selectionStart + firstLineDelta),
-    selectionEnd: Math.max(lineStart, selectionEnd + totalDelta),
+    selectionStart: nextStart,
+    selectionEnd: nextEnd,
   };
 }
 
@@ -366,24 +490,35 @@ export function toggleMarkdownLinePrefix(
   const allHavePrefix = lines.every((line) => line.startsWith(prefix));
 
   let firstDelta = 0;
-  let totalDelta = 0;
+  let lastDelta = 0;
   const nextLines = lines.map((line, idx) => {
     if (allHavePrefix) {
       const stripped = line.slice(prefix.length);
       if (idx === 0) firstDelta = -prefix.length;
-      totalDelta -= prefix.length;
+      if (idx === lines.length - 1) lastDelta = -prefix.length;
       return stripped;
     }
     if (idx === 0) firstDelta = prefix.length;
-    totalDelta += prefix.length;
+    if (idx === lines.length - 1) lastDelta = prefix.length;
     return `${prefix}${line}`;
   });
 
-  const nextValue = value.slice(0, lineStart) + nextLines.join("\n") + value.slice(lineEnd);
+  const nextBlock = nextLines.join("\n");
+  const nextValue = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+  const origLastNl = block.lastIndexOf("\n");
+  const origLastLineStart = origLastNl >= 0 ? lineStart + origLastNl + 1 : lineStart;
+  const endColInLastLine = Math.max(0, selectionEnd - origLastLineStart);
+  const nextLastNl = nextBlock.lastIndexOf("\n");
+  const nextLastLineStart = nextLastNl >= 0 ? lineStart + nextLastNl + 1 : lineStart;
+  const nextStart = Math.max(lineStart, selectionStart + firstDelta);
+  const nextEnd = Math.max(
+    nextStart,
+    nextLastLineStart + Math.max(0, endColInLastLine + lastDelta),
+  );
   return {
     value: nextValue,
-    selectionStart: Math.max(lineStart, selectionStart + firstDelta),
-    selectionEnd: Math.max(lineStart, selectionEnd + totalDelta),
+    selectionStart: nextStart,
+    selectionEnd: nextEnd,
   };
 }
 

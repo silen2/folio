@@ -533,7 +533,7 @@ export function JsonEditor({
     void readTextFile(targetPath)
       .then((rawSchema) => {
         if (cancelled) return;
-        const parsed: unknown = JSON.parse(rawSchema);
+        const parsed: unknown = parseJsonLossless(rawSchema);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
           throw new Error("Root schema must be a JSON object");
         }
@@ -602,7 +602,7 @@ export function JsonEditor({
         setSchemaIssuesEffect.of(diagnostic ? [] : schemaIssues),
       ],
     });
-  }, [diagnostic, editorRef, schemaIssues, value]);
+  }, [diagnostic, editorRef, schemaIssues]);
 
   // Close Smart Tools / Schema dropdowns on outside click or Escape
   useEffect(() => {
@@ -815,7 +815,7 @@ export function JsonEditor({
       return { preview: "", error: "" };
     }
     try {
-      return { preview: JSON.stringify(yamlToJson(yamlInput), null, tabSize), error: "" };
+      return { preview: stringifyJsonLossless(yamlToJson(yamlInput), tabSize), error: "" };
     } catch (err) {
       return { preview: "", error: err instanceof Error ? err.message : String(err) };
     }

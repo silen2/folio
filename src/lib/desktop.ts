@@ -319,7 +319,13 @@ export async function getStartupTargets(): Promise<DropTarget[]> {
   }
 }
 
-export async function resolveDropTarget(path: string): Promise<DropTarget> {
+export async function resolveDropTarget(
+  path: string,
+  activeRoot?: string,
+): Promise<DropTarget> {
+  if (activeRoot) {
+    return invoke<DropTarget>("resolve_drop_target", { path, activeRoot });
+  }
   return invoke<DropTarget>("resolve_drop_target", { path });
 }
 

@@ -2,6 +2,33 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.4 (2026-12-13)
+
+### 🎨 Experience & Polish
+- **Bulletproof Save Recovery & Edit-Flush Lifecycle**: Keeping an externally deleted file open now marks the tab dirty (`missingOnDisk`) so `Ctrl+S` safely recreates the file (and any missing parent directories inside the workspace), clearing the missing flag automatically on reload, sync, or disk reappearance; window close, workspace switch, tab switch, update install, and CSV normalize now flush pending edits safely without reverting inline AG Grid cell edits.
+- **Higher-Precision Search, Schema & CommonMark Compliance**: Upgraded whole-word search to full Unicode word boundaries (`[\p{L}\p{N}_$]`), added whitespace-only find support and `$<name>` named capture replacements, implemented exact arbitrary-exponent BigInt modular-exponentiation `multipleOf` validation, and unified CommonMark §4.5/§5.2/§6.1 exact-N backtick code spans, blockquote/list-nested code fences, and strict YAML frontmatter validation.
+
+### 🐛 Bug Fixes
+- **Rust Backend, Security & Workspace Core**:
+  - Enabled `write_text_file_in_workspace_with_encoding` and `write_binary_file_in_workspace` to recreate externally deleted workspace files while running encoding/base64/size validation before creating parent directories; rebased `save_workspace_image_in_workspace` and drop/single-instance paths onto logical workspace roots under Windows `subst`/junctions.
+  - Hardened symlink allowlist enforcement across read, image copy, and export commands; fixed missing `rescan` dependency in `saveTabByPath`, automatic plain-text Analyze→Edit switching on `Ctrl+F`/`Ctrl+H`/Replace, sandbox reset of CSV header/delimiter state, and live `tabsRef.current` dirty checks across all exit/switch prompts.
+- **JSON, JSONPath, YAML, Schema & Godot**:
+  - Eliminated `"__proto__"` and `Object.prototype` collisions across JSON tools (sort/set/delete/rename/add/duplicate), YAML, QueryString, reverse Schema, CSV-to-JSON, and Godot localization tables.
+  - Fixed broken multiline JSON containers being misclassified as JSONL, 0-column SQL DDL generation, JSONPath scientific-notation filters and 150k+ array `$[*]`/`$..*` stack overflows, 64-bit numeric sorting in `JsonTableView`, redundant decoration runs in `JsonEditor`, and case-insensitive Godot playthrough fields.
+  - Fixed YAML `#` comments containing colons, multiline strings with control characters, folded scalar (`>`) leading/interior blank lines & empty blocks, nested inline sequences `- - a`, and flow mapping plain keys with colons (`{foo:bar: 1}`).
+  - Fixed JSON Schema empty-key pointer `"/"`, cyclic `$ref` infinite recursion & sibling keyword overwrites, `oneOf`/`anyOf`→`allOf` completion expansion, hover metadata inheritance/override across `$ref`, extreme-exponent `multipleOf` overflow/underflow, non-pointer `#anchor` slicing, invalid escapes before `$schema`, post-colon/comma/primitive completion guards, and special-char key escaping.
+- **CSV, Excel (.xlsx), Plain-Text Analysis & Search**:
+  - Fixed multiline CSV cell keyboard-edit newline loss, stale undo stacks after external mutations, sorted/hidden paste truncation, IME composition & double-commit guards in Formula Bar / Excel sheet rename / Column Manager, exact offset-to-cell search navigation on sorted/filtered/QA-filtered grids, standalone `\r` line breaks, and case-sensitive Group By `∅ (NULL / Empty)` filtering.
+  - Fixed Excel 1904 (Mac) & early 1900 serial dates (`1`–`59`), CJK built-in date/time `numFmtId`s (`27`–`36`/`50`–`58`/`45`–`47`), quoted-token spacing & non-temporal `Standard`/`0.0s` classification, percent-encoded worksheet paths, namespace-agnostic `*:id`, and 1-column trailing blank row preservation.
+  - Fixed Godot L10n QA multiset placeholder diffing & double-brace/`%%` escape handling, empty-fill no-op counting, GFM `\|` Markdown table export escaping, and strict numeric filtering in Group By.
+  - Fixed zero-length regex + `wholeWord` (`/u`) infinite loops on UTF-16 surrogate pairs (emoji), preview/editor parity for whitespace-only queries, lowercase structured log classification (`last_error: none`), collapsed stack search match flags, even-backslash `\\u` decoding, and `[section] # comment` plus colon-delimited URL/Base64 config values containing `=`.
+- **Markdown, Pangu, Health Audit, Tables & Preview**:
+  - Unified strict YAML frontmatter validation (preventing leading `---` rules from swallowing prose/tasks while preserving indented `##` in block scalars); fixed exponential ReDoS in `GFM_TASK_LINE_PATTERN`, task checkbox skipping of HTML comments / blockquote fences / indented code, and AST `data-source-line` preview toggling.
+  - Implemented CommonMark §6.1 exact-N backtick scanning and blockquote/list-nested code fence tracking with continuation preservation; fixed Health Audit & Backlinks for reference-style links/images, inline math masking (`$f[x](y)$`), `//` and `asset:` URLs, nested `<img>` inside links/unresolved brackets, canonical WikiLink tie-breaking, and CRLF frontmatter / code-span sentinel protection in `preprocessWikiLinks`.
+  - Fixed Pangu spacing around 4-space indented code, multi-span `$$...$$`, escaped `\$`, balanced `[...]` link labels, and nested linked-image URLs; fixed heading slug double-stripping, tab-indented heading skipping, inverted selections on outdent/prefix toggle, display-math `$$` table guards (preserving inline `$$` cells), `urlTransform` preservation of `file://` & Windows drive paths, and DOM `node` attribute leakage on `<a>`/`<input>`.
+
+---
+
 ## v0.13.3 (2026-12-13)
 
 ### 🎨 Experience & Polish

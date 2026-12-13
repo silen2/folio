@@ -81,24 +81,34 @@ export function detectJsonDialect(filePath?: string, text?: string): JsonDialect
         // Continue to JSONL check
       }
     }
-    // Check if 2+ lines parse individually as JSON records
+    // Check if 2+ lines parse individually as JSON records (excluding wrapped broken JSON arrays/objects)
     const nonEmpty = text
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     if (nonEmpty.length >= 2) {
-      let validCount = 0;
-      const sampleLimit = Math.min(nonEmpty.length, 10);
-      for (let i = 0; i < sampleLimit; i += 1) {
-        try {
-          const val = JSON.parse(nonEmpty[i]);
-          if (val !== undefined) validCount += 1;
-        } catch {
-          // ignore
+      const firstLine = nonEmpty[0];
+      const lastLine = nonEmpty[nonEmpty.length - 1];
+      const looksLikeWrappedContainer =
+        (firstLine === "[" && lastLine === "]") || (firstLine === "{" && lastLine === "}");
+      if (!looksLikeWrappedContainer) {
+        let firstLineValid = false;
+        let validCount = 0;
+        const sampleLimit = Math.min(nonEmpty.length, 10);
+        for (let i = 0; i < sampleLimit; i += 1) {
+          try {
+            const val = JSON.parse(nonEmpty[i]);
+            if (val !== undefined) {
+              if (i === 0) firstLineValid = true;
+              validCount += 1;
+            }
+          } catch {
+            // ignore
+          }
         }
-      }
-      if (validCount >= Math.max(2, Math.ceil(sampleLimit * 0.7))) {
-        return "jsonl";
+        if (firstLineValid && validCount >= Math.max(2, Math.ceil(sampleLimit * 0.7))) {
+          return "jsonl";
+        }
       }
     }
   }

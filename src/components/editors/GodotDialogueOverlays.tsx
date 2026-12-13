@@ -379,9 +379,13 @@ export function CsvTranslationEditModal({
   const [targetPath, setTargetPath] = useState(entry?.filePath ?? boundFiles[0]?.path ?? "");
   const [saving, setSaving] = useState(false);
   const [values, setValues] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
+    const init: Record<string, string> = Object.create(null) as Record<string, string>;
     for (const lang of langColumns) {
-      init[lang] = entry?.translations[lang] ?? "";
+      const raw =
+        entry && Object.prototype.hasOwnProperty.call(entry.translations, lang)
+          ? entry.translations[lang]
+          : "";
+      init[lang] = typeof raw === "string" ? raw : "";
     }
     return init;
   });

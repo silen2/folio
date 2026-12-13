@@ -26,6 +26,7 @@ import type { Translator } from "../../lib/i18n";
 import { formatStatNumber } from "../../lib/csv";
 import { parseJsonFlexible, serializeJsonFlexible } from "../../lib/jsonFormats";
 import {
+  compareJsonNumeric,
   hasJsoncCommentOutsideString,
   parseJsonLossless,
   stringifyJsonLossless,
@@ -305,16 +306,38 @@ export function JsonTableView({
       pinned: col.isKeyCol ? "left" : undefined,
       editable: (params) => {
         if (col.isEsMeta) return false;
-        const val = params.data?.[col.field];
+        const val =
+          params.data && Object.prototype.hasOwnProperty.call(params.data, col.field)
+            ? params.data[col.field]
+            : undefined;
         return val === null || typeof val !== "object";
       },
       sortable: true,
+      comparator: (valA, valB, nodeA, nodeB) => {
+        const rawA =
+          nodeA?.data && Object.prototype.hasOwnProperty.call(nodeA.data, col.field)
+            ? nodeA.data[col.field]
+            : valA;
+        const rawB =
+          nodeB?.data && Object.prototype.hasOwnProperty.call(nodeB.data, col.field)
+            ? nodeB.data[col.field]
+            : valB;
+        const numCmp = compareJsonNumeric(rawA, rawB);
+        if (numCmp !== null) return numCmp;
+        if (valA === valB) return 0;
+        if (valA === null || valA === undefined) return -1;
+        if (valB === null || valB === undefined) return 1;
+        return String(valA).localeCompare(String(valB), undefined, { numeric: true });
+      },
       filter: true,
       resizable: true,
       minWidth: col.isKeyCol ? 130 : 120,
       flex: col.isKeyCol ? undefined : 1,
       valueGetter: (params) => {
-        const v = params.data?.[col.field];
+        const v =
+          params.data && Object.prototype.hasOwnProperty.call(params.data, col.field)
+            ? params.data[col.field]
+            : undefined;
         const rawBig = unwrapRawBigIntSentinel(v);
         return rawBig !== null ? rawBig : v;
       },
@@ -330,7 +353,10 @@ export function JsonTableView({
         return String(v);
       },
       cellRenderer: (params: ICellRendererParams<JsonTableRow>) => {
-        const rawOriginal = params.data?.[col.field];
+        const rawOriginal =
+          params.data && Object.prototype.hasOwnProperty.call(params.data, col.field)
+            ? params.data[col.field]
+            : undefined;
         const v = params.value;
         if (v !== null && typeof v === "object") {
           const isArr = Array.isArray(v);

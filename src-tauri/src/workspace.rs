@@ -411,6 +411,7 @@ pub fn save_workspace_image_in_workspace(
     if image_mime_type(Path::new(file_name)).is_none() {
         return Err("Unsupported image file extension.".into());
     }
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
     let canonical_dir = ensure_workspace_image_dir(root, dir)?;
 
     let bytes = decode_base64(base64_data)?;
@@ -425,7 +426,7 @@ pub fn save_workspace_image_in_workspace(
         }
     }
     fs::write(&target, &bytes).map_err(|error| error.to_string())?;
-    Ok(strip_verbatim_prefix(&target))
+    Ok(rebase_to_logical_root(root, &canonical_root, &target))
 }
 
 #[tauri::command]
@@ -447,10 +448,18 @@ pub fn copy_image_to_workspace_assets_in_workspace(
     if !source_path.is_file() {
         return Err("Source image file does not exist.".into());
     }
-    if image_mime_type(source_path).is_none() {
+    let canonical_source = source_path
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !canonical_source.is_file() {
+        return Err("Source image file does not exist.".into());
+    }
+    if image_mime_type(source_path).is_none() || image_mime_type(&canonical_source).is_none() {
         return Err("Unsupported image file extension.".into());
     }
-    let meta = source_path.metadata().map_err(|error| error.to_string())?;
+    let meta = canonical_source
+        .metadata()
+        .map_err(|error| error.to_string())?;
     if meta.len() > MAX_IMAGE_FILE_BYTES {
         return Err("Image file exceeds the 20 MB limit.".into());
     }
@@ -471,9 +480,6 @@ pub fn copy_image_to_workspace_assets_in_workspace(
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_else(|| "png".into());
 
-    let canonical_source = source_path
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
     if canonical_source.parent() == Some(canonical_dir.as_path()) {
         let canonical_name = canonical_source
             .file_name()
@@ -527,6 +533,7 @@ fn can_descend_workspace_dir(
 
 fn collect_images_recursive(
     dir: &Path,
+    logical_root: &Path,
     canonical_root: &Path,
     ignore: &IgnoreStack,
     visited: &mut HashSet<PathBuf>,
@@ -558,10 +565,22 @@ fn collect_images_recursive(
         if is_dir {
             if can_descend_workspace_dir(&path, canonical_root, visited, depth) {
                 let child_ignore = ignore.enter_dir(&path);
-                collect_images_recursive(&path, canonical_root, &child_ignore, visited, depth + 1, results);
+                collect_images_recursive(
+                    &path,
+                    logical_root,
+                    canonical_root,
+                    &child_ignore,
+                    visited,
+                    depth + 1,
+                    results,
+                );
             }
         } else if file_type.is_file() && image_mime_type(&path).is_some() {
-            results.push(strip_verbatim_prefix(&path).to_string_lossy().into_owned());
+            results.push(
+                rebase_to_logical_root(logical_root, canonical_root, &path)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
     }
 }
@@ -595,7 +614,15 @@ pub fn list_workspace_assets_in_workspace(root: &Path, dir: &Path) -> Result<Vec
     let mut visited = HashSet::new();
     visited.insert(canonical_dir.clone());
     let mut results = Vec::new();
-    collect_images_recursive(&canonical_dir, &canonical_root, &ignore, &mut visited, 0, &mut results);
+    collect_images_recursive(
+        &canonical_dir,
+        root,
+        &canonical_root,
+        &ignore,
+        &mut visited,
+        0,
+        &mut results,
+    );
     results.sort_by_key(|item| item.to_lowercase());
     Ok(results)
 }
@@ -609,14 +636,20 @@ pub fn read_binary_file_to_base64(path: &Path) -> Result<String, String> {
     if !path.is_file() {
         return Err("Binary file does not exist.".into());
     }
-    if !is_xlsx_file(path) {
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Binary file does not exist.".to_string())?;
+    if !canonical.is_file() {
+        return Err("Binary file does not exist.".into());
+    }
+    if !is_xlsx_file(path) || !is_xlsx_file(&canonical) {
         return Err("Only .xlsx workbook files can be read via binary read.".into());
     }
-    let meta = path.metadata().map_err(|error| error.to_string())?;
+    let meta = canonical.metadata().map_err(|error| error.to_string())?;
     if meta.len() > MAX_BINARY_FILE_BYTES {
         return Err("Binary file exceeds the 50 MB limit.".into());
     }
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let bytes = fs::read(&canonical).map_err(|error| error.to_string())?;
     Ok(encode_base64(&bytes))
 }
 
@@ -625,27 +658,110 @@ pub fn read_binary_file_base64(path: String) -> Result<String, String> {
     read_binary_file_to_base64(Path::new(&path))
 }
 
+fn resolve_writable_workspace_file(
+    root: &Path,
+    path: &Path,
+    allow_xlsx: bool,
+) -> Result<PathBuf, String> {
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    if let Ok(meta) = path.symlink_metadata() {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to overwrite a symbolic link.".into());
+        }
+        let target = path.canonicalize().map_err(|error| error.to_string())?;
+        if !target.starts_with(&canonical_root) {
+            return Err("The file must belong to the current workspace.".into());
+        }
+        if !target.is_file() {
+            return Err("Target path is not a regular file.".into());
+        }
+        let valid_kind = if allow_xlsx {
+            is_xlsx_file(&target)
+        } else {
+            !is_xlsx_file(&target)
+                && supported(
+                    &target,
+                    &["md".into(), "json".into(), "text".into(), "csv".into()],
+                )
+                .is_some()
+        };
+        if !valid_kind {
+            return Err(if allow_xlsx {
+                "Only .xlsx workbooks can be saved with binary write.".into()
+            } else {
+                "Only Markdown, JSON, text, or CSV/TSV files can be saved as text.".into()
+            });
+        }
+        return Ok(target);
+    }
+
+    // Re-create a file that was externally deleted while kept open ("Keep Content")
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("The file has no valid file name.")?;
+    if !valid_entry_name(file_name) {
+        return Err("Invalid file name.".into());
+    }
+    let valid_kind = if allow_xlsx {
+        is_xlsx_file(path)
+    } else {
+        !is_xlsx_file(path)
+            && supported(
+                path,
+                &["md".into(), "json".into(), "text".into(), "csv".into()],
+            )
+            .is_some()
+    };
+    if !valid_kind {
+        return Err(if allow_xlsx {
+            "Only .xlsx workbooks can be saved with binary write.".into()
+        } else {
+            "Only Markdown, JSON, text, or CSV/TSV files can be saved as text.".into()
+        });
+    }
+
+    let mut missing_dirs: Vec<String> = Vec::new();
+    let mut cursor = path
+        .parent()
+        .ok_or("The file has no parent directory.")?;
+    while cursor.symlink_metadata().is_err() {
+        let dir_name = cursor
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("The file must belong to the current workspace.")?;
+        if !valid_entry_name(dir_name) {
+            return Err("Invalid parent directory name.".into());
+        }
+        missing_dirs.push(dir_name.to_string());
+        cursor = cursor
+            .parent()
+            .ok_or("The file must belong to the current workspace.")?;
+    }
+    let canonical_ancestor = cursor.canonicalize().map_err(|error| error.to_string())?;
+    if !canonical_ancestor.starts_with(&canonical_root) {
+        return Err("The file must belong to the current workspace.".into());
+    }
+    let mut target_parent = canonical_ancestor;
+    for seg in missing_dirs.into_iter().rev() {
+        target_parent.push(seg);
+    }
+    if !target_parent.exists() {
+        fs::create_dir_all(&target_parent).map_err(|error| error.to_string())?;
+    }
+    Ok(target_parent.join(file_name))
+}
+
 pub fn write_binary_file_in_workspace(
     root: &Path,
     path: &Path,
     base64_data: &str,
 ) -> Result<(), String> {
-    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
-    let canonical_path = path.canonicalize().map_err(|error| error.to_string())?;
-    let ext = canonical_path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    if !canonical_path.is_file() || ext != "xlsx" {
-        return Err("Only existing .xlsx workbooks can be saved with binary write.".into());
-    }
-    if !canonical_path.starts_with(&canonical_root) {
-        return Err("The file must belong to the current workspace.".into());
-    }
     let bytes = decode_base64(base64_data)?;
     if bytes.len() as u64 > MAX_BINARY_FILE_BYTES {
         return Err("Binary file exceeds the 50 MB limit.".into());
     }
+    let canonical_path = resolve_writable_workspace_file(root, path, true)?;
     let parent = canonical_path
         .parent()
         .ok_or("The file has no parent directory.")?;
@@ -685,6 +801,11 @@ pub fn export_binary_file_to_path(path: &Path, base64_data: &str) -> Result<(), 
     if let Some(parent) = path.parent() {
         if !parent.exists() {
             return Err("Export target directory does not exist.".into());
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to overwrite a symbolic link.".into());
         }
     }
     let bytes = decode_base64(base64_data)?;
@@ -735,6 +856,11 @@ pub fn export_text_file_to_path_with_encoding(
     if let Some(parent) = path.parent() {
         if !parent.exists() {
             return Err("Export target directory does not exist.".into());
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to overwrite a symbolic link.".into());
         }
     }
     let bytes = encode_text_bytes(content, encoding)?;
@@ -976,17 +1102,28 @@ pub fn read_text_file_decoded(path: &Path) -> Result<DecodedTextFile, String> {
     if !path.is_file() {
         return Err("Target file does not exist.".into());
     }
-    if is_xlsx_file(path) || supported(path, &allowed_extensions()).is_none() {
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Target file does not exist.".to_string())?;
+    if !canonical.is_file() {
+        return Err("Target file does not exist.".into());
+    }
+    let allowed = allowed_extensions();
+    if is_xlsx_file(path)
+        || is_xlsx_file(&canonical)
+        || supported(path, &allowed).is_none()
+        || supported(&canonical, &allowed).is_none()
+    {
         return Err(
             "Only supported text document formats (.md, .json, .csv, .tsv, .txt, .log, .ini, .cfg, .conf, .properties, .env, .sql) can be read as text."
                 .into(),
         );
     }
-    let meta = path.metadata().map_err(|error| error.to_string())?;
+    let meta = canonical.metadata().map_err(|error| error.to_string())?;
     if meta.len() > MAX_TEXT_FILE_BYTES {
         return Err("File exceeds the 100 MB text reader limit.".into());
     }
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let bytes = fs::read(&canonical).map_err(|error| error.to_string())?;
     Ok(decode_text_bytes(&bytes))
 }
 #[tauri::command]
@@ -1003,22 +1140,8 @@ pub fn write_text_file_in_workspace_with_encoding(
     content: &str,
     encoding: Option<&str>,
 ) -> Result<(), String> {
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let path = path.canonicalize().map_err(|error| error.to_string())?;
-    if !path.is_file()
-        || is_xlsx_file(&path)
-        || supported(
-            &path,
-            &["md".into(), "json".into(), "text".into(), "csv".into()],
-        )
-        .is_none()
-    {
-        return Err("Only existing Markdown, JSON, text, or CSV/TSV files can be saved as text.".into());
-    }
-    if !path.starts_with(&root) {
-        return Err("The file must belong to the current workspace.".into());
-    }
     let bytes = encode_text_bytes(content, encoding)?;
+    let path = resolve_writable_workspace_file(root, path, false)?;
     let parent = path.parent().ok_or("The file has no parent directory.")?;
     let (temporary, file) = create_unique_temp_file(parent, ".folio-")?;
     let result = (|| -> Result<(), String> {
@@ -1467,32 +1590,74 @@ pub fn search_workspace(
     Ok(results)
 }
 
-pub fn resolve_drop_path(raw: &Path) -> Result<DropTarget, String> {
+pub fn resolve_drop_path_with_root(
+    raw: &Path,
+    active_root: Option<&Path>,
+) -> Result<DropTarget, String> {
     if !raw.exists() {
         return Err("The dropped path does not exist.".into());
     }
-    let canonical = strip_verbatim_prefix(&raw.canonicalize().map_err(|error| error.to_string())?);
-    if canonical.is_dir() {
+    let canonical_raw = raw.canonicalize().map_err(|error| error.to_string())?;
+    let resolved = if let Some(logical_root) = active_root {
+        if let Ok(canonical_root) = logical_root.canonicalize() {
+            if canonical_raw.starts_with(&canonical_root) {
+                rebase_to_logical_root(logical_root, &canonical_root, &canonical_raw)
+            } else {
+                strip_verbatim_prefix(&canonical_raw)
+            }
+        } else {
+            strip_verbatim_prefix(&canonical_raw)
+        }
+    } else {
+        strip_verbatim_prefix(&canonical_raw)
+    };
+    if canonical_raw.is_dir() {
         return Ok(DropTarget {
-            workspace: canonical.to_string_lossy().into_owned(),
+            workspace: resolved.to_string_lossy().into_owned(),
             file: None,
         });
     }
-    if canonical.is_file() && supported(&canonical, &allowed_extensions()).is_some() {
-        let parent = canonical
-            .parent()
-            .ok_or("The dropped file has no parent directory.")?;
+    if canonical_raw.is_file() && supported(&canonical_raw, &allowed_extensions()).is_some() {
+        let workspace = if let Some(logical_root) = active_root {
+            if let Ok(canonical_root) = logical_root.canonicalize() {
+                if canonical_raw.starts_with(&canonical_root) {
+                    logical_root.to_path_buf()
+                } else {
+                    resolved
+                        .parent()
+                        .ok_or("The dropped file has no parent directory.")?
+                        .to_path_buf()
+                }
+            } else {
+                resolved
+                    .parent()
+                    .ok_or("The dropped file has no parent directory.")?
+                    .to_path_buf()
+            }
+        } else {
+            resolved
+                .parent()
+                .ok_or("The dropped file has no parent directory.")?
+                .to_path_buf()
+        };
         return Ok(DropTarget {
-            workspace: parent.to_string_lossy().into_owned(),
-            file: Some(canonical.to_string_lossy().into_owned()),
+            workspace: workspace.to_string_lossy().into_owned(),
+            file: Some(resolved.to_string_lossy().into_owned()),
         });
     }
     Err("Only folders or supported Markdown, JSON, CSV/Excel, and Text/Log/Config files can be opened.".into())
 }
 
+pub fn resolve_drop_path(raw: &Path) -> Result<DropTarget, String> {
+    resolve_drop_path_with_root(raw, None)
+}
+
 #[tauri::command]
-pub fn resolve_drop_target(path: String) -> Result<DropTarget, String> {
-    resolve_drop_path(Path::new(&path))
+pub fn resolve_drop_target(
+    path: String,
+    active_root: Option<String>,
+) -> Result<DropTarget, String> {
+    resolve_drop_path_with_root(Path::new(&path), active_root.as_deref().map(Path::new))
 }
 
 pub fn resolve_cli_targets(args: &[String], cwd: Option<&str>) -> Vec<DropTarget> {
@@ -2129,6 +2294,172 @@ mod tests {
             Path::new("D:\\real\\notes\\docs\\renamed.md"),
         );
         assert_eq!(rebased, PathBuf::from("W:\\notes\\docs\\renamed.md"));
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round6_assets_logical_root_rebasing_and_symlink_allowlist_hardening() {
+        let root = fixture();
+        let canonical_root = strip_verbatim_prefix(&root.canonicalize().expect("canon"));
+        let logical_root = PathBuf::from("W:\\virtual-folio-ws");
+        let assets_dir = canonical_root.join("assets");
+        fs::create_dir_all(&assets_dir).expect("mkdir assets");
+        fs::write(assets_dir.join("hero.png"), b"png").expect("write hero");
+
+        // 1. collect_images_recursive rebases discovered asset paths back onto logical_root
+        let mut results = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let ignore = IgnoreStack::for_root(&canonical_root);
+        collect_images_recursive(
+            &assets_dir,
+            &logical_root,
+            &canonical_root,
+            &ignore,
+            &mut visited,
+            0,
+            &mut results,
+        );
+        assert_eq!(results.len(), 1);
+        assert!(
+            results[0].starts_with("W:\\virtual-folio-ws"),
+            "expected logical root prefix, got {}",
+            results[0]
+        );
+        assert!(results[0].ends_with("hero.png"));
+
+        // 2. Symlink allowlist bypasses must be rejected across read, copy, and export commands
+        let secret_bin = root.join("secret.exe");
+        fs::write(&secret_bin, b"MZ-SECRET").expect("write secret");
+        let link_md = root.join("sneaky.md");
+        let link_png = root.join("sneaky.png");
+
+        #[cfg(unix)]
+        let symlink_created = std::os::unix::fs::symlink(&secret_bin, &link_md).is_ok()
+            && std::os::unix::fs::symlink(&secret_bin, &link_png).is_ok();
+        #[cfg(windows)]
+        let symlink_created = std::os::windows::fs::symlink_file(&secret_bin, &link_md).is_ok()
+            && std::os::windows::fs::symlink_file(&secret_bin, &link_png).is_ok();
+
+        if symlink_created {
+            assert!(
+                read_text_file_decoded(&link_md).is_err(),
+                "read_text_file_decoded must reject symlink pointing to unsupported .exe"
+            );
+            assert!(
+                read_binary_file_to_base64(&link_png).is_err(),
+                "read_binary_file_to_base64 must reject symlink pointing to unsupported .exe"
+            );
+            assert!(
+                copy_image_to_workspace_assets_in_workspace(&root, &link_png, &root.join("assets"))
+                    .is_err(),
+                "copy_image_to_workspace_assets_in_workspace must reject symlink pointing to .exe"
+            );
+            assert!(
+                export_text_file_to_path_with_encoding(&link_md, "overwrite", Some("utf-8")).is_err(),
+                "export_text_file_to_path_with_encoding must reject symlink destination"
+            );
+            assert!(
+                export_binary_file_to_path(&link_png, "AQID").is_err(),
+                "export_binary_file_to_path must reject symlink destination"
+            );
+            // Target file must remain completely untouched
+            assert_eq!(fs::read(&secret_bin).expect("read secret"), b"MZ-SECRET");
+        }
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round7_recreate_externally_deleted_files_and_logical_root_rebasing() {
+        let root = fixture();
+        let canonical_root = strip_verbatim_prefix(&root.canonicalize().expect("canon"));
+
+        // 1. Externally deleted text file (and even its parent folder) can be re-created on Save
+        let deleted_md = root.join("nested").join("keep-me.md");
+        assert!(!deleted_md.exists());
+        write_text_file_in_workspace_with_encoding(
+            &root,
+            &deleted_md,
+            "# Restored",
+            Some("utf-8"),
+        )
+        .expect("re-create deleted markdown file");
+        assert_eq!(fs::read_to_string(&deleted_md).expect("read"), "# Restored");
+
+        // 2. Externally deleted .xlsx file can also be re-created via write_binary_file_in_workspace
+        let deleted_xlsx = root.join("sheets").join("book.xlsx");
+        write_binary_file_in_workspace(&root, &deleted_xlsx, "UEsDBA==").expect("re-create xlsx");
+        assert_eq!(fs::read(&deleted_xlsx).expect("read xlsx"), b"PK\x03\x04");
+
+        // 3. Traversal outside root & unsupported extensions are STILL rejected for non-existent paths
+        assert!(
+            write_text_file_in_workspace_with_encoding(
+                &root,
+                &root.join("..").join("escape.md"),
+                "nope",
+                Some("utf-8"),
+            )
+            .is_err(),
+            "parent traversal must be rejected"
+        );
+        assert!(
+            write_text_file_in_workspace_with_encoding(
+                &root,
+                &root.join("evil.exe"),
+                "nope",
+                Some("utf-8"),
+            )
+            .is_err(),
+            "unsupported extension must be rejected"
+        );
+        assert!(
+            write_binary_file_in_workspace(&root, &root.join("notes.md"), "AQID").is_err(),
+            "binary write must only allow .xlsx"
+        );
+
+        // 4. save_workspace_image_in_workspace returns path under logical root
+        let img_saved = save_workspace_image_in_workspace(
+            &root,
+            &root.join("assets"),
+            "shot.png",
+            "iVBORw0KGgo=",
+        )
+        .expect("save workspace image");
+        assert!(img_saved.starts_with(&root));
+        assert!(img_saved.exists());
+
+        // 5. resolve_drop_path_with_root rebases dropped file inside active workspace onto logical root
+        let existing_file = canonical_root.join("nested").join("keep-me.md");
+        let drop_target = resolve_drop_path_with_root(&existing_file, Some(&root))
+            .expect("resolve dropped file with active root");
+        let logical_prefix = strip_verbatim_prefix(&root).to_string_lossy().into_owned();
+        assert_eq!(drop_target.workspace, logical_prefix);
+        assert!(drop_target
+            .file
+            .as_deref()
+            .is_some_and(|p| p.starts_with(&logical_prefix)));
+
+        // 6. Failed encoding/base64 validation must NOT leave orphan parent directories on disk
+        let orphan_dir = root.join("should-not-exist-on-error");
+        let bad_sjis_file = orphan_dir.join("bad.txt");
+        assert!(write_text_file_in_workspace_with_encoding(
+            &root,
+            &bad_sjis_file,
+            "emoji 🚀 fails shift-jis",
+            Some("shift-jis"),
+        )
+        .is_err());
+        assert!(
+            !orphan_dir.exists(),
+            "failed encoding must not create missing parent directories"
+        );
+        let bad_bin_file = orphan_dir.join("bad.xlsx");
+        assert!(write_binary_file_in_workspace(&root, &bad_bin_file, "!!!not-base64!!!").is_err());
+        assert!(
+            !orphan_dir.exists(),
+            "failed base64 decode must not create missing parent directories"
+        );
 
         fs::remove_dir_all(root).expect("cleanup");
     }

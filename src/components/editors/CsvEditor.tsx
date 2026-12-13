@@ -219,8 +219,10 @@ export function CsvEditor({
   const formulaTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingFormulaFocusRef = useRef(false);
   const pendingRenamedSheetRef = useRef<{ oldKey?: string; newName: string } | null>(null);
+  const committedSheetRenameRef = useRef(false);
   const [renamingSheet, setRenamingSheet] = useState<string | null>(null);
   const [renameSheetDraft, setRenameSheetDraft] = useState("");
+  const [exactFilterCols, setExactFilterCols] = useState<Set<string>>(() => new Set());
   const [cellEditorTarget, setCellEditorTarget] = useState<{
     rowId: string;
     rowNumber: number;
@@ -232,6 +234,8 @@ export function CsvEditor({
   // Incremental cell-patch + structural undo/redo stack (RAM-safe for huge SQL tables)
   const undoStackRef = useRef<CsvHistoryEntry[]>([]);
   const redoStackRef = useRef<CsvHistoryEntry[]>([]);
+  const ownMutationPendingRef = useRef(false);
+  const prevTableRef = useRef(table);
   const [historyVersion, setHistoryVersion] = useState(0);
 
   // Module 3: Godot Localization QA mode & Reverse Dialogue JSON Reference Scanner
@@ -273,6 +277,7 @@ export function CsvEditor({
     redoStackRef.current = [];
     setHistoryVersion((v) => v + 1);
     setHiddenColKeys(new Set());
+    setExactFilterCols(new Set());
     setQuickFilter("");
     setFreezeCount(0);
     setQaEnabled(false);
@@ -312,6 +317,27 @@ export function CsvEditor({
     formulaEditTargetRef.current = null;
     setHistoryVersion((v) => v + 1);
   }, [delimiterOverride, hasHeader]);
+
+  // Clear stale undo/redo stacks when `table` is externally replaced
+  // (e.g. Find & Replace, Raw-mode edit, Format, Local History restore, or external file reload).
+  useEffect(() => {
+    if (prevTableRef.current === table) return;
+    prevTableRef.current = table;
+    if (ownMutationPendingRef.current) {
+      ownMutationPendingRef.current = false;
+      return;
+    }
+    if (undoStackRef.current.length > 0 || redoStackRef.current.length > 0) {
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      setHistoryVersion((v) => v + 1);
+    }
+  }, [table]);
+
+  // Reset sheet-rename commit guard whenever rename mode starts/stops
+  useEffect(() => {
+    committedSheetRenameRef.current = false;
+  }, [renamingSheet]);
 
   const focusedCellRecord = useMemo(() => {
     if (!focusedCell) return null;
@@ -389,6 +415,7 @@ export function CsvEditor({
           setHistoryVersion((v) => v + 1);
         }
       }
+      ownMutationPendingRef.current = true;
       if (onChangeTable) {
         onChangeTable(finalTable);
       } else {
@@ -414,19 +441,14 @@ export function CsvEditor({
   const commitFormulaBarValue = useCallback(() => {
     const captured = formulaEditTargetRef.current;
     formulaEditTargetRef.current = null;
-    const targetRowId = captured?.rowId ?? focusedCellRecord?.rowId;
-    const targetColKey = captured?.colKey ?? focusedCellRecord?.colKey;
-    const switchedFocusAway = Boolean(
-      captured &&
-        (captured.rowId !== focusedCellRecord?.rowId ||
-          captured.colKey !== focusedCellRecord?.colKey),
-    );
-    if (!targetRowId || !targetColKey) {
-      if (switchedFocusAway) {
-        setFormulaDraft(focusedCellRecord?.value ?? "");
-      }
-      return;
-    }
+    // Only commit when the user actually typed in the Formula Bar; otherwise an immediate
+    // flush right after AG Grid stopEditing(false) would overwrite the inline edit with stale formulaDraft!
+    if (!captured) return;
+    const targetRowId = captured.rowId;
+    const targetColKey = captured.colKey;
+    const switchedFocusAway =
+      captured.rowId !== focusedCellRecord?.rowId ||
+      captured.colKey !== focusedCellRecord?.colKey;
     const latestTable = tableRef.current;
     const targetRow = latestTable.rows.find((r) => r.__rowId === targetRowId);
     if (!targetRow) {
@@ -436,7 +458,7 @@ export function CsvEditor({
       return;
     }
     const currentValue = targetRow[targetColKey] ?? "";
-    const nextVal = captured ? captured.draft : formulaDraft;
+    const nextVal = captured.draft;
     if (nextVal !== currentValue) {
       const nextRows = latestTable.rows.map((row) =>
         row.__rowId === targetRowId ? { ...row, [targetColKey]: nextVal } : row,
@@ -461,7 +483,6 @@ export function CsvEditor({
     focusedCellRecord?.colKey,
     focusedCellRecord?.rowId,
     focusedCellRecord?.value,
-    formulaDraft,
   ]);
   commitFormulaBarValueRef.current = commitFormulaBarValue;
 
@@ -571,6 +592,7 @@ export function CsvEditor({
         return mapped === curr.colKey ? curr : { ...curr, colKey: mapped };
       });
     }
+    ownMutationPendingRef.current = true;
     if (onChangeTable) {
       onChangeTable(prev);
     } else {
@@ -595,6 +617,7 @@ export function CsvEditor({
         return mapped === curr.colKey ? curr : { ...curr, colKey: mapped };
       });
     }
+    ownMutationPendingRef.current = true;
     if (onChangeTable) {
       onChangeTable(next);
     } else {
@@ -823,7 +846,10 @@ export function CsvEditor({
         editable: true,
         sortable: true,
         filter: true,
-        filterParams: { maxNumConditions: 3 },
+        filterParams: {
+          maxNumConditions: 3,
+          ...(exactFilterCols.has(key) ? { caseSensitive: true } : {}),
+        },
         resizable: true,
         wrapText: wrapCells,
         autoHeight: wrapCells,
@@ -929,6 +955,7 @@ export function CsvEditor({
     activeColKey,
     detectedL10n.keyColKey,
     effectiveFreezeCount,
+    exactFilterCols,
     hiddenColKeys,
     highlightDuplicates,
     highlightEmpties,
@@ -1218,7 +1245,8 @@ export function CsvEditor({
         if (idx < 0) return; // Focused row was deleted — avoid silently overwriting row 0
         startRow = idx;
       }
-      const startCol = focusedCell ? Math.max(0, table.keys.indexOf(focusedCell.colKey)) : 0;
+      const startCol = focusedCell ? table.keys.indexOf(focusedCell.colKey) : 0;
+      if (focusedCell && startCol < 0) return;
       const result = applyClipboardMatrixToTable(table, matrix, startRow, startCol, true);
       if (result.updatedCells > 0) {
         commitTableMutation(result.table);
@@ -1232,10 +1260,38 @@ export function CsvEditor({
       ? liveDisplayedRows.findIndex((r) => r.__rowId === focusedCell.rowId)
       : liveDisplayedRows.length;
     if (focusedCell && startVisRow < 0) return;
-    const startVisCol = focusedCell ? Math.max(0, visibleColKeys.indexOf(focusedCell.colKey)) : 0;
+    const startVisCol = focusedCell ? visibleColKeys.indexOf(focusedCell.colKey) : 0;
+    if (focusedCell && startVisCol < 0) return;
+    const maxPasteCols = matrix.reduce((m, r) => Math.max(m, r.length), 0);
+    const nextKeys = [...table.keys];
+    const nextHeaders = [...table.headers];
+    const effectiveVisColKeys = [...visibleColKeys];
+    let addedCols = 0;
+    if (hiddenColKeys.size === 0 && startVisCol + maxPasteCols > effectiveVisColKeys.length) {
+      const usedKeys = new Set(nextKeys);
+      while (startVisCol + maxPasteCols > effectiveVisColKeys.length) {
+        let idx = nextKeys.length;
+        while (usedKeys.has(`column_${idx}`)) idx += 1;
+        const newKey = `column_${idx}`;
+        usedKeys.add(newKey);
+        nextKeys.push(newKey);
+        nextHeaders.push(`Column ${nextHeaders.length + 1}`);
+        effectiveVisColKeys.push(newKey);
+        addedCols += 1;
+      }
+    }
     const rowIdxById = new Map<string, number>();
     table.rows.forEach((r, idx) => rowIdxById.set(r.__rowId, idx));
-    const nextRows = table.rows.slice();
+    const nextRows =
+      addedCols > 0
+        ? table.rows.map((r) => {
+            const clone = { ...r };
+            for (let k = table.keys.length; k < nextKeys.length; k += 1) {
+              clone[nextKeys[k]] = "";
+            }
+            return clone;
+          })
+        : table.rows.slice();
     let updatedCells = 0;
 
     for (let r = 0; r < matrix.length; r += 1) {
@@ -1250,12 +1306,12 @@ export function CsvEditor({
       } else {
         targetRow = Object.fromEntries([
           ["__rowId", `paste-${Date.now()}-${r}`],
-          ...table.keys.map((k) => [k, ""]),
+          ...nextKeys.map((k) => [k, ""]),
         ]) as CsvGridRow;
         nextRows.push(targetRow);
       }
       for (let c = 0; c < pasteRow.length; c += 1) {
-        const colKey = visibleColKeys[startVisCol + c];
+        const colKey = effectiveVisColKeys[startVisCol + c];
         if (!colKey) break;
         targetRow[colKey] = pasteRow[c];
         updatedCells += 1;
@@ -1263,7 +1319,7 @@ export function CsvEditor({
     }
 
     if (updatedCells > 0) {
-      commitTableMutation({ ...table, rows: nextRows });
+      commitTableMutation({ ...table, keys: nextKeys, headers: nextHeaders, rows: nextRows });
       onNotify?.(t("已粘贴 {cells} 个单元格", { cells: updatedCells }), "success");
     }
   };
@@ -1720,6 +1776,9 @@ export function CsvEditor({
             placeholder={t("点击任意单元格在此快速编辑（Enter 提交）")}
             onChange={(e) => {
               const nextVal = e.target.value;
+              if (!formulaExpanded && formulaDraft.includes("\n") && !nextVal.includes("\n")) {
+                pendingFormulaFocusRef.current = true;
+              }
               setFormulaDraft(nextVal);
               if (focusedCellRecord) {
                 const target = formulaEditTargetRef.current;
@@ -1738,6 +1797,7 @@ export function CsvEditor({
               commitFormulaBarValue();
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                 e.preventDefault();
                 commitFormulaBarValue();
@@ -1780,6 +1840,7 @@ export function CsvEditor({
               commitFormulaBarValue();
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 commitFormulaBarValue();
@@ -1873,11 +1934,11 @@ export function CsvEditor({
               }
             }
           }}
-          onCellDoubleClicked={(event) => {
+          onCellEditingStarted={(event) => {
             const colId = event.column?.getColId();
             if (!colId || !table.keys.includes(colId) || !event.data) return;
             const rawVal = event.data[colId] ?? "";
-            if (rawVal.includes("\n") || rawVal.length > 80) {
+            if (rawVal.includes("\n") || rawVal.includes("\r")) {
               event.api.stopEditing(true);
               const colIdx = table.keys.indexOf(colId);
               const rowIdx = table.rows.findIndex((r) => r.__rowId === event.data!.__rowId);
@@ -1890,7 +1951,40 @@ export function CsvEditor({
               });
             }
           }}
-          onFilterChanged={syncDisplayedRows}
+          onCellDoubleClicked={(event) => {
+            const colId = event.column?.getColId();
+            if (!colId || !table.keys.includes(colId) || !event.data) return;
+            const rawVal = event.data[colId] ?? "";
+            if (rawVal.includes("\n") || rawVal.includes("\r") || rawVal.length > 80) {
+              event.api.stopEditing(true);
+              const colIdx = table.keys.indexOf(colId);
+              const rowIdx = table.rows.findIndex((r) => r.__rowId === event.data!.__rowId);
+              setCellEditorTarget({
+                rowId: event.data.__rowId,
+                rowNumber: (rowIdx >= 0 ? rowIdx : event.rowIndex ?? 0) + 1,
+                colKey: colId,
+                colHeader: table.headers[colIdx] ?? colId,
+                value: rawVal,
+              });
+            }
+          }}
+          onFilterChanged={() => {
+            syncDisplayedRows();
+            const model = gridRef.current?.api?.getFilterModel?.() ?? {};
+            setExactFilterCols((prev) => {
+              if (prev.size === 0) return prev;
+              let changed = false;
+              const next = new Set<string>();
+              for (const k of prev) {
+                if (model[k]) {
+                  next.add(k);
+                } else {
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
+          }}
           onSortChanged={syncDisplayedRows}
           onModelUpdated={syncDisplayedRows}
           onCellValueChanged={(event) => {
@@ -1926,6 +2020,11 @@ export function CsvEditor({
                 value={renameSheetDraft}
                 onChange={(e) => setRenameSheetDraft(e.target.value)}
                 onBlur={() => {
+                  if (committedSheetRenameRef.current) {
+                    committedSheetRenameRef.current = false;
+                    return;
+                  }
+                  committedSheetRenameRef.current = true;
                   const trimmed = renameSheetDraft.trim();
                   const cleanTitle = sanitizeWorksheetTitle(trimmed);
                   const hasConflict = Boolean(
@@ -1945,7 +2044,10 @@ export function CsvEditor({
                   setRenamingSheet(null);
                 }}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter") {
+                    e.preventDefault();
+                    committedSheetRenameRef.current = true;
                     const trimmed = renameSheetDraft.trim();
                     const cleanTitle = sanitizeWorksheetTitle(trimmed);
                     const hasConflict = Boolean(
@@ -1966,6 +2068,7 @@ export function CsvEditor({
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
+                    committedSheetRenameRef.current = true;
                     setRenamingSheet(null);
                   }
                 }}
@@ -2385,6 +2488,12 @@ export function CsvEditor({
           initialGroupColKey={activeColKey}
           onFilterByValue={(colKey, val, isEmpty) => {
             const api = gridRef.current?.api;
+            setExactFilterCols((prev) => {
+              if (prev.has(colKey)) return prev;
+              const next = new Set(prev);
+              next.add(colKey);
+              return next;
+            });
             if (api && typeof api.setColumnFilterModel === "function") {
               void api
                 .setColumnFilterModel(
@@ -2403,6 +2512,7 @@ export function CsvEditor({
                 )
                 .then(() => {
                   api.onFilterChanged();
+                  requestAnimationFrame(() => api.onFilterChanged());
                 });
             } else if (!isEmpty) {
               setQuickFilter(val);

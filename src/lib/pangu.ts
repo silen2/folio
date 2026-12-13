@@ -1,4 +1,13 @@
-import { createFenceState, findFrontmatterEndLine, updateFenceState } from "./markdownCore";
+import {
+  advanceIndentedCodeState,
+  countLeadingIndentColumns,
+  createFenceState,
+  createIndentedCodeState,
+  findFrontmatterEndLine,
+  findInlineCodeSpans,
+  resetIndentedCodeStateAfterBlock,
+  updateFenceState,
+} from "./markdownCore";
 
 export interface PanguResult {
   text: string;
@@ -33,18 +42,50 @@ function spacePlainSegment(segment: string): { text: string; changes: number } {
   return { text: out, changes };
 }
 
-// Inline protected constructs inside link labels (code spans, math, bare URLs, raw HTML)
-const INLINE_LABEL_RE =
-  /(`+)([\s\S]*?)\1|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$|<https?:\/\/[^>\s]+>|https?:\/\/(?:\([^()\s]*\)|[^\s)>\]])+|mailto:[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>/g;
+function protectExactCodeSpans(line: string): {
+  masked: string;
+  restore: (text: string) => string;
+} {
+  const spans = findInlineCodeSpans(line);
+  if (spans.length === 0) {
+    return { masked: line, restore: (text) => text };
+  }
+  const originals: string[] = [];
+  let sentinel = "\uE001";
+  while (line.includes(sentinel)) sentinel += "\uE002";
+  let masked = "";
+  let cursor = 0;
+  for (const span of spans) {
+    masked += line.slice(cursor, span.start);
+    const idx = originals.length;
+    originals.push(line.slice(span.start, span.end));
+    masked += `${sentinel}${idx}${sentinel}`;
+    cursor = span.end;
+  }
+  masked += line.slice(cursor);
+  const restoreRe = new RegExp(`${sentinel}(\\d+)${sentinel}`, "g");
+  return {
+    masked,
+    restore: (text: string) =>
+      text.replace(restoreRe, (_m, idxStr: string) => originals[Number(idxStr)] ?? ""),
+  };
+}
 
-function spaceLabelSegment(label: string): { text: string; changes: number } {
+const PANGU_LABEL_INNER = "(?:\\\\.|\\[(?:\\\\.|[^\\[\\]\\\\\\n])*\\]|[^\\[\\]\\\\\\n])*";
+const PANGU_URL_INNER = "(?:[^()\\n]|\\([^()\\n]*\\))+";
+
+// Non-recursive protected tokens inside simple image alt text (inline math, URLs, HTML)
+const INLINE_SIMPLE_LABEL_RE =
+  /(?<!\\)\$\$[^\n]+?\$\$|(?<!\\)\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$|<https?:\/\/[^>\s]+>|https?:\/\/(?:\([^()\s]*\)|[^\s)>\]])+|mailto:[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>/g;
+
+function spaceSimpleLabel(label: string): { text: string; changes: number } {
   let result = "";
   let totalChanges = 0;
   let cursor = 0;
 
-  INLINE_LABEL_RE.lastIndex = 0;
+  INLINE_SIMPLE_LABEL_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = INLINE_LABEL_RE.exec(label)) !== null) {
+  while ((match = INLINE_SIMPLE_LABEL_RE.exec(label)) !== null) {
     if (match.index > cursor) {
       const spaced = spacePlainSegment(label.slice(cursor, match.index));
       result += spaced.text;
@@ -63,20 +104,86 @@ function spaceLabelSegment(label: string): { text: string; changes: number } {
   return { text: result, changes: totalChanges };
 }
 
-// Inline protected constructs in Markdown:
-// 1. Inline code spans (`code` or ``code``)
-// 2. Inline KaTeX math ($...$)
-// 3. WikiLinks ([[Doc#Heading|Alias]]) & GFM Footnote refs/defs ([^id])
-// 4. Linked Markdown images ([![alt](imgUrl)](linkUrl)) -> format inner alt, protect both URLs
-// 5. Markdown images / links (![alt](url) or [label](url)) -> format label preserving code/math, protect url (incl. balanced parens)
+// Inline protected constructs inside link labels: nested inline/ref images (protecting URLs & refIds), math, URLs, HTML
+const INLINE_LABEL_RE = new RegExp(
+  "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
+    "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
+    `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\((${PANGU_URL_INNER})\\)` +
+    `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\[([^\\[\\]\\n]*)\\](?!\\()` +
+    "|<https?:\\/\\/[^>\\s]+>" +
+    "|https?:\\/\\/(?:\\([^()\\s]*\\)|[^\\s)>\\]])+" +
+    "|mailto:[^\\s)>\\]]+" +
+    "|<\\/?[A-Za-z][^>\\n]*>",
+  "g",
+);
+
+function spaceLabelSegment(label: string): { text: string; changes: number } {
+  let result = "";
+  let totalChanges = 0;
+  let cursor = 0;
+
+  INLINE_LABEL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_LABEL_RE.exec(label)) !== null) {
+    if (match.index > cursor) {
+      const spaced = spacePlainSegment(label.slice(cursor, match.index));
+      result += spaced.text;
+      totalChanges += spaced.changes;
+    }
+    if (match[1] !== undefined && match[2] !== undefined) {
+      const spacedAlt = spaceSimpleLabel(match[1]);
+      result += `![${spacedAlt.text}](${match[2]})`;
+      totalChanges += spacedAlt.changes;
+    } else if (match[3] !== undefined && match[4] !== undefined) {
+      if (match[4].length === 0) {
+        result += match[0];
+      } else {
+        const spacedAlt = spaceSimpleLabel(match[3]);
+        result += `![${spacedAlt.text}][${match[4]}]`;
+        totalChanges += spacedAlt.changes;
+      }
+    } else {
+      result += match[0];
+    }
+    cursor = match.index + match[0].length;
+  }
+
+  if (cursor < label.length) {
+    const spaced = spacePlainSegment(label.slice(cursor));
+    result += spaced.text;
+    totalChanges += spaced.changes;
+  }
+
+  return { text: result, changes: totalChanges };
+}
+
+// Inline protected constructs in Markdown (code spans are pre-masked per CommonMark §6.1):
+// 1. Inline KaTeX math ($$...$$ and $...$ with escaped \$ support)
+// 2. WikiLinks ([[Doc#Heading|Alias]], NOT followed by `(`) & GFM Footnote refs/defs ([^id])
+// 3. Linked Markdown images ([![alt](imgUrl)](linkUrl)) -> format inner alt, protect both URLs
+// 4. Markdown images / links (![alt](url) or [label](url)) -> supports one level of balanced [...] in label
+// 5. Reference-style links / images ([label][refId] or ![alt][refId]) -> format non-collapsed label, protect refId
 // 6. Autolinks & bare URLs / emails
 // 7. Raw HTML tags (<tag ...>)
-const INLINE_TOKEN_RE =
-  /(`+)([\s\S]*?)\1|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$|\[\[[^[\]\n]+\]\]|\[\^[^\]\s]+\]|\[!\[([^\]]*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)\]\(((?:[^()\n]|\([^()\n]*\))+)\)|(!?)\[([^\]]*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)|<https?:\/\/[^>\s]+>|https?:\/\/(?:\([^()\s]*\)|[^\s)>\]])+|mailto:[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>/g;
+const INLINE_TOKEN_RE = new RegExp(
+  "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
+    "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
+    "|\\[\\[[^[\\]\\n]+\\]\\](?!\\()" +
+    "|\\[\\^[^\\]\\s]+\\]" +
+    `|\\[!\\[(${PANGU_LABEL_INNER})\\]\\((${PANGU_URL_INNER})\\)\\]\\((${PANGU_URL_INNER})\\)` +
+    `|(!?)\\[(${PANGU_LABEL_INNER})\\]\\((${PANGU_URL_INNER})\\)` +
+    `|(!?)\\[(${PANGU_LABEL_INNER})\\]\\[([^\\[\\]\\n]*)\\](?!\\()` +
+    "|<https?:\\/\\/[^>\\s]+>" +
+    "|https?:\\/\\/(?:\\([^()\\s]*\\)|[^\\s)>\\]])+" +
+    "|mailto:[^\\s)>\\]]+" +
+    "|<\\/?[A-Za-z][^>\\n]*>",
+  "g",
+);
 
 const REFERENCE_LINK_DEF_RE = /^\s{0,3}\[(?!\^)[^\]]+\]:\s*\S/;
 
 function spaceMarkdownLine(line: string): { text: string; changes: number } {
+  const { masked, restore } = protectExactCodeSpans(line);
   let result = "";
   let totalChanges = 0;
   let cursor = 0;
@@ -84,40 +191,52 @@ function spaceMarkdownLine(line: string): { text: string; changes: number } {
   INLINE_TOKEN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
 
-  while ((match = INLINE_TOKEN_RE.exec(line)) !== null) {
+  while ((match = INLINE_TOKEN_RE.exec(masked)) !== null) {
     if (match.index > cursor) {
-      const spaced = spacePlainSegment(line.slice(cursor, match.index));
+      const spaced = spacePlainSegment(masked.slice(cursor, match.index));
       result += spaced.text;
       totalChanges += spaced.changes;
     }
 
     const full = match[0];
-    if (match[4] !== undefined && match[5] !== undefined && match[6] !== undefined) {
-      const spacedAlt = spaceLabelSegment(match[4]);
-      result += `[![${spacedAlt.text}](${match[5]})](${match[6]})`;
+    if (match[1] !== undefined && match[2] !== undefined && match[3] !== undefined) {
+      const spacedAlt = spaceLabelSegment(match[1]);
+      result += `[![${spacedAlt.text}](${match[2]})](${match[3]})`;
       totalChanges += spacedAlt.changes;
-    } else if (match[8] !== undefined && match[9] !== undefined) {
-      const bang = match[7] ?? "";
-      const label = match[8];
-      const href = match[9];
+    } else if (match[5] !== undefined && match[6] !== undefined) {
+      const bang = match[4] ?? "";
+      const label = match[5];
+      const href = match[6];
       const spacedLabel = spaceLabelSegment(label);
       result += `${bang}[${spacedLabel.text}](${href})`;
       totalChanges += spacedLabel.changes;
+    } else if (match[8] !== undefined && match[9] !== undefined) {
+      const bang = match[7] ?? "";
+      const label = match[8];
+      const refId = match[9];
+      // Collapsed reference links `[文档v2][]` use the label itself as the reference identifier -> keep verbatim
+      if (refId.length === 0) {
+        result += full;
+      } else {
+        const spacedLabel = spaceLabelSegment(label);
+        result += `${bang}[${spacedLabel.text}][${refId}]`;
+        totalChanges += spacedLabel.changes;
+      }
     } else {
-      // Code span, inline math, URL, or HTML tag -> keep verbatim
+      // Inline math, WikiLink, footnote, URL, or HTML tag -> keep verbatim
       result += full;
     }
 
     cursor = match.index + full.length;
   }
 
-  if (cursor < line.length) {
-    const spaced = spacePlainSegment(line.slice(cursor));
+  if (cursor < masked.length) {
+    const spaced = spacePlainSegment(masked.slice(cursor));
     result += spaced.text;
     totalChanges += spaced.changes;
   }
 
-  return { text: result, changes: totalChanges };
+  return { text: restore(result), changes: totalChanges };
 }
 
 /**
@@ -160,14 +279,25 @@ export function formatPanguSpacing(
   }
 
   const fence = createFenceState();
+  const indentState = createIndentedCodeState();
   let inBlockMath = false;
 
   for (; index < lines.length; index += 1) {
     const line = lines[index];
 
-    // 2. Track fenced code blocks (``` or ~~~) per CommonMark rules
+    // 2. Track fenced code blocks (``` or ~~~) including blockquote & list-indented fences
     if (!inBlockMath) {
-      if (updateFenceState(line, fence)) {
+      const wasListFence = (fence.minIndent ?? 0) > 0;
+      if (
+        updateFenceState(line, fence, {
+          allowListIndent: indentState.inList,
+          listContentIndent: indentState.listContentIndent,
+        })
+      ) {
+        resetIndentedCodeStateAfterBlock(
+          indentState,
+          wasListFence || (fence.minIndent ?? 0) > 0,
+        );
         outLines.push(line);
         continue;
       }
@@ -178,18 +308,36 @@ export function formatPanguSpacing(
       continue;
     }
 
-    // 3. Track display math blocks ($$ ... $$)
+    // 3. Track display math blocks ($$ ... $$) and CommonMark indented code blocks
     const trimmed = line.trim();
-    if (trimmed === "$$") {
-      inBlockMath = !inBlockMath;
-      outLines.push(line);
-      continue;
-    }
-    if (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 2) {
-      outLines.push(line);
-      continue;
-    }
     if (inBlockMath) {
+      if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
+        inBlockMath = false;
+        resetIndentedCodeStateAfterBlock(indentState);
+      }
+      outLines.push(line);
+      continue;
+    }
+
+    if (advanceIndentedCodeState(line, indentState)) {
+      outLines.push(line);
+      continue;
+    }
+
+    if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
+      inBlockMath = true;
+      resetIndentedCodeStateAfterBlock(indentState);
+      outLines.push(line);
+      continue;
+    }
+    if (
+      countLeadingIndentColumns(line) <= 3 &&
+      trimmed.startsWith("$$") &&
+      trimmed.endsWith("$$") &&
+      trimmed.length > 4 &&
+      !trimmed.slice(2, -2).includes("$$")
+    ) {
+      resetIndentedCodeStateAfterBlock(indentState);
       outLines.push(line);
       continue;
     }

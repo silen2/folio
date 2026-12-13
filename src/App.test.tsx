@@ -912,4 +912,94 @@ describe("App end-to-end workspace flows", () => {
       expect(screen.getByRole("button", { name: /打开文件夹/ })).toBeInTheDocument();
     });
   });
+
+  it("advances single replace when replacement contains search needle (id -> user_id) without looping", async () => {
+    render(<App />);
+    const editorEl = await screen.findByLabelText("文件编辑器");
+    setEditorValue(editorEl, "id first, id second");
+
+    // Open Ctrl+H Replace bar and set find="id", replace="user_id"
+    fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+    const findRegion = await screen.findByRole("search", { name: "文件内搜索" });
+    fireEvent.change(within(findRegion).getByPlaceholderText("查找…"), { target: { value: "id" } });
+    fireEvent.change(within(findRegion).getByPlaceholderText("替换为…"), {
+      target: { value: "user_id" },
+    });
+
+    await waitFor(() => {
+      expect(within(findRegion).getByText("1 / 2")).toBeInTheDocument();
+    });
+
+    // Replace first match -> must advance past the newly inserted "user_id" onto the second "id"
+    fireEvent.click(within(findRegion).getByRole("button", { name: "替换" }));
+    await waitFor(() => {
+      expect(editorEl.textContent).toBe("user_id first, id second");
+      expect(within(findRegion).getByText("2 / 2")).toBeInTheDocument();
+    });
+
+    // Replace second match -> both replaced cleanly without infinite loop on match 0
+    fireEvent.click(within(findRegion).getByRole("button", { name: "替换" }));
+    await waitFor(() => {
+      expect(editorEl.textContent).toBe("user_id first, user_id second");
+    });
+
+    // Zero-length regex replace ($ -> ;) also advances across lines without looping on line 1
+    setEditorValue(editorEl, "aaa\nbbb");
+    fireEvent.click(within(findRegion).getByRole("button", { name: "正则表达式" }));
+    fireEvent.change(within(findRegion).getByPlaceholderText("查找…"), { target: { value: "$" } });
+    fireEvent.change(within(findRegion).getByPlaceholderText("替换为…"), { target: { value: ";" } });
+    await waitFor(() => {
+      expect(within(findRegion).getByText("1 / 2")).toBeInTheDocument();
+    });
+    fireEvent.click(within(findRegion).getByRole("button", { name: "替换" }));
+    await waitFor(() => {
+      expect(editorEl.textContent).toBe("aaa;bbb");
+      expect(within(findRegion).getByText("2 / 2")).toBeInTheDocument();
+    });
+    fireEvent.click(within(findRegion).getByRole("button", { name: "替换" }));
+    await waitFor(() => {
+      expect(editorEl.textContent).toBe("aaa;bbb;");
+    });
+
+    // Narrowing a query from a higher findActiveIndex must reset cleanly to 1 / N (not clamp & wedge)
+    setEditorValue(editorEl, "a1 a2 a3 a4 a5 ab1 ab2 ab3");
+    fireEvent.click(within(findRegion).getByRole("button", { name: "正则表达式" }));
+    fireEvent.change(within(findRegion).getByPlaceholderText("查找…"), { target: { value: "a" } });
+    await waitFor(() => {
+      expect(within(findRegion).getByText("1 / 8")).toBeInTheDocument();
+    });
+    for (let step = 0; step < 5; step += 1) {
+      fireEvent.click(within(findRegion).getByRole("button", { name: "下一个匹配 (Enter)" }));
+    }
+    await waitFor(() => {
+      expect(within(findRegion).getByText("6 / 8")).toBeInTheDocument();
+    });
+    fireEvent.change(within(findRegion).getByPlaceholderText("查找…"), { target: { value: "ab" } });
+    await waitFor(() => {
+      expect(within(findRegion).getByText("1 / 3")).toBeInTheDocument();
+    });
+  });
+
+  it("switches plain-text Analyze mode back to Edit on Ctrl+F and supports whitespace-only find queries", async () => {
+    window.history.pushState({}, "", "/");
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /JSON/ }));
+    const logBtn = await screen.findByRole("button", { name: "server.log" });
+    fireEvent.click(logBtn);
+
+    // Switch to Analyze mode
+    const analyzeBtn = await screen.findByRole("button", { name: "分析阅读" });
+    fireEvent.click(analyzeBtn);
+
+    // Press Ctrl+F -> must automatically return to Edit mode and open Find bar
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const findRegion = await screen.findByRole("search", { name: "文件内搜索" });
+
+    // Whitespace-only query (" ") must be treated as an active query (not empty)
+    const findInput = within(findRegion).getByPlaceholderText("查找…");
+    fireEvent.change(findInput, { target: { value: " " } });
+    await waitFor(() => {
+      expect(within(findRegion).getByText(/\d+ \/ \d+/)).toBeInTheDocument();
+    });
+  });
 });

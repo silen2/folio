@@ -77,10 +77,15 @@ export function CsvColumnsModal({
   const [newColDefault, setNewColDefault] = useState("");
   const [headerDrafts, setHeaderDrafts] = useState<Record<string, string>>({});
   const cancellingHeaderKeyRef = useRef<string | null>(null);
+  const committedHeaderKeyRef = useRef<string | null>(null);
 
   const commitHeaderDraft = (colKey: string) => {
     if (cancellingHeaderKeyRef.current === colKey) {
       cancellingHeaderKeyRef.current = null;
+      return;
+    }
+    if (committedHeaderKeyRef.current === colKey) {
+      committedHeaderKeyRef.current = null;
       return;
     }
     const draft = headerDrafts[colKey];
@@ -151,6 +156,7 @@ export function CsvColumnsModal({
                 value={hasHeader ? newColName : ""}
                 onChange={(e) => setNewColName(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter") handleAddColumn();
                 }}
               />
@@ -161,6 +167,7 @@ export function CsvColumnsModal({
                 value={newColDefault}
                 onChange={(e) => setNewColDefault(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter") handleAddColumn();
                 }}
               />
@@ -195,13 +202,19 @@ export function CsvColumnsModal({
                       title={!hasHeader ? t("当前无表头模式，请先开启首行表头后再重命名列") : undefined}
                       data-escape-scope="local"
                       value={headerDrafts[key] ?? table.headers[idx]}
-                      onChange={(e) =>
-                        setHeaderDrafts((prev) => ({ ...prev, [key]: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        if (committedHeaderKeyRef.current === key) {
+                          committedHeaderKeyRef.current = null;
+                        }
+                        setHeaderDrafts((prev) => ({ ...prev, [key]: e.target.value }));
+                      }}
                       onBlur={() => commitHeaderDraft(key)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === "Enter") {
+                          e.preventDefault();
                           commitHeaderDraft(key);
+                          committedHeaderKeyRef.current = key;
                           (e.currentTarget as HTMLInputElement).blur();
                         } else if (e.key === "Escape") {
                           e.preventDefault();

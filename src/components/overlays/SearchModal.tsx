@@ -275,7 +275,7 @@ export function SearchModal({
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
-      if (activeMatch) {
+      if (activeMatch && !isSearchStale) {
         emitSelectMatch(activeMatch);
       } else {
         onSearch();

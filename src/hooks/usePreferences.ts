@@ -50,6 +50,20 @@ function usePersistOnChange<T>(key: string, value: T): void {
   }, [key, value]);
 }
 
+export function filterRecentFoldersKeepingUnchecked(
+  prev: string[],
+  existing: string[],
+  checked?: string[],
+): string[] {
+  const next = prev.filter((item) => {
+    if (checked && !checked.some((c) => samePath(c, item))) {
+      return true;
+    }
+    return existing.some((entry) => samePath(entry, item));
+  });
+  return next.length === prev.length ? prev : next;
+}
+
 export function usePreferences() {
   const [locale, setLocale] = useState<Locale>(() => loadStoredLocale());
   const [appearance, setAppearance] = useState<AppearanceSettings>(loadStoredAppearance);
@@ -206,11 +220,8 @@ export function usePreferences() {
     setRecentFolders((prev) => prev.filter((item) => !samePath(item, folder)));
   }, []);
 
-  const keepExistingRecentFolders = useCallback((existing: string[]) => {
-    setRecentFolders((prev) => {
-      const next = prev.filter((item) => existing.some((entry) => samePath(entry, item)));
-      return next.length === prev.length ? prev : next;
-    });
+  const keepExistingRecentFolders = useCallback((existing: string[], checked?: string[]) => {
+    setRecentFolders((prev) => filterRecentFoldersKeepingUnchecked(prev, existing, checked));
   }, []);
 
   const clearRecentFolders = useCallback(() => {

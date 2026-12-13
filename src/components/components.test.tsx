@@ -36,6 +36,7 @@ import {
   computeActiveHeadingIndex,
   extractMarkdownHeadings,
   MarkdownEditor,
+  MarkdownPreviewArticle,
 } from "./editors/MarkdownEditor";
 import { formatJsonPath, JsonTreeView } from "./editors/JsonTreeView";
 import { JsonEditor } from "./editors/JsonEditor";
@@ -1261,5 +1262,95 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     // Filter by "新增" (0 added keys) -> shows empty-filter message instead of blank area
     fireEvent.click(screen.getByRole("button", { name: /^新增/ }));
     expect(screen.getByText("当前筛选条件下无匹配结果")).toBeInTheDocument();
+  });
+
+  it("guards stale SearchModal Enter and avoids duplicate CsvColumnsModal rename commits", () => {
+    // 1. SearchModal Enter during stale debounce triggers onSearch instead of jumping to stale match
+    const onSearch = vi.fn();
+    const onSelectMatch = vi.fn();
+    const searchView = render(
+      <SearchModal
+        hasActiveFile={true}
+        workspaceRoot="D:\\ws"
+        query="newQuery"
+        searchedQuery="oldQuery"
+        searchStale={true}
+        matches={[{ path: "D:\\ws\\a.md", line: 1, text: "oldQuery" }]}
+        onQueryChange={vi.fn()}
+        onSearch={onSearch}
+        onSelectMatch={onSelectMatch}
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+    const searchInput = screen.getByDisplayValue("newQuery");
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    expect(onSearch).toHaveBeenCalledTimes(1);
+    expect(onSelectMatch).not.toHaveBeenCalled();
+    searchView.unmount();
+
+    // 2. CsvColumnsModal Enter commits rename once even when blur follows immediately
+    const onChangeTable = vi.fn();
+    const tbl = parseCsvTable("name,age\nAlice,30", true, "zh-CN");
+    const colView = render(
+      <CsvColumnsModal
+        table={tbl}
+        hasHeader={true}
+        hiddenColKeys={new Set()}
+        freezeCount={0}
+        onChangeTable={onChangeTable}
+        onToggleHiddenCol={vi.fn()}
+        onChangeFreezeCount={vi.fn()}
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+    const colNameInput = screen.getByDisplayValue("name");
+    fireEvent.change(colNameInput, { target: { value: "full_name" } });
+    fireEvent.keyDown(colNameInput, { key: "Enter" });
+    fireEvent.blur(colNameInput);
+    expect(onChangeTable).toHaveBeenCalledTimes(1);
+    colView.unmount();
+  });
+
+  it("preserves local file:// and Windows paths in MarkdownPreviewArticle, matches code-span heading IDs, and avoids leaking DOM node attributes", () => {
+    const onOpenLink = vi.fn();
+    const onToggleTask = vi.fn();
+    const doc = [
+      "## Link `[[Target|Alias]]` syntax",
+      "",
+      "[File URI](file:///C:/docs/spec.md)",
+      "[Win Path](C:/docs/spec.md)",
+      "",
+      "- [ ] First task",
+    ].join("\n");
+
+    const { container } = render(
+      <MarkdownPreviewArticle
+        value={doc}
+        workspaceRoot="C:/docs"
+        filePath="C:/docs/readme.md"
+        onOpenLink={onOpenLink}
+        onToggleTask={onToggleTask}
+        t={t}
+      />,
+    );
+
+    // Heading ID must match extractMarkdownHeadingsCore slug (no double-stripping of [[Target|Alias]])
+    const h2 = container.querySelector("h2");
+    expect(h2?.id).toBe("link-targetalias-syntax");
+
+    // Local file:// and Windows C:/ links must NOT be stripped by urlTransform, nor leak `node="[object Object]"`
+    const anchors = Array.from(container.querySelectorAll("a"));
+    expect(anchors[0]?.getAttribute("href")).toBe("file:///C:/docs/spec.md");
+    expect(anchors[1]?.getAttribute("href")).toBe("C:/docs/spec.md");
+    expect(anchors[0]?.hasAttribute("node")).toBe(false);
+
+    // Task checkbox must NOT leak `node` attribute and passes both index & exact 1-based sourceLine
+    const checkbox = container.querySelector<HTMLInputElement>("input.md-task-checkbox");
+    expect(checkbox).not.toBeNull();
+    expect(checkbox?.hasAttribute("node")).toBe(false);
+    fireEvent.click(checkbox!);
+    expect(onToggleTask).toHaveBeenCalledWith(0, 6);
   });
 });

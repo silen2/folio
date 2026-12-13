@@ -103,7 +103,7 @@ export function FindReplaceBar({
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [onClose]);
 
-  const hasQuery = Boolean(query.trim());
+  const hasQuery = query.length > 0;
   const hasMatches = matchCount > 0 && !regexError;
   const replaceDisabled = !canReplace || !hasQuery || !hasMatches;
 

@@ -34,10 +34,19 @@ export interface LogAnalysisResult {
   regexError?: string;
 }
 
-const ERROR_RE = /\b(FATAL|ERROR|SEVERE|CRITICAL|EXCEPTION|PANIC)\b|Caused by:/;
+const ERROR_RE =
+  /\b(FATAL|ERROR|SEVERE|CRITICAL|EXCEPTION|PANIC)\b|Caused by:|\b(?:[A-Za-z_$][\w$]*\.)*(?:[A-Z][\w$]*)?(?:Exception|Error):/;
+const STRUCTURED_ERROR_RE =
+  /(?:"(?:level|severity|lvl)"\s*:\s*"(?:fatal|error|err|crit(?:ical)?|severe|panic)"|\b(?:level|severity|lvl)=(?:fatal|error|err|crit(?:ical)?|severe|panic)\b|\[(?:fatal|error|err|crit|alert|emerg)\])/i;
 const WARN_RE = /\b(WARN|WARNING)\b/;
+const STRUCTURED_WARN_RE =
+  /(?:"(?:level|severity|lvl)"\s*:\s*"(?:warn(?:ing)?)"|\b(?:level|severity|lvl)=(?:warn(?:ing)?)\b|\[(?:warn|warning)\])/i;
 const INFO_RE = /\b(INFO|NOTICE)\b/;
+const STRUCTURED_INFO_RE =
+  /(?:"(?:level|severity|lvl)"\s*:\s*"(?:info|notice)"|\b(?:level|severity|lvl)=(?:info|notice)\b|\[(?:info|notice)\])/i;
 const DEBUG_RE = /\b(DEBUG|TRACE|FINE|FINER|FINEST|VERBOSE)\b/;
+const STRUCTURED_DEBUG_RE =
+  /(?:"(?:level|severity|lvl)"\s*:\s*"(?:debug|trace|verbose)"|\b(?:level|severity|lvl)=(?:debug|trace|verbose)\b|\[(?:debug|trace|verbose)\])/i;
 const STACK_FRAME_RE = /^\s+(?:at\s+\S+|\.{3}\s+\d+\s+more\b)/;
 
 export function classifyLogLine(line: string): {
@@ -47,10 +56,18 @@ export function classifyLogLine(line: string): {
   if (STACK_FRAME_RE.test(line)) {
     return { severity: "error", isStackFrame: true };
   }
-  if (ERROR_RE.test(line)) return { severity: "error", isStackFrame: false };
-  if (WARN_RE.test(line)) return { severity: "warn", isStackFrame: false };
-  if (INFO_RE.test(line)) return { severity: "info", isStackFrame: false };
-  if (DEBUG_RE.test(line)) return { severity: "debug", isStackFrame: false };
+  if (ERROR_RE.test(line) || STRUCTURED_ERROR_RE.test(line)) {
+    return { severity: "error", isStackFrame: false };
+  }
+  if (WARN_RE.test(line) || STRUCTURED_WARN_RE.test(line)) {
+    return { severity: "warn", isStackFrame: false };
+  }
+  if (INFO_RE.test(line) || STRUCTURED_INFO_RE.test(line)) {
+    return { severity: "info", isStackFrame: false };
+  }
+  if (DEBUG_RE.test(line) || STRUCTURED_DEBUG_RE.test(line)) {
+    return { severity: "debug", isStackFrame: false };
+  }
   return { severity: "other", isStackFrame: false };
 }
 
@@ -210,14 +227,21 @@ export function analyzeLogLines(
         i += 1;
       }
       if (collapsedLines.length >= 2) {
+        let groupHasMatch = false;
+        for (let k = start; k < i; k += 1) {
+          if (directMatches[k]) {
+            groupHasMatch = true;
+            break;
+          }
+        }
         items.push({
           kind: "stack-group",
           lineNumber: start + 1,
           endLineNumber: i,
           text: collapsedLines[0].text.trim(),
           severity: "error",
-          isMatch: Boolean(directMatches[start]),
-          isContext: !directMatches[start],
+          isMatch: groupHasMatch,
+          isContext: !groupHasMatch,
           isStackFrame: true,
           collapsedLines,
         });
@@ -330,9 +354,68 @@ export function parsePlainTextReaderDocument(text: string): {
 }
 
 export function decodeUnicodeEscapes(value: string): string {
-  return value.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
-    String.fromCharCode(Number.parseInt(hex, 16)),
-  );
+  return value.replace(/(\\*)(?:\\u([0-9a-fA-F]{4}))/g, (whole, slashes: string, hex: string) => {
+    // Only decode when preceded by an even number of extra backslashes (so `\\u4e2d` stays escaped)
+    if (slashes.length % 2 === 1) return whole;
+    return `${slashes}${String.fromCharCode(Number.parseInt(hex, 16))}`;
+  });
+}
+
+function hasUnescapedUnicodeEscape(value: string): boolean {
+  const re = /(\\*)(?:\\u[0-9a-fA-F]{4})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(value)) !== null) {
+    if (m[1].length % 2 === 0) return true;
+  }
+  return false;
+}
+
+function parseConfigValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+
+  // Quoted value: strip outer quotes ONLY if the closing quote wraps the entire value (followed only by optional inline comment)
+  if (trimmed[0] === '"' || trimmed[0] === "'") {
+    const q = trimmed[0];
+    let escaped = false;
+    let closeIdx = -1;
+    for (let i = 1; i < trimmed.length; i += 1) {
+      const ch = trimmed[i];
+      if (escaped) {
+        escaped = false;
+      } else if (q === '"' && ch === "\\") {
+        escaped = true;
+      } else if (ch === q) {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx > 0) {
+      const rest = trimmed.slice(closeIdx + 1).trim();
+      if (!rest || rest.startsWith("#") || rest.startsWith(";")) {
+        return trimmed.slice(1, closeIdx);
+      }
+    }
+  }
+
+  // Strip unquoted inline comment preceded by whitespace (e.g. `127.0.0.1 # local`), keeping `#` inside quotes or URLs/colors
+  let quote: string | null = null;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (quote === '"' && ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if ((ch === "#" || ch === ";") && i > 0 && /\s/.test(trimmed[i - 1])) {
+      return trimmed.slice(0, i).trimEnd();
+    }
+  }
+  return trimmed;
 }
 
 export interface KvConfigEntry {
@@ -363,7 +446,7 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
     const trimmed = lines[i].trim();
     if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
 
-    const sectionMatch = /^\[([^\]\r\n]+)\]$/.exec(trimmed);
+    const sectionMatch = /^\[([^\]\r\n]+)\](?:\s*(?:[#;].*)?)?$/.exec(trimmed);
     if (sectionMatch) {
       pushCurrentIfNonEmpty();
       current = { name: sectionMatch[1].trim(), entries: [] };
@@ -373,23 +456,21 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
     const eqIdx = trimmed.indexOf("=");
     const colonIdx = trimmed.indexOf(":");
     let sepIdx = eqIdx;
-    if (sepIdx < 0 || (colonIdx >= 0 && colonIdx < sepIdx && !trimmed.slice(0, colonIdx).includes(" "))) {
-      // Only treat `:` as separator when no `=` precedes it and LHS has no spaces/protocol
-      if (colonIdx > 0 && !trimmed.slice(colonIdx).startsWith("://")) {
-        sepIdx = colonIdx;
-      }
+    const validColonSep =
+      colonIdx > 0 &&
+      !/\s/.test(trimmed.slice(0, colonIdx)) &&
+      !trimmed.slice(colonIdx).startsWith("://");
+    if (
+      validColonSep &&
+      (eqIdx < 0 || (colonIdx < eqIdx && /\s/.test(trimmed.slice(0, eqIdx).trimEnd())))
+    ) {
+      sepIdx = colonIdx;
     }
     if (sepIdx <= 0) continue;
 
     const key = trimmed.slice(0, sepIdx).trim();
-    let rawValue = trimmed.slice(sepIdx + 1).trim();
-    if (
-      (rawValue.startsWith('"') && rawValue.endsWith('"') && rawValue.length >= 2) ||
-      (rawValue.startsWith("'") && rawValue.endsWith("'") && rawValue.length >= 2)
-    ) {
-      rawValue = rawValue.slice(1, -1);
-    }
-    const hasUnicodeEscape = /\\u[0-9a-fA-F]{4}/.test(rawValue);
+    const rawValue = parseConfigValue(trimmed.slice(sepIdx + 1));
+    const hasUnicodeEscape = hasUnescapedUnicodeEscape(rawValue);
     current.entries.push({
       line: i + 1,
       key,

@@ -48,18 +48,21 @@ export function compileSearchRegex(
   options?: PartialSearchOptions,
 ): { regex: RegExp | null; error?: string } {
   const raw = query;
-  if (!raw.trim()) return { regex: null };
+  if (raw.length === 0) return { regex: null };
   let pattern = options?.regex ? raw : escapeRegExp(raw);
+  let needsUnicodeFlag = false;
   if (options?.wholeWord) {
+    needsUnicodeFlag = true;
     if (options.regex) {
-      pattern = `\\b(?:${pattern})\\b`;
+      pattern = `(?<![\\p{L}\\p{N}_$])(?:${pattern})(?![\\p{L}\\p{N}_$])`;
     } else {
-      const startWord = /^[\w$]/.test(raw);
-      const endWord = /[\w$]$/.test(raw);
-      pattern = `${startWord ? "(?<![\\w$])" : ""}${pattern}${endWord ? "(?![\\w$])" : ""}`;
+      const startWord = /^[\p{L}\p{N}_$]/u.test(raw);
+      const endWord = /[\p{L}\p{N}_$]$/u.test(raw);
+      pattern = `${startWord ? "(?<![\\p{L}\\p{N}_$])" : ""}${pattern}${endWord ? "(?![\\p{L}\\p{N}_$])" : ""}`;
     }
   }
-  const flags = options?.caseSensitive ? "gm" : "gim";
+  const baseFlags = options?.caseSensitive ? "gm" : "gim";
+  const flags = needsUnicodeFlag ? `${baseFlags}u` : baseFlags;
   try {
     return { regex: new RegExp(pattern, flags) };
   } catch (reason) {
@@ -74,15 +77,30 @@ function isInsideCrlf(content: string, idx: number): boolean {
   return idx > 0 && content.charCodeAt(idx - 1) === 13 && content.charCodeAt(idx) === 10;
 }
 
+function advanceZeroLengthIndex(text: string, index: number, unicode: boolean): number {
+  if (unicode && index + 1 < text.length) {
+    const hi = text.charCodeAt(index);
+    const lo = text.charCodeAt(index + 1);
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) {
+      return index + 2;
+    }
+  }
+  return index + 1;
+}
+
 export function findAllMatchesInText(
   content: string,
   query: string,
   options?: PartialSearchOptions,
   maxMatches = 2000,
+  range?: { from: number; to: number },
 ): { matches: TextMatch[]; error?: string } {
   const { regex, error } = compileSearchRegex(query, options);
   if (error) return { matches: [], error };
   if (!regex) return { matches: [] };
+
+  const rangeFrom = range ? Math.max(0, Math.min(range.from, content.length)) : 0;
+  const rangeTo = range ? Math.max(rangeFrom, Math.min(range.to, content.length)) : content.length;
 
   // Build line start offsets once so line/column lookup is O(log N)
   const lineStarts: number[] = [0];
@@ -107,11 +125,18 @@ export function findAllMatchesInText(
   const matches: TextMatch[] = [];
   let lastNonEmptyEnd = -1;
   let match: RegExpExecArray | null;
+  // Scan from 0 (matching replaceAllInRange / replaceSingleOccurrence full-document semantics)
+  // while only recording and counting matches inside `range` toward `maxMatches`.
   while ((match = regex.exec(content)) !== null) {
     if (match[0].length === 0) {
       const rawIdx = match.index;
+      if (range && rawIdx > rangeTo) break;
       // Avoid emitting a synthetic empty match glued to a non-empty match or split inside a CRLF (\r|\n) pair
-      if (rawIdx !== lastNonEmptyEnd && !isInsideCrlf(content, rawIdx)) {
+      if (
+        rawIdx !== lastNonEmptyEnd &&
+        !isInsideCrlf(content, rawIdx) &&
+        (!range || (rawIdx >= rangeFrom && rawIdx <= rangeTo))
+      ) {
         const { line, column } = locate(rawIdx);
         matches.push({
           index: matches.length,
@@ -123,12 +148,19 @@ export function findAllMatchesInText(
         });
         if (matches.length >= maxMatches) break;
       }
-      if (rawIdx >= content.length) break;
-      regex.lastIndex = rawIdx + 1;
+      if (rawIdx >= rangeTo || rawIdx >= content.length) break;
+      regex.lastIndex = advanceZeroLengthIndex(content, rawIdx, regex.unicode);
       continue;
     }
     const start = match.index;
     const end = start + match[0].length;
+    if (range) {
+      if (start >= rangeTo) break;
+      if (start < rangeFrom || end > rangeTo) {
+        lastNonEmptyEnd = end;
+        continue;
+      }
+    }
     lastNonEmptyEnd = end;
     const { line, column } = locate(start);
     matches.push({
@@ -165,7 +197,13 @@ export function findInText(
 }
 
 function expandRegexReplacement(match: RegExpExecArray, replacement: string): string {
-  return replacement.replace(/\$(?:\$|&|`|'|\d{1,2})/g, (token) => {
+  return replacement.replace(/\$(?:\$|&|`|'|<([^>]+)>|\d{1,2})/g, (token, groupName?: string) => {
+    if (groupName !== undefined) {
+      if (match.groups && Object.prototype.hasOwnProperty.call(match.groups, groupName)) {
+        return match.groups[groupName] ?? "";
+      }
+      return token;
+    }
     if (token === "$$") return "$";
     if (token === "$&") return match[0];
     if (token === "$`") return match.input.slice(0, match.index);
@@ -212,7 +250,7 @@ export function replaceSingleOccurrence(
         return content.slice(0, match.start) + expanded + content.slice(match.end);
       }
       if (rawIdx > match.start || rawIdx >= content.length) break;
-      regex.lastIndex = rawIdx + 1;
+      regex.lastIndex = advanceZeroLengthIndex(content, rawIdx, regex.unicode);
       continue;
     }
     lastNonEmptyEnd = hit.index + hit[0].length;
@@ -251,7 +289,7 @@ export function replaceAllInText(
         count += 1;
       }
       if (rawIdx >= content.length) break;
-      regex.lastIndex = rawIdx + 1;
+      regex.lastIndex = advanceZeroLengthIndex(content, rawIdx, regex.unicode);
       continue;
     }
     out += content.slice(cursor, hit.index);
@@ -305,7 +343,7 @@ export function replaceAllInRange(
         count += 1;
       }
       if (rawIdx > to || rawIdx >= content.length) break;
-      regex.lastIndex = rawIdx + 1;
+      regex.lastIndex = advanceZeroLengthIndex(content, rawIdx, regex.unicode);
       continue;
     }
     const start = hit.index;
@@ -350,8 +388,8 @@ export function splitHighlightSegments(
 
   while ((match = regex.exec(text)) !== null) {
     if (match[0].length === 0) {
-      regex.lastIndex += 1;
-      if (regex.lastIndex > text.length) break;
+      if (match.index >= text.length) break;
+      regex.lastIndex = advanceZeroLengthIndex(text, match.index, regex.unicode);
       continue;
     }
     if (match.index > cursor) {
@@ -383,10 +421,15 @@ export function buildCenteredSnippet(
   let matchStart = -1;
   let matchLen = 0;
   if (regex) {
-    const hit = regex.exec(trimmed);
-    if (hit && hit[0].length > 0) {
-      matchStart = hit.index;
-      matchLen = hit[0].length;
+    let hit: RegExpExecArray | null;
+    while ((hit = regex.exec(trimmed)) !== null) {
+      if (hit[0].length > 0) {
+        matchStart = hit.index;
+        matchLen = hit[0].length;
+        break;
+      }
+      if (hit.index >= trimmed.length) break;
+      regex.lastIndex = advanceZeroLengthIndex(trimmed, hit.index, regex.unicode);
     }
   }
 
@@ -398,10 +441,10 @@ export function buildCenteredSnippet(
     };
   }
 
-  const leadContext = Math.min(28, Math.floor((maxChars - matchLen) / 3));
+  const leadContext = Math.max(0, Math.min(28, Math.floor((maxChars - matchLen) / 3)));
   const start = Math.max(0, matchStart - leadContext);
   const end = Math.min(trimmed.length, start + maxChars);
-  const adjustedStart = Math.max(0, end - maxChars);
+  const adjustedStart = Math.max(0, Math.min(matchStart, end - maxChars));
 
   return {
     snippet: trimmed.slice(adjustedStart, end),

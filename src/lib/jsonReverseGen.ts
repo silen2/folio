@@ -1,6 +1,6 @@
 import { toPascalCase } from "./javaJsonTools";
 import { isSnowflakeLikeId } from "./csvWorkbench";
-import { isPlainRecord, isRawBigIntSentinel } from "./jsonShared";
+import { isPlainRecord, isRawBigIntSentinel, setOwnProp } from "./jsonShared";
 
 const GDSCRIPT_KEYWORDS = new Set([
   "if", "elif", "else", "for", "while", "match", "break", "continue", "pass", "return",
@@ -104,7 +104,7 @@ function mergeSchemas(schemas: SchemaNode[]): SchemaNode {
     const mergedProps: Record<string, SchemaNode> = {};
     const required: string[] = [];
     for (const [k, list] of keySchemas.entries()) {
-      mergedProps[k] = mergeSchemas(list);
+      setOwnProp(mergedProps, k, mergeSchemas(list));
       if (keyCounts.get(k) === objectSamples.length) {
         required.push(k);
       }
@@ -155,7 +155,7 @@ function inferSchemaNode(value: unknown): SchemaNode {
     const required: string[] = [];
     for (const [k, v] of Object.entries(value)) {
       if (k === "$schema") continue;
-      properties[k] = inferSchemaNode(v);
+      setOwnProp(properties, k, inferSchemaNode(v));
       if (v !== null && v !== undefined) required.push(k);
     }
     const node: SchemaNode = { type: "object", properties };
@@ -475,6 +475,9 @@ export function generateSqlDdlFromJson(
   }
 
   const fields = mergeObjectShapes(rows.slice(0, 500));
+  if (fields.length === 0) {
+    throw new Error("JSON 对象不包含可推断的字段列，无法生成建表 SQL。");
+  }
   const colLines: string[] = [];
   const usedCols = new Set<string>();
   let pkCol: string | undefined;

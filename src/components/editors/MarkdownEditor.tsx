@@ -87,6 +87,7 @@ import {
   insertMarkdownTable,
   toggleMarkdownLinePrefix,
   toggleTaskListCheckbox,
+  toggleTaskListCheckboxAtLine,
   wrapMarkdownSelection,
   type FrontmatterEntry,
   type TextEditResult,
@@ -115,6 +116,7 @@ import {
   interpolateReverseScrollLine,
   interpolateScrollAnchor,
   slugifyHeading,
+  slugifyPlainText,
   stripMarkdownHeadingInline,
   updateFenceState,
   type ScrollLineAnchor,
@@ -361,22 +363,42 @@ function extractHastText(node: HastNode): string {
 
 function rehypeHeadingSlugs() {
   return (tree: HastNode) => {
-    const allocSlug = createSlugAllocator();
-    const visit = (node: HastNode) => {
-      if (node.type === "element" && node.tagName && /^h[1-6]$/.test(node.tagName)) {
-        const text = extractHastText(node).trim();
-        if (text) {
-          node.properties = node.properties ?? {};
-          if (!node.properties.id) {
-            node.properties.id = allocSlug(text);
+    // Plain-text slug allocator avoids double-stripping Markdown syntax inside code spans.
+    // Assign top-level headings first so their duplicate suffixes match Outline/TOC 1:1,
+    // then assign headings nested inside blockquotes/lists with unique non-colliding IDs.
+    const allocSlug = createSlugAllocator(true);
+    const nestedHeadings: HastNode[] = [];
+    const visit = (node: HastNode, inContainer: boolean) => {
+      const isHeading = node.type === "element" && node.tagName && /^h[1-6]$/.test(node.tagName);
+      if (isHeading) {
+        if (inContainer) {
+          nestedHeadings.push(node);
+        } else {
+          const text = extractHastText(node).trim();
+          if (text) {
+            node.properties = node.properties ?? {};
+            if (!node.properties.id) {
+              node.properties.id = allocSlug(text);
+            }
           }
         }
       }
+      const nextInContainer =
+        inContainer || (node.type === "element" && (node.tagName === "blockquote" || node.tagName === "li"));
       if (node.children) {
-        for (const child of node.children) visit(child);
+        for (const child of node.children) visit(child, nextInContainer);
       }
     };
-    visit(tree);
+    visit(tree, false);
+    for (const node of nestedHeadings) {
+      const text = extractHastText(node).trim();
+      if (text) {
+        node.properties = node.properties ?? {};
+        if (!node.properties.id) {
+          node.properties.id = allocSlug(text);
+        }
+      }
+    }
   };
 }
 
@@ -639,7 +661,7 @@ export function MarkdownPreviewArticle({
   filePath?: string;
   onOpenLink: (href: string) => void;
   onOpenImage?: (src: string, alt?: string) => void;
-  onToggleTask?: (checkboxIndex: number) => void;
+  onToggleTask?: (checkboxIndex: number, sourceLine?: number) => void;
   searchHighlight?: MarkdownSearchHighlight;
   onPreviewMatchCount?: (count: number) => void;
   t: Translator;
@@ -696,7 +718,7 @@ export function MarkdownPreviewArticle({
         (el) =>
           el.id === decoded ||
           el.id === targetSlug ||
-          slugifyHeading(el.textContent ?? "") === targetSlug ||
+          slugifyPlainText(el.textContent ?? "") === targetSlug ||
           (el.textContent ?? "").trim().toLowerCase() === decoded.trim().toLowerCase(),
       );
       if (targetHeading && typeof targetHeading.scrollIntoView === "function") {
@@ -747,10 +769,12 @@ export function MarkdownPreviewArticle({
       a: ({
         href,
         children,
+        node: _node,
         ...props
       }: {
         href?: string;
         children?: ReactNode;
+        node?: unknown;
       }) => {
         const isWiki = Boolean(href?.startsWith(WIKILINK_PROTOCOL));
         return (
@@ -789,12 +813,14 @@ export function MarkdownPreviewArticle({
         type,
         checked,
         disabled,
+        node: _node,
         ...rest
       }: {
         type?: string;
         checked?: boolean;
         disabled?: boolean;
         className?: string;
+        node?: unknown;
       }) => {
         if (type === "checkbox" && hasTaskToggle) {
           return (
@@ -807,12 +833,17 @@ export function MarkdownPreviewArticle({
               onChange={(event) => {
                 const container = articleRef.current;
                 if (!container) return;
+                const liEl = event.currentTarget.closest<HTMLElement>("li[data-source-line]");
+                const parsedLine = liEl
+                  ? Number.parseInt(liEl.dataset.sourceLine ?? "", 10)
+                  : NaN;
+                const sourceLine = Number.isFinite(parsedLine) && parsedLine >= 1 ? parsedLine : undefined;
                 const boxes = Array.from(
                   container.querySelectorAll<HTMLInputElement>('input.md-task-checkbox'),
                 );
                 const idx = boxes.indexOf(event.currentTarget);
                 if (idx >= 0) {
-                  onToggleTaskRef.current?.(idx);
+                  onToggleTaskRef.current?.(idx, sourceLine);
                 }
               }}
             />
@@ -824,7 +855,7 @@ export function MarkdownPreviewArticle({
     [filePath, hasTaskToggle, resolvedTheme, stableOpenImage, t, workspaceRoot],
   );
 
-  const activeQuery = searchHighlight?.query.trim() ? searchHighlight.query : "";
+  const activeQuery = searchHighlight && searchHighlight.query.length > 0 ? searchHighlight.query : "";
   const activeCase = Boolean(searchHighlight?.caseSensitive);
   const activeRegex = Boolean(searchHighlight?.regex);
   const activeWholeWord = Boolean(searchHighlight?.wholeWord);
@@ -907,6 +938,12 @@ export function MarkdownPreviewArticle({
         urlTransform={(url, key, node) => {
           if (url.startsWith(WIKILINK_PROTOCOL)) return url;
           const trimmed = url.trim();
+          if (
+            (key === "href" || key === "src") &&
+            (/^file:\/\//i.test(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed))
+          ) {
+            return trimmed;
+          }
           if (
             key === "src" &&
             node?.tagName === "img" &&
@@ -1608,7 +1645,10 @@ export function MarkdownEditor({
             if (view.composing) return false;
             const doc = view.state.doc.toString();
             const { from, to } = view.state.selection.main;
-            applyTextEditRef.current(insertMarkdownLink(doc, from, to), view);
+            applyTextEditRef.current(
+              insertMarkdownLink(doc, from, to, tRef.current("链接文本")),
+              view,
+            );
             return true;
           },
         },
@@ -2102,8 +2142,16 @@ export function MarkdownEditor({
     [emitWithLineEnding],
   );
 
-  const handleToggleTask = useCallback((idx: number) => {
-    onChangeRef.current(toggleTaskListCheckbox(valueRef.current, idx));
+  const handleToggleTask = useCallback((idx: number, sourceLine?: number) => {
+    const currentVal = valueRef.current;
+    if (typeof sourceLine === "number" && sourceLine >= 1) {
+      const byLine = toggleTaskListCheckboxAtLine(currentVal, sourceLine);
+      if (byLine !== currentVal) {
+        onChangeRef.current(byLine);
+      }
+      return;
+    }
+    onChangeRef.current(toggleTaskListCheckbox(currentVal, idx));
   }, []);
 
   return (
@@ -2193,7 +2241,9 @@ export function MarkdownEditor({
                 className="md-fmt-btn"
                 title={`${t("链接")} (Ctrl+K)`}
                 aria-label={t("链接")}
-                onClick={() => runToolbarEdit((txt, s, e) => insertMarkdownLink(txt, s, e))}
+                onClick={() =>
+                  runToolbarEdit((txt, s, e) => insertMarkdownLink(txt, s, e, t("链接文本")))
+                }
               >
                 <Link2 size={13.5} strokeWidth={2} />
               </button>
@@ -2500,7 +2550,9 @@ export function MarkdownEditor({
                   className="md-fmt-btn"
                   title={`${t("链接")} (Ctrl+K)`}
                   aria-label={t("链接")}
-                  onClick={() => runToolbarEdit((txt, s, e) => insertMarkdownLink(txt, s, e))}
+                  onClick={() =>
+                    runToolbarEdit((txt, s, e) => insertMarkdownLink(txt, s, e, t("链接文本")))
+                  }
                 >
                   <Link2 size={13} strokeWidth={2} />
                 </button>

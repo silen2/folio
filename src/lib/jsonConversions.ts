@@ -1,4 +1,12 @@
-import { isPlainObject, stringifyJsonLossless, unwrapRawBigIntSentinel } from "./jsonShared";
+import {
+  isPlainObject,
+  isUnsafeJsonIntToken,
+  parseJsonLossless,
+  setOwnProp,
+  stringifyJsonLossless,
+  unwrapRawBigIntSentinel,
+  wrapRawBigIntSentinel,
+} from "./jsonShared";
 
 const YAML_SPECIAL_SCALAR =
   /^(?:true|false|yes|no|on|off|null|~|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+)$/i;
@@ -7,7 +15,7 @@ function formatYamlString(str: string, indent: number): string {
   if (str.length === 0) return '""';
   if (str.includes("\n")) {
     const normalized = str.replace(/\r\n/g, "\n");
-    if (/^\n+$/.test(normalized)) {
+    if (/^\n+$/.test(normalized) || /[\x00-\x08\x0b-\x1f\x7f]/.test(normalized)) {
       return JSON.stringify(normalized);
     }
     const pad = " ".repeat(indent + 2);
@@ -26,6 +34,8 @@ function formatYamlString(str: string, indent: number): string {
     return `|${chomp}${indentIndicator}\n${lines.map((l) => (l.length > 0 ? `${pad}${l}` : "")).join("\n")}`;
   }
   const needsQuote =
+    str === "---" ||
+    str === "..." ||
     YAML_SPECIAL_SCALAR.test(str) ||
     /^[\s\-?:,\[\]{}#&*!|>'"%@`]/.test(str) ||
     /[\s:#]$/.test(str) ||
@@ -177,23 +187,32 @@ function parseYamlScalar(raw: string): unknown {
     (cleaned.startsWith("{") && cleaned.endsWith("}"))
   ) {
     try {
-      return JSON.parse(cleaned);
+      return parseJsonLossless(cleaned);
     } catch {
       // Fallback for YAML flow arrays with unquoted or single-quoted items: ['a, b', c, 3]
       if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
         const inner = cleaned.slice(1, -1).trim();
         if (!inner) return [];
-        return splitYamlFlowItems(inner).map((part) => parseYamlScalar(part));
+        const parts = splitYamlFlowItems(inner);
+        if (parts.length > 0 && parts[parts.length - 1].trim() === "") {
+          parts.pop();
+        }
+        return parts.map((part) => parseYamlScalar(part));
       }
-      // Fallback for YAML flow objects: {a: 1, b: 'x, y'}
+      // Fallback for YAML flow objects: {a: 1, b: 'x, y'} or {'a':1, 'b':2}
       if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
         const inner = cleaned.slice(1, -1).trim();
         if (!inner) return {};
         const obj: Record<string, unknown> = {};
         for (const entry of splitYamlFlowItems(inner)) {
-          const colon = findYamlKeyColon(entry);
+          if (!entry.trim()) continue;
+          const colon = findYamlKeyColon(entry, true);
           if (colon > 0) {
-            obj[unquoteYamlKey(entry.slice(0, colon))] = parseYamlScalar(entry.slice(colon + 1));
+            setOwnProp(
+              obj,
+              unquoteYamlKey(entry.slice(0, colon)),
+              parseYamlScalar(entry.slice(colon + 1)),
+            );
           }
         }
         return obj;
@@ -204,15 +223,18 @@ function parseYamlScalar(raw: string): unknown {
     return cleaned.slice(1, -1).replace(/''/g, "'");
   }
   if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(cleaned)) {
+    if (isUnsafeJsonIntToken(cleaned)) {
+      return wrapRawBigIntSentinel(cleaned);
+    }
     const num = Number(cleaned);
-    if (Number.isFinite(num) && (Number.isSafeInteger(num) || !/^-?\d{16,}$/.test(cleaned))) {
+    if (Number.isFinite(num)) {
       return num;
     }
   }
   return cleaned;
 }
 
-function findYamlKeyColon(text: string): number {
+function findYamlKeyColon(text: string, flowMode = false): number {
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
@@ -236,6 +258,7 @@ function findYamlKeyColon(text: string): number {
     }
     if (ch === '"') inDouble = true;
     else if (ch === "'") inSingle = true;
+    else if (ch === "#" && (i === 0 || /\s/.test(text[i - 1]))) break;
     else if (ch === "[") bracketDepth += 1;
     else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
     else if (ch === "{") braceDepth += 1;
@@ -244,7 +267,10 @@ function findYamlKeyColon(text: string): number {
       bracketDepth === 0 &&
       braceDepth === 0 &&
       ch === ":" &&
-      (i + 1 === text.length || text[i + 1] === " " || text[i + 1] === "\t")
+      (i + 1 === text.length ||
+        text[i + 1] === " " ||
+        text[i + 1] === "\t" ||
+        (flowMode && /['"\]}]\s*$/.test(text.slice(0, i))))
     ) {
       return i;
     }
@@ -319,7 +345,11 @@ export function yamlToJson(yamlText: string): unknown {
   skipIgnored();
   if (idx >= lines.length) return {};
 
-  const readBlockScalar = (parentIndent: number, header: BlockScalarHeader): string => {
+  const readBlockScalar = (
+    parentIndent: number,
+    header: BlockScalarHeader,
+    allowSameIndent = false,
+  ): string => {
     const collected: Array<{ raw: string; isBlank: boolean; indent: number }> = [];
     let contentIndent: number | null = header.explicitIndent
       ? parentIndent + header.explicitIndent
@@ -327,13 +357,16 @@ export function yamlToJson(yamlText: string): unknown {
 
     while (idx < lines.length) {
       const line = lines[idx];
+      if (line.indent === 0 && /^(?:---|\.\.\.)(?:[ \t]|$)/.test(line.content)) {
+        break;
+      }
       if (line.isBlank) {
         collected.push({ raw: line.raw, isBlank: true, indent: line.raw.length });
         idx += 1;
         continue;
       }
       if (contentIndent === null) {
-        if (line.indent <= parentIndent) break;
+        if (allowSameIndent ? line.indent < parentIndent : line.indent <= parentIndent) break;
         contentIndent = line.indent;
       } else if (line.indent < contentIndent) {
         break;
@@ -342,9 +375,16 @@ export function yamlToJson(yamlText: string): unknown {
       idx += 1;
     }
 
-    // Separate trailing blank lines for chomping rules
+    if (contentIndent === null) {
+      return header.chomp === "+" ? "\n".repeat(collected.length) : "";
+    }
+
+    // Separate trailing truly-empty lines (lines whose spaces do not exceed baseIndent) for chomping
+    const baseIndent = contentIndent;
+    const isTrulyEmpty = (entry: { raw: string; isBlank: boolean }) =>
+      entry.isBlank && entry.raw.length <= baseIndent;
     let trailingBlankCount = 0;
-    while (collected.length > 0 && collected[collected.length - 1].isBlank) {
+    while (collected.length > 0 && isTrulyEmpty(collected[collected.length - 1])) {
       collected.pop();
       trailingBlankCount += 1;
     }
@@ -353,28 +393,51 @@ export function yamlToJson(yamlText: string): unknown {
       return header.chomp === "+" ? "\n".repeat(trailingBlankCount) : "";
     }
 
-    const baseIndent = contentIndent ?? parentIndent + 2;
     const stripped = collected.map((entry) =>
-      entry.isBlank ? "" : entry.raw.slice(Math.min(baseIndent, entry.raw.length)),
+      isTrulyEmpty(entry) ? "" : entry.raw.slice(Math.min(baseIndent, entry.raw.length)),
     );
 
     let result: string;
     if (header.style === "|") {
       result = stripped.join("\n");
     } else {
-      // Folded scalar (>): join adjacent non-empty non-indented lines with spaces, preserve blank lines
+      // YAML 1.2 §8.1.3 folded scalar (>):
+      // - Leading blank lines each preserve their newline verbatim before the first content line.
+      // - Adjacent normal lines fold with a single space.
+      // - N blank lines between normal lines emit N newlines (the preceding line break is folded away).
+      // - More-indented lines (^\s) keep their surrounding line breaks intact.
       const folded: string[] = [];
+      let seenNonBlank = false;
+      let prevNonBlankMoreIndented = false;
       for (let i = 0; i < stripped.length; i += 1) {
         const cur = stripped[i];
-        if (i === 0) {
-          folded.push(cur);
+        const curMoreIndented = cur.length > 0 && /^\s/.test(cur);
+        if (!seenNonBlank) {
+          if (cur === "") {
+            folded.push("\n");
+          } else {
+            folded.push(cur);
+            seenNonBlank = true;
+            prevNonBlankMoreIndented = curMoreIndented;
+          }
           continue;
         }
         const prev = stripped[i - 1];
-        if (cur === "" || prev === "" || /^\s/.test(cur) || /^\s/.test(prev)) {
+        if (cur === "") {
+          folded.push("\n");
+        } else if (prev === "") {
+          if (curMoreIndented || prevNonBlankMoreIndented) {
+            folded.push("\n" + cur);
+          } else {
+            folded.push(cur);
+          }
+          prevNonBlankMoreIndented = curMoreIndented;
+        } else if (curMoreIndented || /^\s/.test(prev)) {
           folded.push("\n" + cur);
+          prevNonBlankMoreIndented = curMoreIndented;
         } else {
           folded.push(" " + cur);
+          prevNonBlankMoreIndented = false;
         }
       }
       result = folded.join("");
@@ -444,6 +507,18 @@ export function yamlToJson(yamlText: string): unknown {
           arr.push(readBlockScalar(seqIndent, seqBlockHeader));
           continue;
         }
+        if (rest === "-" || rest.startsWith("- ")) {
+          // Nested inline sequence: `- - a`
+          const nestedIndent = seqIndent + 1 + Math.max(1, leadingAfterDash);
+          const lineIdx = idx - 1;
+          const savedLine = lines[lineIdx];
+          lines[lineIdx] = { ...savedLine, indent: nestedIndent, content: rest };
+          idx = lineIdx;
+          const nestedVal = parseBlock(nestedIndent);
+          lines[lineIdx] = savedLine;
+          arr.push(nestedVal);
+          continue;
+        }
         const colonIdx = findYamlKeyColon(cleanedRest);
         if (colonIdx > 0) {
           // Inline object start inside sequence item: `- id: 1` (supports `-   id: 1` too)
@@ -451,7 +526,7 @@ export function yamlToJson(yamlText: string): unknown {
           const k = unquoteYamlKey(cleanedRest.slice(0, colonIdx));
           const valRaw = cleanedRest.slice(colonIdx + 1).trim();
           const itemIndent = seqIndent + 1 + Math.max(1, leadingAfterDash);
-          obj[k] = parseValueAfterKey(itemIndent, valRaw);
+          setOwnProp(obj, k, parseValueAfterKey(itemIndent, valRaw));
           while (idx < lines.length) {
             skipIgnored();
             if (idx >= lines.length || lines[idx].indent !== itemIndent) break;
@@ -462,7 +537,7 @@ export function yamlToJson(yamlText: string): unknown {
             const sk = unquoteYamlKey(sub.content.slice(0, subColon));
             const sv = sub.content.slice(subColon + 1).trim();
             idx += 1;
-            obj[sk] = parseValueAfterKey(itemIndent, sv);
+            setOwnProp(obj, sk, parseValueAfterKey(itemIndent, sv));
           }
           arr.push(obj);
         } else {
@@ -483,6 +558,10 @@ export function yamlToJson(yamlText: string): unknown {
       if (colonIdx <= 0) {
         if (Object.keys(obj).length === 0) {
           idx += 1;
+          const rootBlock = parseBlockScalarHeader(cur.content);
+          if (rootBlock) {
+            return readBlockScalar(mapIndent, rootBlock, true);
+          }
           return parseYamlScalar(cur.content);
         }
         break;
@@ -490,7 +569,7 @@ export function yamlToJson(yamlText: string): unknown {
       const key = unquoteYamlKey(cur.content.slice(0, colonIdx));
       const valRaw = cur.content.slice(colonIdx + 1).trim();
       idx += 1;
-      obj[key] = parseValueAfterKey(mapIndent, valRaw);
+      setOwnProp(obj, key, parseValueAfterKey(mapIndent, valRaw));
     }
     return obj;
   };
@@ -564,9 +643,9 @@ export function queryStringToJson(raw: string): Record<string, unknown> {
     if (Object.prototype.hasOwnProperty.call(out, key)) {
       const existing = out[key];
       if (Array.isArray(existing)) existing.push(parsed);
-      else out[key] = [existing, parsed];
+      else setOwnProp(out, key, [existing, parsed]);
     } else {
-      out[key] = parsed;
+      setOwnProp(out, key, parsed);
     }
   });
   return out;

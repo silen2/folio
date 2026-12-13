@@ -1,5 +1,6 @@
 import {
   formatJsonPathSegment as formatSegmentPath,
+  getOwnProp,
   hasJsoncCommentOutsideString,
   incrementSmartTokenBigInt,
   isKnownJsoncFilePath,
@@ -7,6 +8,7 @@ import {
   isRawBigIntSentinel,
   isUnsafeJsonIntToken,
   parseJsonLossless,
+  setOwnProp,
   stringifyJsonLossless,
   stripJsoncCommentsAndTrailingCommas,
   unwrapRawBigIntSentinel,
@@ -85,7 +87,7 @@ function sortValueDeep(value: unknown): unknown {
     const sorted: Record<string, unknown> = {};
     const keys = Object.keys(value).sort((a, b) => a.localeCompare(b, "en") || (a < b ? -1 : a > b ? 1 : 0));
     for (const key of keys) {
-      sorted[key] = sortValueDeep(value[key]);
+      setOwnProp(sorted, key, sortValueDeep(value[key]));
     }
     return sorted;
   }
@@ -228,13 +230,16 @@ export function repairDirtyJson(text: string): string {
       continue;
     }
 
-    // Block comment /* ... */
+    // Block comment /* ... */ (replace with space separator so adjacent tokens like [1/*c*/2] never fuse)
     if (ch === "/" && next === "*") {
       i += 2;
+      let sawNewline = false;
       while (i < len && !(trimmed[i] === "*" && trimmed[i + 1] === "/")) {
+        if (trimmed[i] === "\n") sawNewline = true;
         i += 1;
       }
       i += 2;
+      pass1 += sawNewline ? "\n" : " ";
       continue;
     }
 
@@ -615,7 +620,12 @@ export function setJsonValueAtPath(
   if (isPlainObject(root)) {
     const key = String(head);
     const copy: Record<string, unknown> = { ...root };
-    copy[key] = rest.length === 0 ? nextValue : setJsonValueAtPath(copy[key], rest, nextValue);
+    const existingChild = getOwnProp(copy, key);
+    setOwnProp(
+      copy,
+      key,
+      rest.length === 0 ? nextValue : setJsonValueAtPath(existingChild, rest, nextValue),
+    );
     return copy;
   }
 
@@ -1164,7 +1174,8 @@ export function getJsonValueAtPath(
     if (Array.isArray(curr) && typeof seg === "number") {
       curr = curr[seg];
     } else if (isPlainObject(curr)) {
-      curr = curr[String(seg)];
+      const key = String(seg);
+      curr = Object.prototype.hasOwnProperty.call(curr, key) ? curr[key] : undefined;
     } else {
       return undefined;
     }
@@ -1189,7 +1200,7 @@ export function deleteJsonNodeAtPath(
     const keyStr = String(targetKey);
     const nextObj: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(parent)) {
-      if (k !== keyStr) nextObj[k] = v;
+      if (k !== keyStr) setOwnProp(nextObj, k, v);
     }
     return setJsonValueAtPath(root, parentSegments, nextObj);
   }
@@ -1237,7 +1248,7 @@ export function renameJsonKeyAtPath(
 
   const nextObj: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(parent)) {
-    nextObj[k === oldKey ? trimmed : k] = v;
+    setOwnProp(nextObj, k === oldKey ? trimmed : k, v);
   }
   return { nextRoot: setJsonValueAtPath(root, parentSegments, nextObj) };
 }
@@ -1255,7 +1266,8 @@ export function addJsonObjectField(
   if (Object.prototype.hasOwnProperty.call(parent, trimmed)) {
     return { nextRoot: root, error: "duplicate" };
   }
-  const nextObj = { ...parent, [trimmed]: value };
+  const nextObj: Record<string, unknown> = { ...parent };
+  setOwnProp(nextObj, trimmed, value);
   return { nextRoot: setJsonValueAtPath(root, parentSegments, nextObj) };
 }
 
@@ -1269,19 +1281,19 @@ function buildSkeletonFromSample(sample: unknown, siblings: Record<string, unkno
     const skel: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(sample)) {
       if (SMART_INCREMENT_ID_KEYS.has(k.toLowerCase()) && (typeof v === "number" || typeof v === "string")) {
-        skel[k] = v;
+        setOwnProp(skel, k, v);
       } else if (isRawBigIntSentinel(v) || typeof v === "number") {
-        skel[k] = 0;
+        setOwnProp(skel, k, 0);
       } else if (typeof v === "string") {
-        skel[k] = "";
+        setOwnProp(skel, k, "");
       } else if (typeof v === "boolean") {
-        skel[k] = false;
+        setOwnProp(skel, k, false);
       } else if (Array.isArray(v)) {
-        skel[k] = [];
+        setOwnProp(skel, k, []);
       } else if (isPlainObject(v)) {
-        skel[k] = buildSkeletonFromSample(v, []);
+        setOwnProp(skel, k, buildSkeletonFromSample(v, []));
       } else {
-        skel[k] = null;
+        setOwnProp(skel, k, null);
       }
     }
     smartIncrementObjectIds(skel, siblings);
@@ -1340,9 +1352,9 @@ export function duplicateJsonNodeAtPath(
     // Insert right after the original key to preserve intuitive order
     const nextObj: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(parent)) {
-      nextObj[k] = v;
+      setOwnProp(nextObj, k, v);
       if (k === oldKey) {
-        nextObj[newKey] = cloned;
+        setOwnProp(nextObj, newKey, cloned);
       }
     }
     return {

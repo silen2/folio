@@ -151,3 +151,150 @@ export function computeCsvColumnStats(
       : {}),
   };
 }
+
+/**
+ * Maps a 1-based physical line number in raw RFC 4180 CSV text to the corresponding
+ * 0-based data row index in `CsvTable.rows` (returning -1 for header lines).
+ * Properly accounts for embedded newlines inside quoted fields.
+ */
+export function mapCsvPhysicalLineToRowIndex(
+  content: string,
+  physicalLine: number,
+  hasHeader: boolean,
+  delimiter = ",",
+): number {
+  const targetLine = Math.max(1, physicalLine);
+  const delimCode = delimiter.length > 0 ? delimiter.charCodeAt(0) : 44;
+  let currentLine = 1;
+  let logicalRecord = 0;
+  let inQuotes = false;
+  let atFieldStart = true;
+
+  for (let i = 0; i < content.length; i += 1) {
+    if (currentLine >= targetLine) {
+      return logicalRecord - (hasHeader ? 1 : 0);
+    }
+    const ch = content.charCodeAt(i);
+    if (inQuotes) {
+      if (ch === 34) {
+        if (content.charCodeAt(i + 1) === 34) {
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else if (ch === 10 || (ch === 13 && content.charCodeAt(i + 1) !== 10)) {
+        currentLine += 1;
+      }
+      continue;
+    }
+    if (ch === 34 && atFieldStart) {
+      inQuotes = true;
+      atFieldStart = false;
+    } else if (ch === delimCode) {
+      atFieldStart = true;
+    } else if (ch === 10 || (ch === 13 && content.charCodeAt(i + 1) !== 10)) {
+      currentLine += 1;
+      logicalRecord += 1;
+      atFieldStart = true;
+    } else if (ch !== 13) {
+      atFieldStart = false;
+    }
+  }
+  return logicalRecord - (hasHeader ? 1 : 0);
+}
+
+/**
+ * Maps a raw character offset in RFC 4180 CSV text to its 0-based `(rowIndex, colIndex)`
+ * in `CsvTable` (returning `rowIndex: -1` for header cells when `hasHeader` is true).
+ */
+export function mapCsvOffsetToCell(
+  content: string,
+  offset: number,
+  hasHeader: boolean,
+  delimiter = ",",
+): { rowIndex: number; colIndex: number } {
+  const limit = Math.max(0, Math.min(offset, content.length));
+  const delimCode = delimiter.length > 0 ? delimiter.charCodeAt(0) : 44;
+  let logicalRecord = 0;
+  let colIndex = 0;
+  let inQuotes = false;
+  let atFieldStart = true;
+
+  for (let i = 0; i < limit; i += 1) {
+    const ch = content.charCodeAt(i);
+    if (inQuotes) {
+      if (ch === 34) {
+        if (i + 1 < limit && content.charCodeAt(i + 1) === 34) {
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      }
+      continue;
+    }
+    if (ch === 34 && atFieldStart) {
+      inQuotes = true;
+      atFieldStart = false;
+    } else if (ch === delimCode) {
+      colIndex += 1;
+      atFieldStart = true;
+    } else if (ch === 10 || (ch === 13 && content.charCodeAt(i + 1) !== 10)) {
+      logicalRecord += 1;
+      colIndex = 0;
+      atFieldStart = true;
+    } else if (ch !== 13) {
+      atFieldStart = false;
+    }
+  }
+  return { rowIndex: logicalRecord - (hasHeader ? 1 : 0), colIndex };
+}
+
+export interface CsvDelimiterScore {
+  isClean: boolean;
+  modeCols: number;
+  uniformRatio: number;
+  headerMatches: boolean;
+}
+
+/**
+ * Scores how cleanly `rawText` splits into a rectangular multi-column table under `delimiter`.
+ */
+export function scoreCsvDelimiterParse(
+  rawText: string,
+  delimiter?: string,
+): CsvDelimiterScore {
+  const trimmed = rawText.replace(/\r?\n$/, "");
+  if (!trimmed) {
+    return { isClean: false, modeCols: 0, uniformRatio: 0, headerMatches: false };
+  }
+  const parsed = Papa.parse<string[]>(trimmed, {
+    delimiter: delimiter || undefined,
+    preview: 50,
+    skipEmptyLines: false,
+  });
+  const rows = parsed.data.filter((r) => !(r.length === 1 && r[0] === ""));
+  if (rows.length === 0) {
+    return { isClean: false, modeCols: 0, uniformRatio: 0, headerMatches: false };
+  }
+  const counts = rows.map((r) => r.length);
+  const freq = new Map<number, number>();
+  for (const c of counts) {
+    freq.set(c, (freq.get(c) ?? 0) + 1);
+  }
+  let modeCols = 0;
+  let bestFreq = -1;
+  for (const [cols, count] of freq.entries()) {
+    if (count > bestFreq || (count === bestFreq && cols > modeCols)) {
+      bestFreq = count;
+      modeCols = cols;
+    }
+  }
+  const uniformRatio = bestFreq / counts.length;
+  const headerMatches = counts[0] === modeCols;
+  return {
+    isClean: modeCols >= 2 && uniformRatio >= 0.95 && headerMatches,
+    modeCols,
+    uniformRatio,
+    headerMatches,
+  };
+}

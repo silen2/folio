@@ -4,6 +4,7 @@
    ============================================================================ */
 
 import {
+  compareJsonNumeric,
   isPlainObject,
   isRawBigIntSentinel,
   parseJsonLossless,
@@ -29,6 +30,7 @@ const JAVA_KEYWORDS = new Set([
   "interface", "long", "native", "new", "package", "private", "protected", "public",
   "return", "short", "static", "strictfp", "super", "switch", "synchronized", "this",
   "throw", "throws", "transient", "try", "void", "volatile", "while", "record", "var",
+  "true", "false", "null",
 ]);
 
 // isPlainObject imported from ./jsonShared
@@ -97,10 +99,10 @@ interface ClassSpec {
 }
 
 function mergeObjectSamples(samples: Record<string, unknown>[]): Record<string, unknown[]> {
-  const map: Record<string, unknown[]> = {};
+  const map: Record<string, unknown[]> = Object.create(null) as Record<string, unknown[]>;
   for (const obj of samples) {
     for (const [k, v] of Object.entries(obj)) {
-      if (!map[k]) map[k] = [];
+      if (!Object.prototype.hasOwnProperty.call(map, k)) map[k] = [];
       map[k].push(v);
     }
   }
@@ -293,8 +295,16 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
     }
 
     if (options.style === "pojo" && spec.fields.length > 0) {
+      const usedCaps = new Set<string>();
       for (const f of spec.fields) {
-        const cap = f.javaName.charAt(0).toUpperCase() + f.javaName.slice(1);
+        const baseCap = f.javaName.charAt(0).toUpperCase() + f.javaName.slice(1);
+        let cap = baseCap;
+        let idx = 2;
+        while (usedCaps.has(cap)) {
+          cap = `${baseCap}_${idx}`;
+          idx += 1;
+        }
+        usedCaps.add(cap);
         lines.push("");
         lines.push(`${memberPad}public ${f.javaType} get${cap}() {`);
         lines.push(`${memberPad}    return this.${f.javaName};`);
@@ -369,6 +379,7 @@ export function computeStructuredJsonDiff(
 
   const diff = (a: unknown, b: unknown, path: string) => {
     if (Object.is(a, b)) return;
+    if (compareJsonNumeric(a, b) === 0) return;
 
     const kindA = valueKindTag(a);
     const kindB = valueKindTag(b);

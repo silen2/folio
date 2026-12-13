@@ -10,6 +10,32 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 
 export const isPlainRecord = isPlainObject;
 
+/**
+ * Defines an own enumerable writable property on `obj` without triggering
+ * `Object.prototype.__proto__` setter when `key === "__proto__"`.
+ */
+export function setOwnProp<T extends Record<string, unknown>>(
+  obj: T,
+  key: string,
+  value: unknown,
+): T {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  return obj;
+}
+
+export function getOwnProp<T = unknown>(
+  obj: Record<string, unknown> | null | undefined,
+  key: string,
+): T | undefined {
+  if (!obj || !Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
+  return obj[key] as T;
+}
+
 export function hasJsoncCommentOutsideString(text: string): boolean {
   let inString = false;
   let escaped = false;

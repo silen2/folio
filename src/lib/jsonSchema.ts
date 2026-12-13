@@ -9,7 +9,9 @@ import {
   compareJsonNumeric,
   isPlainObject,
   isRawBigIntSentinel,
+  parseJsonLossless,
   stringifyJsonLossless,
+  stripJsoncCommentsAndTrailingCommas,
   unwrapRawBigIntSentinel,
 } from "./jsonShared";
 
@@ -36,11 +38,11 @@ export interface JsonSchemaObject {
   minItems?: number;
   maxItems?: number;
   uniqueItems?: boolean;
-  minimum?: number;
-  maximum?: number;
-  exclusiveMinimum?: number | boolean;
-  exclusiveMaximum?: number | boolean;
-  multipleOf?: number;
+  minimum?: number | string;
+  maximum?: number | string;
+  exclusiveMinimum?: number | string | boolean;
+  exclusiveMaximum?: number | string | boolean;
+  multipleOf?: number | string;
   minLength?: number;
   maxLength?: number;
   pattern?: string;
@@ -112,7 +114,7 @@ function unescapePointerSegment(seg: string): string {
 }
 
 export function pointerToJsonPath(pointer: string): string {
-  if (!pointer || pointer === "/") return "$";
+  if (!pointer) return "$";
   const parts = pointer.split("/").slice(1).map(unescapePointerSegment);
   let out = "$";
   for (const part of parts) {
@@ -382,6 +384,86 @@ function matchesSchemaType(value: unknown, expected: string): boolean {
   return false;
 }
 
+function resolveSingleRefTarget(
+  ref: string,
+  rootSchema: JsonSchemaObject,
+): JsonSchemaObject | null {
+  const trimmed = ref.trim();
+  if (!trimmed.startsWith("#")) return null;
+  let target: unknown = rootSchema;
+  if (trimmed !== "#" && trimmed !== "#/") {
+    if (!trimmed.startsWith("#/")) return null;
+    const segments = trimmed
+      .slice(2)
+      .split("/")
+      .map((rawSeg) => {
+        let decoded = rawSeg;
+        try {
+          decoded = decodeURIComponent(rawSeg);
+        } catch {
+          // keep raw segment on malformed percent encoding
+        }
+        return unescapePointerSegment(decoded);
+      });
+    for (const seg of segments) {
+      if (isPlainObject(target) && Object.prototype.hasOwnProperty.call(target, seg)) {
+        target = target[seg];
+      } else if (Array.isArray(target) && /^(?:0|[1-9]\d*)$/.test(seg)) {
+        const idx = Number(seg);
+        if (idx < target.length) {
+          target = target[idx];
+        } else {
+          return null;
+        }
+      } else {
+        return null;
+      }
+    }
+  }
+  return isPlainObject(target) ? (target as JsonSchemaObject) : null;
+}
+
+function modPowBigInt(base: bigint, exp: bigint, mod: bigint): bigint {
+  let result = 1n % mod;
+  let b = base % mod;
+  let e = exp;
+  while (e > 0n) {
+    if ((e & 1n) === 1n) {
+      result = (result * b) % mod;
+    }
+    e >>= 1n;
+    b = (b * b) % mod;
+  }
+  return result;
+}
+
+function isExactDecimalMultiple(valStr: string, divStr: string): boolean {
+  const parseDec = (s: string): { coeff: bigint; exp: number } | null => {
+    const m = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s.trim());
+    if (!m) return null;
+    const sign = m[1] === "-" ? -1n : 1n;
+    const rawDigits = (m[2] + (m[3] ?? "")).replace(/^0+/, "");
+    const rawExp = (m[4] ? Number(m[4]) : 0) - (m[3]?.length ?? 0);
+    if (!Number.isSafeInteger(rawExp)) return null;
+    if (!rawDigits) return { coeff: 0n, exp: 0 };
+    const trimmedDigits = rawDigits.replace(/0+$/, "");
+    const trailingZeros = rawDigits.length - trimmedDigits.length;
+    const exp = rawExp + trailingZeros;
+    if (!Number.isSafeInteger(exp)) return null;
+    return { coeff: sign * BigInt(trimmedDigits), exp };
+  };
+  const v = parseDec(valStr);
+  const d = parseDec(divStr);
+  if (!v || !d || d.coeff <= 0n) return false;
+  if (v.coeff === 0n) return true;
+  const shift = v.exp - d.exp;
+  // Both coefficients have no trailing decimal zeros, so if shift < 0, d.coeff * 10^(-shift) cannot divide v.coeff
+  if (shift < 0) return false;
+  const absV = v.coeff < 0n ? -v.coeff : v.coeff;
+  const powMod = modPowBigInt(10n, BigInt(shift), d.coeff);
+  return ((absV % d.coeff) * powMod) % d.coeff === 0n;
+}
+
 export function resolveSchemaRef(
   schema: JsonSchemaObject,
   rootSchema: JsonSchemaObject,
@@ -392,22 +474,9 @@ export function resolveSchemaRef(
   if (!ref.startsWith("#") || seen.has(ref)) return schema;
   seen.add(ref);
 
-  let target: unknown = rootSchema;
-  if (ref === "#" || ref === "#/") {
-    target = rootSchema;
-  } else {
-    const segments = ref.slice(2).split("/").map(unescapePointerSegment);
-    for (const seg of segments) {
-      if (isPlainObject(target) && seg in target) {
-        target = target[seg];
-      } else {
-        return schema;
-      }
-    }
-  }
-
-  if (!isPlainObject(target)) return schema;
-  const resolvedTarget = resolveSchemaRef(target as JsonSchemaObject, rootSchema, seen);
+  const target = resolveSingleRefTarget(ref, rootSchema);
+  if (!target) return schema;
+  const resolvedTarget = resolveSchemaRef(target, rootSchema, seen);
   const { $ref: _ignored, ...siblingKeywords } = schema;
   return Object.keys(siblingKeywords).length > 0
     ? { ...resolvedTarget, ...siblingKeywords }
@@ -457,10 +526,20 @@ export function validateJsonAgainstSchema(
     rawSchema: JsonSchemaObject,
     pointer: string,
     collect: boolean,
+    activeSchemas: Set<JsonSchemaObject> = new Set(),
   ): boolean => {
     if (collect && issues.length >= MAX_SCHEMA_ISSUES) return true;
-    const schema = resolveSchemaRef(rawSchema, rootSchema);
-    let valid = true;
+    if (!isPlainObject(rawSchema) || activeSchemas.has(rawSchema)) return true;
+    activeSchemas.add(rawSchema);
+    try {
+      let valid = true;
+      if (typeof rawSchema.$ref === "string") {
+        const refTarget = resolveSingleRefTarget(rawSchema.$ref, rootSchema);
+        if (refTarget && !validateNode(value, refTarget, pointer, collect, activeSchemas)) {
+          valid = false;
+        }
+      }
+      const schema = rawSchema;
 
     if (schema.const !== undefined && !deepEqual(value, schema.const)) {
       valid = false;
@@ -499,10 +578,24 @@ export function validateJsonAgainstSchema(
       }
     }
 
+    const readNumericBound = (
+      rawBound: unknown,
+    ): { comparable: number | string; display: number | string } | null => {
+      if (typeof rawBound === "number") {
+        return { comparable: rawBound, display: rawBound };
+      }
+      const big = unwrapRawBigIntSentinel(rawBound);
+      if (big !== null) {
+        return { comparable: rawBound as string, display: big };
+      }
+      return null;
+    };
+
     const rawBig = unwrapRawBigIntSentinel(value);
     if (typeof value === "number" || rawBig !== null) {
-      if (typeof schema.minimum === "number") {
-        const cmp = compareJsonNumeric(value, schema.minimum);
+      const minBound = readNumericBound(schema.minimum);
+      if (minBound) {
+        const cmp = compareJsonNumeric(value, minBound.comparable);
         if (cmp !== null && (schema.exclusiveMinimum === true ? cmp <= 0 : cmp < 0)) {
           valid = false;
           if (collect) {
@@ -510,24 +603,29 @@ export function validateJsonAgainstSchema(
               pointer,
               "minimum",
               schema.exclusiveMinimum === true ? "数值必须大于 {limit}" : "数值不能小于 {limit}",
-              { limit: schema.minimum },
+              { limit: minBound.display },
             );
           }
         }
       }
-      if (typeof schema.exclusiveMinimum === "number") {
-        const cmp = compareJsonNumeric(value, schema.exclusiveMinimum);
+      const exMinBound =
+        typeof schema.exclusiveMinimum === "boolean"
+          ? null
+          : readNumericBound(schema.exclusiveMinimum);
+      if (exMinBound) {
+        const cmp = compareJsonNumeric(value, exMinBound.comparable);
         if (cmp !== null && cmp <= 0) {
           valid = false;
           if (collect) {
             pushIssue(pointer, "exclusiveMinimum", "数值必须大于 {limit}", {
-              limit: schema.exclusiveMinimum,
+              limit: exMinBound.display,
             });
           }
         }
       }
-      if (typeof schema.maximum === "number") {
-        const cmp = compareJsonNumeric(value, schema.maximum);
+      const maxBound = readNumericBound(schema.maximum);
+      if (maxBound) {
+        const cmp = compareJsonNumeric(value, maxBound.comparable);
         if (cmp !== null && (schema.exclusiveMaximum === true ? cmp >= 0 : cmp > 0)) {
           valid = false;
           if (collect) {
@@ -535,44 +633,50 @@ export function validateJsonAgainstSchema(
               pointer,
               "maximum",
               schema.exclusiveMaximum === true ? "数值必须小于 {limit}" : "数值不能大于 {limit}",
-              { limit: schema.maximum },
+              { limit: maxBound.display },
             );
           }
         }
       }
-      if (typeof schema.exclusiveMaximum === "number") {
-        const cmp = compareJsonNumeric(value, schema.exclusiveMaximum);
+      const exMaxBound =
+        typeof schema.exclusiveMaximum === "boolean"
+          ? null
+          : readNumericBound(schema.exclusiveMaximum);
+      if (exMaxBound) {
+        const cmp = compareJsonNumeric(value, exMaxBound.comparable);
         if (cmp !== null && cmp >= 0) {
           valid = false;
           if (collect) {
             pushIssue(pointer, "exclusiveMaximum", "数值必须小于 {limit}", {
-              limit: schema.exclusiveMaximum,
+              limit: exMaxBound.display,
             });
           }
         }
       }
-      if (typeof schema.multipleOf === "number" && schema.multipleOf > 0) {
-        let isMultiple: boolean;
-        if (rawBig !== null) {
-          if (Number.isInteger(schema.multipleOf)) {
-            isMultiple = BigInt(rawBig) % BigInt(schema.multipleOf) === 0n;
+      const multBigStr = unwrapRawBigIntSentinel(schema.multipleOf);
+      if (multBigStr !== null) {
+        const divBig = BigInt(multBigStr);
+        if (divBig > 0n) {
+          let isMultiple: boolean;
+          if (rawBig !== null) {
+            isMultiple = BigInt(rawBig) % divBig === 0n;
+          } else if (typeof value === "number" && Number.isFinite(value) && Number.isInteger(value)) {
+            isMultiple = BigInt(value) % divBig === 0n;
           } else {
-            const sciMatch = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(schema.multipleOf));
-            if (sciMatch) {
-              const fracDigits = (sciMatch[2]?.length ?? 0) - (sciMatch[3] ? Number(sciMatch[3]) : 0);
-              const scaledDiv = BigInt(sciMatch[1] + (sciMatch[2] ?? ""));
-              const scale = fracDigits > 0 ? 10n ** BigInt(fracDigits) : 1n;
-              const divScale = fracDigits < 0 ? 10n ** BigInt(-fracDigits) : 1n;
-              isMultiple = scaledDiv > 0n && (BigInt(rawBig) * scale) % (scaledDiv * divScale) === 0n;
-            } else {
-              const quotient = Number(rawBig) / schema.multipleOf;
-              isMultiple = Math.abs(quotient - Math.round(quotient)) <= 1e-9;
+            isMultiple = false;
+          }
+          if (!isMultiple) {
+            valid = false;
+            if (collect) {
+              pushIssue(pointer, "multipleOf", "数值必须是 {divisor} 的倍数", {
+                divisor: multBigStr,
+              });
             }
           }
-        } else {
-          const quotient = (value as number) / schema.multipleOf;
-          isMultiple = Math.abs(quotient - Math.round(quotient)) <= 1e-9;
         }
+      } else if (typeof schema.multipleOf === "number" && Number.isFinite(schema.multipleOf) && schema.multipleOf > 0) {
+        const valStr = rawBig !== null ? rawBig : String(value as number);
+        const isMultiple = isExactDecimalMultiple(valStr, String(schema.multipleOf));
         if (!isMultiple) {
           valid = false;
           if (collect) {
@@ -655,16 +759,23 @@ export function validateJsonAgainstSchema(
         : Array.isArray(schema.items)
           ? schema.items
           : undefined;
+      const forbidExtraItems = schema.items === false;
       const restItemSchema =
         !Array.isArray(schema.items) && isPlainObject(schema.items)
           ? (schema.items as JsonSchemaObject)
           : undefined;
 
       for (let i = 0; i < value.length; i += 1) {
-        const itemSchema =
-          prefixList && i < prefixList.length ? prefixList[i] : restItemSchema;
-        if (itemSchema) {
-          const itemOk = validateNode(value[i], itemSchema, `${pointer}/${i}`, collect);
+        if (prefixList && i < prefixList.length) {
+          const itemOk = validateNode(value[i], prefixList[i], `${pointer}/${i}`, collect);
+          if (!itemOk) valid = false;
+        } else if (forbidExtraItems) {
+          valid = false;
+          if (collect) {
+            pushIssue(`${pointer}/${i}`, "items", "不允许额外的数组元素", undefined);
+          }
+        } else if (restItemSchema) {
+          const itemOk = validateNode(value[i], restItemSchema, `${pointer}/${i}`, collect);
           if (!itemOk) valid = false;
         }
       }
@@ -700,8 +811,12 @@ export function validateJsonAgainstSchema(
         }
       }
 
-      const props = schema.properties ?? {};
-      const patternEntries = Object.entries(schema.patternProperties ?? {});
+      const props: Record<string, JsonSchemaObject> = isPlainObject(schema.properties)
+        ? (schema.properties as Record<string, JsonSchemaObject>)
+        : {};
+      const patternEntries = isPlainObject(schema.patternProperties)
+        ? Object.entries(schema.patternProperties as Record<string, JsonSchemaObject>)
+        : [];
 
       for (const key of keys) {
         // Ignore $schema metadata key on root object when checking additionalProperties
@@ -754,13 +869,15 @@ export function validateJsonAgainstSchema(
 
     if (Array.isArray(schema.allOf)) {
       for (const sub of schema.allOf) {
-        const ok = validateNode(value, sub, pointer, collect);
+        const ok = validateNode(value, sub, pointer, collect, activeSchemas);
         if (!ok) valid = false;
       }
     }
 
     if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-      const anyMatch = schema.anyOf.some((sub) => validateNode(value, sub, pointer, false));
+      const anyMatch = schema.anyOf.some((sub) =>
+        validateNode(value, sub, pointer, false, activeSchemas),
+      );
       if (!anyMatch) {
         valid = false;
         if (collect) {
@@ -771,7 +888,7 @@ export function validateJsonAgainstSchema(
 
     if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
       const matchCount = schema.oneOf.filter((sub) =>
-        validateNode(value, sub, pointer, false),
+        validateNode(value, sub, pointer, false, activeSchemas),
       ).length;
       if (matchCount !== 1) {
         valid = false;
@@ -787,7 +904,7 @@ export function validateJsonAgainstSchema(
       }
     }
 
-    if (schema.not && validateNode(value, schema.not, pointer, false)) {
+    if (schema.not && validateNode(value, schema.not, pointer, false, activeSchemas)) {
       valid = false;
       if (collect) {
         pushIssue(pointer, "not", "取值命中了被禁止的 not 规则", undefined);
@@ -795,26 +912,97 @@ export function validateJsonAgainstSchema(
     }
 
     return valid;
+    } finally {
+      activeSchemas.delete(rawSchema);
+    }
   };
 
   validateNode(parsedData, rootSchema, "", true);
   return issues;
 }
 
+function scanTopLevelSchemaRef(cleaned: string): string | null {
+  let i = 0;
+  const len = cleaned.length;
+  while (i < len && /\s/.test(cleaned[i])) i += 1;
+  if (cleaned[i] !== "{") return null;
+
+  let braceDepth = 0;
+  let bracketDepth = 0;
+
+  const readJsonString = (start: number): { value: string; end: number } | null => {
+    let j = start + 1;
+    while (j < len) {
+      const ch = cleaned[j];
+      if (ch === "\\") {
+        j += 2;
+        continue;
+      }
+      if (ch === '"') {
+        const raw = cleaned.slice(start, j + 1);
+        try {
+          const decoded: unknown = JSON.parse(raw);
+          return typeof decoded === "string" ? { value: decoded, end: j + 1 } : null;
+        } catch {
+          // Recover past earlier closed strings with invalid escapes (e.g. unescaped Windows backslashes)
+          return { value: cleaned.slice(start + 1, j), end: j + 1 };
+        }
+      }
+      j += 1;
+    }
+    return null;
+  };
+
+  while (i < len) {
+    const ch = cleaned[i];
+    if (ch === '"') {
+      const str = readJsonString(i);
+      if (!str) return null;
+      i = str.end;
+      if (braceDepth === 1 && bracketDepth === 0 && str.value === "$schema") {
+        let k = i;
+        while (k < len && /\s/.test(cleaned[k])) k += 1;
+        if (cleaned[k] === ":") {
+          k += 1;
+          while (k < len && /\s/.test(cleaned[k])) k += 1;
+          if (cleaned[k] === '"') {
+            const val = readJsonString(k);
+            if (val && val.value.trim()) return val.value.trim();
+            return null;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth += 1;
+    } else if (ch === "}") {
+      braceDepth -= 1;
+      if (braceDepth <= 0) break;
+    } else if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+    }
+    i += 1;
+  }
+  return null;
+}
+
 /**
- * Extracts root `"$schema"` string property if present in raw JSON text.
+ * Extracts root `"$schema"` string property if present in raw JSON/JSONC text.
  */
 export function extractDeclaredSchemaRef(rawJson: string): string | null {
+  const cleaned = stripJsoncCommentsAndTrailingCommas(rawJson);
   try {
-    const parsed: unknown = JSON.parse(rawJson);
+    const parsed: unknown = JSON.parse(cleaned);
     if (isPlainObject(parsed) && typeof parsed.$schema === "string" && parsed.$schema.trim()) {
       return parsed.$schema.trim();
     }
+    return null;
   } catch {
-    const match = rawJson.match(/"\$schema"\s*:\s*"([^"]+)"/);
-    if (match?.[1]?.trim()) return match[1].trim();
+    return scanTopLevelSchemaRef(cleaned);
   }
-  return null;
 }
 
 export function isRemoteSchemaRef(schemaRef: string): boolean {
@@ -880,8 +1068,11 @@ export function loadStoredSchemaBinding(filePath?: string): string | null {
   try {
     const raw = window.localStorage.getItem(SCHEMA_BINDING_STORAGE_KEY);
     if (!raw) return null;
-    const map = JSON.parse(raw) as Record<string, string>;
-    return map[normalizePathKey(filePath)] ?? null;
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    const key = normalizePathKey(filePath);
+    if (!isPlainObject(map) || !Object.prototype.hasOwnProperty.call(map, key)) return null;
+    const val = map[key];
+    return typeof val === "string" ? val : null;
   } catch {
     return null;
   }
@@ -910,7 +1101,7 @@ export function resolveSchemaAtPath(
   rootSchema: JsonSchemaObject,
   segments: Array<string | number>,
 ): JsonSchemaObject[] {
-  let current: JsonSchemaObject[] = [resolveSchemaRef(rootSchema, rootSchema)];
+  let current: JsonSchemaObject[] = [rootSchema];
 
   const expandComposite = (
     schemas: JsonSchemaObject[],
@@ -918,30 +1109,23 @@ export function resolveSchemaAtPath(
   ): JsonSchemaObject[] => {
     const out: JsonSchemaObject[] = [];
     for (const item of schemas) {
-      const resolved = resolveSchemaRef(item, rootSchema);
-      if (visited.has(resolved)) continue;
-      visited.add(resolved);
-      out.push(resolved);
-      if (Array.isArray(resolved.allOf)) {
-        out.push(...expandComposite(resolved.allOf, visited));
-      }
-      if (Array.isArray(resolved.anyOf)) {
-        for (const sub of resolved.anyOf) {
-          const r = resolveSchemaRef(sub, rootSchema);
-          if (!visited.has(r)) {
-            visited.add(r);
-            out.push(r);
-          }
+      if (!isPlainObject(item) || visited.has(item)) continue;
+      visited.add(item);
+      out.push(item);
+      if (typeof item.$ref === "string") {
+        const refTarget = resolveSingleRefTarget(item.$ref, rootSchema);
+        if (refTarget) {
+          out.push(...expandComposite([refTarget], visited));
         }
       }
-      if (Array.isArray(resolved.oneOf)) {
-        for (const sub of resolved.oneOf) {
-          const r = resolveSchemaRef(sub, rootSchema);
-          if (!visited.has(r)) {
-            visited.add(r);
-            out.push(r);
-          }
-        }
+      if (Array.isArray(item.allOf)) {
+        out.push(...expandComposite(item.allOf, visited));
+      }
+      if (Array.isArray(item.anyOf)) {
+        out.push(...expandComposite(item.anyOf, visited));
+      }
+      if (Array.isArray(item.oneOf)) {
+        out.push(...expandComposite(item.oneOf, visited));
       }
     }
     return out;
@@ -954,27 +1138,27 @@ export function resolveSchemaAtPath(
       let matchedArray = false;
       if (typeof seg === "number") {
         if (Array.isArray(candidate.prefixItems) && candidate.prefixItems[seg]) {
-          next.push(resolveSchemaRef(candidate.prefixItems[seg], rootSchema));
+          next.push(candidate.prefixItems[seg]);
           matchedArray = true;
         } else if (Array.isArray(candidate.items) && candidate.items[seg]) {
-          next.push(resolveSchemaRef(candidate.items[seg], rootSchema));
+          next.push(candidate.items[seg]);
           matchedArray = true;
         } else if (isPlainObject(candidate.items)) {
-          next.push(resolveSchemaRef(candidate.items as JsonSchemaObject, rootSchema));
+          next.push(candidate.items as JsonSchemaObject);
           matchedArray = true;
         }
       }
       if (!matchedArray) {
         const keyStr = String(seg);
         if (candidate.properties && Object.prototype.hasOwnProperty.call(candidate.properties, keyStr)) {
-          next.push(resolveSchemaRef(candidate.properties[keyStr], rootSchema));
+          next.push(candidate.properties[keyStr]);
         } else {
           let matchedPattern = false;
           if (candidate.patternProperties) {
             for (const [pat, sub] of Object.entries(candidate.patternProperties)) {
               try {
                 if (new RegExp(pat).test(keyStr)) {
-                  next.push(resolveSchemaRef(sub, rootSchema));
+                  next.push(sub);
                   matchedPattern = true;
                 }
               } catch {
@@ -983,7 +1167,7 @@ export function resolveSchemaAtPath(
             }
           }
           if (!matchedPattern && isPlainObject(candidate.additionalProperties)) {
-            next.push(resolveSchemaRef(candidate.additionalProperties, rootSchema));
+            next.push(candidate.additionalProperties);
           }
         }
       }
@@ -1020,6 +1204,7 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
   let inString = false;
   let stringStart = -1;
   let escaped = false;
+  let inPrimitive = false;
   let lastStringToken: { text: string; from: number; to: number } | null = null;
 
   while (i < limit) {
@@ -1072,6 +1257,7 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     }
 
     if (ch === "{") {
+      inPrimitive = false;
       const top = stack.at(-1);
       if (top && top.expecting === "value") {
         top.expecting = "comma";
@@ -1082,6 +1268,7 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     }
 
     if (ch === "[") {
+      inPrimitive = false;
       const top = stack.at(-1);
       if (top && top.expecting === "value") {
         top.expecting = "comma";
@@ -1092,12 +1279,14 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     }
 
     if (ch === "}" || ch === "]") {
+      inPrimitive = false;
       stack.pop();
       i += 1;
       continue;
     }
 
     if (ch === ":") {
+      inPrimitive = false;
       const top = stack.at(-1);
       if (top?.kind === "object") {
         top.expecting = "value";
@@ -1107,6 +1296,7 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     }
 
     if (ch === ",") {
+      inPrimitive = false;
       const top = stack.at(-1);
       if (top?.kind === "object") {
         top.currentKey = undefined;
@@ -1119,10 +1309,18 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
       continue;
     }
 
-    if (!/\s/.test(ch)) {
+    if (/\s/.test(ch)) {
+      if (inPrimitive) {
+        inPrimitive = false;
+        const top = stack.at(-1);
+        if (top && top.expecting === "value") {
+          top.expecting = "comma";
+        }
+      }
+    } else {
       const top = stack.at(-1);
       if (top && top.expecting === "value") {
-        // Primitive token in progress
+        inPrimitive = true;
       }
     }
 
@@ -1191,6 +1389,10 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     }
   }
 
+  if (!inString && (top.expecting === "colon" || top.expecting === "comma")) {
+    return null;
+  }
+
   const mode: "property-key" | "value" =
     top.kind === "object" && top.expecting === "key" ? "property-key" : "value";
 
@@ -1254,10 +1456,10 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
 
 function defaultSnippetForSchema(schema: JsonSchemaObject, rootSchema: JsonSchemaObject): string {
   const resolved = resolveSchemaRef(schema, rootSchema);
-  if (resolved.const !== undefined) return JSON.stringify(resolved.const);
-  if (resolved.default !== undefined) return JSON.stringify(resolved.default);
+  if (resolved.const !== undefined) return stringifyJsonLossless(resolved.const);
+  if (resolved.default !== undefined) return stringifyJsonLossless(resolved.default);
   if (Array.isArray(resolved.enum) && resolved.enum.length > 0) {
-    return JSON.stringify(resolved.enum[0]);
+    return stringifyJsonLossless(resolved.enum[0]);
   }
   const typeVal = Array.isArray(resolved.type) ? resolved.type[0] : resolved.type;
   if (typeVal === "string") return '""';
@@ -1270,7 +1472,7 @@ function defaultSnippetForSchema(schema: JsonSchemaObject, rootSchema: JsonSchem
 }
 
 function formatSchemaTypeLabel(schema: JsonSchemaObject): string | undefined {
-  if (schema.const !== undefined) return `const ${JSON.stringify(schema.const)}`;
+  if (schema.const !== undefined) return `const ${stringifyJsonLossless(schema.const)}`;
   if (Array.isArray(schema.enum)) return `enum (${schema.enum.length})`;
   if (Array.isArray(schema.type)) return schema.type.join(" | ");
   return schema.type;
@@ -1309,11 +1511,10 @@ export function getJsonSchemaCompletions(
         const propSchema = resolveSchemaRef(rawPropSchema, rootSchema);
         const isReq = requiredSet.has(propName);
         const snippet = defaultSnippetForSchema(propSchema, rootSchema);
+        const escapedKey = JSON.stringify(propName);
         const insertText = ctx.inString
-          ? ctx.hasColonAfter
-            ? propName
-            : propName
-          : `"${propName}": ${snippet}`;
+          ? escapedKey.slice(1, -1)
+          : `${escapedKey}: ${snippet}`;
 
         items.push({
           label: propName,
@@ -1329,13 +1530,12 @@ export function getJsonSchemaCompletions(
   } else {
     for (const s of schemas) {
       if (s.const !== undefined) {
-        if (!(ctx.inString && typeof s.const !== "string")) {
-          const isStr = typeof s.const === "string";
-          const label = ctx.inString && isStr ? (s.const as string) : JSON.stringify(s.const);
+        const isStr = typeof s.const === "string" && !isRawBigIntSentinel(s.const);
+        if (!(ctx.inString && !isStr)) {
+          const serialized = stringifyJsonLossless(s.const);
+          const label = ctx.inString && isStr ? (s.const as string) : serialized;
           const insertText =
-            ctx.inString && isStr
-              ? JSON.stringify(s.const).slice(1, -1)
-              : JSON.stringify(s.const);
+            ctx.inString && isStr ? JSON.stringify(s.const).slice(1, -1) : serialized;
           if (!seenLabels.has(label)) {
             seenLabels.add(label);
             items.push({
@@ -1352,11 +1552,12 @@ export function getJsonSchemaCompletions(
 
       if (Array.isArray(s.enum)) {
         for (const enumVal of s.enum) {
-          if (ctx.inString && typeof enumVal !== "string") continue;
-          const isStr = typeof enumVal === "string";
-          const label = ctx.inString && isStr ? enumVal : JSON.stringify(enumVal);
+          const isStr = typeof enumVal === "string" && !isRawBigIntSentinel(enumVal);
+          if (ctx.inString && !isStr) continue;
+          const serialized = stringifyJsonLossless(enumVal);
+          const label = ctx.inString && isStr ? (enumVal as string) : serialized;
           const insertText =
-            ctx.inString && isStr ? JSON.stringify(enumVal).slice(1, -1) : JSON.stringify(enumVal);
+            ctx.inString && isStr ? JSON.stringify(enumVal).slice(1, -1) : serialized;
           if (seenLabels.has(label)) continue;
           seenLabels.add(label);
           items.push({
@@ -1371,13 +1572,12 @@ export function getJsonSchemaCompletions(
       }
 
       if (s.default !== undefined) {
-        if (!(ctx.inString && typeof s.default !== "string")) {
-          const isStr = typeof s.default === "string";
-          const label = ctx.inString && isStr ? (s.default as string) : JSON.stringify(s.default);
+        const isStr = typeof s.default === "string" && !isRawBigIntSentinel(s.default);
+        if (!(ctx.inString && !isStr)) {
+          const serialized = stringifyJsonLossless(s.default);
+          const label = ctx.inString && isStr ? (s.default as string) : serialized;
           const insertText =
-            ctx.inString && isStr
-              ? JSON.stringify(s.default).slice(1, -1)
-              : JSON.stringify(s.default);
+            ctx.inString && isStr ? JSON.stringify(s.default).slice(1, -1) : serialized;
           if (!seenLabels.has(label)) {
             seenLabels.add(label);
             items.push({
@@ -1458,7 +1658,6 @@ export function getJsonSchemaHover(
   const schemas = resolveSchemaAtPath(rootSchema, pathSegments);
   if (schemas.length === 0) return null;
 
-  const primary = schemas.find((s) => s.description || s.title || s.enum || s.type) ?? schemas[0];
   const parentSegments = pathSegments.slice(0, -1);
   const lastSegment = pathSegments.at(-1);
   const parentSchemas =
@@ -1467,13 +1666,18 @@ export function getJsonSchemaHover(
     typeof lastSegment === "string" &&
     parentSchemas.some((p) => Array.isArray(p.required) && p.required.includes(lastSegment));
 
-  const title = primary.title;
-  const description = primary.description;
-  const typeLabel = formatSchemaTypeLabel(primary);
-  const enumValues = Array.isArray(primary.enum)
-    ? primary.enum.slice(0, 8).map((v) => JSON.stringify(v))
+  // Resolve each metadata field across expanded schemas in order so sibling overrides win
+  // while inherited $ref / allOf metadata (title, type, enum, default) is preserved.
+  const title = schemas.find((s) => s.title)?.title;
+  const description = schemas.find((s) => s.description)?.description;
+  const typeLabel = schemas.map((s) => formatSchemaTypeLabel(s)).find(Boolean);
+  const enumSource = schemas.find((s) => Array.isArray(s.enum));
+  const enumValues = Array.isArray(enumSource?.enum)
+    ? enumSource.enum.slice(0, 8).map((v) => stringifyJsonLossless(v))
     : undefined;
-  const defaultValue = primary.default !== undefined ? JSON.stringify(primary.default) : undefined;
+  const defaultSource = schemas.find((s) => s.default !== undefined);
+  const defaultValue =
+    defaultSource !== undefined ? stringifyJsonLossless(defaultSource.default) : undefined;
 
   if (!title && !description && !typeLabel && !enumValues && !defaultValue) {
     return null;
@@ -1517,7 +1721,7 @@ function readRemoteSchemaCacheStore(): Record<string, CachedRemoteSchemaEntry> {
   try {
     const raw = window.localStorage.getItem(REMOTE_SCHEMA_CACHE_KEY);
     if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = parseJsonLossless(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, CachedRemoteSchemaEntry>;
     }
@@ -1536,7 +1740,7 @@ function writeRemoteSchemaCacheStore(map: Record<string, CachedRemoteSchemaEntry
         .slice(0, keys.length - MAX_CACHED_REMOTE_SCHEMAS)
         .forEach((k) => delete map[k]);
     }
-    window.localStorage.setItem(REMOTE_SCHEMA_CACHE_KEY, JSON.stringify(map));
+    window.localStorage.setItem(REMOTE_SCHEMA_CACHE_KEY, stringifyJsonLossless(map));
   } catch {
     // ignore storage quota
   }
@@ -1574,7 +1778,10 @@ export async function fetchRemoteSchemaWithCache(url: string): Promise<JsonSchem
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
-    const parsed: unknown = await response.json();
+    const parsed: unknown =
+      typeof response.text === "function"
+        ? parseJsonLossless(await response.text())
+        : await response.json();
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("Remote schema root must be a JSON object.");
     }

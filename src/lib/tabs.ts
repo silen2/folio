@@ -27,6 +27,7 @@ export function areXlsxSheetsEqual(
  * - Text formats compare `content` AND `encoding`
  */
 export function isTabDirty(tab: OpenTab): boolean {
+  if (tab.missingOnDisk) return true;
   if (tab.xlsxWorkbook && tab.savedXlsxWorkbook) {
     const currentSheets = mergeActiveXlsxSheets(tab);
     return !areXlsxSheetsEqual(currentSheets, tab.savedXlsxWorkbook.sheets);
