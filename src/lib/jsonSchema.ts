@@ -1651,10 +1651,15 @@ export function getJsonSchemaHover(
   }
 
   if (!bestPointer || !bestSpan) return null;
-  const rawParts = bestPointer.split("/").slice(1).map(unescapePointerSegment);
-  const pathSegments: Array<string | number> = rawParts.map((part) =>
-    /^\d+$/.test(part) ? Number(part) : part,
-  );
+  const rawEscapedParts = bestPointer.split("/").slice(1);
+  let prefixPointer = "";
+  const pathSegments: Array<string | number> = rawEscapedParts.map((escapedPart) => {
+    prefixPointer += `/${escapedPart}`;
+    const part = unescapePointerSegment(escapedPart);
+    const prefixSpan = spans.get(prefixPointer);
+    const isObjectProperty = prefixSpan?.keyFrom !== undefined;
+    return !isObjectProperty && /^(?:0|[1-9]\d*)$/.test(part) ? Number(part) : part;
+  });
   const schemas = resolveSchemaAtPath(rootSchema, pathSegments);
   if (schemas.length === 0) return null;
 

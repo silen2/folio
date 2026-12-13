@@ -509,15 +509,21 @@ export function applyJsonTableCellEdit(
 
 export function addJsonTableRow(root: unknown, source: JsonTableSource): unknown {
   if (source.kind === "array" || source.kind === "es-hits") {
-    return appendJsonArrayItem(root, source.pathSegments).nextRoot;
+    return appendJsonArrayItem(root, source.pathSegments, true).nextRoot;
   }
 
   const target = getJsonValueAtPath(root, source.pathSegments);
   if (source.kind === "dict" && isPlainObject(target)) {
     const keys = Object.keys(target);
-    const lastKey = keys.at(-1);
-    if (lastKey) {
-      return duplicateJsonNodeAtPath(root, source.pathSegments, lastKey).nextRoot;
+    let lastObjectKey: string | undefined;
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      if (isPlainObject(target[keys[i]])) {
+        lastObjectKey = keys[i];
+        break;
+      }
+    }
+    if (lastObjectKey !== undefined) {
+      return duplicateJsonNodeAtPath(root, source.pathSegments, lastObjectKey).nextRoot;
     }
     const newKey = incrementSmartToken("item_1", new Set(keys));
     return setJsonValueAtPath(root, [...source.pathSegments, newKey], {});

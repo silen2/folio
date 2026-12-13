@@ -112,8 +112,9 @@ export function smartUnescapeJson(text: string): { result: string; layers: numbe
   if (!trimmed.startsWith('"') && trimmed.includes('\\"')) {
     try {
       const unwrapped = JSON.parse(`"${trimmed.replace(/\r?\n/g, "\\n")}"`) as string;
+      // Keep layers at 0 until the loop below actually parses a valid JSON value from `unwrapped`,
+      // preventing truncated/invalid escaped snippets from being re-wrapped as plain JSON string literals.
       current = unwrapped;
-      layers = 1;
     } catch {
       // Fall through to standard parsing below
     }
@@ -1305,13 +1306,19 @@ function buildSkeletonFromSample(sample: unknown, siblings: Record<string, unkno
 export function appendJsonArrayItem(
   root: unknown,
   arraySegments: readonly (string | number)[],
+  preferObjectTemplate = false,
 ): { nextRoot: unknown; newIndex: number } {
   const parent = getJsonValueAtPath(root, arraySegments);
   if (!Array.isArray(parent)) return { nextRoot: root, newIndex: -1 };
 
-  const last = parent.at(-1);
   const siblingObjects = parent.filter(isPlainObject);
-  const newItem = last !== undefined ? buildSkeletonFromSample(last, siblingObjects) : "";
+  const sample = preferObjectTemplate ? siblingObjects.at(-1) : parent.at(-1);
+  const newItem =
+    sample !== undefined
+      ? buildSkeletonFromSample(sample, siblingObjects)
+      : preferObjectTemplate
+        ? {}
+        : "";
   const nextArr = [...parent, newItem];
   return {
     nextRoot: setJsonValueAtPath(root, arraySegments, nextArr),

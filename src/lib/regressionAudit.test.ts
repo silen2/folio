@@ -3,6 +3,7 @@ import { strToU8, unzipSync, zipSync } from "fflate";
 import type { FileNode, OpenTab } from "../types/workspace";
 import {
   expandedPathsForFile,
+  filterFileTreeByKinds,
   isPathInsideWorkspace,
   joinEntryPath,
   normalizePathKey,
@@ -45,6 +46,7 @@ import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv, transformJson } from
 import { detectJsonDialect } from "./jsonFormats";
 import { jsonToYaml, queryStringToJson, yamlToJson } from "./jsonConversions";
 import {
+  addJsonTableRow,
   applyJsonTableCellEdit,
   buildJsonTableModel,
   coerceEditedTableValue,
@@ -156,6 +158,7 @@ import {
   buildLocalizationIndex,
   extractPlaythroughStep,
   listWorkspaceCsvTargets,
+  updateCsvLocalizationCell,
 } from "./godotLocalization";
 import {
   analyzeLocalizationCsv,
@@ -183,8 +186,10 @@ import {
   DEMO_WORKSPACE_ROOT,
   demoCreateEntry,
   demoDeleteEntry,
+  demoReadFile,
   demoRenameEntry,
   demoScanWorkspace,
+  demoSearchWorkspace,
   demoWriteFile,
 } from "./demoWorkspace";
 import {
@@ -2404,5 +2409,163 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(resolveWikiLinkTarget("guide/setup", suffixTree, "D:\\ws\\index.md")?.path).toBe(
       "D:\\ws\\a\\guide\\setup.md",
     );
+  });
+
+  it("hardens Round-8 fixes: tree kind filtering, strict RFC 4180 Rainbow CSV, and Godot BBCode [hr]/[tab]", () => {
+    // 1. filterFileTreeByKinds filters files by selected kinds while preserving directories and reference equality when all kinds active
+    const fullTree: FileNode[] = [
+      {
+        name: "docs",
+        path: "D:\\ws\\docs",
+        is_dir: true,
+        children: [
+          { name: "guide.md", path: "D:\\ws\\docs\\guide.md", is_dir: false, extension: "md" },
+          { name: "data.csv", path: "D:\\ws\\docs\\data.csv", is_dir: false, extension: "csv" },
+        ],
+      },
+      { name: "config.json", path: "D:\\ws\\config.json", is_dir: false, extension: "json" },
+      { name: "app.log", path: "D:\\ws\\app.log", is_dir: false, extension: "text" },
+    ];
+    expect(filterFileTreeByKinds(fullTree, new Set(["md", "json", "csv", "text"]))).toBe(fullTree);
+    const mdOnly = filterFileTreeByKinds(fullTree, new Set(["md"]));
+    expect(mdOnly.map((n) => n.name)).toEqual(["docs"]);
+    expect(mdOnly[0].children?.map((n) => n.name)).toEqual(["guide.md"]);
+    // Full tree keeps MarkdownHealth audit accurate even when sidebar displays only a subset
+    const healthOnFull = auditMarkdownDocumentHealth({
+      doc: "[Data](./data.csv) [Config](../config.json)",
+      docPath: "D:\\ws\\docs\\guide.md",
+      workspaceRoot: "D:\\ws",
+      workspaceTree: fullTree,
+      assetsFiles: [],
+    });
+    expect(healthOnFull.brokenLinks).toEqual([]);
+
+    // 2. Rainbow CSV follows strict RFC 4180 (matching PapaParse / csv.ts): space before quote does NOT enter quoted mode
+    const spacedQuote = scanCsvLineWithState('a, "hello, world", c', ",", {
+      inQuotes: false,
+      colIndex: 0,
+    });
+    expect(spacedQuote.endState.inQuotes).toBe(false);
+    expect(spacedQuote.spans.map((s) => s.colIndex)).toEqual([0, 1, 2, 3]);
+
+    const unclosedAfterSpace = scanCsvLineWithState('a, "unclosed note', ",", {
+      inQuotes: false,
+      colIndex: 0,
+    });
+    expect(unclosedAfterSpace.endState.inQuotes).toBe(false);
+    const cursorCol = getCsvCursorColumnInfoFromLines(
+      "k1,k2,k3,k4",
+      'a, "hello, world", c',
+      19,
+      ",",
+    );
+    expect(cursorCol).toEqual({ colIndex: 3, header: "k4" });
+
+    // 3. Godot BBCode parses self-closing [hr] and [tab] into dedicated nodes instead of leaking raw tags
+    const bb = parseGodotBbcode("Left[tab]Right[hr width=50%]Bottom");
+    expect(bb.hasBbcode).toBe(true);
+    expect(bb.errors).toEqual([]);
+    expect(bb.nodes).toEqual([
+      { type: "text", text: "Left" },
+      { type: "tab" },
+      { type: "text", text: "Right" },
+      { type: "hr" },
+      { type: "text", text: "Bottom" },
+    ]);
+    expect(validateGodotBbcodeTags("Left[tab]Right[hr]Bottom")).toBeNull();
+    expect(validateGodotBbcodeTags("Broken[/hr]")).toBe("[/hr]");
+  });
+
+  it("hardens Round-9 fixes: multi-CSV Godot primary key guard, JSON table addRow, smartUnescapeJson, numeric Schema hover, and demoWorkspace", () => {
+    // 1. Multi-CSV Godot localization index & writeback never leak or wipe differing primary key headers
+    const multiIndex = buildLocalizationIndex([
+      { path: "D:\\ws\\ui.csv", name: "ui.csv", content: "keys,en,zh_CN\nUI_OK,OK,确定" },
+      { path: "D:\\ws\\dlg.csv", name: "dlg.csv", content: "code,en,zh_CN\nDLG_01,Hello,你好" },
+      { path: "D:\\ws\\upper.csv", name: "upper.csv", content: "KEYS,en,ja\nBTN_01,Go,進む" },
+    ]);
+    expect(multiIndex.keyColumn).toBe("keys");
+    expect(multiIndex.langColumns).toEqual(["en", "zh_CN", "ja"]);
+    expect(multiIndex.langColumns).not.toContain("code");
+    expect(multiIndex.langColumns).not.toContain("KEYS");
+    // Even if a caller passes the file's primary key header in `updates`, writeback must never overwrite row[keyIdx]
+    const writeRes = updateCsvLocalizationCell("code,en,zh_CN\nDLG_01,Hello,你好", {
+      keyColumn: "keys",
+      code: "DLG_01",
+      updates: { code: "", en: "Hello", zh_CN: "你好！" },
+    });
+    expect(writeRes.content).toContain("DLG_01,Hello,你好！");
+
+    // 2. addJsonTableRow ignores trailing non-object metadata in dict & trailing non-objects in arrays
+    const dictWithMeta = {
+      node_1: { speaker: "A", hp: 10 },
+      node_2: { speaker: "B", hp: 20 },
+      node_3: { speaker: "C", hp: 30 },
+      version: 1,
+    };
+    const dictSource = discoverJsonTables(dictWithMeta).find((s) => s.kind === "dict");
+    expect(dictSource).toBeTruthy();
+    const afterDictAdd = addJsonTableRow(dictWithMeta, dictSource!) as Record<string, unknown>;
+    expect(afterDictAdd).toHaveProperty("node_4");
+    expect(afterDictAdd).not.toHaveProperty("version_copy");
+    expect(discoverJsonTables(afterDictAdd).some((s) => s.kind === "dict")).toBe(true);
+
+    const arrWithNull = [{ id: 1, name: "a" }, { id: 2, name: "b" }, null];
+    const arrSource = discoverJsonTables(arrWithNull).find((s) => s.kind === "array");
+    expect(arrSource).toBeTruthy();
+    const afterArrAdd = addJsonTableRow(arrWithNull, arrSource!) as unknown[];
+    expect(afterArrAdd.length).toBe(4);
+    expect(afterArrAdd[3]).toEqual({ id: 3, name: "" });
+    expect(discoverJsonTables(afterArrAdd).some((s) => s.kind === "array")).toBe(true);
+
+    // 3. smartUnescapeJson throws on truncated/invalid escaped text instead of re-wrapping as a string literal
+    expect(() => smartUnescapeJson('{\\"a\\": 1')).toThrow();
+    expect(() => smartUnescapeJson('{\\"a\\": 1,}')).toThrow();
+    const diagTruncated = diagnoseJsonSyntax('{\\"a\\": 1');
+    expect(diagTruncated).not.toBeNull();
+    expect(diagTruncated?.repairHint).not.toBe("unescape");
+    // Valid raw unquoted escaped JSON still unescapes cleanly
+    const validRaw = smartUnescapeJson('{\\"a\\": 1}');
+    expect(validRaw.layers).toBe(1);
+    expect(JSON.parse(validRaw.result)).toEqual({ a: 1 });
+
+    // 4. getJsonSchemaHover preserves leading-zero, required numeric, and 64-bit numeric object keys
+    const numericKeySchema: JsonSchemaObject = {
+      type: "object",
+      required: ["200"],
+      properties: {
+        "01": { type: "string", description: "Chapter One" },
+        "200": { type: "object", description: "OK Response" },
+        "7351982345678901234": { type: "boolean", description: "Snowflake Flag" },
+      },
+    };
+    const numericKeyJson = '{"01": "Intro", "200": {}, "7351982345678901234": true}';
+    const hover01 = getJsonSchemaHover(numericKeyJson, numericKeyJson.indexOf('"01"') + 2, numericKeySchema);
+    expect(hover01?.description).toBe("Chapter One");
+    const hover200 = getJsonSchemaHover(numericKeyJson, numericKeyJson.indexOf('"200"') + 2, numericKeySchema);
+    expect(hover200?.description).toBe("OK Response");
+    expect(hover200?.required).toBe(true);
+    const hoverSnow = getJsonSchemaHover(
+      numericKeyJson,
+      numericKeyJson.indexOf("7351982345678901234") + 4,
+      numericKeySchema,
+    );
+    expect(hoverSnow?.description).toBe("Snowflake Flag");
+
+    // 5. demoWorkspace supports extended formats (.log/.tsv/.jsonl), rejects duplicate collisions, and matches paths case/slash-insensitively
+    const logPath = `${DEMO_WORKSPACE_ROOT}\\round9_app.log`;
+    demoCreateEntry(logPath, false);
+    demoWriteFile(logPath.replaceAll("\\", "/").toUpperCase(), "ERROR disk full\n");
+    expect(demoReadFile(logPath)).toBe("ERROR disk full\n");
+    expect(
+      demoScanWorkspace(["md", "json", "csv", "text"]).some((n) => n.name === "round9_app.log"),
+    ).toBe(true);
+    expect(
+      demoSearchWorkspace(["md", "json", "csv", "text"], "disk full").some(
+        (m) => m.path === logPath,
+      ),
+    ).toBe(true);
+    expect(() => demoCreateEntry(`${DEMO_WORKSPACE_ROOT}\\ROUND9_APP.LOG`, false)).toThrow();
+    expect(() => demoRenameEntry(logPath, "readme.md")).toThrow();
+    demoDeleteEntry(logPath);
   });
 });

@@ -64,7 +64,7 @@ export function scanCsvLineWithState(
       continue;
     }
 
-    if (atFieldStart && ch !== " " && ch !== "\t") {
+    if (atFieldStart) {
       atFieldStart = false;
     }
   }
@@ -131,11 +131,11 @@ export function getCsvCursorColumnInfoFromLines(
   const headerSpans = parseCsvLineFieldSpans(cleanHeader, delim);
   const headers: string[] = [];
   for (const s of headerSpans) {
-    headers[s.colIndex] = cleanHeader
-      .slice(s.from, s.to)
-      .trim()
-      .replace(/^"(.*)"$/, "$1")
-      .replace(/""/g, '"');
+    const rawHeader = cleanHeader.slice(s.from, s.to);
+    const isQuoted = rawHeader.length >= 2 && rawHeader.startsWith('"') && rawHeader.endsWith('"');
+    headers[s.colIndex] = (
+      isQuoted ? rawHeader.slice(1, -1).replace(/""/g, '"') : rawHeader
+    ).trim();
   }
 
   const cleanCurrent = currentLine.replace(/\r$/, "");
@@ -165,7 +165,7 @@ export function getCsvCursorColumnInfoFromLines(
       atFieldStart = false;
       continue;
     }
-    if (atFieldStart && ch !== " " && ch !== "\t") {
+    if (atFieldStart) {
       atFieldStart = false;
     }
   }

@@ -8,6 +8,8 @@ export type BbcodeNode =
   | { type: "text"; text: string }
   | { type: "var"; raw: string }
   | { type: "linebreak" }
+  | { type: "hr" }
+  | { type: "tab" }
   | { type: "tag"; tag: string; arg?: string; attrs?: string; children: BbcodeNode[] };
 
 export const SUPPORTED_BBCODE_TAGS = new Set([
@@ -147,6 +149,18 @@ export function parseGodotBbcode(input: string): BbcodeParseResult {
         pushText(input.slice(lastIdx, match.index));
         const target = stack.length > 0 ? stack[stack.length - 1].node.children : root;
         target.push({ type: "linebreak" });
+        lastIdx = match.index + full.length;
+        hasBbcode = true;
+      } else if (tag === "hr") {
+        pushText(input.slice(lastIdx, match.index));
+        const target = stack.length > 0 ? stack[stack.length - 1].node.children : root;
+        target.push({ type: "hr" });
+        lastIdx = match.index + full.length;
+        hasBbcode = true;
+      } else if (tag === "tab") {
+        pushText(input.slice(lastIdx, match.index));
+        const target = stack.length > 0 ? stack[stack.length - 1].node.children : root;
+        target.push({ type: "tab" });
         lastIdx = match.index + full.length;
         hasBbcode = true;
       }

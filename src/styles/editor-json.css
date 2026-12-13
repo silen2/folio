@@ -1090,6 +1090,26 @@
   opacity: 0.7;
 }
 
+.godot-bb-hr {
+  display: block;
+  width: 100%;
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border-strong);
+}
+
+.godot-bb-rendered.is-compact .godot-bb-hr {
+  display: inline-block;
+  width: 18px;
+  vertical-align: middle;
+  margin: 0 5px;
+}
+
+.godot-bb-tab {
+  display: inline-block;
+  min-width: 1.5em;
+}
+
 .godot-bb-var {
   display: inline-block;
   padding: 0 4px;

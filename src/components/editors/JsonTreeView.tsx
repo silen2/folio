@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -1644,6 +1644,69 @@ export function JsonTreeView({
     [filter, parsed],
   );
 
+  const jsonPathPreviewText = useMemo(() => {
+    if (!jsonPathEval.active || !jsonPathEval.found) return "";
+    const MAX_PREVIEW = 160;
+    const chunks: string[] = [];
+    let len = 0;
+    let truncated = false;
+    const push = (text: string) => {
+      if (truncated) return;
+      if (len + text.length > MAX_PREVIEW) {
+        chunks.push(text.slice(0, Math.max(0, MAX_PREVIEW - len)));
+        len = MAX_PREVIEW;
+        truncated = true;
+      } else {
+        chunks.push(text);
+        len += text.length;
+      }
+    };
+    const visit = (val: unknown) => {
+      if (truncated) return;
+      const big = unwrapRawBigIntSentinel(val);
+      if (big !== null) {
+        push(big);
+        return;
+      }
+      if (val === null || val === undefined) {
+        push("null");
+        return;
+      }
+      if (typeof val === "boolean" || typeof val === "number") {
+        push(String(val));
+        return;
+      }
+      if (typeof val === "string") {
+        const sliced = val.length > MAX_PREVIEW ? `${val.slice(0, MAX_PREVIEW)}…` : val;
+        push(JSON.stringify(sliced));
+        return;
+      }
+      if (Array.isArray(val)) {
+        push("[");
+        for (let i = 0; i < val.length && !truncated; i += 1) {
+          if (i > 0) push(",");
+          visit(val[i]);
+        }
+        push("]");
+        return;
+      }
+      if (typeof val === "object") {
+        push("{");
+        const keys = Object.keys(val as Record<string, unknown>);
+        for (let i = 0; i < keys.length && !truncated; i += 1) {
+          if (i > 0) push(",");
+          push(`${JSON.stringify(keys[i])}:`);
+          visit((val as Record<string, unknown>)[keys[i]]);
+        }
+        push("}");
+        return;
+      }
+      push(String(val));
+    };
+    visit(jsonPathEval.value);
+    return truncated ? `${chunks.join("")}…` : chunks.join("");
+  }, [jsonPathEval]);
+
   // Virtualized flat-row list for huge JSON trees (> 260 visible expanded rows)
   const VIRTUALIZE_THRESHOLD = 260;
   const virtualRowHeight = locIndex ? 44 : 28;
@@ -1744,15 +1807,16 @@ export function JsonTreeView({
     });
   }, [flatVisibleRows, useVirtualTree, virtualRowHeight]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || !useVirtualTree) return;
-    const updateSize = () => {
+    const syncViewport = () => {
       if (el.clientHeight > 0) setTreeViewportHeight(el.clientHeight);
+      setTreeScrollTop(el.scrollTop);
     };
-    updateSize();
-    window.addEventListener("resize", updateSize);
-    return () => window.removeEventListener("resize", updateSize);
+    syncViewport();
+    window.addEventListener("resize", syncViewport);
+    return () => window.removeEventListener("resize", syncViewport);
   }, [useVirtualTree]);
 
   useEffect(() => {
@@ -2068,6 +2132,7 @@ export function JsonTreeView({
   const handleDeleteNode = (segments: (string | number)[]) => {
     setEditingValuePath(null);
     setEditingKeyPath(null);
+    setAddingFieldPath(null);
     if (commitNextRoot(deleteJsonNodeAtPath(parsed.data, segments)) === "changed") {
       onNotify(t("已删除节点"));
     }
@@ -2080,6 +2145,9 @@ export function JsonTreeView({
     parentPath: string,
   ) => {
     if (!parsed.ok) return;
+    setEditingValuePath(null);
+    setEditingKeyPath(null);
+    setAddingFieldPath(null);
     const nextRoot = moveArrayItemInJson(parsed.data, parentSegments, fromIndex, toIndex);
     if (nextRoot === parsed.data) return;
     if (commitNextRoot(nextRoot) === "changed") {
@@ -2443,7 +2511,7 @@ export function JsonTreeView({
           ) : jsonPathEval.found ? (
             <>
               <code className="json-path-preview">
-                {stringifyJsonLossless(jsonPathEval.value)}
+                {jsonPathPreviewText}
               </code>
               <button
                 type="button"

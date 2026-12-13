@@ -87,6 +87,7 @@ export interface PlainTextEditorProps {
   textareaRef?: RefObject<HTMLTextAreaElement>;
   hideToolbar?: boolean;
   csvRainbowDelimiter?: string;
+  fastMode?: boolean;
   defaultWordWrap?: boolean;
   defaultShowWhitespace?: boolean;
   tabSize?: 2 | 4;
@@ -106,6 +107,7 @@ export function PlainTextEditor({
   editorRef,
   hideToolbar = false,
   csvRainbowDelimiter,
+  fastMode,
   defaultWordWrap = true,
   defaultShowWhitespace = false,
   tabSize = 4,
@@ -230,7 +232,8 @@ export function PlainTextEditor({
     };
   }, [openMenu]);
 
-  const isLargeFile = value.length > LARGE_TEXT_HIGHLIGHT_THRESHOLD;
+  const isLargeFile =
+    fastMode !== undefined ? fastMode : value.length > LARGE_TEXT_HIGHLIGHT_THRESHOLD;
 
   const detectedFlavor = useMemo(
     () => detectTextSyntaxFlavor(filePath, isLargeFile ? undefined : value),

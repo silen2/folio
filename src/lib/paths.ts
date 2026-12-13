@@ -407,6 +407,27 @@ export function findNodeByPath(nodes: FileNode[], path: string): FileNode | unde
   return undefined;
 }
 
+export function filterFileTreeByKinds(
+  nodes: FileNode[],
+  kinds: ReadonlySet<FileKind>,
+): FileNode[] {
+  if (kinds.size >= ALL_FILE_KINDS.length && ALL_FILE_KINDS.every((kind) => kinds.has(kind))) {
+    return nodes;
+  }
+  const filtered: FileNode[] = [];
+  for (const node of nodes) {
+    if (node.is_dir) {
+      filtered.push({
+        ...node,
+        children: node.children ? filterFileTreeByKinds(node.children, kinds) : [],
+      });
+    } else if (node.extension && kinds.has(node.extension)) {
+      filtered.push(node);
+    }
+  }
+  return filtered;
+}
+
 export function expandedPathsForFile(path: string): Set<string> {
   const isUnc = path.startsWith("\\\\") || path.startsWith("//");
   const separator = isUnc

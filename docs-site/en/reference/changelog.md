@@ -2,6 +2,29 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.5 (2026-12-13)
+
+### 🎨 Experience & Polish
+- **Real Large-File Fast Mode & Zero-Jump JSON Editing**: Wired `fastMode` into both `PlainTextEditor` and `MarkdownEditor` (skipping heavy syntax highlighting and workspace backlink scans, and debouncing split Markdown preview updates by 350ms when active); migrated `JsonEditor` to uncontrolled minimal-diff external sync (`computeMinimalTextDiff`), eliminating cursor and code-fold resets during rapid typing or external updates.
+- **Decoupled Sidebar Filtering from Workspace Index**: Kept the full workspace file tree in memory and derived the filtered sidebar view via `filterFileTreeByKinds`, ensuring Markdown Health Audit, Backlinks, `[[WikiLink]]` completion, Godot CSV binding, Schema discovery, and CSV reverse-reference scans stay accurate regardless of active sidebar file-type filters.
+
+### 🐛 Bug Fixes
+- **Godot Localization, JSON Tree/Table/Editor & Schema**:
+  - Fixed multi-CSV Godot bindings with differing primary key headers or casing (e.g. `keys` vs `code`/`KEYS`) leaking the secondary key column into editable fields and wiping the row's primary key cell on disk during inline writeback; added an unconditional `colIdx !== keyIdx` guard in `updateCsvLocalizationCell`.
+  - Added native parsing and rendering for self-closing Godot BBCode `[hr]` (with optional attributes) and `[tab]` tags.
+  - Fixed `JsonTreeView` rendering a blank viewport when crossing the 260-row virtualization threshold (now syncs `scrollTop` in `useLayoutEffect`), stale inline edit/add-field states overwriting wrong array elements after move/delete, and unmemoized/untruncated JSONPath root previews causing scroll jank on large files.
+  - Fixed `addJsonTableRow` cloning trailing scalar metadata or `null` items in `dict`/`array` tables and collapsing table discovery; fixed `smartUnescapeJson` wrapping truncated escaped snippets (`{\"a\": 1`) into quoted string literals with false `unescape` repair hints; fixed `getJsonSchemaHover` coercing numeric-string object keys (`"01"`, `"200"`, 64-bit IDs) into array indices and breaking tooltips or `required` badges.
+- **CSV, Excel (.xlsx) & Rainbow CSV**:
+  - Fixed Excel (`.xlsx`) workbooks erroneously showing the "Convert to Current Delimiter" toolbar button; isolated CSV/Excel `Ctrl+V` 2D paste and `Ctrl+Z`/`Ctrl+Y`/`Ctrl+D` shortcuts from firing behind open CSV modals (`.modal-backdrop`).
+  - Fixed Group By click-to-filter silently doing nothing on hidden columns (now keeps hidden columns registered in AG Grid, reveals the clicked column, and applies the filter immediately); added cancellation guards to CSV reverse-reference scans across Excel sheet switches and unmounts.
+  - Aligned Rainbow CSV line scanning and cursor column lookup with strict RFC 4180 rules so leading whitespace before `"` no longer enters quoted mode.
+- **Workspace Core, Markdown, Local History, Rust `.gitignore` & Tooling**:
+  - Hid Local History for `.xlsx` and `Folio-Playground` virtual sandbox tabs, automatically reset modal states if the active tab becomes ineligible or the workspace folder is deleted (preventing global shortcut lockups), and preserved pre-edit disk snapshots during external Godot CSV writebacks.
+  - Fixed Markdown preview active search marks (`.is-active`) disappearing when toggling `fastMode`; hardened clipboard copy checks with explicit error handling in `SplitCompareView` and `JsonEditor`.
+  - Fixed Rust `.gitignore` trailing-space backslash parity and `[...]` character-class parsing/escaping (leading `]`, `!`/`^` negation excluding `/`, boundary `-`); hardened `?demo=1` `demoWorkspace.ts` for extended formats, duplicate-name collision protection, and case/slash-insensitive reads; added optional CLI version argument support to `scripts/extract-release-notes.mjs`.
+
+---
+
 ## v0.13.4 (2026-12-13)
 
 ### 🎨 Experience & Polish

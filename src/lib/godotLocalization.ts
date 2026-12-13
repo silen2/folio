@@ -226,7 +226,8 @@ export function buildLocalizationIndex(
   });
 
   const keyColumn = pickKeyColumn(columnOrder, preferredKeyColumn);
-  const langColumns = columnOrder.filter((col) => col !== keyColumn);
+  const langColumnOrder: string[] = [];
+  const langColumnSet = new Set<string>();
 
   for (const { file, headers, dataRows } of parsedFiles) {
     let keyIdx = headers.indexOf(keyColumn);
@@ -235,6 +236,13 @@ export function buildLocalizationIndex(
       keyIdx = headers.findIndex((h) => h.toLowerCase() === keyColumn.toLowerCase());
       if (keyIdx < 0) keyIdx = 0;
     }
+
+    headers.forEach((header, colIdx) => {
+      if (colIdx !== keyIdx && !langColumnSet.has(header)) {
+        langColumnSet.add(header);
+        langColumnOrder.push(header);
+      }
+    });
 
     dataRows.forEach((row, rowIndex) => {
       const code = (row[keyIdx] ?? "").trim();
@@ -279,7 +287,7 @@ export function buildLocalizationIndex(
     conflicts,
     availableColumns: columnOrder,
     keyColumn,
-    langColumns,
+    langColumns: langColumnOrder,
     fileCount: files.length,
     rowCount: totalRows,
   };
@@ -302,7 +310,10 @@ export function updateCsvLocalizationCell(
   }
 
   if (rows.length === 0) {
-    const headers = [options.keyColumn, ...Object.keys(options.updates)];
+    const extraLangs = Object.keys(options.updates).filter(
+      (col) => col.toLowerCase() !== options.keyColumn.toLowerCase(),
+    );
+    const headers = [options.keyColumn, ...extraLangs];
     const newRow = headers.map((h) =>
       h === options.keyColumn ? options.code : options.updates[h] ?? "",
     );
@@ -319,11 +330,16 @@ export function updateCsvLocalizationCell(
     keyIdx = headers.findIndex((h) => h.toLowerCase() === options.keyColumn.toLowerCase());
   }
   if (keyIdx < 0) keyIdx = 0;
+  const resolvedKeyHeaderLower = (headers[keyIdx] ?? "").toLowerCase();
 
   // Only append missing language columns when the user actually entered a non-empty value,
   // preventing multi-CSV bindings with different schemas from polluting sibling CSV files.
   for (const [lang, val] of Object.entries(options.updates)) {
-    if (!headers.includes(lang) && val.length > 0) {
+    if (
+      lang.toLowerCase() !== resolvedKeyHeaderLower &&
+      !headers.includes(lang) &&
+      val.length > 0
+    ) {
       headers.push(lang);
       rows[0].push(lang);
     }
@@ -357,7 +373,7 @@ export function updateCsvLocalizationCell(
 
   for (const [lang, value] of Object.entries(options.updates)) {
     const colIdx = headers.indexOf(lang);
-    if (colIdx >= 0) {
+    if (colIdx >= 0 && colIdx !== keyIdx) {
       row[colIdx] = value;
     }
   }

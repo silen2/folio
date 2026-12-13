@@ -1,5 +1,12 @@
 import type { FileKind, FileNode, SearchMatch, SearchOptions } from "../types/workspace";
-import { isSameOrDescendantPath, rewriteMovedPath, samePath } from "./paths";
+import {
+  isSameOrDescendantPath,
+  isXlsxPath,
+  normalizePathKey,
+  rewriteMovedPath,
+  samePath,
+  supportedFileKind,
+} from "./paths";
 import { compileSearchRegex } from "./search";
 
 export const DEMO_WORKSPACE_ROOT = "D:\\Documents\\Folio-Guide";
@@ -88,13 +95,37 @@ const demoDirs = new Set<string>([
   `${DEMO_WORKSPACE_ROOT}\\data`,
 ]);
 
-function inferKind(path: string): FileKind | undefined {
-  const ext = path.split(".").pop()?.toLowerCase();
-  if (ext === "md") return "md";
-  if (ext === "json") return "json";
-  if (ext === "txt") return "text";
-  if (ext === "csv") return "csv";
+function findDemoFileKey(path: string): string | undefined {
+  if (demoFiles.has(path)) return path;
+  for (const key of demoFiles.keys()) {
+    if (samePath(key, path)) return key;
+  }
   return undefined;
+}
+
+function hasDemoDir(path: string): boolean {
+  const norm = normalizePathKey(path);
+  for (const dir of demoDirs) {
+    if (normalizePathKey(dir) === norm) return true;
+  }
+  return false;
+}
+
+function isValidDemoEntryName(name: string): boolean {
+  const trimmed = name.trim();
+  if (
+    !trimmed ||
+    trimmed !== name ||
+    name === "." ||
+    name === ".." ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    name.includes(":") ||
+    /[<>:"|?*\x00-\x1f]/.test(name)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isDemoMode(): boolean {
@@ -105,26 +136,29 @@ export function isDemoMode(): boolean {
 export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
   const allowed = new Set(extensions);
   const buildDir = (dirPath: string): FileNode[] => {
-    const prefix = `${dirPath}\\`;
+    const normDir = dirPath.replace(/[\\/]+$/, "").replaceAll("/", "\\");
+    const prefixLower = `${normDir.toLowerCase()}\\`;
     const childDirs = new Set<string>();
     const files: FileNode[] = [];
 
     for (const d of demoDirs) {
-      if (d.startsWith(prefix)) {
-        const rest = d.slice(prefix.length);
-        if (!rest.includes("\\")) childDirs.add(d);
+      const normD = d.replaceAll("/", "\\");
+      if (normD.toLowerCase().startsWith(prefixLower)) {
+        const rest = normD.slice(prefixLower.length);
+        if (rest && !rest.includes("\\")) childDirs.add(normD);
       }
     }
 
     for (const filePath of demoFiles.keys()) {
-      if (!filePath.startsWith(prefix)) continue;
-      const rest = filePath.slice(prefix.length);
+      const normF = filePath.replaceAll("/", "\\");
+      if (!normF.toLowerCase().startsWith(prefixLower)) continue;
+      const rest = normF.slice(prefixLower.length);
       if (rest.includes("\\")) {
         const sub = rest.split("\\")[0];
-        childDirs.add(`${dirPath}\\${sub}`);
+        childDirs.add(`${normDir}\\${sub}`);
         continue;
       }
-      const kind = inferKind(filePath);
+      const kind = supportedFileKind(normF);
       if (kind && allowed.has(kind)) {
         files.push({
           name: rest,
@@ -152,34 +186,61 @@ export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
 }
 
 export function demoReadFile(path: string): string {
-  const content = demoFiles.get(path);
-  if (content === undefined) {
+  const key = findDemoFileKey(path);
+  if (key === undefined) {
     throw new Error(`Demo file not found: ${path}`);
   }
-  return content;
+  return demoFiles.get(key) ?? "";
 }
 
 export function demoWriteFile(path: string, content: string): void {
-  demoFiles.set(path, content);
+  const existingKey = findDemoFileKey(path);
+  demoFiles.set(existingKey ?? path, content);
 }
 
 export function demoCreateEntry(path: string, isDir: boolean): void {
-  if (isDir) demoDirs.add(path);
-  else demoFiles.set(path, "");
+  const normalized = path.replaceAll("/", "\\");
+  const entryName = normalized.split("\\").at(-1) ?? "";
+  if (!isValidDemoEntryName(entryName)) {
+    throw new Error("The name must not contain a path or invalid characters.");
+  }
+  if (findDemoFileKey(normalized) !== undefined || hasDemoDir(normalized)) {
+    throw new Error("A file or folder with this name already exists.");
+  }
+  if (isDir) {
+    demoDirs.add(normalized);
+  } else {
+    if (isXlsxPath(normalized) || !supportedFileKind(normalized)) {
+      throw new Error("Unsupported file format in demo workspace.");
+    }
+    demoFiles.set(normalized, "");
+  }
 }
 
 export function demoRenameEntry(path: string, newName: string): string {
+  if (!isValidDemoEntryName(newName)) {
+    throw new Error("The new name must not contain a path or invalid characters.");
+  }
   const sep = path.includes("/") && !path.includes("\\") ? "/" : "\\";
   const parent = path.split(/[\\/]/).slice(0, -1).join(sep);
   const nextPath = parent ? `${parent}${sep}${newName}` : newName;
-  const matchedFileKey = demoFiles.has(path)
-    ? path
-    : [...demoFiles.keys()].find((key) => samePath(key, path));
+  const isCaseOnly = samePath(path, nextPath);
+  const matchedFileKey = findDemoFileKey(path);
   if (matchedFileKey !== undefined) {
+    if (isXlsxPath(nextPath) || !supportedFileKind(nextPath)) {
+      throw new Error("Unsupported file format in demo workspace.");
+    }
+    if (!isCaseOnly && (findDemoFileKey(nextPath) !== undefined || hasDemoDir(nextPath))) {
+      throw new Error("A file or folder with this name already exists.");
+    }
     const val = demoFiles.get(matchedFileKey) ?? "";
     demoFiles.delete(matchedFileKey);
     demoFiles.set(nextPath, val);
     return nextPath;
+  }
+
+  if (!isCaseOnly && (findDemoFileKey(nextPath) !== undefined || hasDemoDir(nextPath))) {
+    throw new Error("A file or folder with this name already exists.");
   }
 
   const movedFiles: Array<[string, string]> = [];
@@ -244,7 +305,7 @@ export function demoSearchWorkspace(
     a[0].toLowerCase().localeCompare(b[0].toLowerCase()),
   );
   for (const [path, content] of sortedEntries) {
-    const kind = inferKind(path);
+    const kind = supportedFileKind(path);
     if (!kind || !allowed.has(kind)) continue;
     content.split(/\r?\n/).forEach((line, index) => {
       regex.lastIndex = 0;

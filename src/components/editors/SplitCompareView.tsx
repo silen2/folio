@@ -894,8 +894,14 @@ export function SplitCompareView({
                     className="json-action-pill is-icon-only"
                     title={`${t("复制路径")}: ${entry.path}`}
                     onClick={() => {
-                      void navigator.clipboard?.writeText(entry.path);
-                      onNotify(t("已复制路径"));
+                      if (!navigator.clipboard?.writeText) {
+                        onNotify(t("剪贴板写入失败"));
+                        return;
+                      }
+                      void navigator.clipboard
+                        .writeText(entry.path)
+                        .then(() => onNotify(t("已复制路径")))
+                        .catch(() => onNotify(t("剪贴板写入失败")));
                     }}
                   >
                     <Copy size={11} strokeWidth={2} />

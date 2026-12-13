@@ -653,6 +653,7 @@ export function MarkdownPreviewArticle({
   onToggleTask,
   searchHighlight,
   onPreviewMatchCount,
+  fastMode = false,
   t,
 }: {
   value: string;
@@ -664,6 +665,7 @@ export function MarkdownPreviewArticle({
   onToggleTask?: (checkboxIndex: number, sourceLine?: number) => void;
   searchHighlight?: MarkdownSearchHighlight;
   onPreviewMatchCount?: (count: number) => void;
+  fastMode?: boolean;
   t: Translator;
 }) {
   const articleRef = useRef<HTMLElement>(null);
@@ -876,7 +878,9 @@ export function MarkdownPreviewArticle({
       rehypeHeadingSlugs,
       createRehypeSourceLines(frontmatterLineOffset),
       [rehypeKatex, { throwOnError: false, strict: false }],
-      [
+    ];
+    if (!fastMode) {
+      plugins.push([
         rehypeHighlight,
         {
           detect: false,
@@ -884,15 +888,15 @@ export function MarkdownPreviewArticle({
           plainText: ["mermaid"],
           languages: CURATED_HLJS_LANGUAGES,
         },
-      ],
-    ];
+      ]);
+    }
     if (activeQuery) {
       plugins.push(
         createRehypeSearchHighlight(activeQuery, activeCase, activeRegex, activeWholeWord),
       );
     }
     return plugins;
-  }, [activeCase, activeQuery, activeRegex, activeWholeWord, frontmatterLineOffset]);
+  }, [activeCase, activeQuery, activeRegex, activeWholeWord, fastMode, frontmatterLineOffset]);
 
   useEffect(() => {
     const root = articleRef.current;
@@ -920,6 +924,7 @@ export function MarkdownPreviewArticle({
     activeQuery,
     activeRegex,
     activeWholeWord,
+    fastMode,
     onPreviewMatchCount,
     searchHighlight?.activeIndex,
     searchHighlight?.focusNonce,
@@ -987,6 +992,7 @@ export interface MarkdownEditorProps {
   defaultWordWrap?: boolean;
   showWhitespace?: boolean;
   tabSize?: 2 | 4;
+  fastMode?: boolean;
   onCursorChange?: (pos: CursorPosition) => void;
   t: Translator;
 }
@@ -1031,6 +1037,7 @@ export function MarkdownEditor({
   defaultWordWrap = true,
   showWhitespace = false,
   tabSize = 2,
+  fastMode = false,
   onCursorChange,
   t,
 }: MarkdownEditorProps) {
@@ -1156,9 +1163,26 @@ export function MarkdownEditor({
       .join("|");
   }, [filePath, openTabs]);
 
+  const [debouncedPreviewValue, setDebouncedPreviewValue] = useState(value);
+  const prevPreviewFileRef = useRef<string | undefined>(filePath);
+  useEffect(() => {
+    const fileSwitched = prevPreviewFileRef.current !== filePath;
+    prevPreviewFileRef.current = filePath;
+    if (!fastMode || viewMode === "preview" || fileSwitched) {
+      setDebouncedPreviewValue(value);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedPreviewValue(value);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [fastMode, filePath, value, viewMode]);
+  const effectivePreviewValue =
+    !fastMode || viewMode === "preview" ? value : debouncedPreviewValue;
+
   // Scan workspace backlinks lazily & debounced whenever the Outline drawer is open
   useEffect(() => {
-    if (!outlineOpen || !filePath || !workspaceRoot || !workspaceTree) {
+    if (fastMode || !outlineOpen || !filePath || !workspaceRoot || !workspaceTree) {
       setBacklinks([]);
       return;
     }
@@ -1198,7 +1222,7 @@ export function MarkdownEditor({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [filePath, otherOpenMdFingerprint, outlineOpen, workspaceRoot, workspaceTree]);
+  }, [fastMode, filePath, otherOpenMdFingerprint, outlineOpen, workspaceRoot, workspaceTree]);
 
   const headings = useMemo(() => extractMarkdownHeadings(value), [value]);
 
@@ -2083,8 +2107,9 @@ export function MarkdownEditor({
 
     const exts = [
       markdownWritingKeymap,
-      markdown({ base: markdownLanguage }),
-      syntaxHighlighting(markdownHighlightStyle),
+      ...(fastMode
+        ? []
+        : [markdown({ base: markdownLanguage }), syntaxHighlighting(markdownHighlightStyle)]),
       EditorView.contentAttributes.of({
         "aria-label": editorLabel,
         "data-editor-kind": "markdown-cm",
@@ -2110,7 +2135,7 @@ export function MarkdownEditor({
       domHandlers,
     ];
     return exts;
-  }, [activeEditorRef, showWhitespace, t, tabSize, wordWrap]);
+  }, [activeEditorRef, fastMode, showWhitespace, t, tabSize, wordWrap]);
 
   const cmBasicSetup = useMemo(
     () => ({
@@ -2618,10 +2643,11 @@ export function MarkdownEditor({
             }}
           >
             <MarkdownPreviewArticle
-              value={value}
+              value={effectivePreviewValue}
               resolvedTheme={resolvedTheme}
               workspaceRoot={workspaceRoot}
               filePath={filePath}
+              fastMode={fastMode}
               onOpenLink={onOpenLink}
               onOpenImage={onOpenImage}
               onToggleTask={handleToggleTask}

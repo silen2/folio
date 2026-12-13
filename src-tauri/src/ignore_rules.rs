@@ -242,7 +242,13 @@ fn trim_unescaped_trailing_spaces(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut end = bytes.len();
     while end > 0 && bytes[end - 1] == b' ' {
-        if end >= 2 && bytes[end - 2] == b'\\' {
+        let mut backslashes = 0usize;
+        let mut j = end - 1;
+        while j > 0 && bytes[j - 1] == b'\\' {
+            backslashes += 1;
+            j -= 1;
+        }
+        if backslashes % 2 == 1 {
             break;
         }
         end -= 1;
@@ -289,14 +295,49 @@ fn glob_to_regex(pattern: &str, anchored: bool) -> Option<Regex> {
                 i += 1;
             }
             '[' => {
-                if let Some(close_rel) = chars[i + 1..].iter().position(|&c| c == ']') {
-                    let end = i + 1 + close_rel;
+                let mut j = i + 1;
+                let negated = j < chars.len() && (chars[j] == '!' || chars[j] == '^');
+                if negated {
+                    j += 1;
+                }
+                let content_start = j;
+                let mut close_idx: Option<usize> = None;
+                while j < chars.len() {
+                    if chars[j] == '\\' && j + 1 < chars.len() {
+                        j += 2;
+                        continue;
+                    }
+                    if chars[j] == ']' && j > content_start {
+                        close_idx = Some(j);
+                        break;
+                    }
+                    j += 1;
+                }
+                if let Some(end) = close_idx {
                     out.push('[');
-                    for (offset, &ch) in chars[i + 1..end].iter().enumerate() {
-                        if offset == 0 && ch == '!' {
-                            out.push('^');
+                    if negated {
+                        out.push('^');
+                        out.push('/');
+                    }
+                    let mut k = content_start;
+                    while k < end {
+                        if chars[k] == '\\' && k + 1 < end {
+                            let escaped = chars[k + 1];
+                            if matches!(escaped, '\\' | '[' | ']' | '-' | '^') {
+                                out.push('\\');
+                            }
+                            out.push(escaped);
+                            k += 2;
                         } else {
+                            let ch = chars[k];
+                            if matches!(ch, '[' | ']' | '\\')
+                                || (ch == '-' && (k == content_start || k + 1 == end))
+                                || (ch == '^' && k == content_start && !negated)
+                            {
+                                out.push('\\');
+                            }
                             out.push(ch);
+                            k += 1;
                         }
                     }
                     out.push(']');
@@ -413,6 +454,32 @@ mod tests {
         assert!(stack.is_gitignored(&root.join("secret.md"), false));
         assert!(stack.is_gitignored(&root.join("other.md"), false));
         assert!(!stack.is_gitignored(&root.join("public.md"), false));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn handles_trailing_space_backslash_parity_and_bracket_classes() {
+        assert_eq!(trim_unescaped_trailing_spaces("foo   "), "foo");
+        assert_eq!(trim_unescaped_trailing_spaces(r"foo\ "), r"foo\ ");
+        assert_eq!(trim_unescaped_trailing_spaces(r"foo\   "), r"foo\ ");
+        assert_eq!(trim_unescaped_trailing_spaces(r"foo\\ "), r"foo\\");
+        assert_eq!(trim_unescaped_trailing_spaces(r"foo\\\ "), r"foo\\\ ");
+
+        let root = temp_workspace("bracket-gitignore");
+        fs::write(
+            root.join(".gitignore"),
+            "[]a].txt\n[!]].log\n[!-a].md\n",
+        )
+        .expect("gi");
+        let stack = IgnoreStack::for_root(&root);
+        assert!(stack.is_gitignored(&root.join("].txt"), false));
+        assert!(stack.is_gitignored(&root.join("a.txt"), false));
+        assert!(!stack.is_gitignored(&root.join("b.txt"), false));
+        assert!(stack.is_gitignored(&root.join("x.log"), false));
+        assert!(!stack.is_gitignored(&root.join("].log"), false));
+        assert!(stack.is_gitignored(&root.join("b.md"), false));
+        assert!(!stack.is_gitignored(&root.join("-.md"), false));
+        assert!(!stack.is_gitignored(&root.join("a.md"), false));
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

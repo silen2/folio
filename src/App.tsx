@@ -34,6 +34,7 @@ import {
   ALL_FILE_KINDS,
   baseName,
   expandedPathsForFile,
+  filterFileTreeByKinds,
   findNodeByPath,
   isImageFilePath,
   isPathInsideWorkspace,
@@ -414,6 +415,18 @@ export function App() {
     () => tabs.find((tab) => samePath(tab.node.path, activeTabPath)),
     [activeTabPath, tabs],
   );
+
+  useEffect(() => {
+    if (
+      localHistoryOpen &&
+      (!activeTab || isXlsxPath(activeTab.node.path) || isVirtualSandboxPath(activeTab.node.path))
+    ) {
+      setLocalHistoryOpen(false);
+    }
+    if (mdHealthOpen && (!activeTab || activeTab.node.extension !== "md")) {
+      setMdHealthOpen(false);
+    }
+  }, [activeTab, localHistoryOpen, mdHealthOpen]);
   const compareTabs = useMemo(
     () => getValidCompareTabs(tabs, comparePair),
     [comparePair, tabs],
@@ -579,14 +592,14 @@ export function App() {
   }, [demoEnabled, prefs.recentFolders.length, recordRecentFolder]);
 
   const rescan = useCallback(
-    async (folder = root, selectedKinds = kinds) => {
+    async (folder = root) => {
       const seq = ++rescanSeqRef.current;
       if (!folder) {
         setTree([]);
         return;
       }
       try {
-        const result = await scanWorkspace(folder, [...selectedKinds]);
+        const result = await scanWorkspace(folder, ALL_FILE_KINDS);
         if (seq !== rescanSeqRef.current || rootRef.current !== folder) return;
         setTree(result);
       } catch (reason) {
@@ -618,6 +631,9 @@ export function App() {
             setFindBarOpen(false);
             setShortcutsOpen(false);
             setQuickOpenVisible(false);
+            setLocalHistoryOpen(false);
+            setMdHealthOpen(false);
+            setGoToLineOpen(false);
             if (zenModeRef.current) {
               zenModeRef.current = false;
               setZenMode(false);
@@ -632,7 +648,12 @@ export function App() {
         setErrorMessage(t("无法打开文件：{reason}", { reason: String(reason) }));
       }
     },
-    [kinds, removeRecentFolder, root, t],
+    [removeRecentFolder, root, t],
+  );
+
+  const sidebarTree = useMemo(
+    () => filterFileTreeByKinds(tree, kinds),
+    [kinds, tree],
   );
 
   useEffect(() => {
@@ -3929,18 +3950,25 @@ export function App() {
       if (!currentRoot) return;
       const openTab = tabsRef.current.find((tab) => samePath(tab.node.path, path));
       let targetEncoding: FileEncoding = openTab?.encoding ?? "utf-8";
-      if (!openTab && hasNativeTauriInvoke() && !isVirtualSandboxPath(path)) {
+      let previousContent: string | undefined = openTab?.content;
+      if (!openTab && !isVirtualSandboxPath(path)) {
         try {
-          const decoded = await readTextFileWithEncoding(path);
-          targetEncoding = decoded.encoding;
+          if (hasNativeTauriInvoke()) {
+            const decoded = await readTextFileWithEncoding(path);
+            targetEncoding = decoded.encoding;
+            previousContent = decoded.content;
+          } else {
+            previousContent = await readTextFile(path);
+          }
         } catch {
-          // fallback to utf-8
+          // fallback to utf-8 without pre-edit snapshot
         }
       }
       const saveRoot = isPathInsideWorkspace(currentRoot, path) ? currentRoot : parentDir(path);
       const key = normalizePathKey(path);
-      if (!isVirtualSandboxPath(path)) {
-        void recordLocalSnapshot(path, openTab?.content ?? nextContent, "save");
+      if (!isVirtualSandboxPath(path) && !isXlsxPath(path)) {
+        const snapshotContent = previousContent ?? nextContent;
+        void recordLocalSnapshot(path, snapshotContent, "save");
       }
       savingPathsRef.current.add(path);
       recentSelfSavesRef.current.set(key, Date.now());
@@ -4124,7 +4152,7 @@ export function App() {
             <Sidebar
               workspaceName={isSandboxWorkspace ? t("示例沙盒") : baseName(root)}
               width={prefs.sidebarWidth}
-              nodes={tree}
+              nodes={sidebarTree}
               favoriteNodes={workspaceFavoriteNodes}
               expanded={expanded}
               activePath={current?.path}
@@ -4240,7 +4268,11 @@ export function App() {
                 onCopyRichText={(preset) => void handleCopyRichText(preset)}
                 onOpenShortcuts={() => setShortcutsOpen(true)}
                 onOpenManual={openUserManual}
-                onOpenLocalHistory={current ? () => setLocalHistoryOpen(true) : undefined}
+                onOpenLocalHistory={
+                  current && !isXlsxPath(current.path) && !isVirtualSandboxPath(current.path)
+                    ? () => setLocalHistoryOpen(true)
+                    : undefined
+                }
                 onInsertMdToc={current?.extension === "md" ? handleInsertOrUpdateMdToc : undefined}
                 onOpenMdHealth={current?.extension === "md" ? () => setMdHealthOpen(true) : undefined}
                 onExpandSidebar={() => setSidebarVisible(true)}
@@ -4593,6 +4625,7 @@ export function App() {
                       defaultWordWrap={prefs.textTypes.editorWordWrap !== false}
                       showWhitespace={Boolean(prefs.textTypes.editorShowWhitespace)}
                       tabSize={prefs.textTypes.editorTabSize ?? 2}
+                      fastMode={activeLargeFileGuard.fastModeActive}
                       onCursorChange={handleCursorChange}
                       t={t}
                     />
@@ -4958,6 +4991,7 @@ export function App() {
                               ",")
                           : undefined
                       }
+                      fastMode={activeLargeFileGuard.fastModeActive}
                       defaultWordWrap={prefs.textTypes.editorWordWrap !== false}
                       defaultShowWhitespace={Boolean(prefs.textTypes.editorShowWhitespace)}
                       tabSize={prefs.textTypes.editorTabSize ?? 2}
@@ -5319,14 +5353,19 @@ export function App() {
         />
       )}
 
-      {localHistoryOpen && activeTab && (
+      {localHistoryOpen &&
+        activeTab &&
+        !isXlsxPath(activeTab.node.path) &&
+        !isVirtualSandboxPath(activeTab.node.path) && (
         <Suspense fallback={null}>
           <LazyLocalHistoryModal
             filePath={activeTab.node.path}
             fileName={activeTab.node.name}
             currentContent={activeTab.content}
             onRestore={(restored) => {
-              void recordLocalSnapshot(activeTab.node.path, activeTab.content, "restore");
+              if (!isVirtualSandboxPath(activeTab.node.path) && !isXlsxPath(activeTab.node.path)) {
+                void recordLocalSnapshot(activeTab.node.path, activeTab.content, "restore");
+              }
               updateActiveTab((tab) => ({ ...tab, content: restored }));
               showToolFeedback(t("已从本地历史快照恢复内容"), "success", "history-restore");
             }}

@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 
 const rootDir = process.cwd();
 
-function detectVersion() {
+function detectVersion(cliArg = process.argv[2]) {
+  if (typeof cliArg === "string" && cliArg.trim()) {
+    return cliArg.trim().replace(/^app-v/i, "").replace(/^v/i, "");
+  }
   const refName = process.env.GITHUB_REF_NAME || "";
   const tagMatch = /^app-v(.+)$/.exec(refName);
   if (tagMatch) return tagMatch[1];

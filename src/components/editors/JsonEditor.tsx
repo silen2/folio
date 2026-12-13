@@ -89,6 +89,7 @@ import {
   createSharedEditorExtensions,
   type CursorPosition,
 } from "../../lib/cmShared";
+import { computeMinimalTextDiff } from "../../lib/markdownHelpers";
 
 export interface JsonEditorProps {
   value: string;
@@ -426,15 +427,53 @@ export function JsonEditor({
   }
   const lfValueRef = useRef(lfValue);
   lfValueRef.current = lfValue;
+  const lastLocalDocRef = useRef(lfValue);
+  const suppressExternalEmitRef = useRef(false);
+  const [cmReadyTick, setCmReadyTick] = useState(0);
+  // Pass only an initial doc snapshot per file so @uiw/react-codemirror's internal
+  // 200ms typingLatch never collides with our minimal-diff external sync dispatcher.
+  const initialCmDoc = useMemo(
+    () => lfValueRef.current,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filePath],
+  );
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const handleCmCreateEditor = useCallback((view: EditorView) => {
+    lastLocalDocRef.current = view.state.doc.toString();
+    setCmReadyTick((n) => n + 1);
+  }, []);
   const handleCmChange = useCallback((nextLf: string) => {
-    if (nextLf === lfValueRef.current) return;
+    if (suppressExternalEmitRef.current) return;
+    if (nextLf === lastLocalDocRef.current && nextLf === lfValueRef.current) return;
+    lastLocalDocRef.current = nextLf;
     lfValueRef.current = nextLf;
     const restored =
       lineEndingRef.current === "\r\n" ? nextLf.replace(/\n/g, "\r\n") : nextLf;
     onChangeRef.current(restored);
   }, []);
+
+  // Sole external-change dispatcher (minimal diff preserves cursor, scroll, and code folds)
+  useEffect(() => {
+    const view = editorRef.current?.view;
+    if (!view) {
+      lastLocalDocRef.current = lfValue;
+      return;
+    }
+    const currentDoc = view.state.doc.toString();
+    if (lfValue !== currentDoc && lfValue !== lastLocalDocRef.current) {
+      lastLocalDocRef.current = lfValue;
+      const diff = computeMinimalTextDiff(currentDoc, lfValue);
+      suppressExternalEmitRef.current = true;
+      try {
+        view.dispatch({
+          changes: { from: diff.start, to: diff.end, insert: diff.inserted },
+        });
+      } finally {
+        suppressExternalEmitRef.current = false;
+      }
+    }
+  }, [cmReadyTick, editorRef, lfValue]);
   const [queryBarOpen, setQueryBarOpen] = useState(false);
   const [jsonPathQuery, setJsonPathQuery] = useState("");
   const [copiedPath, setCopiedPath] = useState(false);
@@ -1335,8 +1374,14 @@ export function JsonEditor({
                   className="json-action-pill"
                   onClick={() => {
                     const out = stringifyJsonLossless(jsonPathEval.value, 2);
-                    void navigator.clipboard?.writeText(out);
-                    onNotify?.(t("已复制 JSONPath 查询结果"));
+                    if (!navigator.clipboard?.writeText) {
+                      onNotify?.(t("剪贴板写入失败"));
+                      return;
+                    }
+                    void navigator.clipboard
+                      .writeText(out)
+                      .then(() => onNotify?.(t("已复制 JSONPath 查询结果")))
+                      .catch(() => onNotify?.(t("剪贴板写入失败")));
                   }}
                 >
                   <Copy size={11} strokeWidth={2} />
@@ -1521,11 +1566,13 @@ export function JsonEditor({
 
       <div className="json-stage">
         <CodeMirror
+          key={filePath ?? "json-doc"}
           ref={editorRef}
-          value={lfValue}
+          value={initialCmDoc}
           height="100%"
           theme="none"
           extensions={extensions}
+          onCreateEditor={handleCmCreateEditor}
           onChange={handleCmChange}
           basicSetup={cmBasicSetup}
         />

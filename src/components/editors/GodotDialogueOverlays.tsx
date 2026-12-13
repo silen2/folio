@@ -43,6 +43,12 @@ function renderBbcodeNodes(nodes: BbcodeNode[], keyPrefix = "bb"): ReactNode {
     if (node.type === "linebreak") {
       return <span key={key} className="godot-bb-br">↵</span>;
     }
+    if (node.type === "hr") {
+      return <span key={key} className="godot-bb-hr" role="separator" aria-hidden="true" />;
+    }
+    if (node.type === "tab") {
+      return <span key={key} className="godot-bb-tab" aria-hidden="true">{"\u00A0\u00A0\u00A0\u00A0"}</span>;
+    }
     if (node.type === "var") {
       return (
         <span key={key} className="godot-bb-var">

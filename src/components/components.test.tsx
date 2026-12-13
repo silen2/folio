@@ -43,6 +43,8 @@ import { JsonEditor } from "./editors/JsonEditor";
 import { SplitCompareView } from "./editors/SplitCompareView";
 import { CsvEditor } from "./editors/CsvEditor";
 import { CsvColumnsModal } from "./editors/CsvWorkbenchOverlays";
+import { GodotBbcodeView } from "./editors/GodotDialogueOverlays";
+import { PlainTextEditor } from "./editors/PlainTextEditor";
 import { MainMenu } from "./chrome/MainMenu";
 import { parseCsvTable } from "../lib/csv";
 import type { AgGridReact } from "ag-grid-react";
@@ -1352,5 +1354,178 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     expect(checkbox?.hasAttribute("node")).toBe(false);
     fireEvent.click(checkbox!);
     expect(onToggleTask).toHaveBeenCalledWith(0, 6);
+  });
+
+  it("renders Godot BBCode [hr]/[tab], honors PlainTextEditor fastMode, and syncs JsonEditor via minimal diff", () => {
+    // 1. GodotBbcodeView renders [tab] and [hr] nodes cleanly without leaking raw tag syntax
+    const bbView = render(
+      <GodotBbcodeView text="A[tab]B[hr]C" mode="rendered" t={t} />,
+    );
+    expect(bbView.container.querySelector(".godot-bb-tab")).not.toBeNull();
+    expect(bbView.container.querySelector(".godot-bb-hr")).not.toBeNull();
+    expect(bbView.container.textContent).not.toContain("[tab]");
+    expect(bbView.container.textContent).not.toContain("[hr]");
+    bbView.unmount();
+
+    // 2. PlainTextEditor respects explicit fastMode override regardless of file length
+    const ptView = render(
+      <PlainTextEditor
+        value="2026-12-13 INFO boot"
+        filePath="D:\\ws\\app.log"
+        fastMode={true}
+        onChange={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(screen.getByText("大文件保护模式：已关闭语法着色以保持流畅")).toBeInTheDocument();
+    ptView.rerender(
+      <PlainTextEditor
+        value="2026-12-13 INFO boot"
+        filePath="D:\\ws\\app.log"
+        fastMode={false}
+        onChange={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(screen.queryByText("大文件保护模式：已关闭语法着色以保持流畅")).not.toBeInTheDocument();
+    ptView.unmount();
+
+    // 3. JsonEditor applies external value updates via minimal diff while preserving cursor position
+    const cmRef = createRef<ReactCodeMirrorRef>();
+    const onChange = vi.fn();
+    const initialJson = '{\n  "alpha": 1,\n  "beta": 2\n}';
+    const jsonView = render(
+      <JsonEditor
+        value={initialJson}
+        fileName="test.json"
+        filePath="D:\\ws\\test.json"
+        resolvedTheme="light"
+        onChange={onChange}
+        onAction={vi.fn()}
+        editorRef={cmRef}
+        t={t}
+      />,
+    );
+    const view = cmRef.current?.view;
+    expect(view).toBeTruthy();
+    const cursorPos = initialJson.indexOf('"alpha"') + 3;
+    view!.dispatch({ selection: { anchor: cursorPos } });
+    const updatedJson = '{\n  "alpha": 1,\n  "beta": 999\n}';
+    jsonView.rerender(
+      <JsonEditor
+        value={updatedJson}
+        fileName="test.json"
+        filePath="D:\\ws\\test.json"
+        resolvedTheme="light"
+        onChange={onChange}
+        onAction={vi.fn()}
+        editorRef={cmRef}
+        t={t}
+      />,
+    );
+    expect(cmRef.current?.view?.state.doc.toString()).toBe(updatedJson);
+    expect(cmRef.current?.view?.state.selection.main.head).toBe(cursorPos);
+    expect(onChange).not.toHaveBeenCalled();
+    jsonView.unmount();
+  });
+
+  it("verifies Round-9 UI fixes: Excel toolbar guard, CSV modal paste isolation, JsonTreeView reorder & preview truncation, and Markdown fastMode highlight", () => {
+    // 1. CsvEditor hides "转换为当前分隔符" on Excel (.xlsx) workbooks even with delimiterOverride=","
+    const onChangeTable = vi.fn();
+    const csvTable = parseCsvTable("id,status,val\n1,Active,10\n2,Closed,20", true, "zh-CN");
+    const gridRef = createRef<AgGridReact<CsvGridRow>>();
+    const excelView = render(
+      <CsvEditor
+        table={csvTable}
+        fileName="report.xlsx"
+        resolvedTheme="light"
+        fontFamily="JetBrains Mono"
+        fontSize={14}
+        hasHeader={true}
+        delimiterOverride=","
+        xlsxSheets={["Sheet1", "Sheet2"]}
+        activeXlsxSheet="Sheet1"
+        onChangeDelimiter={vi.fn()}
+        onConvertDelimiter={vi.fn()}
+        onRowsChange={vi.fn()}
+        onChangeTable={onChangeTable}
+        onToggleHeader={vi.fn()}
+        onFormatCsv={vi.fn()}
+        onAddRow={vi.fn()}
+        onDeleteRows={vi.fn()}
+        gridRef={gridRef}
+        t={t}
+      />,
+    );
+    expect(excelView.queryByText("转换为当前分隔符")).toBeNull();
+
+    // 2. Opening a CSV modal (e.g. Export) blocks background 2D Ctrl+V paste and Ctrl+D from mutating table
+    fireEvent.click(excelView.getByRole("button", { name: "多格式导出" }));
+    const dialog = excelView.getByRole("dialog", { name: "多格式导出与转写" });
+    fireEvent.paste(dialog, {
+      clipboardData: { getData: () => "SQL_LINE_1\tBAD\nSQL_LINE_2\tBAD" },
+    });
+    fireEvent.keyDown(dialog, { key: "d", ctrlKey: true });
+    expect(onChangeTable).not.toHaveBeenCalled();
+    excelView.unmount();
+
+    // 3. JsonTreeView clears inline edit state when reordering array items AND truncates huge "$" JSONPath preview
+    const onTreeChange = vi.fn();
+    const hugeJson = JSON.stringify({
+      items: ["Alpha", "Beta"],
+      blob: "x".repeat(600),
+    });
+    const treeView = render(
+      <JsonTreeView
+        value={hugeJson}
+        filePath="D:\\ws\\items.json"
+        onChange={onTreeChange}
+        onSwitchToCode={vi.fn()}
+        onNotify={vi.fn()}
+        t={t}
+      />,
+    );
+    const filterInput = treeView.getByRole("textbox", { name: /筛选|JSONPath/i });
+    fireEvent.change(filterInput, { target: { value: "$" } });
+    const previewCode = treeView.container.querySelector(".json-path-preview");
+    expect(previewCode?.textContent?.length ?? 0).toBeLessThanOrEqual(162);
+    expect(previewCode?.textContent?.endsWith("…")).toBe(true);
+
+    // Clear filter, open inline editor on "Alpha", reorder down -> editor closes cleanly
+    fireEvent.change(filterInput, { target: { value: "" } });
+    fireEvent.doubleClick(treeView.getByText('"Alpha"'));
+    expect(treeView.container.querySelector(".json-inline-input")).toBeTruthy();
+    const moveDownBtn = treeView.container.querySelector<HTMLButtonElement>('button[title="下移元素"]');
+    expect(moveDownBtn).toBeTruthy();
+    fireEvent.click(moveDownBtn!);
+    expect(treeView.container.querySelector(".json-inline-input")).toBeNull();
+    treeView.unmount();
+
+    // 4. MarkdownPreviewArticle retains .is-active search mark when toggling fastMode
+    const mdSample = "```js\nconst target = 42;\n```\n\ntarget outside";
+    const onCount = vi.fn();
+    const preview = render(
+      <MarkdownPreviewArticle
+        value={mdSample}
+        fastMode={false}
+        onOpenLink={vi.fn()}
+        searchHighlight={{ query: "target", caseSensitive: false, regex: false, activeIndex: 0, focusNonce: 1 }}
+        onPreviewMatchCount={onCount}
+        t={t}
+      />,
+    );
+    expect(preview.container.querySelectorAll("mark.md-search-mark.is-active").length).toBe(1);
+    preview.rerender(
+      <MarkdownPreviewArticle
+        value={mdSample}
+        fastMode={true}
+        onOpenLink={vi.fn()}
+        searchHighlight={{ query: "target", caseSensitive: false, regex: false, activeIndex: 0, focusNonce: 1 }}
+        onPreviewMatchCount={onCount}
+        t={t}
+      />,
+    );
+    expect(preview.container.querySelectorAll("mark.md-search-mark.is-active").length).toBe(1);
+    preview.unmount();
   });
 });

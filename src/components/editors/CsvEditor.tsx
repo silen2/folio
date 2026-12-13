@@ -248,6 +248,7 @@ export function CsvEditor({
   const [qaMaxLength, setQaMaxLength] = useState<number>(0);
   const [reverseRefs, setReverseRefs] = useState<Map<string, DialogueReverseRef[]> | null>(null);
   const [scanningRefs, setScanningRefs] = useState(false);
+  const reverseRefScanGenRef = useRef(0);
   const [refPopover, setRefPopover] = useState<{
     code: string;
     refs: DialogueReverseRef[];
@@ -297,6 +298,8 @@ export function CsvEditor({
     formulaEditTargetRef.current = null;
     setHighlightDuplicates(false);
     setHighlightEmpties(false);
+    reverseRefScanGenRef.current += 1;
+    setScanningRefs(false);
     setReverseRefs(null);
     setRefPopover(null);
     setSavedColWidths(loadCsvColumnWidths(widthStorageKey));
@@ -636,7 +639,14 @@ export function CsvEditor({
     });
   }, [detectedL10n.keyColKey, detectedL10n.langCols, qaBaseLangKey, qaEnabled, qaMaxLength, table]);
 
+  useEffect(() => {
+    return () => {
+      reverseRefScanGenRef.current += 1;
+    };
+  }, []);
+
   const handleScanReverseRefs = useCallback(async () => {
+    const scanGen = ++reverseRefScanGenRef.current;
     const jsonNodes = workspaceTree ? listWorkspaceJsonFiles(workspaceTree) : [];
     const openMap = new Map<string, string>();
     for (const tab of openTabs ?? []) {
@@ -666,18 +676,21 @@ export function CsvEditor({
     try {
       const docs: { path: string; name: string; content: string }[] = [];
       for (const file of candidateFiles.slice(0, 120)) {
+        if (reverseRefScanGenRef.current !== scanGen) return;
         const draft = openMap.get(normalizePathKey(file.path));
         if (draft !== undefined) {
           docs.push({ path: file.path, name: file.name, content: draft });
         } else {
           try {
             const diskText = await readTextFile(file.path);
+            if (reverseRefScanGenRef.current !== scanGen) return;
             docs.push({ path: file.path, name: file.name, content: diskText });
           } catch {
             // Skip unreadable file
           }
         }
       }
+      if (reverseRefScanGenRef.current !== scanGen) return;
       const keyCol = detectedL10n.keyColKey;
       const csvKeys = table.rows.map((r) => (r[keyCol] ?? "").trim()).filter(Boolean);
       const result = scanDialogueReverseReferences(csvKeys, docs);
@@ -693,7 +706,9 @@ export function CsvEditor({
         unusedCount > 0 ? "warning" : "success",
       );
     } finally {
-      setScanningRefs(false);
+      if (reverseRefScanGenRef.current === scanGen) {
+        setScanningRefs(false);
+      }
     }
   }, [detectedL10n.keyColKey, onNotify, openTabs, t, table.rows, workspaceTree]);
 
@@ -824,9 +839,11 @@ export function CsvEditor({
     let visibleIdx = 0;
 
     table.keys.forEach((key, index) => {
-      if (hiddenColKeys.has(key)) return;
-      const isPinned = visibleIdx < effectiveFreezeCount;
-      visibleIdx += 1;
+      const isHidden = hiddenColKeys.has(key);
+      const isPinned = !isHidden && visibleIdx < effectiveFreezeCount;
+      if (!isHidden) {
+        visibleIdx += 1;
+      }
 
       const headerUnits = displayUnits(table.headers[index] ?? "") + 3;
       const maxUnits = table.rows
@@ -843,6 +860,7 @@ export function CsvEditor({
       dataCols.push({
         field: key,
         headerName: table.headers[index],
+        hide: isHidden,
         editable: true,
         sortable: true,
         filter: true,
@@ -1187,7 +1205,13 @@ export function CsvEditor({
 
   const handleWrapperKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
-    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target?.closest(".modal-backdrop")
+    ) {
+      return;
+    }
     const mod = event.ctrlKey || event.metaKey;
     if (mod && !event.altKey) {
       const lower = event.key.toLowerCase();
@@ -1210,7 +1234,13 @@ export function CsvEditor({
 
   const handleGridPaste = (event: ClipboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
-    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target?.closest(".modal-backdrop")
+    ) {
+      return;
+    }
     const text = event.clipboardData?.getData("text/plain") ?? "";
     if (!text.includes("\t") && !text.includes("\n")) return;
     const matrix = parseExcelClipboardMatrix(text);
@@ -1398,7 +1428,7 @@ export function CsvEditor({
               <option value="|">{t("竖线 (|)")}</option>
             </select>
           )}
-          {onConvertDelimiter && delimiterOverride && (
+          {onConvertDelimiter && delimiterOverride && !(xlsxSheets && xlsxSheets.length > 0) && (
             <button
               type="button"
               className="tool-btn"
@@ -2488,6 +2518,13 @@ export function CsvEditor({
           initialGroupColKey={activeColKey}
           onFilterByValue={(colKey, val, isEmpty) => {
             const api = gridRef.current?.api;
+            setHiddenColKeys((prev) => {
+              if (!prev.has(colKey)) return prev;
+              const next = new Set(prev);
+              next.delete(colKey);
+              return next;
+            });
+            api?.setColumnsVisible?.([colKey], true);
             setExactFilterCols((prev) => {
               if (prev.has(colKey)) return prev;
               const next = new Set(prev);
