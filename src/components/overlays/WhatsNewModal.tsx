@@ -147,7 +147,7 @@ export function WhatsNewModal({ notice, onClose, t }: WhatsNewModalProps) {
                     <span className="whats-new-section-icon">
                       <Icon size={13} strokeWidth={2} />
                     </span>
-                    <span>{section.title}</span>
+                    <span>{t(section.title)}</span>
                   </h3>
                   <ul className="whats-new-list">
                     {section.items.map((item, itemIdx) => (

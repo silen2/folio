@@ -289,6 +289,12 @@ export function SplitCompareView({
 
   const bothValidJson = Boolean(leftJsonParsed?.ok && rightJsonParsed?.ok);
 
+  useEffect(() => {
+    if (diffMode === "json" && !bothValidJson) {
+      setDiffMode("split");
+    }
+  }, [bothValidJson, diffMode]);
+
   const structuredDiff = useMemo(() => {
     if (!bothValidJson || !jsonDiffMode || !leftJsonParsed?.ok || !rightJsonParsed?.ok) return null;
     try {

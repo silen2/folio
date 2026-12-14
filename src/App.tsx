@@ -10,6 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import type { ReactCodeMirrorRef } from "@uiw/react-codemirror";
+import { EditorView } from "@codemirror/view";
 import type { AgGridReact } from "ag-grid-react";
 import { FolderInput, FolderOpen, Home, Minimize2, RotateCcw, Sparkles } from "lucide-react";
 import type {
@@ -254,8 +255,6 @@ function getActiveSelectionText(
       return activeEl.value.slice(start, end);
     }
   }
-  const domSelection = window.getSelection()?.toString() ?? "";
-  if (domSelection) return domSelection;
   if (fallbackViews) {
     for (const view of fallbackViews) {
       if (!view) continue;
@@ -265,6 +264,8 @@ function getActiveSelectionText(
       }
     }
   }
+  const domSelection = window.getSelection()?.toString() ?? "";
+  if (domSelection) return domSelection;
   return "";
 }
 
@@ -364,6 +365,7 @@ export function App() {
   const [findSelectionRange, setFindSelectionRange] = useState<{ from: number; to: number } | null>(
     null,
   );
+  const findSelectionExpectedContentRef = useRef<string | null>(null);
   const [findSelectionProbeTick, setFindSelectionProbeTick] = useState(0);
   const [findActiveIndex, setFindActiveIndex] = useState(0);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
@@ -631,9 +633,14 @@ export function App() {
             setFindBarOpen(false);
             setShortcutsOpen(false);
             setQuickOpenVisible(false);
+            setContextMenu(undefined);
+            setEntryModal(undefined);
+            setDeleteTarget(undefined);
             setLocalHistoryOpen(false);
             setMdHealthOpen(false);
             setGoToLineOpen(false);
+            setLightboxImage(null);
+            setCsvSearchCell(undefined);
             if (zenModeRef.current) {
               zenModeRef.current = false;
               setZenMode(false);
@@ -800,6 +807,10 @@ export function App() {
   const openFileInTab = useCallback(
     async (node: FileNode, recordHistory = true, nextHistoryIndex?: number) => {
       const seq = ++openFileSeqRef.current;
+      if (activeTabPathRef.current && !samePath(node.path, activeTabPathRef.current)) {
+        csvGridRef.current?.api?.stopEditing(false);
+        window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
+      }
 
       const pushHistory = (targetNode: FileNode) => {
         if (!recordHistory) return;
@@ -1089,10 +1100,12 @@ export function App() {
       fileHistoryRef.current = [];
       fileHistoryIndexRef.current = -1;
       setRoot(folder);
+      setTree([]);
       setTabs([]);
       setActiveTabPath(undefined);
       setComparePair(null);
       setTabMenu(undefined);
+      setCsvSearchCell(undefined);
       setSaveState("idle");
       setFileHistory([]);
       setFileHistoryIndex(-1);
@@ -1417,6 +1430,7 @@ export function App() {
           csvHasHeader: true,
           csvDelimiterOverride: undefined,
           externalChange: undefined,
+          dismissedExternalChange: undefined,
           missingOnDisk: undefined,
         });
         const pk = normalizePathKey(tab.node.path);
@@ -1846,6 +1860,7 @@ export function App() {
     setMdHealthOpen(false);
     setGoToLineOpen(false);
     setLightboxImage(null);
+    setCsvSearchCell(undefined);
     if (zenModeRef.current) {
       zenModeRef.current = false;
       setZenMode(false);
@@ -1926,6 +1941,7 @@ export function App() {
                   activeSheet: activeSheetName,
                 },
                 externalChange: undefined,
+                dismissedExternalChange: undefined,
                 missingOnDisk: undefined,
               };
             });
@@ -1945,6 +1961,7 @@ export function App() {
             savedEncoding: targetEncoding,
             byteSize: estimateUtf8Bytes(snapshot),
             externalChange: undefined,
+            dismissedExternalChange: undefined,
             missingOnDisk: undefined,
           }));
           if (wasMissingOnDisk) void rescan(currentRoot);
@@ -2100,6 +2117,11 @@ export function App() {
       if (target === zenModeRef.current) return;
       zenModeRef.current = target;
       setZenMode(target);
+      if (target) {
+        setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
+      }
       void setDesktopFullscreen(target);
       showToolFeedback(
         t(target ? "已进入专注模式（按 F11 或 Esc 退出）" : "已退出专注模式"),
@@ -2298,6 +2320,7 @@ export function App() {
             window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
           }
           setActiveTabPath(nextTab.node.path);
+          setCsvSearchCell(undefined);
         }
         return;
       }
@@ -2311,7 +2334,10 @@ export function App() {
           return;
         }
         event.preventDefault();
-        setSidebarVisible((v) => !v);
+        setSidebarVisible((v) => {
+          if (v) setMenuOpen(false);
+          return !v;
+        });
         return;
       }
 
@@ -2385,11 +2411,23 @@ export function App() {
         if (selectedText && selectedText.includes("\n")) {
           const selRange = getCurrentEditorSelectionRange();
           if (selRange) {
+            const latestContent =
+              tabsRef.current.find((tab) => samePath(tab.node.path, current.path))?.content ?? "";
+            findSelectionExpectedContentRef.current = latestContent;
             setFindSelectionRange(selRange);
             setFindInSelection(true);
+          } else {
+            findSelectionExpectedContentRef.current = null;
+            setFindInSelection(false);
+            setFindSelectionRange(null);
           }
-        } else if (selectedText && selectedText.length <= 120) {
-          setFindQuery(selectedText);
+        } else {
+          findSelectionExpectedContentRef.current = null;
+          setFindInSelection(false);
+          setFindSelectionRange(null);
+          if (selectedText && selectedText.length <= 120) {
+            setFindQuery(selectedText);
+          }
         }
         if (current.extension === "md" && viewMode === "preview" && !isComparingActive) {
           updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
@@ -2712,7 +2750,27 @@ export function App() {
           setErrorMessage(t("请先保存或放弃当前文件的更改，再重命名。"));
           return;
         }
-        const nextPath = await renameWorkspaceEntry(root, oldPath, name);
+        const affectedPaths = tabsRef.current
+          .filter((tab) => isSameOrDescendantPath(oldPath, tab.node.path, isDir))
+          .map((tab) => tab.node.path);
+        for (const p of affectedPaths) {
+          savingPathsRef.current.add(p);
+          recentSelfSavesRef.current.set(normalizePathKey(p), Date.now());
+        }
+        let nextPath: string;
+        try {
+          nextPath = await renameWorkspaceEntry(root, oldPath, name);
+          const nowTs = Date.now();
+          for (const p of affectedPaths) {
+            recentSelfSavesRef.current.set(normalizePathKey(p), nowTs);
+            const moved = rewriteMovedPath(p, oldPath, nextPath, isDir);
+            recentSelfSavesRef.current.set(normalizePathKey(moved), nowTs);
+          }
+        } finally {
+          for (const p of affectedPaths) {
+            savingPathsRef.current.delete(p);
+          }
+        }
         const rewriteNode = (node: FileNode): FileNode => {
           if (!isSameOrDescendantPath(oldPath, node.path, isDir)) return node;
           const updatedPath = rewriteMovedPath(node.path, oldPath, nextPath, isDir);
@@ -2721,9 +2779,32 @@ export function App() {
           return { ...node, path: updatedPath, name: updatedName, extension: updatedExt };
         };
 
-        const renamedTabs = tabsRef.current.map((tab) => ({ ...tab, node: rewriteNode(tab.node) }));
+        const renamedTabs = tabsRef.current.map((tab) =>
+          isSameOrDescendantPath(oldPath, tab.node.path, isDir)
+            ? {
+                ...tab,
+                node: rewriteNode(tab.node),
+                externalChange: undefined,
+                dismissedExternalChange: undefined,
+                missingOnDisk: undefined,
+              }
+            : tab,
+        );
         tabsRef.current = renamedTabs;
         setTabs(renamedTabs);
+        if (isDir) {
+          setExpanded((prev) => {
+            const next = new Set<string>();
+            for (const dir of prev) {
+              next.add(
+                isSameOrDescendantPath(oldPath, dir, true)
+                  ? rewriteMovedPath(dir, oldPath, nextPath, true)
+                  : dir,
+              );
+            }
+            return next;
+          });
+        }
         if (activeTabPath && isSameOrDescendantPath(oldPath, activeTabPath, isDir)) {
           setActiveTabPath(rewriteMovedPath(activeTabPath, oldPath, nextPath, isDir));
         }
@@ -2944,6 +3025,7 @@ export function App() {
                 savedEncoding: tab.encoding ?? targetEncoding,
                 byteSize: estimateUtf8Bytes(replaced.content),
                 externalChange: undefined,
+                dismissedExternalChange: undefined,
               }));
             }
           }
@@ -3027,11 +3109,54 @@ export function App() {
     setFindSelectionRange(null);
   }, [current?.path]);
 
+  const isEditableSourceView = Boolean(
+    current &&
+      !isComparingActive &&
+      ((current.extension === "md" && viewMode !== "preview") ||
+        (current.extension === "json" && jsonViewMode === "code") ||
+        (current.extension === "csv" && csvViewMode === "text") ||
+        (current.extension === "text" && activeTab?.textViewMode !== "analyze")),
+  );
+
   useEffect(() => {
     if (!findBarOpen) {
+      findSelectionExpectedContentRef.current = null;
       setFindBarReplaceOpen(false);
+      setFindInSelection(false);
+      setFindSelectionRange(null);
     }
   }, [findBarOpen]);
+
+  useEffect(() => {
+    if (!findBarReplaceOpen) {
+      findSelectionExpectedContentRef.current = null;
+      setFindInSelection(false);
+      setFindSelectionRange(null);
+    }
+  }, [findBarReplaceOpen]);
+
+  useEffect(() => {
+    if (!isEditableSourceView && findInSelection) {
+      findSelectionExpectedContentRef.current = null;
+      setFindInSelection(false);
+      setFindSelectionRange(null);
+    }
+  }, [findInSelection, isEditableSourceView]);
+
+  useEffect(() => {
+    if (!findInSelection) {
+      findSelectionExpectedContentRef.current = null;
+      return;
+    }
+    if (
+      findSelectionExpectedContentRef.current !== null &&
+      content !== findSelectionExpectedContentRef.current
+    ) {
+      findSelectionExpectedContentRef.current = null;
+      setFindInSelection(false);
+      setFindSelectionRange(null);
+    }
+  }, [content, findInSelection]);
 
   useEffect(() => {
     if (!findBarOpen || !isMarkdownPreviewOnly) {
@@ -3166,7 +3291,7 @@ export function App() {
   }, [activeFileMatchCount, findActiveIndex]);
 
   const focusMatchInEditor = useCallback(
-    (match: TextMatch, moveFocusToEditor = false) => {
+    (match: TextMatch, moveFocusToEditor = false, scrollOnly = false) => {
       if (!current) return;
       if (current.extension === "csv" && csvViewMode === "table") {
         const { rowIndex, colIndex } = mapCsvOffsetToCell(
@@ -3208,6 +3333,8 @@ export function App() {
               if (moveFocusToEditor) api?.setFocusedCell(displayedIdx, key);
             }
           });
+        } else {
+          setCsvSearchCell(undefined);
         }
         return;
       }
@@ -3219,6 +3346,12 @@ export function App() {
         const maxLen = view.state.doc.length;
         const safeFrom = Math.max(0, Math.min(lfFrom, maxLen));
         const safeTo = Math.max(safeFrom, Math.min(lfTo, maxLen));
+        if (scrollOnly) {
+          view.dispatch({
+            effects: EditorView.scrollIntoView(safeFrom, { y: "center" }),
+          });
+          return;
+        }
         view.dispatch({
           selection: { anchor: safeFrom, head: safeTo },
           scrollIntoView: true,
@@ -3245,14 +3378,16 @@ export function App() {
       const editor = textareaRef.current;
       if (!editor) return;
       requestAnimationFrame(() => {
-        editor.setSelectionRange(lfFrom, lfTo);
+        if (!scrollOnly) {
+          editor.setSelectionRange(lfFrom, lfTo);
+        }
         const linePx = prefs.appearance.fontSize * prefs.appearance.lineHeight;
         const targetScrollTop = Math.max(
           0,
           (match.line - 1) * linePx - editor.clientHeight * 0.36,
         );
         editor.scrollTop = targetScrollTop;
-        if (moveFocusToEditor) editor.focus();
+        if (!scrollOnly && moveFocusToEditor) editor.focus();
       });
     },
     [
@@ -3296,12 +3431,16 @@ export function App() {
       return;
     }
     pendingFindResetIdxRef.current = null;
-    if (!findBarOpen || isMarkdownPreviewOnly || isComparingActive || matches.length === 0) return;
-    if (findInSelection) return;
+    if (!findBarOpen || isMarkdownPreviewOnly || isComparingActive || matches.length === 0) {
+      if (findBarOpen && matches.length === 0) {
+        setCsvSearchCell(undefined);
+      }
+      return;
+    }
     const clampedIdx = Math.max(0, Math.min(activeIndex, matches.length - 1));
     const match = matches[clampedIdx];
     if (match) {
-      focusFn(match, false);
+      focusFn(match, false, findInSelection);
     }
   }, [
     csvViewMode,
@@ -3366,6 +3505,7 @@ export function App() {
             }
           : null;
       if (nextSelectionRange) {
+        findSelectionExpectedContentRef.current = nextContent;
         setFindSelectionRange(nextSelectionRange);
       }
       const searchAfterOffset = target.end + delta;
@@ -3411,6 +3551,14 @@ export function App() {
 
   const handleReplaceAll = useCallback(() => {
     if (isComparingActive || !current || fileFindResult.error) return;
+    if (isMarkdownPreviewOnly) {
+      updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
+      return;
+    }
+    if (current.extension === "text" && activeTab?.textViewMode === "analyze") {
+      updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
+      return;
+    }
     const opts = { caseSensitive: findCaseSensitive, regex: findRegex, wholeWord: findWholeWord };
     const result =
       findInSelection && findSelectionRange
@@ -3424,12 +3572,14 @@ export function App() {
           )
         : replaceAllInText(content, findQuery, replaceQuery, opts);
     if (result.error || result.count === 0) return;
+    findSelectionExpectedContentRef.current = null;
     setActiveContent(result.content);
     setFindActiveIndex(0);
     setFindInSelection(false);
     setFindSelectionRange(null);
     showToolFeedback(t("已替换 {count} 处", { count: result.count }), "success");
   }, [
+    activeTab?.textViewMode,
     content,
     current,
     fileFindResult.error,
@@ -3563,6 +3713,7 @@ export function App() {
         };
         attemptCsvFocus(12);
       } else {
+        setCsvSearchCell(undefined);
         showToolFeedback(
           t(rowIndex < 0 ? "命中表头，已保留搜索结果" : "未能定位到对应单元格"),
         );
@@ -4014,6 +4165,7 @@ export function App() {
         savedEncoding: tab.encoding ?? targetEncoding,
         byteSize: estimateUtf8Bytes(nextContent),
         externalChange: undefined,
+        dismissedExternalChange: undefined,
         missingOnDisk: undefined,
       }));
       setWorkspaceChangeTick((v) => v + 1);
@@ -4181,6 +4333,7 @@ export function App() {
             <Sidebar
               workspaceName={isSandboxWorkspace ? t("示例沙盒") : baseName(root)}
               width={prefs.sidebarWidth}
+              visible={sidebarVisible && !zenMode}
               nodes={sidebarTree}
               favoriteNodes={workspaceFavoriteNodes}
               expanded={expanded}
@@ -4420,6 +4573,7 @@ export function App() {
                               activeSheet: targetSheet.name,
                             },
                             externalChange: undefined,
+                            dismissedExternalChange: undefined,
                             missingOnDisk: undefined,
                           }));
                           showToolFeedback(t("文件已在外部更新，已自动刷新"), "success", "hot-reload");
@@ -4441,6 +4595,7 @@ export function App() {
                         : {}),
                       byteSize: estimateUtf8Bytes(change.diskContent),
                       externalChange: undefined,
+                      dismissedExternalChange: undefined,
                       missingOnDisk: undefined,
                     }));
                     showToolFeedback(t("文件已在外部更新，已自动刷新"), "success", "hot-reload");
@@ -4450,6 +4605,7 @@ export function App() {
                       ...item,
                       missingOnDisk:
                         item.externalChange?.kind === "deleted" ? true : item.missingOnDisk,
+                      dismissedExternalChange: item.externalChange ?? item.dismissedExternalChange,
                       externalChange: undefined,
                     }));
                   }}
@@ -4533,11 +4689,13 @@ export function App() {
                     onToggleWholeWord={() => setFindWholeWord((v) => !v)}
                     onToggleInSelection={() => {
                       if (findInSelection) {
+                        findSelectionExpectedContentRef.current = null;
                         setFindInSelection(false);
                         setFindSelectionRange(null);
                       } else {
                         const range = getCurrentEditorSelectionRange();
                         if (range) {
+                          findSelectionExpectedContentRef.current = content;
                           setFindSelectionRange(range);
                           setFindInSelection(true);
                         }
@@ -4744,6 +4902,7 @@ export function App() {
                       xlsxSheets={activeTab?.xlsxWorkbook?.sheets.map((s) => s.name)}
                       activeXlsxSheet={activeTab?.xlsxWorkbook?.activeSheet}
                       onSelectXlsxSheet={(nextSheetName) => {
+                        setCsvSearchCell(undefined);
                         updateActiveTab((tab) => {
                           if (!tab.xlsxWorkbook || tab.xlsxWorkbook.activeSheet === nextSheetName) {
                             return tab;
@@ -4766,6 +4925,7 @@ export function App() {
                         });
                       }}
                       onAddXlsxSheet={() => {
+                        setCsvSearchCell(undefined);
                         const currentTab = tabsRef.current.find((tab) =>
                           samePath(tab.node.path, activeTabPathRef.current),
                         );
@@ -4828,6 +4988,7 @@ export function App() {
                         showToolFeedback(t("已重命名工作表：{name}", { name: clean }), "success");
                       }}
                       onDuplicateXlsxSheet={(sourceName) => {
+                        setCsvSearchCell(undefined);
                         const currentTab = tabsRef.current.find((tab) =>
                           samePath(tab.node.path, activeTabPathRef.current),
                         );
@@ -4858,6 +5019,7 @@ export function App() {
                         showToolFeedback(t("已复制工作表：{name}", { name: dupName }), "success");
                       }}
                       onDeleteXlsxSheet={(targetName) => {
+                        setCsvSearchCell(undefined);
                         const currentTab = tabsRef.current.find((tab) =>
                           samePath(tab.node.path, activeTabPathRef.current),
                         );
@@ -5056,6 +5218,7 @@ export function App() {
                 saveState={saveState}
                 autoSaveEnabled={prefs.textTypes.autoSave}
                 contentZoom={prefs.contentZoom}
+                zenMode={zenMode}
                 showQuickControls={!sidebarVisible}
                 themePreference={prefs.appearance.theme}
                 locale={prefs.locale}

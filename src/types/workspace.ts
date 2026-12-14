@@ -60,7 +60,7 @@ export interface WorkspaceChangeEvent {
 }
 
 export type ExternalChangeState =
-  | { kind: "modified"; diskContent: string; diskEncoding?: FileEncoding }
+  | { kind: "modified"; diskContent: string; diskEncoding?: FileEncoding; xlsxSignature?: string }
   | { kind: "deleted" };
 
 export interface XlsxWorkbookSheet {
@@ -91,6 +91,7 @@ export interface OpenTab {
   csvDelimiterOverride?: string;
   pinned?: boolean;
   externalChange?: ExternalChangeState;
+  dismissedExternalChange?: ExternalChangeState;
   missingOnDisk?: boolean;
 }
 

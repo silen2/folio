@@ -114,8 +114,11 @@ export function JavaCodegenModal({
   const handleExportFile = async (bindAsSchema = false) => {
     if (!generated.ok) return;
     const baseStem = (fileName ?? rootClassName ?? "model").replace(/\.[^.]+$/, "");
+    const emittedJavaClass =
+      generated.code.match(/^\s*public\s+(?:class|record)\s+([A-Za-z_$][A-Za-z0-9_$]*)/m)?.[1] ??
+      (rootClassName || "RootDto");
     const extMap: Record<CodegenTarget, { ext: string; name: string; defaultName: string }> = {
-      java: { ext: "java", name: "Java", defaultName: `${rootClassName || "RootDto"}.java` },
+      java: { ext: "java", name: "Java", defaultName: `${emittedJavaClass}.java` },
       schema: { ext: "json", name: "JSON Schema", defaultName: `${baseStem}.schema.json` },
       gdscript: { ext: "gd", name: "GDScript", defaultName: `${baseStem}.gd` },
       typescript: { ext: "ts", name: "TypeScript", defaultName: `${baseStem}.ts` },

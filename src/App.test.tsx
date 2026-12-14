@@ -1076,4 +1076,322 @@ describe("App end-to-end workspace flows", () => {
       searchSpy.mockRestore();
     }
   });
+
+  it("verifies Round-12 App/Watcher fixes #1, #3, #4, #7, #8: findInSelection reset, ASCII GB18030 equivalence, dismissed banner persistence, CSV highlight clear & workspace switch reset", async () => {
+    // 1. #1: Multi-line Ctrl+H sets findInSelection=true; pressing Ctrl+F resets it so whole-file matches are found
+    window.history.pushState({}, "", "/?demo=1&open=1");
+    const { unmount } = render(<App />);
+    const editorEl = await screen.findByLabelText("文件编辑器");
+    setEditorValue(editorEl, "alpha line1\nalpha line2\nalpha line3");
+    // Select first two lines (0..23) and press Ctrl+H -> enables inSelection
+    setEditorSelection(editorEl, 0, 23);
+    fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+    const replaceRegion = await screen.findByRole("search", { name: "文件内搜索" });
+    fireEvent.change(within(replaceRegion).getByPlaceholderText("查找…"), {
+      target: { value: "alpha" },
+    });
+    await waitFor(() => {
+      expect(within(replaceRegion).getByText("1 / 2")).toBeInTheDocument();
+    });
+    // Now press Ctrl+F -> must reset findInSelection so all 3 occurrences across the file match
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    await waitFor(() => {
+      expect(within(replaceRegion).getByText("1 / 3")).toBeInTheDocument();
+    });
+
+    // #7: Clearing CSV Find matches (0 / 0) clears stale .csv-search-hit highlight
+    fireEvent.click(screen.getByRole("button", { name: "data" }));
+    fireEvent.click(screen.getByRole("button", { name: "metrics.csv" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "metrics.csv" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const csvFindRegion = await screen.findByRole("search", { name: "文件内搜索" });
+    const csvFindInput = within(csvFindRegion).getByPlaceholderText("查找…");
+    fireEvent.change(csvFindInput, { target: { value: "not_in_csv_xyz_999" } });
+    await waitFor(() => {
+      expect(document.querySelector(".csv-search-hit")).toBeNull();
+    });
+    unmount();
+
+    // 2. #3, #4, #8: Desktop watcher tests (ASCII GB18030 equivalence, dismissed external banner stays dismissed, workspace switch clears stale tree)
+    let diskContent = "hello ascii";
+    let diskDeleted = false;
+    const mockWin = {
+      isMaximized: vi.fn().mockResolvedValue(false),
+      isAlwaysOnTop: vi.fn().mockResolvedValue(false),
+      onResized: vi.fn().mockResolvedValue(() => {}),
+      onCloseRequested: vi.fn().mockResolvedValue(() => {}),
+      onDragDropEvent: vi.fn().mockResolvedValue(() => {}),
+      setTitle: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    let resolveSecondScan: ((nodes: never[]) => void) | null = null;
+    const runtimeSpy = vi.spyOn(desktop, "isDesktopRuntime").mockReturnValue(true);
+    const nativeSpy = vi.spyOn(desktop, "hasNativeTauriInvoke").mockReturnValue(true);
+    const winSpy = vi.spyOn(desktop, "currentDesktopWindow").mockReturnValue(mockWin as never);
+    const startupSpy = vi.spyOn(desktop, "getStartupFile").mockResolvedValue(null);
+    const filterSpy = vi.spyOn(desktop, "filterExistingDirectories").mockResolvedValue([]);
+    const watchSpy = vi.spyOn(desktop, "watchWorkspace").mockResolvedValue(undefined);
+    const unwatchSpy = vi.spyOn(desktop, "unwatchWorkspace").mockResolvedValue(undefined);
+    const listenSpy = vi.spyOn(desktop, "onWorkspaceChanged").mockResolvedValue(() => {});
+    const chooseSpy = vi.spyOn(desktop, "chooseWorkspaceDirectory").mockResolvedValue("D:\\ws2");
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockImplementation(async (dir) => {
+      if (dir === "D:\\ws2") {
+        return new Promise((resolve) => {
+          resolveSecondScan = resolve as (nodes: never[]) => void;
+        });
+      }
+      return [{ name: "note.txt", path: "D:\\ws\\note.txt", is_dir: false, extension: "text" }];
+    });
+    const readEncSpy = vi.spyOn(desktop, "readTextFileWithEncoding").mockImplementation(async () => {
+      if (diskDeleted) throw new Error("ENOENT: no such file");
+      return { content: diskContent, encoding: "utf-8", byteSize: diskContent.length };
+    });
+    const writeEncSpy = vi.spyOn(desktop, "writeWorkspaceTextFile").mockResolvedValue(undefined);
+
+    let fakeNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
+    try {
+      window.history.pushState({}, "", "/?workspace=D%3A%5Cws&file=D%3A%5Cws%5Cnote.txt");
+      render(<App />);
+      const txtEditor = await screen.findByLabelText("文件编辑器");
+      await waitFor(() => expect(getEditorValue(txtEditor)).toBe("hello ascii"));
+
+      // #3: Switch encoding to GB18030 and save -> watcher focus poll reading ASCII as utf-8 must NOT revert to UTF-8 or show reload toast
+      fireEvent.click(screen.getByRole("button", { name: "文件编码" }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /GB18030/ }));
+      fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+      await waitFor(() => expect(writeEncSpy).toHaveBeenCalledTimes(1));
+
+      fakeNow += 3000; // advance past recentSelfSaves debounce
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(readEncSpy.mock.calls.length).toBeGreaterThanOrEqual(2));
+      expect(screen.getByRole("button", { name: "文件编码" })).toHaveTextContent("GB18030");
+      expect(screen.queryByText("文件已在外部更新，已自动刷新")).not.toBeInTheDocument();
+
+      // #4a: Dirty tab + external modification -> dismiss ("保留当前") -> subsequent focus with same diskContent must NOT re-open banner
+      setEditorValue(txtEditor, "local unsaved edit");
+      diskContent = "external v1";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在外部被修改/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "保留当前" }));
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+      });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+
+      // New external change (external v2) SHOULD alert again!
+      diskContent = "external v2";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在外部被修改/)).toBeInTheDocument();
+
+      // #4b: External deletion -> dismiss ("保留内容") -> subsequent focus must NOT re-open deleted banner
+      diskDeleted = true;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "保留内容" }));
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在磁盘上被删除或移动/)).not.toBeInTheDocument();
+      });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(screen.queryByText(/此文件已在磁盘上被删除或移动/)).not.toBeInTheDocument();
+
+      // Save dirty tab clean so switching workspace proceeds immediately without dirty confirm
+      fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+      await waitFor(() => expect(writeEncSpy).toHaveBeenCalledTimes(2));
+
+      // #8: Switching workspace immediately clears stale tree before new workspace scan finishes
+      expect(screen.getByRole("button", { name: "note.txt" })).toBeInTheDocument();
+      fireEvent.click(screen.getByLabelText("主菜单"));
+      fireEvent.click(screen.getByRole("menuitem", { name: "打开文件夹…" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "note.txt" })).not.toBeInTheDocument();
+      });
+      if (resolveSecondScan) {
+        (resolveSecondScan as (nodes: never[]) => void)([]);
+      }
+    } finally {
+      nowSpy.mockRestore();
+      runtimeSpy.mockRestore();
+      nativeSpy.mockRestore();
+      winSpy.mockRestore();
+      startupSpy.mockRestore();
+      filterSpy.mockRestore();
+      watchSpy.mockRestore();
+      unwatchSpy.mockRestore();
+      listenSpy.mockRestore();
+      chooseSpy.mockRestore();
+      scanSpy.mockRestore();
+      readEncSpy.mockRestore();
+      writeEncSpy.mockRestore();
+    }
+  });
+
+  it("verifies Round-13 App/Watcher fixes #8, #9, #10, #12, P2 #10, #12, #14: selection edit invalidation, preview reset, concurrent watcher ordering, rename self-save, recreate missingOnDisk & Zen Mode menus", async () => {
+    // 1. #8, #9, P2 #12, P2 #14: findInSelection invalidated on edit & preview switch; Zen Mode closes MainMenu; CSV header hit clears highlight
+    window.history.pushState({}, "", "/?demo=1&open=1");
+    const { unmount } = render(<App />);
+    const editorEl = await screen.findByLabelText("文件编辑器");
+    setEditorValue(editorEl, "alpha line1\nalpha line2\nalpha line3");
+    setEditorSelection(editorEl, 0, 23);
+    fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+    const replaceRegion = await screen.findByRole("search", { name: "文件内搜索" });
+    fireEvent.change(within(replaceRegion).getByPlaceholderText("查找…"), {
+      target: { value: "alpha" },
+    });
+    await waitFor(() => {
+      expect(within(replaceRegion).getByText("1 / 2")).toBeInTheDocument();
+    });
+    // #8: External edit invalidates findInSelection so all 3 matches are now shown (no stale selection range)
+    setEditorValue(editorEl, "PREFIX alpha line1\nalpha line2\nalpha line3");
+    await waitFor(() => {
+      expect(within(replaceRegion).getByText("1 / 3")).toBeInTheDocument();
+    });
+
+    // #9: Switching to Preview clears findInSelection
+    setEditorSelection(editorEl, 0, 25);
+    fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+    await waitFor(() => {
+      expect(within(replaceRegion).getByText("1 / 2")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "阅读" }));
+    await waitFor(() => {
+      expect(within(replaceRegion).queryByText("1 / 2")).not.toBeInTheDocument();
+    });
+
+    // P2 #12: Opening MainMenu then pressing F11 (Zen Mode) closes MainMenu immediately
+    fireEvent.click(screen.getByLabelText("主菜单"));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "F11" });
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+    fireEvent.keyDown(window, { key: "F11" });
+    unmount();
+
+    // 2. #10 & P2 #10: Out-of-order concurrent watcher reads cannot revert V2 -> V1, and recreate clears missingOnDisk
+    let readCallIdx = 0;
+    let resolveSlowV1: ((res: { content: string; encoding: "utf-8" }) => void) | null = null;
+    let diskContent = "initial";
+    let diskDeleted = false;
+    const mockWin = {
+      isMaximized: vi.fn().mockResolvedValue(false),
+      isAlwaysOnTop: vi.fn().mockResolvedValue(false),
+      onResized: vi.fn().mockResolvedValue(() => {}),
+      onCloseRequested: vi.fn().mockResolvedValue(() => {}),
+      onDragDropEvent: vi.fn().mockResolvedValue(() => {}),
+      setTitle: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    const runtimeSpy = vi.spyOn(desktop, "isDesktopRuntime").mockReturnValue(true);
+    const nativeSpy = vi.spyOn(desktop, "hasNativeTauriInvoke").mockReturnValue(true);
+    const winSpy = vi.spyOn(desktop, "currentDesktopWindow").mockReturnValue(mockWin as never);
+    const startupSpy = vi.spyOn(desktop, "getStartupFile").mockResolvedValue(null);
+    const filterSpy = vi.spyOn(desktop, "filterExistingDirectories").mockResolvedValue([]);
+    const watchSpy = vi.spyOn(desktop, "watchWorkspace").mockResolvedValue(undefined);
+    const unwatchSpy = vi.spyOn(desktop, "unwatchWorkspace").mockResolvedValue(undefined);
+    const listenSpy = vi.spyOn(desktop, "onWorkspaceChanged").mockResolvedValue(() => {});
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockResolvedValue([
+      { name: "race.txt", path: "D:\\ws\\race.txt", is_dir: false, extension: "text" },
+    ]);
+    const readEncSpy = vi.spyOn(desktop, "readTextFileWithEncoding").mockImplementation(async () => {
+      readCallIdx += 1;
+      if (diskDeleted) throw new Error("ENOENT: no such file");
+      // Call 1 = initial open; Call 2 = slow V1 read; Call 3 = fast V2 read
+      if (readCallIdx === 2) {
+        return new Promise((resolve) => {
+          resolveSlowV1 = resolve as (res: { content: string; encoding: "utf-8" }) => void;
+        });
+      }
+      return { content: diskContent, encoding: "utf-8" as const, byteSize: diskContent.length };
+    });
+
+    try {
+      window.history.pushState({}, "", "/?workspace=D%3A%5Cws&file=D%3A%5Cws%5Crace.txt");
+      render(<App />);
+      const txtEditor = await screen.findByLabelText("文件编辑器");
+      await waitFor(() => expect(getEditorValue(txtEditor)).toBe("initial"));
+
+      // Trigger first watcher refresh (slow V1) then immediately second refresh (fast V2)
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(resolveSlowV1).not.toBeNull());
+      diskContent = "fresh V2";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(getEditorValue(txtEditor)).toBe("fresh V2"));
+
+      // Now stale slow V1 resolves late -> must NOT overwrite fresh V2!
+      await act(async () => {
+        (resolveSlowV1 as unknown as (res: { content: string; encoding: "utf-8"; byteSize: number }) => void)?.({
+          content: "stale V1",
+          encoding: "utf-8",
+          byteSize: 8,
+        });
+        await Promise.resolve();
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(getEditorValue(txtEditor)).toBe("fresh V2");
+
+      // P2 #10: Make dirty -> delete -> dismiss -> recreate & modify -> delete again MUST alert again!
+      setEditorValue(txtEditor, "local dirty");
+      diskDeleted = true;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "保留内容" }));
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在磁盘上被删除或移动/)).not.toBeInTheDocument();
+      });
+      // File recreated on disk -> watcher reads successfully & clears missingOnDisk
+      diskDeleted = false;
+      diskContent = "recreated on disk";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在外部被修改/)).toBeInTheDocument();
+      // Delete a second time -> deleted banner MUST reappear!
+      diskDeleted = true;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+    } finally {
+      runtimeSpy.mockRestore();
+      nativeSpy.mockRestore();
+      winSpy.mockRestore();
+      startupSpy.mockRestore();
+      filterSpy.mockRestore();
+      watchSpy.mockRestore();
+      unwatchSpy.mockRestore();
+      listenSpy.mockRestore();
+      scanSpy.mockRestore();
+      readEncSpy.mockRestore();
+    }
+  });
 });

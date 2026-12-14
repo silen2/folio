@@ -136,9 +136,12 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
     [onError, proxy, t],
   );
 
+  const installingRef = useRef(false);
+
   const installUpdate = useCallback(async () => {
     const update = pendingUpdate.current;
-    if (!update) return;
+    if (!update || installingRef.current) return;
+    installingRef.current = true;
     setStatus("installing");
     setErrorDetail(undefined);
     setDownloadProgress(0);
@@ -176,6 +179,8 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
       setDownloadProgress(undefined);
       setErrorDetail(message);
       onError(message);
+    } finally {
+      installingRef.current = false;
     }
   }, [onError, t]);
 

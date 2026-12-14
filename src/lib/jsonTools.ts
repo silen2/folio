@@ -287,13 +287,20 @@ export function repairDirtyJson(text: string): string {
       continue;
     }
 
-    // Remove trailing comma before } or ]
+    // Remove trailing comma before } or ], preserving invalid lone commas in `{,}` / `[,]` / `[1,,]`
     if (ch === ",") {
       let look = j + 1;
       while (look < p1Len && /\s/.test(pass1[look])) {
         look += 1;
       }
-      if (pass1[look] === "}" || pass1[look] === "]") {
+      const prevNonWs = pass2.trimEnd().slice(-1);
+      if (
+        (pass1[look] === "}" || pass1[look] === "]") &&
+        prevNonWs !== "" &&
+        prevNonWs !== "{" &&
+        prevNonWs !== "[" &&
+        prevNonWs !== ","
+      ) {
         j += 1;
         continue;
       }
@@ -600,7 +607,7 @@ export function jsonPathAtOffset(text: string, offset: number): JsonPathSegment[
    ============================================================================ */
 
 export function detectJsonIndent(text: string): number | string | undefined {
-  if (!text.includes("\n")) return undefined;
+  if (!text.trim().includes("\n")) return undefined;
   const lines = text.split(/\r?\n/);
   for (const line of lines) {
     const match = /^(\t+| +)\S/.exec(line);
@@ -648,7 +655,13 @@ export function setJsonValueAtPath(
 
 export function formatJsonWithDetectedIndent(originalText: string, data: unknown): string {
   const indent = detectJsonIndent(originalText);
-  return stringifyJsonLossless(data, indent);
+  const eol = originalText.includes("\r\n") ? "\r\n" : "\n";
+  const trailingEol = /\r?\n$/.test(originalText) ? eol : "";
+  let formatted = stringifyJsonLossless(data, indent);
+  if (eol === "\r\n") {
+    formatted = formatted.replace(/\n/g, "\r\n");
+  }
+  return `${formatted}${trailingEol}`;
 }
 
 export interface JsonContainerSummaryChip {
@@ -1167,7 +1180,7 @@ function smartIncrementObjectIds(
       if (maxVal < Number.MAX_SAFE_INTEGER) {
         cloned[key] = maxVal + 1;
       }
-    } else if (typeof val === "string" && !isRawBigIntSentinel(val) && /\d+$/.test(val)) {
+    } else if (typeof val === "string" && !isRawBigIntSentinel(val) && val.trim().length > 0) {
       const existing = new Set<string>([val]);
       for (const sib of siblingObjects) {
         if (typeof sib[key] === "string" && !isRawBigIntSentinel(sib[key])) {
@@ -1250,6 +1263,7 @@ export function renameJsonKeyAtPath(
   oldKey: string,
   newKey: string,
 ): { nextRoot: unknown; error?: string } {
+  if (newKey === oldKey) return { nextRoot: root };
   const trimmed = newKey.trim();
   if (!trimmed) return { nextRoot: root, error: "empty" };
   if (trimmed === oldKey) return { nextRoot: root };

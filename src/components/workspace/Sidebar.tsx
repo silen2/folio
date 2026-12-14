@@ -31,6 +31,7 @@ import { FileTree } from "./FileTree";
 export interface SidebarProps {
   workspaceName: string;
   width: number;
+  visible?: boolean;
   nodes: FileNode[];
   favoriteNodes?: FileNode[];
   expanded: Set<string>;
@@ -79,6 +80,7 @@ const THEME_BUTTONS: { id: ThemePreference; label: string; icon: typeof Sun }[] 
 export function Sidebar({
   workspaceName,
   width,
+  visible = true,
   nodes,
   favoriteNodes = [],
   expanded,
@@ -113,6 +115,12 @@ export function Sidebar({
   const [favoritesExpanded, setFavoritesExpanded] = useState(true);
   const filterRef = useRef<HTMLDivElement>(null);
   const filterBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!visible) {
+      setFiltersOpen(false);
+    }
+  }, [visible]);
 
   useEffect(() => {
     if (!filtersOpen) return;

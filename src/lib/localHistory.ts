@@ -73,6 +73,13 @@ function openHistoryDb(): Promise<IDBDatabase> {
   return cachedDbPromise;
 }
 
+let snapshotSeq = 0;
+
+function compareSnapshotsDesc(a: LocalHistoryEntry, b: LocalHistoryEntry): number {
+  if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+  return b.id.localeCompare(a.id);
+}
+
 async function listFromIdb(fileKey: string): Promise<LocalHistoryEntry[]> {
   const db = await openHistoryDb();
   return new Promise((resolve, reject) => {
@@ -81,7 +88,7 @@ async function listFromIdb(fileKey: string): Promise<LocalHistoryEntry[]> {
     const req = index.getAll(fileKey);
     req.onsuccess = () => {
       const rows = (req.result as LocalHistoryEntry[] | undefined) ?? [];
-      rows.sort((a, b) => b.createdAt - a.createdAt);
+      rows.sort(compareSnapshotsDesc);
       resolve(rows);
     };
     req.onerror = () => reject(req.error ?? new Error("Failed to read snapshots"));
@@ -95,7 +102,7 @@ function mergeSnapshots(
 ): LocalHistoryEntry[] {
   if (fallback.length === 0) return primary;
   if (primary.length === 0) {
-    return [...fallback].sort((a, b) => b.createdAt - a.createdAt);
+    return [...fallback].sort(compareSnapshotsDesc);
   }
   const byId = new Map<string, LocalHistoryEntry>();
   for (const item of primary) byId.set(item.id, item);
@@ -103,7 +110,7 @@ function mergeSnapshots(
     if (!byId.has(item.id)) byId.set(item.id, item);
   }
   return [...byId.values()]
-    .sort((a, b) => b.createdAt - a.createdAt)
+    .sort(compareSnapshotsDesc)
     .slice(0, MAX_SNAPSHOTS_PER_FILE);
 }
 
@@ -119,7 +126,7 @@ export async function listLocalSnapshots(filePath: string): Promise<LocalHistory
       // Fall back cleanly to in-memory store
     }
   }
-  return [...memRows].sort((a, b) => b.createdAt - a.createdAt);
+  return [...memRows].sort(compareSnapshotsDesc);
 }
 
 export async function recordLocalSnapshot(
@@ -137,11 +144,14 @@ export async function recordLocalSnapshot(
     return existing[0];
   }
 
+  const now = Date.now();
+  snapshotSeq = (snapshotSeq + 1) % 1_000_000;
+  const seqPad = String(snapshotSeq).padStart(6, "0");
   const entry: LocalHistoryEntry = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    id: `${now}-${seqPad}-${Math.random().toString(36).slice(2, 8)}`,
     fileKey,
     filePath,
-    createdAt: Date.now(),
+    createdAt: now,
     reason,
     byteSize,
     content,
@@ -150,11 +160,11 @@ export async function recordLocalSnapshot(
   if (hasIndexedDb()) {
     try {
       const db = await openHistoryDb();
+      const overflow = existing.slice(MAX_SNAPSHOTS_PER_FILE - 1);
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, "readwrite");
         const store = tx.objectStore(STORE_NAME);
         store.put(entry);
-        const overflow = existing.slice(MAX_SNAPSHOTS_PER_FILE - 1);
         for (const stale of overflow) {
           store.delete(stale.id);
         }
@@ -162,6 +172,13 @@ export async function recordLocalSnapshot(
         tx.onerror = () => reject(tx.error ?? new Error("Failed to store snapshot"));
         tx.onabort = () => reject(tx.error ?? new Error("IndexedDB write transaction aborted"));
       });
+      // Also evict any stale entries from the fallback memoryStore so they cannot leak indefinitely
+      if (overflow.length > 0 && memoryStore.has(fileKey)) {
+        const dropIds = new Set(overflow.map((item) => item.id));
+        const kept = (memoryStore.get(fileKey) ?? []).filter((item) => !dropIds.has(item.id));
+        if (kept.length === 0) memoryStore.delete(fileKey);
+        else memoryStore.set(fileKey, kept);
+      }
       return entry;
     } catch {
       // Fall back cleanly to memory (merged on subsequent listLocalSnapshots reads)

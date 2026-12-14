@@ -2,6 +2,43 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.7 (2026-12-14)
+
+### 🎨 Experience & Polish
+- **Safer Selection-Scoped Search, Zen Mode Cleanup & Mermaid Lightbox Polish**:
+  - Automatically invalidates and resets "Find/Replace in Selection" on external edits, Undo, or switching to non-source views (Markdown Preview, JSON Tree/Table, CSV Grid, Plain-Text Analyze, Compare), and smoothly scrolls matches into view while selection search is active so shifted offsets can never overwrite prose outside the selection.
+  - Entering Zen Mode (`F11`) or collapsing the sidebar (`Ctrl+B`) now closes root-mounted main/context menus cleanly; in-app renames register self-save guards and keep expanded parent folders open so watcher events never flash a false "File Deleted" banner.
+  - Mermaid fullscreen lightbox now renders PNG export errors visibly inside the portal, clears stale export errors on code/theme edits, and closes automatically when code becomes empty or invalid so global shortcuts are never hijacked.
+  - Local History now supports restoring snapshots that differ only by line endings (`CRLF / LF`) with a clear indicator and accessible keyboard deletion; What's New modal translates fallback release headings across all 4 locales.
+
+### 🐛 Bug Fixes
+- **Rust Backend Security, Path Normalization & Release Tooling**:
+  - Refused symlinks in `delete_workspace_entry` and `rename_workspace_entry` so symlink operations never delete or rename targets outside the link; validated `startup_file` extensions and symlinks after `canonicalize()`; added `valid_entry_name` validation to text and binary export commands to block Windows NTFS ADS (`evil.exe:x.txt`) and reserved DOS device names (`NUL.txt`, `CON.png`).
+  - Unified `file://` (including `file://localhost/` and `file://server/share/`), lowercase `\\?\unc\`, UNC, POSIX root, and `..` normalization across `resolveWorkspaceLink`, `resolveWorkspaceAssetPath`, `isPathInsideWorkspace`, and `parentDir`; rewrote `rewriteMovedPath` segment-by-segment so variable-length Unicode case mappings (e.g. `İ`) never mis-slice paths.
+  - Escaped `&&`, `~~`, and invalid `--` inside Rust `.gitignore` bracket classes so Rust `regex` never applies unintended set operations; hardened `scripts/extract-release-notes.mjs` CommonMark fence handling, BOM stripping, and Keep-a-Changelog headings; added `cargo clippy -D warnings` and `npm run docs:build` to CI.
+  - Fixed selection-scoped regex right-boundary (`rangeTo`) clamping, right whole-word checks, empty-selection find/replace parity, and `regex + wholeWord` non-`/u` escape fallbacks; hardened sandbox/demo implicit directory renames, same-ms local history ordering & memory eviction, preference bounds clamping, `Shift+F1..F24` shortcut recording, Quick Open `İ`/emoji highlighting, and unpaired-surrogate UTF-8 byte estimation.
+- **Watcher Concurrency, Lifecycle & Updater Safety**:
+  - Added per-path monotonic read sequence numbers and workspace-root checks in `useWorkspaceWatcher` so out-of-order concurrent reads (OS watcher + window `focus`) can never revert a clean tab from V2 back to stale V1.
+  - Cleared both `missingOnDisk` and dismissed `"deleted"` states when a previously deleted file is recreated on disk so subsequent deletions alert properly; cleared `dismissedExternalChange` on `.xlsx` reload, project-wide replace, Godot external sync, and sandbox reset; fixed CSV header hits leaving stale `.csv-search-hit` highlights and added a synchronous re-entrancy lock to `installUpdate`.
+- **JSON / YAML / Schema / Codegen / Godot Localization**:
+  - Fixed Godot dialogue graph traversal pruning chapter wrappers containing `branches`/`items` and misclassifying choice `id` fields as jump references; enforced `createIfMissing: false` on empty CSV files in `updateCsvLocalizationCell`.
+  - Bounded JSONL `indexJsonSourceLocations` to each line's end so incomplete lines never swallow subsequent records; fixed CRLF and escaped-quote (`\"`) Schema completion spans and merged both `properties` and `patternProperties` in `resolveSchemaAtPath`.
+  - Isolated `JsonTableView` internal row metadata keys (`__rowId`, `__rowKey`, `__key`) from user columns so editing a user `"__key"` field in `dict` mode never renames the outer dictionary key.
+  - Upgraded >64-bit integers to Java `BigInteger` and SQL `NUMERIC`/`DECIMAL(38,0)`, disambiguated case-only Lombok accessor collisions (`foo`/`Foo`), synced `.java` export filenames with disambiguated `public class` names, reserved GDScript built-in methods/constants (`from_dict`/`to_dict`/`PI`/`TAU`/`INF`/`NAN`), and prevented stack overflow on 130k+ element TypeScript arrays.
+  - Fixed trailing-newline single-line `detectJsonIndent`, invalid JSONL handling in `jsonToCsv`, JSONL `minifyEscape`/CRLF preservation, YAML 1.2 Core Schema scalars (`True`/`FALSE`/`NULL`/`0x10`/`0o10`/`+42`/`.5`), space-padded key no-op renames, and 10s worker timeout fallback in `jsonAsync`.
+- **CSV / Excel (.xlsx) / Plain Text / Split Compare**:
+  - Preserved `exactFilterCols` across leftmost column deletions before AG Grid remap, normalized `isNoOp` checks in `CsvEditor` (preventing stuck undo/remap flags on identical column swaps or empty headerless add-column), used monotonic row IDs for overflow 2D pastes, and flushed pending CSV edits on tab switches/reopens.
+  - Made Excel XML attribute parsing quote-aware, recognized multi-section and fractional-second time formats (`m"分"s.0"秒";0`), and looped trim/apostrophe stripping in `sanitizeWorksheetTitle`.
+  - Preserved CRLF and bookmarks on 0-match `splitTextBySeparator` and no-op "Keep Bookmarked Lines", handled Java `.properties` `!` comments and intraword apostrophes (`Bob's Cafe # prod`), supported multiline quoted Rainbow CSV headers, and automatically reset Compare `diffMode` from `"json"` to `"split"` when JSON becomes invalid.
+- **Markdown CommonMark, Tables, Pangu, Mermaid & Export**:
+  - Hardened CommonMark block transitions across all 9 parser loops: deep nested list fence indent stacks & dedent reopening, `> <!--` exit-before-fence evaluation, list & mid-line multiline HTML comments (`- <!--`, dedent termination, `Text <!--\n...\n-->`), wide-list 4-space top-level code, list code to top-level prose/headings, `-     code` & empty `-` indented code, `===` Setext code transitions, and CommonMark §4.7 reference-definition paragraph-interruption guards, `<...>` angle destinations with next-line titles, and nested list/quote continuations.
+  - Fixed `findMarkdownTableAtOffset` col-0 off-by-one targeting the previous row's last column, stopped table body parsing at 4-space indented code, prevented mismatched delimiter rows from swallowing valid tables below, kept `| Col |\n---` as Setext H2, and supported 2-level list tables.
+  - Anchored TOC markers to standalone HTML comment lines so inline code `` `<!-- FOLIO-TOC-START -->` `` never truncates sections; preserved undefined `matrix[i][j]`, advanced past multiline reference definitions during heading extraction, handled empty ATX `## ###`, 4-space Setext continuations, HTML/escaped heading slugs, and avoided TOC double-escaping.
+  - Fixed GFM task toggling for 6-space lazy continuations, 3-level nested blockquote tasks, empty task non-continuations (`>`/`$$`/sublist), newline-split tasks (`-\n  [ ] task`) with linear O(n) ReDoS-free parsing, italic wrapping around `**bold**`, and Enter continuation for `1)`, 1–9 digit limits, and trailing-space-free empty `- [ ]`.
+  - Stopped Pangu bare URLs before CJK punctuation, protected `<...>` destinations with unbalanced `(`, validated full reference link targets, ignored escaped `\[`/`\!`/`\[[` and ref-def `[[...]]` in `markdownKnowledge`, skipped SVG/Mermaid nodes in rich-text copy presets, reset failed `loadMermaid()` promises, passed `class: { htmlLabels }` for `classDiagram` PNG export, checked first child in `rehypeGithubAlerts`, and added error/offset safety to async image paste/drop.
+
+---
+
 ## v0.13.6 (2026-12-14)
 
 ### 🎨 Experience & Polish

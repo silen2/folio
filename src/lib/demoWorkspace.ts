@@ -133,19 +133,43 @@ export function isDemoMode(): boolean {
   return new URLSearchParams(window.location.search).get("demo") === "1";
 }
 
+const MAX_DEMO_SEARCH_RESULTS = 500;
+
+function hasDemoDirOrImplicit(dirPath: string): boolean {
+  if (hasDemoDir(dirPath)) return true;
+  for (const filePath of demoFiles.keys()) {
+    if (isSameOrDescendantPath(dirPath, filePath, true) && !samePath(dirPath, filePath)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateDemoRelativeSegments(path: string): boolean {
+  const norm = path.replaceAll("/", "\\").replace(/\\+$/, "");
+  const normRoot = DEMO_WORKSPACE_ROOT.replaceAll("/", "\\").replace(/\\+$/, "");
+  if (!norm.toLowerCase().startsWith(`${normRoot.toLowerCase()}\\`)) return false;
+  const rel = norm.slice(normRoot.length + 1);
+  if (!rel) return false;
+  return rel.split("\\").every((seg) => isValidDemoEntryName(seg));
+}
+
 export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
   const allowed = new Set(extensions);
   const buildDir = (dirPath: string): FileNode[] => {
     const normDir = dirPath.replace(/[\\/]+$/, "").replaceAll("/", "\\");
     const prefixLower = `${normDir.toLowerCase()}\\`;
-    const childDirs = new Set<string>();
+    const childDirsByKey = new Map<string, string>();
     const files: FileNode[] = [];
 
     for (const d of demoDirs) {
       const normD = d.replaceAll("/", "\\");
       if (normD.toLowerCase().startsWith(prefixLower)) {
         const rest = normD.slice(prefixLower.length);
-        if (rest && !rest.includes("\\")) childDirs.add(normD);
+        if (rest && !rest.includes("\\")) {
+          const key = normD.toLowerCase();
+          if (!childDirsByKey.has(key)) childDirsByKey.set(key, normD);
+        }
       }
     }
 
@@ -155,7 +179,9 @@ export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
       const rest = normF.slice(prefixLower.length);
       if (rest.includes("\\")) {
         const sub = rest.split("\\")[0];
-        childDirs.add(`${normDir}\\${sub}`);
+        const candidate = `${normDir}\\${sub}`;
+        const key = candidate.toLowerCase();
+        if (!childDirsByKey.has(key)) childDirsByKey.set(key, candidate);
         continue;
       }
       const kind = supportedFileKind(normF);
@@ -169,7 +195,7 @@ export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
       }
     }
 
-    const dirNodes: FileNode[] = [...childDirs]
+    const dirNodes: FileNode[] = [...childDirsByKey.values()]
       .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
       .map((path) => ({
         name: path.split("\\").at(-1) ?? path,
@@ -199,12 +225,11 @@ export function demoWriteFile(path: string, content: string): void {
 }
 
 export function demoCreateEntry(path: string, isDir: boolean): void {
-  const normalized = path.replaceAll("/", "\\");
-  const entryName = normalized.split("\\").at(-1) ?? "";
-  if (!isValidDemoEntryName(entryName)) {
+  const normalized = path.replaceAll("/", "\\").replace(/\\+$/, "");
+  if (!validateDemoRelativeSegments(normalized)) {
     throw new Error("The name must not contain a path or invalid characters.");
   }
-  if (findDemoFileKey(normalized) !== undefined || hasDemoDir(normalized)) {
+  if (findDemoFileKey(normalized) !== undefined || hasDemoDirOrImplicit(normalized)) {
     throw new Error("A file or folder with this name already exists.");
   }
   if (isDir) {
@@ -221,16 +246,17 @@ export function demoRenameEntry(path: string, newName: string): string {
   if (!isValidDemoEntryName(newName)) {
     throw new Error("The new name must not contain a path or invalid characters.");
   }
-  const sep = path.includes("/") && !path.includes("\\") ? "/" : "\\";
-  const parent = path.split(/[\\/]/).slice(0, -1).join(sep);
+  const trimmedPath = path.replace(/[\\/]+$/, "");
+  const sep = trimmedPath.includes("/") && !trimmedPath.includes("\\") ? "/" : "\\";
+  const parent = trimmedPath.split(/[\\/]/).slice(0, -1).join(sep);
   const nextPath = parent ? `${parent}${sep}${newName}` : newName;
-  const isCaseOnly = samePath(path, nextPath);
-  const matchedFileKey = findDemoFileKey(path);
+  const isCaseOnly = samePath(trimmedPath, nextPath);
+  const matchedFileKey = findDemoFileKey(trimmedPath);
   if (matchedFileKey !== undefined) {
     if (isXlsxPath(nextPath) || !supportedFileKind(nextPath)) {
       throw new Error("Unsupported file format in demo workspace.");
     }
-    if (!isCaseOnly && (findDemoFileKey(nextPath) !== undefined || hasDemoDir(nextPath))) {
+    if (!isCaseOnly && (findDemoFileKey(nextPath) !== undefined || hasDemoDirOrImplicit(nextPath))) {
       throw new Error("A file or folder with this name already exists.");
     }
     const val = demoFiles.get(matchedFileKey) ?? "";
@@ -239,15 +265,15 @@ export function demoRenameEntry(path: string, newName: string): string {
     return nextPath;
   }
 
-  if (!isCaseOnly && (findDemoFileKey(nextPath) !== undefined || hasDemoDir(nextPath))) {
+  if (!isCaseOnly && (findDemoFileKey(nextPath) !== undefined || hasDemoDirOrImplicit(nextPath))) {
     throw new Error("A file or folder with this name already exists.");
   }
 
   const movedFiles: Array<[string, string]> = [];
   for (const [filePath, content] of [...demoFiles.entries()]) {
-    if (isSameOrDescendantPath(path, filePath, true)) {
+    if (isSameOrDescendantPath(trimmedPath, filePath, true)) {
       demoFiles.delete(filePath);
-      movedFiles.push([rewriteMovedPath(filePath, path, nextPath, true), content]);
+      movedFiles.push([rewriteMovedPath(filePath, trimmedPath, nextPath, true), content]);
     }
   }
   for (const [movedPath, content] of movedFiles) {
@@ -256,9 +282,9 @@ export function demoRenameEntry(path: string, newName: string): string {
 
   const movedDirs: string[] = [];
   for (const dir of [...demoDirs]) {
-    if (isSameOrDescendantPath(path, dir, true)) {
+    if (isSameOrDescendantPath(trimmedPath, dir, true)) {
       demoDirs.delete(dir);
-      movedDirs.push(rewriteMovedPath(dir, path, nextPath, true));
+      movedDirs.push(rewriteMovedPath(dir, trimmedPath, nextPath, true));
     }
   }
   if (movedDirs.length === 0 && movedFiles.length > 0) {
@@ -294,6 +320,7 @@ export function demoSearchWorkspace(
   query: string,
   options?: Partial<SearchOptions>,
 ): SearchMatch[] {
+  if (!query.trim()) return [];
   const { regex, error } = compileSearchRegex(query, options);
   if (error) {
     throw new Error(`Invalid regular expression: ${error}`);
@@ -305,14 +332,17 @@ export function demoSearchWorkspace(
     a[0].toLowerCase().localeCompare(b[0].toLowerCase()),
   );
   for (const [path, content] of sortedEntries) {
+    if (matches.length >= MAX_DEMO_SEARCH_RESULTS) break;
     const kind = supportedFileKind(path);
     if (!kind || !allowed.has(kind)) continue;
-    content.split(/\r?\n/).forEach((line, index) => {
+    const lines = content.split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
       regex.lastIndex = 0;
-      if (regex.test(line)) {
-        matches.push({ path, line: index + 1, text: line });
+      if (regex.test(lines[index])) {
+        matches.push({ path, line: index + 1, text: lines[index] });
+        if (matches.length >= MAX_DEMO_SEARCH_RESULTS) break;
       }
-    });
+    }
   }
   return matches;
 }

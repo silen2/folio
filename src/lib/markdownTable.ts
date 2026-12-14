@@ -156,9 +156,11 @@ function isSeparatorLine(line: string, headerCellCount?: number, headerLine?: st
   const cells = splitMdTableRow(trimmed);
   if (cells.length === 0) return false;
   if (!cells.every((cell) => /^:?-{1,}:?$/.test(cell))) return false;
-  // Prevent Setext H2 headings or YAML block-scalar keys (`description: |\n---`) from being treated as tables
+  // Per GFM §4.10, header row and delimiter row must ALWAYS have identical column counts
+  if (headerCellCount !== undefined && headerCellCount !== cells.length) return false;
+  // Prevent Setext H2 headings (`| Col |\n---`) or YAML block-scalar keys (`description: |\n---`) from being treated as tables
   if (!hasPipe) {
-    if (headerCellCount !== undefined && headerCellCount !== cells.length) return false;
+    if (/^-+$/.test(trimmed)) return false;
     if (headerLine !== undefined) {
       const ht = headerLine.trim();
       if (!(ht.startsWith("|") && ht.endsWith("|"))) return false;
@@ -191,8 +193,8 @@ export function parseMarkdownTableLines(lines: string[]): ParsedMdTable | null {
   const rawHeaders = splitMdTableRow(lines[0]);
   if (!isSeparatorLine(lines[1], rawHeaders.length, lines[0])) return null;
   const rawAligns = parseAlignments(lines[1]);
-  // GFM requires header & delimiter column counts to match when separator lacks outer pipes
-  if (!lines[1].includes("|") && rawAligns.length !== rawHeaders.length) return null;
+  // Per GFM §4.10, header row and delimiter row must have identical column counts
+  if (rawAligns.length !== rawHeaders.length) return null;
   const rawRows = lines.slice(2).map((l) => splitMdTableRow(l));
   const colCount = Math.max(
     rawHeaders.length,
@@ -310,14 +312,26 @@ function isDisplayMathLine(line: string): boolean {
   );
 }
 
-function isBlockInterruptingLine(line: string): boolean {
-  if (/^\s{0,3}(?:`{3,}|~{3,})/.test(line)) return true;
-  if (/^ {0,3}<!--/.test(line)) return true;
-  if (isDisplayMathLine(line)) return true;
-  if (/^\s{0,3}#{1,6}(?:\s|$)/.test(line)) return true;
-  if (/^\s{0,3}>/.test(line)) return true;
-  if (/^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/.test(line)) return true;
-  if (/^\s{0,3}(?:-\s*){3,}$|^\s{0,3}(?:\*\s*){3,}$|^\s{0,3}(?:_\s*){3,}$/.test(line)) return true;
+function isBlockInterruptingLine(line: string, stripCols = 0): boolean {
+  let probe = line;
+  if (stripCols > 0) {
+    let cols = 0;
+    let idx = 0;
+    while (idx < line.length && cols < stripCols) {
+      if (line[idx] === " ") cols += 1;
+      else if (line[idx] === "\t") cols += 4 - (cols % 4);
+      else break;
+      idx += 1;
+    }
+    probe = line.slice(idx);
+  }
+  if (/^\s{0,3}(?:`{3,}|~{3,})/.test(probe)) return true;
+  if (/^ {0,3}<!--/.test(probe)) return true;
+  if (isDisplayMathLine(probe)) return true;
+  if (/^\s{0,3}#{1,6}(?:\s|$)/.test(probe)) return true;
+  if (/^\s{0,3}>/.test(probe)) return true;
+  if (/^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/.test(probe)) return true;
+  if (/^\s{0,3}(?:-\s*){3,}$|^\s{0,3}(?:\*\s*){3,}$|^\s{0,3}(?:_\s*){3,}$/.test(probe)) return true;
   return false;
 }
 
@@ -333,19 +347,25 @@ function findAllTableBlocks(
 
   for (let i = startLine; i < spans.length; i += 1) {
     const raw = spans[i].text;
+    if (!fence.inFence && !inBlockMath && htmlComment.inComment) {
+      if (advanceHtmlCommentBlockState(raw, htmlComment, indentState)) continue;
+    }
     const wasListFence = (fence.minIndent ?? 0) > 0;
+    const prevFenceMinIndent = fence.minIndent;
     if (
       !inBlockMath &&
       !htmlComment.inComment &&
       updateFenceState(raw, fence, {
         allowListIndent: indentState.inList,
         listContentIndent: indentState.listContentIndent,
+        maxListContentIndent: indentState.maxListContentIndent,
+        listIndents: indentState.listIndents,
       })
     ) {
       resetIndentedCodeStateAfterBlock(
         indentState,
         fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-        fence.minIndent,
+        fence.inFence ? fence.minIndent : prevFenceMinIndent,
       );
       continue;
     }
@@ -358,12 +378,8 @@ function findAllTableBlocks(
       }
       continue;
     }
-    if (htmlComment.inComment) {
-      advanceHtmlCommentBlockState(raw, htmlComment);
-      continue;
-    }
+    if (advanceHtmlCommentBlockState(raw, htmlComment, indentState)) continue;
     if (advanceIndentedCodeState(raw, indentState)) continue;
-    if (advanceHtmlCommentBlockState(raw, htmlComment)) continue;
     if (trimmed === "$$" && countLeadingIndentColumns(raw) <= 3) {
       inBlockMath = true;
       resetIndentedCodeStateAfterBlock(indentState);
@@ -373,19 +389,23 @@ function findAllTableBlocks(
       resetIndentedCodeStateAfterBlock(indentState);
       continue;
     }
-    if (countLeadingIndentColumns(raw) >= 4) continue;
-    if (isBlockInterruptingLine(raw)) continue;
+    const tableIndentLimit = indentState.inList ? indentState.maxListContentIndent + 4 : 4;
+    const rawIndent = countLeadingIndentColumns(raw);
+    if (rawIndent >= tableIndentLimit) continue;
+    const stripCols = indentState.inList && rawIndent >= indentState.listContentIndent ? rawIndent : 0;
+    if (isBlockInterruptingLine(raw, stripCols)) continue;
 
     if (
       i + 1 < spans.length &&
-      countLeadingIndentColumns(spans[i + 1].text) < 4 &&
+      countLeadingIndentColumns(spans[i + 1].text) < tableIndentLimit &&
       isLikelyTableRow(raw) &&
       isSeparatorLine(spans[i + 1].text, splitMdTableRow(raw).length, raw)
     ) {
       let endLine = i + 1;
       while (
         endLine + 1 < spans.length &&
-        !isBlockInterruptingLine(spans[endLine + 1].text) &&
+        countLeadingIndentColumns(spans[endLine + 1].text) < tableIndentLimit &&
+        !isBlockInterruptingLine(spans[endLine + 1].text, stripCols) &&
         isLikelyTableRow(spans[endLine + 1].text)
       ) {
         endLine += 1;
@@ -395,8 +415,13 @@ function findAllTableBlocks(
       );
       if (parsed) {
         blocks.push({ startLine: i, endLine, table: parsed });
+        resetIndentedCodeStateAfterBlock(
+          indentState,
+          indentState.inList && rawIndent >= indentState.listContentIndent,
+          rawIndent >= indentState.listContentIndent ? indentState.maxListContentIndent : undefined,
+        );
+        i = endLine;
       }
-      i = endLine;
     }
   }
 
@@ -414,7 +439,7 @@ export function findMarkdownTableAtOffset(doc: string, offset: number): MdTableM
     if (clamped >= startOffset && clamped <= endOffset) {
       let lineIdx = block.startLine;
       for (let i = block.startLine; i <= block.endLine; i += 1) {
-        if (clamped >= spans[i].start && clamped <= spans[i].end + 1) {
+        if (clamped >= spans[i].start && (i === block.endLine || clamped < spans[i + 1].start)) {
           lineIdx = i;
           break;
         }
@@ -491,7 +516,11 @@ export function formatAllMarkdownTables(doc: string): { text: string; formattedC
     const startOffset = spans[block.startLine].start;
     const endOffset = spans[block.endLine].end;
     const original = doc.slice(startOffset, endOffset);
-    const formatted = formatMarkdownTable(block.table).replace(/\n/g, eol);
+    const leadingIndent = /^([ \t]*)/.exec(spans[block.startLine].text)?.[1] ?? "";
+    const formatted = formatMarkdownTable(block.table)
+      .split("\n")
+      .map((ln) => `${leadingIndent}${ln}`)
+      .join(eol);
     out += doc.slice(cursor, startOffset) + formatted;
     if (formatted !== original) formattedCount += 1;
     cursor = endOffset;

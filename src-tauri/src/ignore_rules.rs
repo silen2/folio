@@ -320,23 +320,56 @@ fn glob_to_regex(pattern: &str, anchored: bool) -> Option<Regex> {
                         out.push('/');
                     }
                     let mut k = content_start;
+                    let mut prev_char: Option<char> = None;
+                    let mut prev_was_range_end = false;
                     while k < end {
                         if chars[k] == '\\' && k + 1 < end {
                             let escaped = chars[k + 1];
-                            if matches!(escaped, '\\' | '[' | ']' | '-' | '^') {
+                            if matches!(escaped, '\\' | '[' | ']' | '-' | '^' | '&' | '~') {
                                 out.push('\\');
                             }
                             out.push(escaped);
+                            prev_char = Some(escaped);
+                            prev_was_range_end = false;
                             k += 2;
                         } else {
                             let ch = chars[k];
-                            if matches!(ch, '[' | ']' | '\\')
-                                || (ch == '-' && (k == content_start || k + 1 == end))
+                            if ch == '-' {
+                                let next_char = if k + 1 < end {
+                                    if chars[k + 1] == '\\' && k + 2 < end {
+                                        Some(chars[k + 2])
+                                    } else {
+                                        Some(chars[k + 1])
+                                    }
+                                } else {
+                                    None
+                                };
+                                let valid_range = !prev_was_range_end
+                                    && prev_char.is_some()
+                                    && next_char.is_some()
+                                    && next_char != Some('-')
+                                    && prev_char.unwrap() <= next_char.unwrap();
+                                if !valid_range {
+                                    out.push('\\');
+                                    out.push('-');
+                                    prev_char = Some('-');
+                                    prev_was_range_end = false;
+                                } else {
+                                    out.push('-');
+                                    prev_char = None;
+                                    prev_was_range_end = true;
+                                }
+                                k += 1;
+                                continue;
+                            }
+                            if matches!(ch, '[' | ']' | '\\' | '&' | '~')
                                 || (ch == '^' && k == content_start && !negated)
                             {
                                 out.push('\\');
                             }
                             out.push(ch);
+                            prev_char = Some(ch);
+                            prev_was_range_end = false;
                             k += 1;
                         }
                     }
@@ -480,6 +513,27 @@ mod tests {
         assert!(stack.is_gitignored(&root.join("b.md"), false));
         assert!(!stack.is_gitignored(&root.join("-.md"), false));
         assert!(!stack.is_gitignored(&root.join("a.md"), false));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round13_escapes_rust_regex_set_operators_inside_gitignore_brackets() {
+        let root = temp_workspace("bracket-setops");
+        fs::write(
+            root.join(".gitignore"),
+            "[a&&b].md\n[a~~b].md\n[a--].md\n[a-c].txt\n",
+        )
+        .expect("gi");
+        let stack = IgnoreStack::for_root(&root);
+        // `&&`, `~~`, and trailing/double `--` are literal characters in glob classes, not Rust regex set ops
+        assert!(stack.is_gitignored(&root.join("a.md"), false));
+        assert!(stack.is_gitignored(&root.join("&.md"), false));
+        assert!(stack.is_gitignored(&root.join("~.md"), false));
+        assert!(stack.is_gitignored(&root.join("-.md"), false));
+        assert!(!stack.is_gitignored(&root.join("z.md"), false));
+        // Valid character range `[a-c]` still works
+        assert!(stack.is_gitignored(&root.join("b.txt"), false));
+        assert!(!stack.is_gitignored(&root.join("d.txt"), false));
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

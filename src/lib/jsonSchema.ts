@@ -35,6 +35,7 @@ export interface JsonSchemaObject {
   maxProperties?: number;
   items?: JsonSchemaObject | JsonSchemaObject[] | boolean;
   prefixItems?: JsonSchemaObject[];
+  additionalItems?: boolean | JsonSchemaObject;
   minItems?: number;
   maxItems?: number;
   uniqueItems?: boolean;
@@ -150,7 +151,7 @@ export function indexJsonSourceLocations(
   isJsonl = false,
 ): Map<string, JsonSourceSpan> {
   const map = new Map<string, JsonSourceSpan>();
-  const len = rawJson.length;
+  let len = rawJson.length;
   let idx = 0;
 
   const skipWs = () => {
@@ -161,19 +162,19 @@ export function indexJsonSourceLocations(
         continue;
       }
       // Support JSONC // line comments & /* block comments */
-      if (ch === "/" && rawJson[idx + 1] === "/") {
+      if (ch === "/" && idx + 1 < len && rawJson[idx + 1] === "/") {
         idx += 2;
         while (idx < len && rawJson[idx] !== "\n" && rawJson[idx] !== "\r") {
           idx += 1;
         }
         continue;
       }
-      if (ch === "/" && rawJson[idx + 1] === "*") {
+      if (ch === "/" && idx + 1 < len && rawJson[idx + 1] === "*") {
         idx += 2;
-        while (idx < len && !(rawJson[idx] === "*" && rawJson[idx + 1] === "/")) {
+        while (idx + 1 < len && !(rawJson[idx] === "*" && rawJson[idx + 1] === "/")) {
           idx += 1;
         }
-        idx += 2;
+        idx = Math.min(len, idx + 2);
         continue;
       }
       break;
@@ -355,11 +356,13 @@ export function indexJsonSourceLocations(
     for (const rawLine of lines) {
       if (rawLine.trim()) {
         idx = lineStart;
+        len = lineStart + rawLine.length;
         readValue(`/${recordIdx}`);
         recordIdx += 1;
       }
       lineStart += rawLine.length + 1;
     }
+    len = rawJson.length;
     map.set("", {
       valueFrom: 0,
       valueTo: rawJson.length,
@@ -779,16 +782,20 @@ export function validateJsonAgainstSchema(
         }
       }
 
+      const hasTupleItems = Array.isArray(schema.items);
       const prefixList = Array.isArray(schema.prefixItems)
         ? schema.prefixItems
-        : Array.isArray(schema.items)
-          ? schema.items
+        : hasTupleItems
+          ? (schema.items as JsonSchemaObject[])
           : undefined;
-      const forbidExtraItems = schema.items === false;
+      const forbidExtraItems =
+        schema.items === false || (hasTupleItems && schema.additionalItems === false);
       const restItemSchema =
-        !Array.isArray(schema.items) && isPlainObject(schema.items)
+        !hasTupleItems && isPlainObject(schema.items)
           ? (schema.items as JsonSchemaObject)
-          : undefined;
+          : hasTupleItems && isPlainObject(schema.additionalItems)
+            ? (schema.additionalItems as JsonSchemaObject)
+            : undefined;
 
       for (let i = 0; i < value.length; i += 1) {
         if (prefixList && i < prefixList.length) {
@@ -1165,9 +1172,14 @@ export function resolveSchemaAtPath(
         if (Array.isArray(candidate.prefixItems) && candidate.prefixItems[seg]) {
           next.push(candidate.prefixItems[seg]);
           matchedArray = true;
-        } else if (Array.isArray(candidate.items) && candidate.items[seg]) {
-          next.push(candidate.items[seg]);
-          matchedArray = true;
+        } else if (Array.isArray(candidate.items)) {
+          if (candidate.items[seg]) {
+            next.push(candidate.items[seg]);
+            matchedArray = true;
+          } else if (isPlainObject(candidate.additionalItems)) {
+            next.push(candidate.additionalItems as JsonSchemaObject);
+            matchedArray = true;
+          }
         } else if (isPlainObject(candidate.items)) {
           next.push(candidate.items as JsonSchemaObject);
           matchedArray = true;
@@ -1175,25 +1187,26 @@ export function resolveSchemaAtPath(
       }
       if (!matchedArray) {
         const keyStr = String(seg);
+        let matchedProp = false;
         if (candidate.properties && Object.prototype.hasOwnProperty.call(candidate.properties, keyStr)) {
           next.push(candidate.properties[keyStr]);
-        } else {
-          let matchedPattern = false;
-          if (candidate.patternProperties) {
-            for (const [pat, sub] of Object.entries(candidate.patternProperties)) {
-              try {
-                if (new RegExp(pat).test(keyStr)) {
-                  next.push(sub);
-                  matchedPattern = true;
-                }
-              } catch {
-                // Ignore invalid regex
+          matchedProp = true;
+        }
+        let matchedPattern = false;
+        if (candidate.patternProperties) {
+          for (const [pat, sub] of Object.entries(candidate.patternProperties)) {
+            try {
+              if (new RegExp(pat).test(keyStr)) {
+                next.push(sub);
+                matchedPattern = true;
               }
+            } catch {
+              // Ignore invalid regex
             }
           }
-          if (!matchedPattern && isPlainObject(candidate.additionalProperties)) {
-            next.push(candidate.additionalProperties);
-          }
+        }
+        if (!matchedProp && !matchedPattern && isPlainObject(candidate.additionalProperties)) {
+          next.push(candidate.additionalProperties);
         }
       }
     }
@@ -1265,12 +1278,21 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     if (ch === "/" && rawJson[i + 1] === "/") {
       i += 2;
       while (i < limit && rawJson[i] !== "\n") i += 1;
+      if (i >= limit) return null;
       continue;
     }
     if (ch === "/" && rawJson[i + 1] === "*") {
       i += 2;
-      while (i + 1 < limit && !(rawJson[i] === "*" && rawJson[i + 1] === "/")) i += 1;
-      i = Math.min(limit, i + 2);
+      let closed = false;
+      while (i + 1 < limit) {
+        if (rawJson[i] === "*" && rawJson[i + 1] === "/") {
+          i += 2;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) return null;
       continue;
     }
 
@@ -1437,12 +1459,12 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
   if (inString) {
     tokenFrom = stringStart + 1;
     let endScan = limit;
-    let esc = false;
+    let esc = escaped;
     while (endScan < rawJson.length) {
       const c = rawJson[endScan];
       if (esc) esc = false;
       else if (c === "\\") esc = true;
-      else if (c === '"' || c === "\n") break;
+      else if (c === '"' || c === "\n" || c === "\r") break;
       endScan += 1;
     }
     tokenTo = endScan;
@@ -1510,8 +1532,38 @@ export function getJsonSchemaCompletions(
   rawJson: string,
   offset: number,
   rootSchema: JsonSchemaObject,
+  options?: { isJsonl?: boolean },
 ): JsonSchemaCompletionResult | null {
-  const ctx = analyzeCursorContext(rawJson, offset);
+  let ctx: CursorContext | null;
+  if (options?.isJsonl) {
+    const clamped = Math.max(0, Math.min(offset, rawJson.length));
+    const lines = rawJson.split("\n");
+    let lineStart = 0;
+    let recordIdx = 0;
+    let targetLine = "";
+    let foundLine = false;
+    for (const rawLine of lines) {
+      const lineEnd = lineStart + rawLine.length;
+      if (clamped >= lineStart && clamped <= lineEnd) {
+        targetLine = rawLine;
+        foundLine = true;
+        break;
+      }
+      if (rawLine.trim()) recordIdx += 1;
+      lineStart = lineEnd + 1;
+    }
+    if (!foundLine) return null;
+    const lineCtx = analyzeCursorContext(targetLine, clamped - lineStart);
+    if (!lineCtx) return null;
+    ctx = {
+      ...lineCtx,
+      pathSegments: [recordIdx, ...lineCtx.pathSegments],
+      tokenFrom: lineCtx.tokenFrom + lineStart,
+      tokenTo: lineCtx.tokenTo + lineStart,
+    };
+  } else {
+    ctx = analyzeCursorContext(rawJson, offset);
+  }
   if (!ctx) return null;
 
   const schemas = resolveSchemaAtPath(rootSchema, ctx.pathSegments);
@@ -1650,8 +1702,9 @@ export function getJsonSchemaHover(
   rawJson: string,
   offset: number,
   rootSchema: JsonSchemaObject,
+  options?: { isJsonl?: boolean },
 ): JsonSchemaHoverInfo | null {
-  const spans = indexJsonSourceLocations(rawJson);
+  const spans = indexJsonSourceLocations(rawJson, Boolean(options?.isJsonl));
   let bestPointer: string | null = null;
   let bestSpan: JsonSourceSpan | null = null;
   let bestLength = Number.POSITIVE_INFINITY;

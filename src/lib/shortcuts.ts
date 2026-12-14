@@ -28,14 +28,15 @@ export function normaliseShortcut(input: ShortcutInput): string {
   if (input.shiftKey) parts.push("Shift");
   if (input.altKey) parts.push("Alt");
   const key = normalizeKeyToken(input.key);
-  if (!IGNORED_SHORTCUT_KEYS.has(key)) {
+  if (key && !IGNORED_SHORTCUT_KEYS.has(key)) {
     parts.push(key);
   }
   return parts.join("+");
 }
 
 export function canRecordShortcut(input: ShortcutInput): boolean {
-  if (IGNORED_SHORTCUT_KEYS.has(input.key)) return false;
-  const normalized = normaliseShortcut(input);
-  return /^F\d{1,2}$/.test(normalized) || input.ctrlKey || input.metaKey || input.altKey;
+  if (!input.key || IGNORED_SHORTCUT_KEYS.has(input.key)) return false;
+  const key = normalizeKeyToken(input.key);
+  if (/^F(?:[1-9]|1\d|2[0-4])$/.test(key)) return true;
+  return input.ctrlKey || input.metaKey || input.altKey;
 }

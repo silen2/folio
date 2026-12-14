@@ -2,6 +2,43 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.13.7 (2026-12-14)
+
+### 🎨 体验与视觉优化
+- **选区查找安全护栏、禅模式收口与全屏图表体验提升**：
+  - 「仅在选区中查找/替换」在编辑器发生外部修改、撤销或切换至非源码视图（Markdown 阅读、JSON 树/表、CSV 表格、纯文本分析、双栏对比）时自动安全失效并重置；开启选区查找时按上/下一个匹配自动平滑滚动至视野内，避免字符偏移漂移误替换选区外正文。
+  - 进入禅模式（`F11`）或收起侧边栏（`Ctrl+B`）时同步关闭根级挂载的主菜单与右键浮层；应用内重命名已打开文件或文件夹时自动保持目录展开态并登记自写保护，消除误弹「文件已被删除」冲突横幅。
+  - Mermaid 全屏灯箱内导出 PNG 失败时在灯箱内部直接展示错误提示，并在代码清空、语法错误或主题切换时自动清理错误提示与灯箱状态，避免残留键盘监听劫持全局快捷键。
+  - 本地历史弹窗支持仅换行符差异（`CRLF / LF`）快照一键恢复与提示，并修复删除快照按钮的键盘操作可达性；「版本更新说明」弹窗补齐无小节标题时的四语本地化翻译。
+
+### 🐛 Bug 修复
+- **Rust 后端安全、路径解析与工程链路**：
+  - 强化桌面端文件安全：`delete_workspace_entry` 与 `rename_workspace_entry` 删除/改名前拒绝符号链接，防止误伤软链指向的原文件/原目录；`startup_file` 改为在 `canonicalize()` 解析后校验扩展名与软链，拦截伪装后缀软链打开非白名单文件；文本与二进制导出接口补齐 `valid_entry_name` 校验，阻断 Windows NTFS 备用数据流（如 `evil.exe:x.txt`）与 DOS 保留设备名（`NUL.txt`、`CON.png`）。
+  - 统一 `resolveWorkspaceLink`、`resolveWorkspaceAssetPath`、`isPathInsideWorkspace` 与 `parentDir` 对 `file://`（含 `file://localhost/` 与 `file://server/share/`）、Windows 逐字前缀（含小写 `\\?\unc\`）、UNC 路径及 `..` 折叠的规范化逻辑；`rewriteMovedPath` 改按路径段遍历，修复土耳其语 `İ` 等变长大小写下的路径切片错位。
+  - 修复 Rust `.gitignore` 字符类内 `&&`/`~~`/`--` 触发正则集合运算导致匹配异常的问题；修复 `scripts/extract-release-notes.mjs` 围栏检测、BOM 剥离与 Keep-a-Changelog 标题兼容；在 CI 工作流补齐 `cargo clippy -D warnings` 与 `npm run docs:build`。
+  - 修复搜索选区正则右边界 `rangeTo` 截断与右词界校验、空选区查找/替换一致性及 `regex + wholeWord` 非 `/u` 转义回退；修复沙盒/演示工作区隐式目录重命名与 500 条搜索上限、本地历史同毫秒排序与降级内存清理、偏好设置异常值范围校验、快捷键 `Shift+F1..F24` 录制、快速打开 `İ`/Emoji 高亮与孤立代理项 UTF-8 字节估算。
+- **文件监听竞态、并发更新与全应用生命周期**：
+  - 修复 OS watcher 与窗口 `focus` 并发触发外部读取时因返回乱序将干净标签页覆盖回旧快照（V1）的竞态问题（引入按路径单调递增读取序号与工作区切换校验）。
+  - 修复外部删除并忽略后文件在磁盘重建、再次修改并二次删除时因残留 `missingOnDisk` / `dismissedExternalChange` 导致二次删除提示被吞掉的问题；补齐 `.xlsx` 重载、全局替换、Godot 外部回写与重置沙盒对 `dismissedExternalChange` 的清理；修复 ASCII 文件切编码保存后误触发重载提示、CSV 查找命中表头未清除高亮单元格、以及 `installUpdate` 缺少同步防重入锁的问题。
+- **JSON / YAML / Schema / 代码生成 / Godot 本地化**：
+  - 修复 Godot 对话图谱中章节包装节点带 `branches`/`items` 被误剪枝以及选项自身 `id` 被误判为跳转引用的问题；修复空 CSV 下 `updateCsvLocalizationCell` 无视 `createIfMissing: false` 的问题。
+  - 修复 JSONL `indexJsonSourceLocations` 未限制行尾导致编辑中半截行跨行吞噬后续行指针的问题、CRLF/转义引号 `\"` 处 Schema 补全破坏语法的问题，以及 `resolveSchemaAtPath` 命中 `properties` 后跳过 `patternProperties` 的问题。
+  - 隔离 `JsonTableView` 内部元数据键（`__rowId`/`__rowKey`/`__key` 等）与用户字段命名空间，防止编辑字典内用户 `"__key"` 字段误重命名外层字典键。
+  - 修复 Java/SQL/GDScript/TypeScript 代码生成：超 64 位整数自动升级 `BigInteger` / `NUMERIC`、Lombok 大小写碰撞字段自动消歧、`JavaCodegenModal` 导出文件名与修正后 `public class` 同步、GDScript 保留内置方法与常量（`from_dict`/`to_dict`/`PI`/`TAU`/`INF`/`NAN`）、超 13 万元素 TS 数组防栈溢出。
+  - 修复压缩单行 JSON 带尾换行被展开、`jsonToCsv` 静默忽略 JSONL 损坏行、JSONL `minifyEscape`/CRLF 保持、YAML 1.2 Core Schema 标量（`True`/`FALSE`/`NULL`/`0x10`/`0o10`/`+42`/`.5`）、含前后空格键名失焦无改被裁剪、以及 JSON 后台 Worker 增加 10s 超时回退。
+- **CSV / Excel (.xlsx) / 纯文本 / 双栏对比**：
+  - 修复 CSV 删列后 AG Grid `onFilterChanged` 早于重映射清空 `exactFilterCols` 导致精确区分大小写筛选退化的问题；修复交换同内容列与无表头空表新增列未识别为无操作导致撤销栈/重映射卡死的问题；修复溢出 2D 粘贴同毫秒生成重复行 ID、删除选中行残留焦点选区及跨标签切换未提交公式栏草稿的问题。
+  - 修复 Excel XML 属性解析被前序属性值内伪属性串干扰、多段与小数秒时间格式（如 `m"分"s.0"秒";0`）误判及 `sanitizeWorksheetTitle("'   '")` 产出纯空格工作表名的问题。
+  - 修复 `splitTextBySeparator` 在 CRLF 文档 0 匹配时篡改换行符与误清书签、全选书签执行「仅保留书签行」误清书签、Java `.properties` `!` 注释与词内撇号（`Bob's Cafe # prod`）解析错误、多行引号表头彩虹列截断，以及对比中的 JSON 变为非法时 `diffMode` 卡在 `"json"` 的问题。
+- **Markdown CommonMark 解析、表格、盘古之白、Mermaid 与导出**：
+  - 全面修复 CommonMark 容器与块状态机：深层嵌套列表围栏缩进栈与退缩重开、`> <!--` 退出直连围栏或新注释不反转围栏奇偶、列表与行中多行 HTML 注释（`- <!--`、退缩终止、`Text <!--\n...\n-->`）、宽列表项后 4 空格顶层代码、列表代码后直连顶层段落、`-     code` / 空 `-` 后 6 空格缩进代码、`===` Setext 标题后缩进代码，以及引用定义禁止打断段落（CommonMark §4.7）、含括号 `<...>` 路径次行标题与列表内引用多行定义。
+  - 修复 Markdown 表格光标停在任意行第 0 列被误判为上一行末列导致删错行/列、表格体吞入紧随的 4 空格缩进代码、列数不匹配伪表格吞掉合法表、`| Col |\n---` 误判为单列表格及二级列表 4 空格表格被跳过的问题。
+  - 修复 TOC 更新用无锚点 `includes` 导致行内代码 `<!-- FOLIO-TOC-START -->` 误触发跨章节截断；修复标题提取与 `stripMarkdownHeadingInline` 误裁 `matrix[i][j]`、多行引用定义催生假 Setext 标题、空 ATX `## ###`、4 空格续行 Setext、HTML 标签/转义符标题 slug 与预览对齐及 TOC 二次转义问题。
+  - 修复 GFM 任务列表在列表内 6 空格懒续行误判、三层引用嵌套任务点击失效、空任务后接 `>`/`$$`/子列表误判、换行拆分任务（`-\n  [ ] task`）点击回退与线性防 ReDoS；修复 `**bold**` 上按 `Ctrl+I` 误剥粗体星号，以及回车续行支持 `1)`、限制 1–9 位数字与退出无尾空格空 `- [ ]`。
+  - 修复盘古之白裸 URL 吞掉中文标点、`<...>` 含未配对括号路径与未定义全引用 `[中文1][未定义v2]`；修复 `markdownKnowledge` 忽略转义 `\[`/`\!`/`\[[`、引用定义内 `[[...]]` 与 `(...)`/`\"` 链接标题；修复富文本复制（微信/飞书/技术预设）覆盖 Mermaid `<svg><foreignObject><p>` 样式、Mermaid `loadMermaid` 失败缓存与 `classDiagram` `htmlLabels`、非首元素 `[!NOTE]` 误转 Alert 与异步贴图容错。
+
+---
+
 ## v0.13.6 (2026-12-14)
 
 ### 🎨 体验与视觉优化

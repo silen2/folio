@@ -62,6 +62,30 @@ export interface UseWorkspaceWatcherOptions {
  * safely hot-reloading clean tabs (including binary `.xlsx` workbooks) while
  * flagging dirty tabs with an external-change conflict banner.
  */
+const ASCII_COMPATIBLE_ENCODINGS: ReadonlySet<FileEncoding> = new Set([
+  "utf-8",
+  "gb18030",
+  "shift-jis",
+  "euc-kr",
+]);
+
+function isEncodingEquivalentForContent(
+  diskContent: string,
+  diskEncoding: FileEncoding,
+  savedEncoding: FileEncoding,
+): boolean {
+  if (diskEncoding === savedEncoding) return true;
+  // Pure ASCII without BOM produces identical bytes across UTF-8, GB18030, Shift-JIS, and EUC-KR
+  if (
+    diskEncoding === "utf-8" &&
+    ASCII_COMPATIBLE_ENCODINGS.has(savedEncoding) &&
+    !/[^\x00-\x7F]/.test(diskContent)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function useWorkspaceWatcher({
   root,
   rootRef,
@@ -76,6 +100,8 @@ export function useWorkspaceWatcher({
   showToolFeedback,
   t,
 }: UseWorkspaceWatcherOptions): void {
+  const readSeqByPathRef = useRef<Map<string, number>>(new Map());
+
   const handleWorkspaceChanged = useCallback(
     async (event: WorkspaceChangeEvent) => {
       const currentRoot = rootRef.current;
@@ -101,6 +127,11 @@ export function useWorkspaceWatcher({
       let reloadedVisible = false;
 
       for (const tab of candidateTabs) {
+        const pathKey = normalizePathKey(tab.node.path);
+        const readSeq = (readSeqByPathRef.current.get(pathKey) ?? 0) + 1;
+        readSeqByPathRef.current.set(pathKey, readSeq);
+        const isStaleRead = () =>
+          rootRef.current !== currentRoot || readSeqByPathRef.current.get(pathKey) !== readSeq;
         const isSelfSavingNow = (path: string): boolean => {
           if (savingPathsRef.current.has(path)) return true;
           const ts = recentSelfSavesRef.current.get(normalizePathKey(path));
@@ -112,15 +143,17 @@ export function useWorkspaceWatcher({
             const base64 = await readBinaryFileBase64(tab.node.path);
             const { parseXlsxBase64 } = await import("../lib/excelWorkbook");
             const parsedWb = parseXlsxBase64(base64);
+            if (isStaleRead()) continue;
             const latest = tabsRef.current.find((item) => samePath(item.node.path, tab.node.path));
             if (!latest || isSelfSavingNow(latest.node.path)) continue;
 
             const savedSheets = latest.savedXlsxWorkbook?.sheets ?? [];
             if (areXlsxSheetsEqual(parsedWb.sheets, savedSheets)) {
-              if (latest.externalChange || latest.missingOnDisk) {
+              if (latest.externalChange || latest.missingOnDisk || latest.dismissedExternalChange) {
                 updateTabByPath(latest.node.path, (item) => ({
                   ...item,
                   externalChange: undefined,
+                  dismissedExternalChange: undefined,
                   missingOnDisk: undefined,
                 }));
               }
@@ -147,6 +180,7 @@ export function useWorkspaceWatcher({
                   activeSheet: targetSheet.name,
                 },
                 externalChange: undefined,
+                dismissedExternalChange: undefined,
                 missingOnDisk: undefined,
               }));
               if (
@@ -156,9 +190,25 @@ export function useWorkspaceWatcher({
                 reloadedVisible = true;
               }
             } else {
+              const xlsxSignature = JSON.stringify(parsedWb.sheets);
+              if (
+                latest.dismissedExternalChange?.kind === "modified" &&
+                latest.dismissedExternalChange.xlsxSignature === xlsxSignature
+              ) {
+                continue;
+              }
               updateTabByPath(latest.node.path, (item) => ({
                 ...item,
-                externalChange: { kind: "modified", diskContent: targetSheet.csv },
+                missingOnDisk: undefined,
+                dismissedExternalChange:
+                  item.dismissedExternalChange?.kind === "deleted"
+                    ? undefined
+                    : item.dismissedExternalChange,
+                externalChange: {
+                  kind: "modified",
+                  diskContent: targetSheet.csv,
+                  xlsxSignature,
+                },
               }));
             }
             continue;
@@ -171,20 +221,23 @@ export function useWorkspaceWatcher({
                 encoding: "utf-8" as FileEncoding,
                 byteSize: estimateUtf8Bytes(text),
               }));
+          if (isStaleRead()) continue;
           // Preserve raw text verbatim (never JSON.parse/stringify on reload so 64-bit Snowflake IDs & CRLF stay intact)
           const nextNormalized = decoded.content;
           const byteSize = decoded.byteSize ?? estimateUtf8Bytes(nextNormalized);
           const latest = tabsRef.current.find((item) => samePath(item.node.path, tab.node.path));
           if (!latest || isSelfSavingNow(latest.node.path)) continue;
 
+          const latestSavedEncoding = latest.savedEncoding ?? "utf-8";
           if (
             nextNormalized === latest.savedContent &&
-            decoded.encoding === (latest.savedEncoding ?? "utf-8")
+            isEncodingEquivalentForContent(nextNormalized, decoded.encoding, latestSavedEncoding)
           ) {
-            if (latest.externalChange || latest.missingOnDisk) {
+            if (latest.externalChange || latest.missingOnDisk || latest.dismissedExternalChange) {
               updateTabByPath(latest.node.path, (item) => ({
                 ...item,
                 externalChange: undefined,
+                dismissedExternalChange: undefined,
                 missingOnDisk: undefined,
               }));
             }
@@ -200,6 +253,7 @@ export function useWorkspaceWatcher({
               savedEncoding: decoded.encoding,
               byteSize,
               externalChange: undefined,
+              dismissedExternalChange: undefined,
               missingOnDisk: undefined,
             }));
             if (
@@ -209,8 +263,24 @@ export function useWorkspaceWatcher({
               reloadedVisible = true;
             }
           } else {
+            if (
+              latest.dismissedExternalChange?.kind === "modified" &&
+              latest.dismissedExternalChange.diskContent === nextNormalized &&
+              isEncodingEquivalentForContent(
+                nextNormalized,
+                decoded.encoding,
+                latest.dismissedExternalChange.diskEncoding ?? "utf-8",
+              )
+            ) {
+              continue;
+            }
             updateTabByPath(latest.node.path, (item) => ({
               ...item,
+              missingOnDisk: undefined,
+              dismissedExternalChange:
+                item.dismissedExternalChange?.kind === "deleted"
+                  ? undefined
+                  : item.dismissedExternalChange,
               externalChange: {
                 kind: "modified",
                 diskContent: nextNormalized,
@@ -219,9 +289,13 @@ export function useWorkspaceWatcher({
             }));
           }
         } catch (reason) {
+          if (isStaleRead()) continue;
           if (!isLikelyMissingFileError(reason)) continue;
           const latest = tabsRef.current.find((item) => samePath(item.node.path, tab.node.path));
           if (!latest || isSelfSavingNow(latest.node.path)) continue;
+          if (latest.missingOnDisk || latest.dismissedExternalChange?.kind === "deleted") {
+            continue;
+          }
           updateTabByPath(latest.node.path, (item) => ({
             ...item,
             externalChange: { kind: "deleted" },

@@ -176,13 +176,46 @@ export function getCsvCursorColumnInfoFromLines(
   };
 }
 
+export function extractCsvHeaderRecord(docText: string, delimiter: string): string {
+  const delim = delimiter || ",";
+  const lines = docText.split("\n");
+  if (lines.length === 0) return "";
+  let state: CsvLineScanState = DEFAULT_LINE_STATE;
+  const recordLines: string[] = [];
+  const maxHeaderLines = Math.min(lines.length, 32);
+  for (let i = 0; i < maxHeaderLines; i += 1) {
+    const clean = lines[i].replace(/\r$/, "");
+    recordLines.push(clean);
+    state = scanCsvLineWithState(clean, delim, state).endState;
+    if (!state.inQuotes) break;
+  }
+  return recordLines.join("\n");
+}
+
+export function extractCsvHeaderRecordFromDoc(
+  doc: { lines: number; line: (n: number) => { text: string } },
+  delimiter: string,
+): string {
+  const delim = delimiter || ",";
+  if (doc.lines < 1) return "";
+  let state: CsvLineScanState = DEFAULT_LINE_STATE;
+  const recordLines: string[] = [];
+  const maxHeaderLines = Math.min(doc.lines, 32);
+  for (let lineNo = 1; lineNo <= maxHeaderLines; lineNo += 1) {
+    const clean = doc.line(lineNo).text.replace(/\r$/, "");
+    recordLines.push(clean);
+    state = scanCsvLineWithState(clean, delim, state).endState;
+    if (!state.inQuotes) break;
+  }
+  return recordLines.join("\n");
+}
+
 export function getCsvCursorColumnInfo(
   docText: string,
   offset: number,
   delimiter: string,
 ): { colIndex: number; header: string } {
-  const firstNewline = docText.indexOf("\n");
-  const headerLine = firstNewline >= 0 ? docText.slice(0, firstNewline) : docText;
+  const headerLine = extractCsvHeaderRecord(docText, delimiter);
 
   const clamped = Math.max(0, Math.min(offset, docText.length));
   const lineStart = clamped === 0 ? 0 : docText.lastIndexOf("\n", clamped - 1) + 1;

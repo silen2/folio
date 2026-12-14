@@ -45,7 +45,9 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
         const first = parsed.invalidLines[0];
         throw new Error(`Line ${first.line}: ${first.message}`);
       }
-      return serializeJsonlDocument(parsed.records);
+      const eol = content.includes("\r\n") ? "\r\n" : "\n";
+      const trailingEol = /\r?\n$/.test(content) ? eol : "";
+      return `${serializeJsonlDocument(parsed.records, eol)}${trailingEol}`;
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
     return stringifyJsonLossless(parseJsonLossless(source), 2);
@@ -57,7 +59,9 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
         const first = parsed.invalidLines[0];
         throw new Error(`Line ${first.line}: ${first.message}`);
       }
-      return serializeJsonlDocument(parsed.records);
+      const eol = content.includes("\r\n") ? "\r\n" : "\n";
+      const trailingEol = /\r?\n$/.test(content) ? eol : "";
+      return `${serializeJsonlDocument(parsed.records, eol)}${trailingEol}`;
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
     return stringifyJsonLossless(parseJsonLossless(source));
@@ -70,24 +74,37 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
         const first = parsed.invalidLines[0];
         throw new Error(`Line ${first.line}: ${first.message}`);
       }
-      return parsed.records
+      const eol = content.includes("\r\n") ? "\r\n" : "\n";
+      const trailingEol = /\r?\n$/.test(content) ? eol : "";
+      return `${parsed.records
         .map((rec) =>
           stringifyJsonLossless(
             parseJsonLossless(sortJsonKeysDeep(stringifyJsonLossless(rec))),
           ),
         )
-        .join("\n");
+        .join(eol)}${trailingEol}`;
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
     return sortJsonKeysDeep(source);
   }
   if (action === "smartUnescape") return smartUnescapeJson(content).result;
   if (action === "minifyEscape") {
+    if (dialect === "jsonl") {
+      const parsed = parseJsonlDocument(content);
+      if (parsed.invalidLines.length > 0) {
+        const first = parsed.invalidLines[0];
+        throw new Error(`Line ${first.line}: ${first.message}`);
+      }
+      const eol = content.includes("\r\n") ? "\r\n" : "\n";
+      const minified = serializeJsonlDocument(parsed.records, eol);
+      return JSON.stringify(minified).slice(1, -1);
+    }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
     return minifyAndEscapeJson(source);
   }
   if (action === "repair") return repairDirtyJson(content);
-  return JSON.parse(`"${content}"`) as string;
+  const unescapeInput = content.replace(/(?:\r?\n)+$/, "").replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+  return JSON.parse(`"${unescapeInput}"`) as string;
 }
 
 export function prettyJsonOrRaw(content: string): string {
@@ -117,6 +134,10 @@ export function jsonToCsv(
   const flexible = parseJsonFlexible(content, filePath);
   if (!flexible.ok) {
     throw new Error(flexible.error ?? "Invalid JSON");
+  }
+  if (flexible.invalidLines && flexible.invalidLines.length > 0) {
+    const first = flexible.invalidLines[0];
+    throw new Error(`Line ${first.line}: ${first.message}`);
   }
   const parsed: unknown = flexible.data;
 

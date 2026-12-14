@@ -502,19 +502,42 @@ function findSandboxKey(targetPath: string): string | undefined {
   return undefined;
 }
 
+const MAX_SANDBOX_SEARCH_RESULTS = 500;
+
+function hasSandboxDir(dirPath: string): boolean {
+  const norm = normalizePathKey(dirPath);
+  if ([...sandboxDirs].some((d) => normalizePathKey(d) === norm)) return true;
+  for (const filePath of sandboxFiles.keys()) {
+    if (normalizePathKey(filePath).startsWith(`${norm}/`)) return true;
+  }
+  return false;
+}
+
+function validateVirtualRelativeSegments(path: string, rootPrefix: string): boolean {
+  const norm = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  const normRoot = rootPrefix.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (!norm.toLowerCase().startsWith(`${normRoot.toLowerCase()}/`)) return false;
+  const rel = norm.slice(normRoot.length + 1);
+  if (!rel) return false;
+  return rel.split("/").every((seg) => isValidSandboxEntryName(seg));
+}
+
 export function sandboxScanWorkspace(extensions: FileKind[]): FileNode[] {
   const allowed = new Set(extensions);
   const buildDir = (dirPath: string): FileNode[] => {
     const normDir = dirPath.replace(/[\\/]+$/, "").replaceAll("\\", "/");
     const prefix = `${normDir}/`;
-    const childDirs = new Set<string>();
+    const childDirsByKey = new Map<string, string>();
     const files: FileNode[] = [];
 
     for (const d of sandboxDirs) {
       const normD = d.replaceAll("\\", "/");
       if (normD.toLowerCase().startsWith(prefix.toLowerCase())) {
         const rest = normD.slice(prefix.length);
-        if (rest && !rest.includes("/")) childDirs.add(normD);
+        if (rest && !rest.includes("/")) {
+          const key = normalizePathKey(normD);
+          if (!childDirsByKey.has(key)) childDirsByKey.set(key, normD);
+        }
       }
     }
 
@@ -524,7 +547,9 @@ export function sandboxScanWorkspace(extensions: FileKind[]): FileNode[] {
       const rest = normF.slice(prefix.length);
       if (rest.includes("/")) {
         const sub = rest.split("/")[0];
-        childDirs.add(`${normDir}/${sub}`);
+        const candidate = `${normDir}/${sub}`;
+        const key = normalizePathKey(candidate);
+        if (!childDirsByKey.has(key)) childDirsByKey.set(key, candidate);
         continue;
       }
       const kind = supportedFileKind(normF);
@@ -538,7 +563,7 @@ export function sandboxScanWorkspace(extensions: FileKind[]): FileNode[] {
       }
     }
 
-    const dirNodes: FileNode[] = [...childDirs]
+    const dirNodes: FileNode[] = [...childDirsByKey.values()]
       .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
       .map((path) => ({
         name: path.split("/").at(-1) ?? path,
@@ -601,16 +626,12 @@ function isValidSandboxEntryName(name: string): boolean {
 }
 
 export function sandboxCreateEntry(path: string, isDir: boolean): void {
-  const normalized = path.replaceAll("\\", "/");
-  const entryName = normalized.split("/").at(-1) ?? "";
-  if (!isValidSandboxEntryName(entryName)) {
+  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (!validateVirtualRelativeSegments(normalized, SANDBOX_WORKSPACE_ROOT)) {
     throw new Error("The name must not contain a path or invalid characters.");
   }
   const normKey = normalizePathKey(normalized);
-  if (
-    findSandboxKey(normalized) ||
-    [...sandboxDirs].some((d) => normalizePathKey(d) === normKey)
-  ) {
+  if (findSandboxKey(normalized) || hasSandboxDir(normalized)) {
     throw new Error("A file or folder with this name already exists.");
   }
   if (isDir) {
@@ -628,7 +649,7 @@ export function sandboxRenameEntry(path: string, newName: string): string {
   if (!isValidSandboxEntryName(newName)) {
     throw new Error("The new name must not contain a path or invalid characters.");
   }
-  const normalized = path.replaceAll("\\", "/");
+  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
   const parent = normalized.split("/").slice(0, -1).join("/");
   const nextPath = `${parent}/${newName}`;
   const existingFileKey = findSandboxKey(normalized);
@@ -640,7 +661,7 @@ export function sandboxRenameEntry(path: string, newName: string): string {
     if (isXlsxPath(nextPath) || !supportedFileKind(nextPath)) {
       throw new Error("Unsupported file format in sample sandbox.");
     }
-    if (!isCaseOnly && (findSandboxKey(nextPath) || [...sandboxDirs].some((d) => normalizePathKey(d) === nextNorm))) {
+    if (!isCaseOnly && (findSandboxKey(nextPath) || hasSandboxDir(nextPath))) {
       throw new Error("A file or folder with this name already exists.");
     }
     const val = sandboxFiles.get(existingFileKey) ?? "";
@@ -651,15 +672,16 @@ export function sandboxRenameEntry(path: string, newName: string): string {
     return nextPath;
   }
 
-  // Handle directory rename and move all nested files/subdirs underneath
+  // Handle both explicit and implicit directories (e.g. created via sandboxWriteFile(".../implicit/a.md"))
   const matchingDir = [...sandboxDirs].find((d) => normalizePathKey(d) === oldNorm);
-  if (matchingDir) {
-    if (!isCaseOnly && (findSandboxKey(nextPath) || [...sandboxDirs].some((d) => normalizePathKey(d) === nextNorm))) {
+  const hasNested = hasSandboxDir(normalized);
+  if (matchingDir || hasNested) {
+    if (!isCaseOnly && (findSandboxKey(nextPath) || hasSandboxDir(nextPath))) {
       throw new Error("A file or folder with this name already exists.");
     }
-    const oldPrefix = `${matchingDir.replaceAll("\\", "/")}/`;
+    const oldPrefix = `${(matchingDir ?? normalized).replaceAll("\\", "/")}/`;
     const newPrefix = `${nextPath}/`;
-    sandboxDirs.delete(matchingDir);
+    if (matchingDir) sandboxDirs.delete(matchingDir);
     sandboxDirs.add(nextPath);
     for (const dir of [...sandboxDirs]) {
       if (dir.toLowerCase().startsWith(oldPrefix.toLowerCase())) {
@@ -705,6 +727,7 @@ export function sandboxSearchWorkspace(
   query: string,
   options?: Partial<SearchOptions>,
 ): SearchMatch[] {
+  if (!query.trim()) return [];
   const { regex, error } = compileSearchRegex(query, options);
   if (error) {
     throw new Error(`Invalid regular expression: ${error}`);
@@ -716,14 +739,17 @@ export function sandboxSearchWorkspace(
     a[0].toLowerCase().localeCompare(b[0].toLowerCase()),
   );
   for (const [path, content] of sortedEntries) {
+    if (matches.length >= MAX_SANDBOX_SEARCH_RESULTS) break;
     const kind = supportedFileKind(path);
     if (!kind || !allowed.has(kind)) continue;
-    content.split(/\r?\n/).forEach((line, index) => {
+    const lines = content.split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
       regex.lastIndex = 0;
-      if (regex.test(line)) {
-        matches.push({ path, line: index + 1, text: line });
+      if (regex.test(lines[index])) {
+        matches.push({ path, line: index + 1, text: lines[index] });
+        if (matches.length >= MAX_SANDBOX_SEARCH_RESULTS) break;
       }
-    });
+    }
   }
   return matches;
 }

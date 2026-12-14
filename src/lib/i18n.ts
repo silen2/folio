@@ -1140,6 +1140,8 @@ const enUS: Record<string, string> = {
   "当前对话节点已不存在，请返回上一步或重头开始": "Current dialogue node no longer exists; go back or restart",
   "无表头模式（自动命名）": "Headerless mode (auto-named)",
   "当前无表头模式，请先开启首行表头后再重命名列": "Headerless mode active; enable Header Row first to rename columns",
+  "更新内容": "Release Notes",
+  "仅换行符差异 (CRLF / LF)": "Line endings differ only (CRLF / LF)",
 };
 
 export const LOCALE_DICTIONARIES: Record<Exclude<Locale, "zh-CN">, Record<string, string>> = {

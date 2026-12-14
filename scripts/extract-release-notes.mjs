@@ -16,32 +16,42 @@ function detectVersion(cliArg = process.argv[2]) {
   return pkg.version;
 }
 
+function updateFence(line, state) {
+  if (!state.char) {
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!open) return false;
+    const marker = open[1];
+    // CommonMark §4.5: backtick fence info strings cannot contain backticks (rejects inline ```js```)
+    if (marker[0] === "`" && open[2].includes("`")) return false;
+    state.char = marker[0];
+    state.len = marker.length;
+    return true;
+  }
+  const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  if (close && close[1][0] === state.char && close[1].length >= state.len) {
+    state.char = "";
+    state.len = 0;
+    return true;
+  }
+  return false;
+}
+
 export function extractFromChangelogText(content, version) {
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // Match horizontal whitespace only ([ \t]+) so date-less headings never consume the next line
-  const headingRe = new RegExp(`^##[ \\t]+\\[?v?${escaped}\\]?(?:[ \\t]+.*)?$`);
+  // Match both `## v0.13.6 (date)` and Keep-a-Changelog `## [0.13.6](https://...)`
+  const headingRe = new RegExp(
+    `^##[ \\t]+(?:\\[v?${escaped}\\](?:\\([^)]*\\))?|v?${escaped})(?:[ \\t]+.*)?$`,
+  );
   const nextSectionRe = /^##[ \t]+/;
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const lines = content.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
 
   let startIdx = -1;
-  let fenceChar = "";
-  let fenceLen = 0;
+  const fence = { char: "", len: 0 };
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (!fenceChar) {
-        fenceChar = marker[0];
-        fenceLen = marker.length;
-      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
-        fenceChar = "";
-        fenceLen = 0;
-      }
-      continue;
-    }
-    if (!fenceChar && headingRe.test(line)) {
+    if (updateFence(line, fence)) continue;
+    if (!fence.char && headingRe.test(line)) {
       startIdx = i + 1;
       break;
     }
@@ -50,24 +60,15 @@ export function extractFromChangelogText(content, version) {
   if (startIdx < 0) return "";
 
   const collected = [];
-  fenceChar = "";
-  fenceLen = 0;
+  fence.char = "";
+  fence.len = 0;
   for (let i = startIdx; i < lines.length; i += 1) {
     const line = lines[i];
-    const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (!fenceChar) {
-        fenceChar = marker[0];
-        fenceLen = marker.length;
-      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
-        fenceChar = "";
-        fenceLen = 0;
-      }
+    if (updateFence(line, fence)) {
       collected.push(line);
       continue;
     }
-    if (!fenceChar && nextSectionRe.test(line)) {
+    if (!fence.char && nextSectionRe.test(line)) {
       break;
     }
     collected.push(line);
@@ -102,8 +103,12 @@ function fallbackFromGitLog() {
   return "Folio 自动构建发布。";
 }
 
-const isDirectRun =
-  Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  const a = resolve(process.argv[1]);
+  const b = fileURLToPath(import.meta.url);
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+})();
 
 if (isDirectRun) {
   const version = detectVersion();

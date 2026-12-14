@@ -3,12 +3,16 @@ import type { CsvGridRow, CsvTable, Locale } from "../types/workspace";
 
 /** Sanitize an Excel worksheet title per OOXML rules (<=31 chars, no invalid chars or edge apostrophes). */
 export function sanitizeWorksheetTitle(name: string): string {
-  return name
-    .replace(/[:\\/?*[\]]/g, "_")
-    .trim()
-    .replace(/^'+|'+$/g, "")
-    .slice(0, 31)
-    .replace(/^'+|'+$/g, "");
+  const stripEdges = (s: string) => {
+    let cur = s.trim();
+    let prev = "";
+    while (cur !== prev) {
+      prev = cur;
+      cur = cur.replace(/^'+|'+$/g, "").trim();
+    }
+    return cur;
+  };
+  return stripEdges(stripEdges(name.replace(/[:\\/?*[\]]/g, "_")).slice(0, 31));
 }
 
 export function parseCsvTable(

@@ -2062,7 +2062,7 @@ export function JsonTreeView({
     newKey: string,
   ) => {
     setEditingKeyPath(null);
-    if (newKey.trim() === oldKey) return;
+    if (newKey === oldKey || newKey.trim() === oldKey) return;
     const res = renameJsonKeyAtPath(parsed.data, parentSegments, oldKey, newKey);
     if (res.error) {
       onNotify(t("键名已存在或不能为空"));

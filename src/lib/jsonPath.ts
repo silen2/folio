@@ -548,8 +548,8 @@ function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
         segments.push({ kind: "wildcard" });
         continue;
       }
-      if (inner.startsWith("?(") && inner.endsWith(")")) {
-        const filterBody = inner.slice(2, -1).trim();
+      if (inner.startsWith("?")) {
+        const filterBody = stripOuterParens(inner.slice(1).trim());
         if (!filterBody) return null;
         segments.push({ kind: "filter", expr: filterBody });
         continue;

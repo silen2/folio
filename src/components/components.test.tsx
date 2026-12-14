@@ -3,12 +3,16 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 const readTextFileMock = vi.fn(async (_path: string) => "{}");
+const saveExportedTextFileMock = vi.fn(async (_opts: { defaultPath: string; content: string }) => "saved");
+const saveExportedBinaryFileMock = vi.fn(async () => "saved");
 
 vi.mock("../lib/desktop", () => ({
   isDesktopRuntime: () => false,
   currentDesktopWindow: vi.fn(),
   readTextFile: (path: string) => readTextFileMock(path),
   chooseDocumentFile: vi.fn(),
+  saveExportedTextFile: (opts: { defaultPath: string; content: string }) => saveExportedTextFileMock(opts),
+  saveExportedBinaryFile: () => saveExportedBinaryFileMock(),
 }));
 
 const mermaidRenderMock = vi.fn(async (_id: string, code: string) => {
@@ -46,6 +50,13 @@ import { CsvCleaningModal, CsvColumnsModal, CsvExportModal } from "./editors/Csv
 import { JsonTableView } from "./editors/JsonTableView";
 import { GodotBbcodeView } from "./editors/GodotDialogueOverlays";
 import { PlainTextEditor } from "./editors/PlainTextEditor";
+import { PlainTextAnalyzeView } from "./editors/PlainTextAnalyzeView";
+import { MermaidBlock } from "./editors/MermaidBlock";
+import { JavaCodegenModal } from "./editors/JavaCodegenModal";
+import { LocalHistoryModal } from "./overlays/LocalHistoryModal";
+import { WhatsNewModal } from "./overlays/WhatsNewModal";
+import { parseChangelogSections } from "../lib/changelog";
+import { clearLocalSnapshots, recordLocalSnapshot } from "../lib/localHistory";
 import { MainMenu } from "./chrome/MainMenu";
 import { StatusBar } from "./chrome/StatusBar";
 import { parseCsvTable } from "../lib/csv";
@@ -1858,5 +1869,552 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     });
     expect(onJsonTableChange).not.toHaveBeenCalled();
     jsonTableView.unmount();
+  });
+
+  it("verifies Round-12 UI fixes #6, #20, #21, #24, #27, #35: zenMode popover closure, CSV selection/filter-remap/no-op paste, CJK SQL export & MD heading slugs", async () => {
+    // #6: Sidebar closes filters popover when visible becomes false; EditorHeader & StatusBar close popovers on zenMode
+    const sidebarView = render(
+      <Sidebar
+        workspaceName="ws"
+        width={264}
+        visible={true}
+        nodes={[]}
+        expanded={new Set()}
+        kinds={new Set(["md", "json", "text", "csv"])}
+        canGoBack={false}
+        canGoForward={false}
+        menuOpen={false}
+        findShortcut="Ctrl+F"
+        themePreference="light"
+        locale="zh-CN"
+        onToggleMenu={vi.fn()}
+        onCollapseSidebar={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onHistory={vi.fn()}
+        onToggleKind={vi.fn()}
+        onLocateActive={vi.fn()}
+        onNewEntry={vi.fn()}
+        onToggleDir={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenContextMenu={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        onOpenSettings={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.click(sidebarView.getByLabelText("筛选文件类型"));
+    expect(sidebarView.getByLabelText("JSON (.json)")).toBeInTheDocument();
+    sidebarView.rerender(
+      <Sidebar
+        workspaceName="ws"
+        width={264}
+        visible={false}
+        nodes={[]}
+        expanded={new Set()}
+        kinds={new Set(["md", "json", "text", "csv"])}
+        canGoBack={false}
+        canGoForward={false}
+        menuOpen={false}
+        findShortcut="Ctrl+F"
+        themePreference="light"
+        locale="zh-CN"
+        onToggleMenu={vi.fn()}
+        onCollapseSidebar={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onHistory={vi.fn()}
+        onToggleKind={vi.fn()}
+        onLocateActive={vi.fn()}
+        onNewEntry={vi.fn()}
+        onToggleDir={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenContextMenu={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        onOpenSettings={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(sidebarView.queryByLabelText("JSON (.json)")).toBeNull();
+    sidebarView.unmount();
+
+    const headerView = render(
+      <EditorHeader
+        workspaceRoot="D:\\ws"
+        currentPath="D:\\ws\\README.md"
+        fileKind="md"
+        sidebarVisible={true}
+        menuOpen={false}
+        maximized={false}
+        viewMode="split"
+        zenMode={false}
+        outlineOpen={false}
+        jsonViewMode="code"
+        csvViewMode="table"
+        isDirty={false}
+        saveState="idle"
+        onExpandSidebar={vi.fn()}
+        onToggleMenu={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onSave={vi.fn()}
+        onMarkdownMode={vi.fn()}
+        onToggleOutline={vi.fn()}
+        onJsonViewMode={vi.fn()}
+        onCsvViewMode={vi.fn()}
+        onCloseWindow={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.click(headerView.getByRole("button", { name: "文档菜单" }));
+    expect(headerView.getByRole("dialog", { name: "文档菜单" })).toBeInTheDocument();
+    headerView.rerender(
+      <EditorHeader
+        workspaceRoot="D:\\ws"
+        currentPath="D:\\ws\\README.md"
+        fileKind="md"
+        sidebarVisible={true}
+        menuOpen={false}
+        maximized={false}
+        viewMode="split"
+        zenMode={true}
+        outlineOpen={false}
+        jsonViewMode="code"
+        csvViewMode="table"
+        isDirty={false}
+        saveState="idle"
+        onExpandSidebar={vi.fn()}
+        onToggleMenu={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onSave={vi.fn()}
+        onMarkdownMode={vi.fn()}
+        onToggleOutline={vi.fn()}
+        onJsonViewMode={vi.fn()}
+        onCsvViewMode={vi.fn()}
+        onCloseWindow={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(headerView.queryByRole("dialog", { name: "文档菜单" })).toBeNull();
+    headerView.unmount();
+
+    const statusView = render(
+      <StatusBar
+        fileKind="text"
+        filePath="D:\\ws\\notes.txt"
+        content="hello"
+        fileEncoding="utf-8"
+        isDirty={false}
+        saveState="idle"
+        zenMode={false}
+        showQuickControls={false}
+        themePreference="light"
+        locale="zh-CN"
+        onChangeEncoding={vi.fn()}
+        onCycleTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.click(statusView.getByRole("button", { name: "文件编码" }));
+    expect(statusView.getByRole("menu", { name: "文件编码" })).toBeInTheDocument();
+    statusView.rerender(
+      <StatusBar
+        fileKind="text"
+        filePath="D:\\ws\\notes.txt"
+        content="hello"
+        fileEncoding="utf-8"
+        isDirty={false}
+        saveState="idle"
+        zenMode={true}
+        showQuickControls={false}
+        themePreference="light"
+        locale="zh-CN"
+        onChangeEncoding={vi.fn()}
+        onCycleTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(statusView.queryByRole("menu", { name: "文件编码" })).toBeNull();
+    statusView.unmount();
+
+    // #24: CsvExportModal preserves CJK/Unicode table name instead of mangling to "____"
+    const cjkTable = parseCsvTable("编号,名称\n1,铁剑", true, "zh-CN");
+    const cjkExport = render(
+      <CsvExportModal
+        table={cjkTable}
+        displayedRows={cjkTable.rows}
+        visibleColKeys={cjkTable.keys}
+        hasHeader={true}
+        fileName="订单明细.csv"
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+    const sqlPreview = cjkExport.container.querySelector("pre")?.textContent ?? "";
+    expect(sqlPreview).toContain("INSERT INTO `订单明细`");
+    expect(sqlPreview).not.toContain("____");
+    cjkExport.unmount();
+
+    // #20, #21, #27: CsvEditor clears AG Grid selection after row delete, remaps filterModel on col delete, and ignores no-op 2D paste
+    const gridRef = createRef<AgGridReact<CsvGridRow>>();
+    const onExternalChangeSpy = vi.fn();
+    function StatefulCsvHarness() {
+      const [table, setTable] = useState(() =>
+        parseCsvTable("id,status,val\n1,Active,10\n2,Closed,20\n3,Pending,30", true, "zh-CN"),
+      );
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="ext-replace-table"
+            onClick={() =>
+              setTable(parseCsvTable("id,status,val\n99,External,999", true, "zh-CN"))
+            }
+          >
+            ext
+          </button>
+          <CsvEditor
+            table={table}
+            fileName="orders.csv"
+            resolvedTheme="light"
+            fontFamily="JetBrains Mono"
+            fontSize={13}
+            hasHeader={true}
+            onRowsChange={(rows) => setTable((prev) => ({ ...prev, rows }))}
+            onChangeTable={(next) => {
+              onExternalChangeSpy(next);
+              setTable({
+                ...next,
+                rows: next.rows.map((r, i) => ({ ...r, __rowId: `row-${i}` })),
+              });
+            }}
+            onToggleHeader={vi.fn()}
+            onFormatCsv={vi.fn()}
+            onAddRow={vi.fn()}
+            onDeleteRows={vi.fn()}
+            gridRef={gridRef}
+            t={t}
+          />
+        </div>
+      );
+    }
+
+    const csvHarness = render(<StatefulCsvHarness />);
+    await waitFor(() => {
+      expect(gridRef.current?.api).toBeTruthy();
+      expect(gridRef.current?.api.getDisplayedRowCount()).toBe(3);
+    });
+
+    // #20: Select row 0 and delete via toolbar -> selection must be cleared (no ghost selection on shifted row 0)
+    const row0Node = gridRef.current!.api.getDisplayedRowAtIndex(0);
+    row0Node?.setSelected(true);
+    await waitFor(() => {
+      expect(gridRef.current!.api.getSelectedRows()).toHaveLength(1);
+    });
+    const deleteSelectedBtn = csvHarness.getByRole("button", { name: /^删除选中/ });
+    fireEvent.click(deleteSelectedBtn);
+    await waitFor(() => {
+      expect(gridRef.current!.api.getDisplayedRowCount()).toBe(2);
+      expect(gridRef.current!.api.getSelectedRows()).toHaveLength(0);
+    });
+
+    // #21: Filter on column_1 (status = "Closed"), then delete column_0 (id) via CsvColumnsModal -> filter remaps to column_0
+    gridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "equals", filter: "Closed" },
+    });
+    await waitFor(() => {
+      expect(gridRef.current!.api.getDisplayedRowCount()).toBe(1);
+    });
+    fireEvent.click(csvHarness.getByRole("button", { name: "列管理" }));
+    const colDialog = await csvHarness.findByRole("dialog", { name: "列管理与冻结" });
+    const deleteColBtns = colDialog.querySelectorAll<HTMLButtonElement>('button[title="删除列"]');
+    expect(deleteColBtns.length).toBeGreaterThan(0);
+    fireEvent.click(deleteColBtns[0]);
+    await waitFor(() => {
+      const fm = gridRef.current!.api.getFilterModel() as Record<string, unknown>;
+      expect(fm.column_0).toBeTruthy();
+      expect(fm.column_1).toBeUndefined();
+      expect(gridRef.current!.api.getDisplayedRowCount()).toBe(1);
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // #27: No-op 2D paste matching current cell values must NOT mutate table or shield undo stack from external replacement
+    gridRef.current!.api.setFilterModel(null);
+    await waitFor(() => {
+      expect(gridRef.current!.api.getDisplayedRowCount()).toBe(2);
+    });
+    const firstCell = csvHarness.container.querySelector<HTMLElement>('.ag-cell[col-id="column_0"]')!;
+    fireEvent.click(firstCell);
+    gridRef.current!.api.setFocusedCell(0, "column_0");
+    await waitFor(() => {
+      const formulaInput = csvHarness.container.querySelector<HTMLInputElement>(".csv-formula-input");
+      expect(formulaInput?.value).toBe("Closed");
+    });
+    const prevCalls = onExternalChangeSpy.mock.calls.length;
+    const pasteTarget = csvHarness.container.querySelector<HTMLElement>(".csv-wrapper")!;
+    fireEvent.paste(pasteTarget, {
+      clipboardData: { getData: () => "Closed\t20" },
+    });
+    expect(onExternalChangeSpy.mock.calls.length).toBe(prevCalls);
+    // External file reload immediately afterwards must clear the undo stack (Undo disabled)
+    fireEvent.click(csvHarness.getByTestId("ext-replace-table"));
+    await waitFor(() => {
+      expect(csvHarness.getByRole("button", { name: "撤销" })).toBeDisabled();
+    });
+    csvHarness.unmount();
+
+    // #35: MarkdownPreviewArticle matches image-heading slug and avoids duplicate id="footnote-label"
+    const mdDoc = [
+      "## ![Logo](logo.png) Guide",
+      "",
+      "## footnote-label",
+      "",
+      "See footnote[^1].",
+      "",
+      "[^1]: Note text.",
+    ].join("\n");
+    const mdPreview = render(
+      <MarkdownPreviewArticle value={mdDoc} onOpenLink={vi.fn()} t={t} />,
+    );
+    const headings = Array.from(mdPreview.container.querySelectorAll("h2"));
+    expect(headings.find((h) => h.id === "logo-guide")).toBeTruthy();
+    const fnIdMatches = mdPreview.container.querySelectorAll('[id="footnote-label"]');
+    expect(fnIdMatches.length).toBe(1);
+    expect(headings.some((h) => h.id === "footnote-label-1")).toBe(true);
+    mdPreview.unmount();
+  });
+
+  it("verifies Round-13 UI & blind-spot components: MermaidBlock lightbox, LocalHistoryModal, WhatsNewModal, JavaCodegenModal, PlainTextAnalyzeView, SplitCompareView & MarkdownPreviewArticle", async () => {
+    // 1. MermaidBlock (P2 #42): lightbox open/Escape, closes on empty code (no stale open on restore), and shows PNG export error inside lightbox
+    const mermaidView = render(
+      <MermaidBlock code="graph TD\nA-->B" resolvedTheme="light" t={t} />,
+    );
+    await waitFor(() => {
+      expect(mermaidView.container.querySelector('[data-testid="rendered-mermaid"]')).toBeTruthy();
+    });
+    fireEvent.click(mermaidView.getByRole("button", { name: "全屏" }));
+    expect(screen.getByRole("dialog", { name: "Mermaid 全屏缩放查看" })).toBeInTheDocument();
+    // Trigger PNG export with Image failing -> rasterize error must be visible INSIDE lightbox dialog!
+    const OrigImage = globalThis.Image;
+    class FailingImage {
+      onerror: (() => void) | null = null;
+      onload: (() => void) | null = null;
+      set src(_v: string) {
+        queueMicrotask(() => this.onerror?.());
+      }
+    }
+    globalThis.Image = FailingImage as unknown as typeof Image;
+    try {
+      const lightboxDialog = screen.getByRole("dialog", { name: "Mermaid 全屏缩放查看" });
+      fireEvent.click(screen.getByRole("button", { name: "PNG (2x)" }));
+      await waitFor(() => {
+        expect(lightboxDialog.querySelector('[role="alert"]')).toBeTruthy();
+      });
+    } finally {
+      globalThis.Image = OrigImage;
+    }
+    // Clearing code must close lightbox & clear exportError so restoring valid code does NOT pop lightbox back open
+    mermaidView.rerender(<MermaidBlock code="" resolvedTheme="light" t={t} />);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Mermaid 全屏缩放查看" })).not.toBeInTheDocument();
+    });
+    mermaidView.rerender(<MermaidBlock code="graph TD\nC-->D" resolvedTheme="light" t={t} />);
+    await waitFor(() => {
+      expect(mermaidView.container.querySelector('[data-testid="rendered-mermaid"]')).toBeTruthy();
+    });
+    expect(screen.queryByRole("dialog", { name: "Mermaid 全屏缩放查看" })).not.toBeInTheDocument();
+    expect(mermaidView.container.querySelector('[role="alert"]')).toBeNull();
+    mermaidView.unmount();
+
+    // 2. LocalHistoryModal (P2 #16): CRLF-only diff enables Restore button & delete button keyboard Enter isn't swallowed
+    const histFile = "D:\\ws\\crlf-test.txt";
+    await clearLocalSnapshots(histFile);
+    await recordLocalSnapshot(histFile, "line1\r\nline2", "save");
+    const onRestore = vi.fn();
+    const histView = render(
+      <LocalHistoryModal
+        filePath={histFile}
+        fileName="crlf-test.txt"
+        currentContent={"line1\nline2"}
+        onRestore={onRestore}
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+    await waitFor(() => {
+      expect(histView.getByText("仅换行符差异 (CRLF / LF)")).toBeInTheDocument();
+    });
+    const restoreBtn = histView.getByRole("button", { name: "恢复此版本" });
+    expect(restoreBtn).not.toBeDisabled();
+    fireEvent.click(restoreBtn);
+    expect(onRestore).toHaveBeenCalledWith("line1\r\nline2");
+    // Delete button works without row wrapper intercepting keyboard events
+    const delBtn = histView.getByRole("button", { name: "删除此快照" });
+    const keyEvent = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    delBtn.dispatchEvent(keyEvent);
+    expect(keyEvent.defaultPrevented).toBe(false);
+    fireEvent.click(delBtn);
+    await waitFor(() => {
+      expect(histView.queryByRole("button", { name: "删除此快照" })).toBeNull();
+    });
+    histView.unmount();
+    await clearLocalSnapshots(histFile);
+
+    // 3. WhatsNewModal (P2 #17): translates fallback "更新内容" heading in en-US
+    const enT = (key: string, values?: Record<string, string | number>) =>
+      translate("en-US", key, values);
+    const whatsNew = render(
+      <WhatsNewModal
+        notice={{
+          version: "0.14.0",
+          fromVersion: "0.13.6",
+          sections: parseChangelogSections("- Fixed critical issues"),
+          rawBody: "- Fixed critical issues",
+          isPostUpdate: true,
+        }}
+        onClose={vi.fn()}
+        t={enT}
+      />,
+    );
+    expect(whatsNew.getByText("Release Notes")).toBeInTheDocument();
+    expect(whatsNew.queryByText("更新内容")).toBeNull();
+    whatsNew.unmount();
+
+    // 4. JavaCodegenModal (P2 #24): export .java filename uses disambiguated `public class` name (`StringDto.java`)
+    saveExportedTextFileMock.mockClear();
+    const javaModal = render(
+      <JavaCodegenModal
+        jsonText='{"id": 1}'
+        fileName="String.json"
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+    const exportJavaBtn = javaModal.getByRole("button", { name: "导出文件…" });
+    fireEvent.click(exportJavaBtn);
+    await waitFor(() => {
+      expect(saveExportedTextFileMock).toHaveBeenCalledWith(
+        expect.objectContaining({ defaultPath: "StringDto.java" }),
+      );
+    });
+    javaModal.unmount();
+
+    // 5. PlainTextAnalyzeView (blind-spot coverage + P2 #28 `!` Java properties comment)
+    const analyzeView = render(
+      <PlainTextAnalyzeView
+        value={"! java comment\napp.name = Bob's Cafe # prod\n2026-01-01 ERROR Crash boom"}
+        detectedFlavor="ini"
+        tailFollow={false}
+        onToggleTailFollow={vi.fn()}
+        onJumpToEditLine={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.click(analyzeView.getByRole("tab", { name: "配置透视" }));
+    expect(analyzeView.getByText("app.name")).toBeInTheDocument();
+    expect(analyzeView.getByText("Bob's Cafe")).toBeInTheDocument();
+    expect(analyzeView.queryByText("! java comment")).toBeNull();
+    analyzeView.unmount();
+
+    // 6. SplitCompareView (P2 #31): resets diffMode from "json" to "split" when reloaded JSON becomes invalid
+    const makeJsonTab = (name: string, content: string) => ({
+      node: { name, path: `D:\\ws\\${name}`, is_dir: false, extension: "json" as const },
+      content,
+      savedContent: content,
+      viewMode: "split" as const,
+      jsonViewMode: "code" as const,
+      csvViewMode: "table" as const,
+      csvHasHeader: true,
+      csvDelimiterOverride: undefined,
+      encoding: "utf-8" as const,
+    });
+    const cmpBaseProps = {
+      workspaceRoot: "D:\\ws",
+      resolvedTheme: "light" as const,
+      locale: "zh-CN" as const,
+      onFocusPane: vi.fn(),
+      onOpenLink: vi.fn(),
+      onSwapPanes: vi.fn(),
+      onExitCompare: vi.fn(),
+      onNotify: vi.fn(),
+      t,
+    };
+    const cmpView = render(
+      <SplitCompareView
+        {...cmpBaseProps}
+        leftTab={makeJsonTab("a.json", '{"a": 1}')}
+        rightTab={makeJsonTab("b.json", '{"a": 2}')}
+      />,
+    );
+    fireEvent.click(cmpView.getByRole("button", { name: "结构 Diff" }));
+    expect(cmpView.getByRole("button", { name: "结构 Diff" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    cmpView.rerender(
+      <SplitCompareView
+        {...cmpBaseProps}
+        leftTab={makeJsonTab("a.json", '{"a": 1}')}
+        rightTab={makeJsonTab("b.json", "{invalid json")}
+      />,
+    );
+    await waitFor(() => {
+      expect(cmpView.queryByRole("button", { name: "结构 Diff" })).toBeNull();
+    });
+    // When valid JSON is restored, diffMode must stay reset to "split" (aria-pressed="false"), not jump back to "json"
+    cmpView.rerender(
+      <SplitCompareView
+        {...cmpBaseProps}
+        leftTab={makeJsonTab("a.json", '{"a": 1}')}
+        rightTab={makeJsonTab("b.json", '{"a": 3}')}
+      />,
+    );
+    await waitFor(() => {
+      expect(cmpView.getByRole("button", { name: "结构 Diff" })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    });
+    cmpView.unmount();
+
+    // 7. MarkdownPreviewArticle (P2 #35 & #43): non-first `[!NOTE]` not turned into alert + newline-split task checkbox renders
+    const nonFirstAlert = render(
+      <MarkdownPreviewArticle
+        value={"> ## Heading\n>\n> [!NOTE]\n> body\n\n-\n  [ ] split task"}
+        onOpenLink={vi.fn()}
+        onToggleTask={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(nonFirstAlert.container.querySelector("blockquote[data-alert]")).toBeNull();
+    expect(nonFirstAlert.container.querySelector('input[type="checkbox"]')).toBeTruthy();
+    nonFirstAlert.unmount();
+
+    // 8. JsonTableView (P1 #17): user field named `__key` in dict mode renders separately from dict key column
+    const dictWithUserKey = JSON.stringify({
+      alpha: { __key: "inner_val", count: 1 },
+      beta: { __key: "other_val", count: 2 },
+    });
+    const jtv = render(
+      <JsonTableView
+        value={dictWithUserKey}
+        resolvedTheme="light"
+        fontFamily="JetBrains Mono"
+        fontSize={14}
+        onChange={vi.fn()}
+        onSwitchToCode={vi.fn()}
+        onNotify={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(jtv.container.querySelector(".csv-wrapper")).toBeTruthy();
+    await waitFor(() => {
+      expect(jtv.getByText("alpha")).toBeInTheDocument();
+      expect(jtv.getByText("inner_val")).toBeInTheDocument();
+    });
+    jtv.unmount();
   });
 });

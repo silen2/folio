@@ -214,11 +214,16 @@ function rehypeGithubAlerts() {
       if (!node.children || node.children.length === 0) return;
 
       if (node.type === "element" && node.tagName === "blockquote") {
-        const firstParagraphIdx = node.children.findIndex(
-          (child) => child.type === "element" && child.tagName === "p",
+        // GitHub Alerts only apply when the FIRST non-whitespace child of <blockquote> is <p>
+        const firstMeaningfulIdx = node.children.findIndex(
+          (child) => !(child.type === "text" && (!child.value || !child.value.trim())),
         );
-        if (firstParagraphIdx >= 0) {
-          const paragraph = node.children[firstParagraphIdx];
+        if (
+          firstMeaningfulIdx >= 0 &&
+          node.children[firstMeaningfulIdx].type === "element" &&
+          node.children[firstMeaningfulIdx].tagName === "p"
+        ) {
+          const paragraph = node.children[firstMeaningfulIdx];
           const pChildren = paragraph.children ?? [];
           const firstChild = pChildren[0];
           if (firstChild && firstChild.type === "text" && typeof firstChild.value === "string") {
@@ -235,7 +240,7 @@ function rehypeGithubAlerts() {
                 }
               }
               if (pChildren.length === 0) {
-                node.children.splice(firstParagraphIdx, 1);
+                node.children.splice(firstMeaningfulIdx, 1);
               }
               node.properties = {
                 ...(node.properties ?? {}),
@@ -356,6 +361,9 @@ function escapeMarkdownAlt(alt: string): string {
 
 function extractHastText(node: HastNode): string {
   if (node.type === "text") return node.value ?? "";
+  if (node.type === "element" && node.tagName === "img") {
+    return typeof node.properties?.alt === "string" ? node.properties.alt : "";
+  }
   if (node.children) return node.children.map(extractHastText).join("");
   return "";
 }
@@ -363,9 +371,19 @@ function extractHastText(node: HastNode): string {
 function rehypeHeadingSlugs() {
   return (tree: HastNode) => {
     // Plain-text slug allocator avoids double-stripping Markdown syntax inside code spans.
-    // Assign top-level headings first so their duplicate suffixes match Outline/TOC 1:1,
-    // then assign headings nested inside blockquotes/lists with unique non-colliding IDs.
+    // First reserve all pre-existing IDs (such as remark-gfm's `footnote-label`) so generated IDs
+    // never collide; then assign top-level headings first so duplicate suffixes match Outline/TOC 1:1.
     const allocSlug = createSlugAllocator(true);
+    const reserveExisting = (node: HastNode) => {
+      if (node.type === "element" && node.properties?.id) {
+        allocSlug.reserve(String(node.properties.id));
+      }
+      if (node.children) {
+        for (const child of node.children) reserveExisting(child);
+      }
+    };
+    reserveExisting(tree);
+
     const nestedHeadings: HastNode[] = [];
     const visit = (node: HastNode, inContainer: boolean) => {
       const isHeading = node.type === "element" && node.tagName && /^h[1-6]$/.test(node.tagName);
@@ -1562,12 +1580,16 @@ export function MarkdownEditor({
     ) => {
       const view = activeEditorRef.current?.view;
       const doc = view ? view.state.doc.toString() : lfValueRef.current;
-      const formatted = formatMarkdownTable(nextTable);
       const safeStart = Math.max(0, Math.min(startOffset, doc.length));
       const safeEnd = Math.max(safeStart, Math.min(endOffset, doc.length));
+      const leadingIndent = /^([ \t]*)/.exec(doc.slice(safeStart, safeEnd))?.[1] ?? "";
+      const formatted = formatMarkdownTable(nextTable)
+        .split("\n")
+        .map((ln) => `${leadingIndent}${ln}`)
+        .join("\n");
       const nextDoc = doc.slice(0, safeStart) + formatted + doc.slice(safeEnd);
 
-      let nextPos = safeStart + 2;
+      let nextPos = safeStart + leadingIndent.length + 2;
       if (targetRowIndex !== undefined || targetColIndex !== undefined) {
         const fmtLines = formatted.split("\n");
         const lineOffsetIdx =
@@ -1760,6 +1782,7 @@ export function MarkdownEditor({
 
         event.preventDefault();
         const originFilePath = filePathRef.current;
+        const initialVal = view.state.doc.toString();
         const start = view.state.selection.main.from;
         const end = view.state.selection.main.to;
         const rawExt = file.type.split("/")[1]?.toLowerCase() ?? "png";
@@ -1778,25 +1801,32 @@ export function MarkdownEditor({
           const base64Data = commaIdx >= 0 ? result.slice(commaIdx + 1) : "";
           if (!base64Data) return;
 
-          void pasteCb({ base64Data, ext }).then((relSrc) => {
-            if (!relSrc || filePathRef.current !== originFilePath) return;
-            const liveView = activeEditorRef.current?.view;
-            const currentVal = liveView ? liveView.state.doc.toString() : lfValueRef.current;
-            const markdownImg = `![${escapeMarkdownAlt(tRef.current("截图"))}](${formatMarkdownImageDestination(relSrc)})`;
-            const safeStart = Math.min(start, currentVal.length);
-            const safeEnd = Math.min(end, currentVal.length);
-            const nextValue =
-              currentVal.slice(0, safeStart) + markdownImg + currentVal.slice(safeEnd);
-            const nextPos = safeStart + markdownImg.length;
-            applyTextEditRef.current(
-              {
-                value: nextValue,
-                selectionStart: nextPos,
-                selectionEnd: nextPos,
-              },
-              liveView ?? undefined,
-            );
-          });
+          void pasteCb({ base64Data, ext })
+            .then((relSrc) => {
+              if (!relSrc || filePathRef.current !== originFilePath) return;
+              const liveView = activeEditorRef.current?.view;
+              const currentVal = liveView ? liveView.state.doc.toString() : lfValueRef.current;
+              const markdownImg = `![${escapeMarkdownAlt(tRef.current("截图"))}](${formatMarkdownImageDestination(relSrc)})`;
+              const docChanged = currentVal !== initialVal;
+              const rawStart = docChanged && liveView ? liveView.state.selection.main.from : start;
+              const rawEnd = docChanged && liveView ? liveView.state.selection.main.to : end;
+              const safeStart = Math.max(0, Math.min(rawStart, currentVal.length));
+              const safeEnd = Math.max(safeStart, Math.min(rawEnd, currentVal.length));
+              const nextValue =
+                currentVal.slice(0, safeStart) + markdownImg + currentVal.slice(safeEnd);
+              const nextPos = safeStart + markdownImg.length;
+              applyTextEditRef.current(
+                {
+                  value: nextValue,
+                  selectionStart: nextPos,
+                  selectionEnd: nextPos,
+                },
+                liveView ?? undefined,
+              );
+            })
+            .catch(() => {
+              // Ignore paste image save failure gracefully
+            });
         };
         reader.readAsDataURL(file);
         return true;
@@ -1809,6 +1839,7 @@ export function MarkdownEditor({
         );
         if (files.length === 0) return false;
         event.preventDefault();
+        const initialDropVal = view.state.doc.toString();
         const initialDropPos =
           view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.from;
         const originFilePath = filePathRef.current;
@@ -1826,41 +1857,51 @@ export function MarkdownEditor({
           });
 
         void (async () => {
-          const snippets: string[] = [];
-          for (const file of files) {
-            if (filePathRef.current !== originFilePath) return;
-            const extMatch = file.type.match(/^image\/([a-z0-9+.-]+)$/i);
-            const rawExt = (extMatch?.[1] ?? "png").toLowerCase();
-            const ext =
-              rawExt === "jpeg"
-                ? "jpg"
-                : rawExt.includes("svg")
-                  ? "svg"
-                  : rawExt === "x-icon" || rawExt === "vnd.microsoft.icon"
-                    ? "ico"
-                    : rawExt;
-            const base64Data = await readAsBase64(file);
-            if (!base64Data) continue;
-            const relSrc = await pasteCb({ base64Data, ext });
-            if (filePathRef.current !== originFilePath) return;
-            if (!relSrc) continue;
-            const altName = escapeMarkdownAlt(file.name.replace(/\.[^.]+$/, "") || tRef.current("截图"));
-            snippets.push(`![${altName}](${formatMarkdownImageDestination(relSrc)})`);
+          try {
+            const snippets: string[] = [];
+            for (const file of files) {
+              if (filePathRef.current !== originFilePath) return;
+              const extMatch = file.type.match(/^image\/([a-z0-9+.-]+)$/i);
+              const rawExt = (extMatch?.[1] ?? "png").toLowerCase();
+              const ext =
+                rawExt === "jpeg"
+                  ? "jpg"
+                  : rawExt.includes("svg")
+                    ? "svg"
+                    : rawExt === "x-icon" || rawExt === "vnd.microsoft.icon"
+                      ? "ico"
+                      : rawExt;
+              const base64Data = await readAsBase64(file);
+              if (!base64Data) continue;
+              const relSrc = await pasteCb({ base64Data, ext });
+              if (filePathRef.current !== originFilePath) return;
+              if (!relSrc) continue;
+              const altName = escapeMarkdownAlt(
+                file.name.replace(/\.[^.]+$/, "") || tRef.current("截图"),
+              );
+              snippets.push(`![${altName}](${formatMarkdownImageDestination(relSrc)})`);
+            }
+            if (snippets.length === 0 || filePathRef.current !== originFilePath) return;
+            const liveView = activeEditorRef.current?.view;
+            const currentVal = liveView ? liveView.state.doc.toString() : lfValueRef.current;
+            const insertion = `${snippets.join("\n")}\n`;
+            const rawPos =
+              currentVal !== initialDropVal && liveView
+                ? liveView.state.selection.main.from
+                : initialDropPos;
+            const safePos = Math.max(0, Math.min(rawPos, currentVal.length));
+            const nextValue = currentVal.slice(0, safePos) + insertion + currentVal.slice(safePos);
+            applyTextEditRef.current(
+              {
+                value: nextValue,
+                selectionStart: safePos + insertion.length,
+                selectionEnd: safePos + insertion.length,
+              },
+              liveView ?? undefined,
+            );
+          } catch {
+            // Ignore drop image save failure gracefully
           }
-          if (snippets.length === 0 || filePathRef.current !== originFilePath) return;
-          const liveView = activeEditorRef.current?.view;
-          const currentVal = liveView ? liveView.state.doc.toString() : lfValueRef.current;
-          const insertion = `${snippets.join("\n")}\n`;
-          const safePos = Math.min(initialDropPos, currentVal.length);
-          const nextValue = currentVal.slice(0, safePos) + insertion + currentVal.slice(safePos);
-          applyTextEditRef.current(
-            {
-              value: nextValue,
-              selectionStart: safePos + insertion.length,
-              selectionEnd: safePos + insertion.length,
-            },
-            liveView ?? undefined,
-          );
         })();
         return true;
       },
@@ -2175,10 +2216,13 @@ export function MarkdownEditor({
       const byLine = toggleTaskListCheckboxAtLine(currentVal, sourceLine);
       if (byLine !== currentVal) {
         onChangeRef.current(byLine);
+        return;
       }
-      return;
     }
-    onChangeRef.current(toggleTaskListCheckbox(currentVal, idx));
+    const byIndex = toggleTaskListCheckbox(currentVal, idx);
+    if (byIndex !== currentVal) {
+      onChangeRef.current(byIndex);
+    }
   }, []);
 
   return (

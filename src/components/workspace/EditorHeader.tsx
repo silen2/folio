@@ -159,6 +159,12 @@ export function EditorHeader({
   const docMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (zenMode) {
+      setDocMenuOpen(false);
+    }
+  }, [zenMode]);
+
+  useEffect(() => {
     if (!docMenuOpen) return;
     const onPointerDown = (event: globalThis.MouseEvent) => {
       if (docMenuRef.current && !docMenuRef.current.contains(event.target as Node)) {

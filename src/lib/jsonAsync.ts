@@ -3,6 +3,7 @@ import { parseJsonFlexible } from "./jsonFormats";
 type ParsedJsonFlexible = ReturnType<typeof parseJsonFlexible>;
 
 const JSON_WORKER_THRESHOLD = 400 * 1024;
+const JSON_WORKER_TIMEOUT_MS = 10_000;
 
 let jsonWorkerInstance: Worker | null = null;
 let jsonWorkerFailed = false;
@@ -13,8 +14,26 @@ const pendingRequests = new Map<
   {
     resolve: (result: ParsedJsonFlexible) => void;
     reject: (reason: unknown) => void;
+    timer: ReturnType<typeof setTimeout>;
   }
 >();
+
+function resetHungWorker(err: unknown): void {
+  jsonWorkerFailed = true;
+  if (jsonWorkerInstance) {
+    try {
+      jsonWorkerInstance.terminate();
+    } catch {
+      // Ignore termination errors
+    }
+    jsonWorkerInstance = null;
+  }
+  for (const [, entry] of pendingRequests) {
+    clearTimeout(entry.timer);
+    entry.reject(err);
+  }
+  pendingRequests.clear();
+}
 
 function getJsonWorker(): Worker | null {
   if (jsonWorkerFailed || typeof Worker === "undefined") return null;
@@ -30,21 +49,13 @@ function getJsonWorker(): Worker | null {
       const { id, ok, parsed, error } = event.data;
       const entry = pendingRequests.get(id);
       if (!entry) return;
+      clearTimeout(entry.timer);
       pendingRequests.delete(id);
       if (ok && parsed) entry.resolve(parsed);
       else entry.reject(new Error(error ?? "Worker JSON parse error"));
     };
-    const rejectAllAndDisable = (err: unknown) => {
-      jsonWorkerFailed = true;
-      worker.terminate();
-      jsonWorkerInstance = null;
-      for (const [, entry] of pendingRequests) {
-        entry.reject(err);
-      }
-      pendingRequests.clear();
-    };
-    worker.onerror = rejectAllAndDisable;
-    worker.onmessageerror = rejectAllAndDisable;
+    worker.onerror = resetHungWorker;
+    worker.onmessageerror = resetHungWorker;
     jsonWorkerInstance = worker;
     return worker;
   } catch {
@@ -66,10 +77,15 @@ export async function parseJsonFlexibleAsync(
   }
   const id = nextRequestId++;
   return new Promise<ParsedJsonFlexible>((resolve, reject) => {
-    pendingRequests.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (!pendingRequests.has(id)) return;
+      resetHungWorker(new Error("Worker JSON parse timed out"));
+    }, JSON_WORKER_TIMEOUT_MS);
+    pendingRequests.set(id, { resolve, reject, timer });
     try {
       worker.postMessage({ id, text, filePath });
     } catch (err) {
+      clearTimeout(timer);
       pendingRequests.delete(id);
       reject(err);
     }

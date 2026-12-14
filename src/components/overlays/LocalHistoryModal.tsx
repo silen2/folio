@@ -161,6 +161,7 @@ export function LocalHistoryModal({
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         setSelectedId(entry.id);
@@ -199,13 +200,15 @@ export function LocalHistoryModal({
               <>
                 <div className="local-history-diff-bar">
                   <span className="local-history-diff-stats">
-                    {diff.identical
+                    {selected.content === currentContent
                       ? t("与当前编辑器内容完全一致")
-                      : t("差异：+{added} / -{removed} / ~{modified}", {
-                          added: diff.added,
-                          removed: diff.removed,
-                          modified: diff.modified,
-                        })}
+                      : diff.identical
+                        ? t("仅换行符差异 (CRLF / LF)")
+                        : t("差异：+{added} / -{removed} / ~{modified}", {
+                            added: diff.added,
+                            removed: diff.removed,
+                            modified: diff.modified,
+                          })}
                   </span>
                   <div className="local-history-diff-controls">
                     <label className="local-history-toggle">
@@ -219,7 +222,7 @@ export function LocalHistoryModal({
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={diff.identical}
+                      disabled={selected.content === currentContent}
                       onClick={() => {
                         onRestore(selected.content);
                         onClose();

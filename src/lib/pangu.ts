@@ -1,12 +1,15 @@
 import {
   advanceHtmlCommentBlockState,
   advanceIndentedCodeState,
+  collectDefinedMarkdownRefLabels,
   countLeadingIndentColumns,
   createFenceState,
   createHtmlCommentBlockState,
   createIndentedCodeState,
   findFrontmatterEndLine,
   findInlineCodeSpans,
+  normalizeMarkdownRefLabel,
+  partitionLineForInlineHtmlComment,
   resetIndentedCodeStateAfterBlock,
   updateFenceState,
 } from "./markdownCore";
@@ -74,11 +77,25 @@ function protectExactCodeSpans(line: string): {
 }
 
 const PANGU_LABEL_INNER = "(?:\\\\.|\\[(?:\\\\.|[^\\[\\]\\\\\\n])*\\]|[^\\[\\]\\\\\\n])*";
-const PANGU_URL_INNER = "(?:[^()\\n]|\\([^()\\n]*\\))+";
+const PANGU_URL_INNER =
+  "(?:\\s*<[^>\\n]+>(?:\\s+(?:\"(?:\\\\.|[^\"\\n])*\"|'(?:\\\\.|[^'\\n])*'|\\((?:\\\\.|[^)\\n])*\\)))?\\s*|(?:[^()\\n]|\\([^()\\n]*\\))+)";
+// Stop bare URLs before whitespace, delimiters, CJK characters, or CJK/fullwidth punctuation
+const PANGU_BARE_URL_STOP =
+  "\\s)>\\]\\u2e80-\\u2fff\\u3000-\\u303f\\u3040-\\u30ff\\u3100-\\u32ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff\\uff00-\\uffef";
+const PANGU_BARE_HTTP_RE = `https?:\\/\\/(?:\\([^()${PANGU_BARE_URL_STOP}]*\\)|[^${PANGU_BARE_URL_STOP}])+`;
+const PANGU_BARE_MAILTO_RE = `mailto:[^${PANGU_BARE_URL_STOP}]+`;
 
-// Non-recursive protected tokens inside simple image alt text (inline math, URLs, HTML)
-const INLINE_SIMPLE_LABEL_RE =
-  /(?<!\\)\$\$[^\n]+?\$\$|(?<!\\)\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$|<https?:\/\/[^>\s]+>|https?:\/\/(?:\([^()\s]*\)|[^\s)>\]])+|mailto:[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>/g;
+// Non-recursive protected tokens inside simple image alt text (inline math, URLs, HTML comments/tags)
+const INLINE_SIMPLE_LABEL_RE = new RegExp(
+  "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
+    "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
+    "|<!--(?:(?!-->)[^\\n])*-->" +
+    "|<https?:\\/\\/[^>\\s]+>" +
+    `|${PANGU_BARE_HTTP_RE}` +
+    `|${PANGU_BARE_MAILTO_RE}` +
+    "|<\\/?[A-Za-z][^>\\n]*>",
+  "g",
+);
 
 function spaceSimpleLabel(label: string): { text: string; changes: number } {
   let result = "";
@@ -106,19 +123,17 @@ function spaceSimpleLabel(label: string): { text: string; changes: number } {
   return { text: result, changes: totalChanges };
 }
 
-const normalizeRefLabel = (raw: string): string =>
-  raw.trim().replace(/\s+/g, " ").toLowerCase();
-
-// Inline protected constructs inside link labels: nested inline/ref/shortcut images, math, URLs, HTML
+// Inline protected constructs inside link labels: nested inline/ref/shortcut images, math, URLs, HTML comments/tags
 const INLINE_LABEL_RE = new RegExp(
   "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
     "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
+    "|<!--(?:(?!-->)[^\\n])*-->" +
     `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\((${PANGU_URL_INNER})\\)` +
-    `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\[([^\\[\\]\\n]*)\\](?!\\()` +
-    `|!\\[([^\\[\\]\\n]+)\\](?![([:])` +
+    `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\[((?:\\\\.|[^\\[\\]\\\\\\n])*)\\](?!\\()` +
+    `|!\\[((?:\\\\.|[^\\[\\]\\\\\\n])+)\\](?![(\\[])` +
     "|<https?:\\/\\/[^>\\s]+>" +
-    "|https?:\\/\\/(?:\\([^()\\s]*\\)|[^\\s)>\\]])+" +
-    "|mailto:[^\\s)>\\]]+" +
+    `|${PANGU_BARE_HTTP_RE}` +
+    `|${PANGU_BARE_MAILTO_RE}` +
     "|<\\/?[A-Za-z][^>\\n]*>",
   "g",
 );
@@ -138,7 +153,7 @@ function spaceLabelSegment(
     if (match[5] !== undefined) {
       if (
         definedRefLabels.size === 0 ||
-        !definedRefLabels.has(normalizeRefLabel(restoreCode(match[5])))
+        !definedRefLabels.has(normalizeMarkdownRefLabel(restoreCode(match[5])))
       ) {
         if (match.index > cursor) {
           const spaced = spacePlainSegment(label.slice(cursor, match.index));
@@ -161,6 +176,13 @@ function spaceLabelSegment(
       result += `![${spacedAlt.text}](${match[2]})`;
       totalChanges += spacedAlt.changes;
     } else if (match[3] !== undefined && match[4] !== undefined) {
+      const lookupKey = normalizeMarkdownRefLabel(restoreCode(match[4] || match[3]));
+      if (definedRefLabels.size === 0 || !definedRefLabels.has(lookupKey)) {
+        result += "![";
+        cursor = match.index + 2;
+        INLINE_LABEL_RE.lastIndex = cursor;
+        continue;
+      }
       if (match[4].length === 0) {
         result += match[0];
       } else {
@@ -184,7 +206,7 @@ function spaceLabelSegment(
 }
 
 // Inline protected constructs in Markdown (code spans are pre-masked per CommonMark §6.1):
-// 1. Inline KaTeX math ($$...$$ and $...$ with escaped \$ support)
+// 1. Inline KaTeX math ($$...$$ and $...$ with escaped \$ support) & inline HTML comments
 // 2. WikiLinks ([[Doc#Heading|Alias]], NOT followed by `(`) & GFM Footnote refs/defs ([^id])
 // 3. Linked Markdown images ([![alt](imgUrl)](linkUrl)) -> format inner alt, protect both URLs
 // 4. Markdown images / links (![alt](url) or [label](url)) -> supports one level of balanced [...] in label
@@ -195,20 +217,19 @@ function spaceLabelSegment(
 const INLINE_TOKEN_RE = new RegExp(
   "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
     "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
+    "|<!--(?:(?!-->)[^\\n])*-->" +
     "|\\[\\[[^[\\]\\n]+\\]\\](?!\\()" +
     "|\\[\\^[^\\]\\s]+\\]" +
     `|\\[!\\[(${PANGU_LABEL_INNER})\\]\\((${PANGU_URL_INNER})\\)\\]\\((${PANGU_URL_INNER})\\)` +
     `|(!?)\\[(${PANGU_LABEL_INNER})\\]\\((${PANGU_URL_INNER})\\)` +
-    `|(!?)\\[(${PANGU_LABEL_INNER})\\]\\[([^\\[\\]\\n]*)\\](?!\\()` +
-    `|(!?)\\[([^\\[\\]\\n]+)\\](?![([:])` +
+    `|(!?)\\[(${PANGU_LABEL_INNER})\\]\\[((?:\\\\.|[^\\[\\]\\\\\\n])*)\\](?!\\()` +
+    `|(!?)\\[((?:\\\\.|[^\\[\\]\\\\\\n])+)\\](?![(\\[])` +
     "|<https?:\\/\\/[^>\\s]+>" +
-    "|https?:\\/\\/(?:\\([^()\\s]*\\)|[^\\s)>\\]])+" +
-    "|mailto:[^\\s)>\\]]+" +
+    `|${PANGU_BARE_HTTP_RE}` +
+    `|${PANGU_BARE_MAILTO_RE}` +
     "|<\\/?[A-Za-z][^>\\n]*>",
   "g",
 );
-
-const REFERENCE_LINK_DEF_RE = /^ {0,3}\[(?!\^)([^\]]+)\]:\s*\S/;
 
 function spaceMarkdownLine(
   line: string,
@@ -228,7 +249,7 @@ function spaceMarkdownLine(
       const rawCandidate = restore(match[11]);
       if (
         definedRefLabels.size === 0 ||
-        !definedRefLabels.has(normalizeRefLabel(rawCandidate))
+        !definedRefLabels.has(normalizeMarkdownRefLabel(rawCandidate))
       ) {
         if (match.index > cursor) {
           const spaced = spacePlainSegment(masked.slice(cursor, match.index));
@@ -264,6 +285,14 @@ function spaceMarkdownLine(
       const bang = match[7] ?? "";
       const label = match[8];
       const refId = match[9];
+      const lookupKey = normalizeMarkdownRefLabel(restore(refId || label));
+      if (definedRefLabels.size === 0 || !definedRefLabels.has(lookupKey)) {
+        // Undefined `[中文1][未定义v2]` is plain text, not a reference link -> rewind past `[` and format normally
+        result += `${bang}[`;
+        cursor = match.index + bang.length + 1;
+        INLINE_TOKEN_RE.lastIndex = cursor;
+        continue;
+      }
       // Collapsed reference links `[文档v2][]` use the label itself as the reference identifier -> keep verbatim
       if (refId.length === 0) {
         result += full;
@@ -273,7 +302,7 @@ function spaceMarkdownLine(
         totalChanges += spacedLabel.changes;
       }
     } else {
-      // Inline math, WikiLink, footnote, defined shortcut ref link/image, URL, or HTML tag -> keep verbatim
+      // Inline math, inline HTML comment, WikiLink, footnote, defined shortcut ref link/image, URL, or HTML tag -> keep verbatim
       result += full;
     }
 
@@ -287,71 +316,6 @@ function spaceMarkdownLine(
   }
 
   return { text: restore(result), changes: totalChanges };
-}
-
-function collectDefinedReferenceLabels(lines: readonly string[], startLine: number): Set<string> {
-  const labels = new Set<string>();
-  const fence = createFenceState();
-  const indentState = createIndentedCodeState();
-  const htmlComment = createHtmlCommentBlockState();
-  let inBlockMath = false;
-
-  for (let i = startLine; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (!inBlockMath && !htmlComment.inComment) {
-      const wasListFence = (fence.minIndent ?? 0) > 0;
-      if (
-        updateFenceState(line, fence, {
-          allowListIndent: indentState.inList,
-          listContentIndent: indentState.listContentIndent,
-        })
-      ) {
-        resetIndentedCodeStateAfterBlock(
-          indentState,
-          fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-          fence.minIndent,
-        );
-        continue;
-      }
-    }
-    if (fence.inFence) continue;
-
-    const trimmed = line.trim();
-    if (inBlockMath) {
-      if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
-        inBlockMath = false;
-        resetIndentedCodeStateAfterBlock(indentState);
-      }
-      continue;
-    }
-    if (htmlComment.inComment) {
-      advanceHtmlCommentBlockState(line, htmlComment);
-      continue;
-    }
-    if (advanceIndentedCodeState(line, indentState)) continue;
-    if (advanceHtmlCommentBlockState(line, htmlComment)) continue;
-    if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
-      inBlockMath = true;
-      resetIndentedCodeStateAfterBlock(indentState);
-      continue;
-    }
-    if (
-      countLeadingIndentColumns(line) <= 3 &&
-      trimmed.startsWith("$$") &&
-      trimmed.endsWith("$$") &&
-      trimmed.length > 4 &&
-      !trimmed.slice(2, -2).includes("$$")
-    ) {
-      resetIndentedCodeStateAfterBlock(indentState);
-      continue;
-    }
-    const defMatch = REFERENCE_LINK_DEF_RE.exec(line);
-    if (defMatch) {
-      const normalized = normalizeRefLabel(defMatch[1]);
-      if (normalized) labels.add(normalized);
-    }
-  }
-  return labels;
 }
 
 /**
@@ -393,29 +357,41 @@ export function formatPanguSpacing(
     index = fmEnd;
   }
 
-  const definedRefLabels = collectDefinedReferenceLabels(lines, index);
+  const { labels: definedRefLabels, defLineIndices } = collectDefinedMarkdownRefLabels(lines, index);
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
+  const inlineComment = { inInlineComment: false };
   let inBlockMath = false;
 
   for (; index < lines.length; index += 1) {
     const line = lines[index];
 
+    if (!fence.inFence && !inBlockMath && htmlComment.inComment) {
+      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        outLines.push(line);
+        continue;
+      }
+    }
+
     // 2. Track fenced code blocks (``` or ~~~) including blockquote & list-indented fences
     if (!inBlockMath && !htmlComment.inComment) {
       const wasListFence = (fence.minIndent ?? 0) > 0;
+      const prevFenceMinIndent = fence.minIndent;
       if (
         updateFenceState(line, fence, {
           allowListIndent: indentState.inList,
           listContentIndent: indentState.listContentIndent,
+          maxListContentIndent: indentState.maxListContentIndent,
+          listIndents: indentState.listIndents,
         })
       ) {
         resetIndentedCodeStateAfterBlock(
           indentState,
           fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-          fence.minIndent,
+          fence.inFence ? fence.minIndent : prevFenceMinIndent,
         );
+        inlineComment.inInlineComment = false;
         outLines.push(line);
         continue;
       }
@@ -437,24 +413,21 @@ export function formatPanguSpacing(
       continue;
     }
 
-    if (htmlComment.inComment) {
-      advanceHtmlCommentBlockState(line, htmlComment);
+    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+      inlineComment.inInlineComment = false;
       outLines.push(line);
       continue;
     }
 
     if (advanceIndentedCodeState(line, indentState)) {
-      outLines.push(line);
-      continue;
-    }
-
-    if (advanceHtmlCommentBlockState(line, htmlComment)) {
+      inlineComment.inInlineComment = false;
       outLines.push(line);
       continue;
     }
 
     if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
       inBlockMath = true;
+      inlineComment.inInlineComment = false;
       resetIndentedCodeStateAfterBlock(indentState);
       outLines.push(line);
       continue;
@@ -466,20 +439,33 @@ export function formatPanguSpacing(
       trimmed.length > 4 &&
       !trimmed.slice(2, -2).includes("$$")
     ) {
+      inlineComment.inInlineComment = false;
       resetIndentedCodeStateAfterBlock(indentState);
       outLines.push(line);
       continue;
     }
 
-    // 4. Preserve Markdown reference link definitions ([id]: https://... "title")
-    if (REFERENCE_LINK_DEF_RE.test(line)) {
+    // 4. Preserve Markdown reference link definitions (single-line, multiline, quoted, nested-list)
+    if (defLineIndices.has(index)) {
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+      inlineComment.inInlineComment = false;
       outLines.push(line);
       continue;
     }
 
-    // 5. Format normal Markdown prose line
-    const spaced = spaceMarkdownLine(line, definedRefLabels);
-    outLines.push(spaced.text);
+    // 5. Preserve CommonMark §6.6 mid-line multiline inline HTML comments (`Text <!--\n...\n-->`)
+    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment);
+    if (inlinePart.skipEntireLine) {
+      outLines.push(line);
+      continue;
+    }
+
+    // 6. Format normal Markdown prose segment
+    const spaced = inlinePart.prose
+      ? spaceMarkdownLine(inlinePart.prose, definedRefLabels)
+      : { text: "", changes: 0 };
+    outLines.push(inlinePart.prefixVerbatim + spaced.text + inlinePart.suffixVerbatim);
     totalChanges += spaced.changes;
   }
 

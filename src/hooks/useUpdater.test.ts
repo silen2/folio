@@ -206,4 +206,40 @@ describe("useUpdater", () => {
     });
     expect(manualInstall).toHaveBeenCalledTimes(1);
   });
+
+  it("blocks concurrent double-click installUpdate calls via synchronous re-entrancy lock (Round-13 P2 #15)", async () => {
+    const onError = vi.fn();
+    let resolveInstall: (() => void) | undefined;
+    const downloadAndInstall = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+    mockCheck.mockResolvedValueOnce({
+      version: "0.14.0",
+      body: "notes",
+      close: vi.fn().mockResolvedValue(undefined),
+      downloadAndInstall,
+    });
+
+    const { result } = renderHook(() => useUpdater(t, onError));
+    await act(async () => {
+      await result.current.checkForUpdates();
+    });
+
+    let p1: Promise<void>;
+    let p2: Promise<void>;
+    act(() => {
+      p1 = result.current.installUpdate();
+      p2 = result.current.installUpdate();
+    });
+    expect(downloadAndInstall).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveInstall?.();
+      await Promise.all([p1!, p2!]);
+    });
+    expect(downloadAndInstall).toHaveBeenCalledTimes(1);
+  });
 });

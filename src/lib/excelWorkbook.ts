@@ -84,11 +84,31 @@ function colLetterToIndex(letters: string): number {
   return index - 1;
 }
 
+function parseXmlAttributes(tag: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(tag)) !== null) {
+    if (!attrs.has(m[1])) {
+      attrs.set(m[1], unescapeXml(m[2] ?? m[3] ?? ""));
+    }
+  }
+  return attrs;
+}
+
 function parseXmlAttr(tag: string, name: string): string | undefined {
-  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
-  const match = tag.match(re);
-  if (!match) return undefined;
-  return unescapeXml(match[1] ?? match[2] ?? "");
+  return parseXmlAttributes(tag).get(name);
+}
+
+function parseXmlNamespacedAttr(tag: string, localName: string): string | undefined {
+  const attrs = parseXmlAttributes(tag);
+  for (const [k, v] of attrs.entries()) {
+    const colonIdx = k.indexOf(":");
+    if (colonIdx > 0 && k.slice(colonIdx + 1) === localName) {
+      return v;
+    }
+  }
+  return attrs.get(localName);
 }
 
 const XML_NS = "(?:[A-Za-z0-9_-]+:)?";
@@ -124,13 +144,37 @@ function parseSharedStrings(xml: string): string[] {
 type ExcelTemporalKind = "date" | "time" | "duration";
 
 function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null {
+  // Inspect only the primary (first) `;`-delimited format section outside quotes
+  let primarySection = rawCode;
+  let inQuotes = false;
+  let esc = false;
+  for (let i = 0; i < rawCode.length; i += 1) {
+    const ch = rawCode[i];
+    if (esc) {
+      esc = false;
+      continue;
+    }
+    if (ch === "\\" && !inQuotes) {
+      esc = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (ch === ";" && !inQuotes) {
+      primarySection = rawCode.slice(0, i);
+      break;
+    }
+  }
   // Replace quoted literals with a space so adjacent tokens (e.g. `mm"分"ss"秒"`) don't glue together
-  const withoutQuoted = rawCode.replace(/"[^"]*"/g, " ");
+  const withoutQuoted = primarySection.replace(/"[^"]*"/g, " ");
   if (/\[(?:h+|m+|s+)\]/i.test(withoutQuoted)) {
     return "duration";
   }
   // Strip [Color]/[Locale] brackets, backslash-escaped literals,
   // Excel width-padding/repeat tokens (_x / *x like `#,##0_s` or `0.00_m`),
+  // fractional-second placeholders (e.g. `s.0`, `ss.000`),
   // and non-temporal General/Standard keywords (e.g. `Standard` contains `d`).
   const stripped = withoutQuoted
     .replace(/\[[^\]]*\]/g, " ")
@@ -138,27 +182,35 @@ function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null 
     .replace(/[_*]./g, " ")
     .toLowerCase()
     .replace(/\b(?:general|standard)\b/g, " ");
-  if (!/[ymdhs]/.test(stripped) || /^[0#.,%\s+-/()*_@;?]+$/.test(stripped)) {
+  const withoutFracSec = stripped.replace(/\bs+\.(?:0+|#+)/g, "s");
+  if (!/[ymdhs]/.test(withoutFracSec) || /^[0#.,%\s+-/()*_@;?]+$/.test(withoutFracSec)) {
     return null;
   }
-  if (/[yd]/.test(stripped)) {
+  if (/[yd]/.test(withoutFracSec)) {
     return "date";
   }
-  if (/h|:|am\/pm|a\/p|\bss\b|\bm{1,2}ss\b/.test(stripped)) {
+  if (
+    /h|:|am\/pm|a\/p|\bss\b|\bm{1,2}ss\b/.test(withoutFracSec) ||
+    (/\bs\b/.test(withoutFracSec) && !/[0#]/.test(withoutFracSec))
+  ) {
     return "time";
   }
-  if (/\bm+\b/.test(stripped) && !/[0#]/.test(stripped)) {
+  if (/\bm+\b/.test(withoutFracSec) && !/[0#]/.test(withoutFracSec)) {
     return "date";
   }
   return null;
 }
+
+// Quote-aware XML attribute list matcher so legal XML 1.0 literal `>` inside quoted attribute values
+// (e.g. formatCode="[>0]yyyy-mm-dd;0" or sheet name="Sales > 100") never truncates tag matching.
+const XML_ATTRS = '(?:"[^"]*"|\'[^\']*\'|[^>"\'])*';
 
 function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalKind> {
   const styleMap = new Map<number, ExcelTemporalKind>();
   if (!stylesXml) return styleMap;
 
   const customFormats = new Map<number, ExcelTemporalKind>();
-  const numFmtPattern = new RegExp(`<${XML_NS}numFmt\\b([^>]*)\\/?>`, "g");
+  const numFmtPattern = new RegExp(`<${XML_NS}numFmt\\b(${XML_ATTRS})\\/?>`, "g");
   let m: RegExpExecArray | null;
   while ((m = numFmtPattern.exec(stylesXml)) !== null) {
     const idStr = parseXmlAttr(m[1], "numFmtId");
@@ -171,10 +223,10 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalKin
   }
 
   const cellXfsMatch = stylesXml.match(
-    new RegExp(`<${XML_NS}cellXfs\\b[^>]*>([\\s\\S]*?)<\\/${XML_NS}cellXfs>`),
+    new RegExp(`<${XML_NS}cellXfs\\b${XML_ATTRS}>([\\s\\S]*?)<\\/${XML_NS}cellXfs>`),
   );
   if (!cellXfsMatch) return styleMap;
-  const xfPattern = new RegExp(`<${XML_NS}xf\\b([^>]*?)(?:\\/>|>[\\s\\S]*?<\\/${XML_NS}xf>)`, "g");
+  const xfPattern = new RegExp(`<${XML_NS}xf\\b(${XML_ATTRS}?)(?:\\/>|>[\\s\\S]*?<\\/${XML_NS}xf>)`, "g");
   let idx = 0;
   while ((m = xfPattern.exec(cellXfsMatch[1])) !== null) {
     const numFmtId = Number.parseInt(parseXmlAttr(m[1], "numFmtId") ?? "0", 10);
@@ -325,9 +377,11 @@ function parseWorksheetMatrix(
         }
       }
 
-      while (rowCells.length < colIdx) rowCells.push("");
-      rowCells[colIdx] = val;
-      if (colIdx + 1 > maxCols) maxCols = colIdx + 1;
+      if (val !== "") {
+        while (rowCells.length < colIdx) rowCells.push("");
+        rowCells[colIdx] = val;
+        if (colIdx + 1 > maxCols) maxCols = colIdx + 1;
+      }
     }
     rows.push(rowCells);
   }
@@ -353,7 +407,7 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
 
   const workbookXml = readText("xl/workbook.xml") ?? "";
   const relsXml = readText("xl/_rels/workbook.xml.rels") ?? "";
-  const workbookPrMatch = workbookXml.match(new RegExp(`<${XML_NS}workbookPr\\b([^>]*)\\/?>`));
+  const workbookPrMatch = workbookXml.match(new RegExp(`<${XML_NS}workbookPr\\b(${XML_ATTRS})\\/?>`));
   const date1904Attr = workbookPrMatch ? parseXmlAttr(workbookPrMatch[1], "date1904") : undefined;
   const isDate1904 = date1904Attr === "1" || date1904Attr?.toLowerCase() === "true";
 
@@ -378,7 +432,7 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
   };
 
   const relTargets = new Map<string, string>();
-  const relPattern = new RegExp(`<${XML_NS}Relationship\\b([^>]*)\\/?>`, "g");
+  const relPattern = new RegExp(`<${XML_NS}Relationship\\b(${XML_ATTRS})\\/?>`, "g");
   let m: RegExpExecArray | null;
   while ((m = relPattern.exec(relsXml)) !== null) {
     const id = parseXmlAttr(m[1], "Id");
@@ -389,13 +443,10 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
   }
 
   const sheets: XlsxWorkbookSheet[] = [];
-  const sheetPattern = new RegExp(`<${XML_NS}sheet\\b([^>]*)\\/?>`, "g");
+  const sheetPattern = new RegExp(`<${XML_NS}sheet\\b(${XML_ATTRS})\\/?>`, "g");
   while ((m = sheetPattern.exec(workbookXml)) !== null) {
     const name = parseXmlAttr(m[1], "name") || `Sheet${sheets.length + 1}`;
-    const nsRelMatch = m[1].match(/(?:^|\s)[A-Za-z0-9_-]+:id\s*=\s*(?:"([^"]*)"|'([^']*)')/);
-    const rId =
-      (nsRelMatch ? unescapeXml(nsRelMatch[1] ?? nsRelMatch[2] ?? "") : undefined) ??
-      parseXmlAttr(m[1], "id");
+    const rId = parseXmlNamespacedAttr(m[1], "id");
     const target = (rId ? relTargets.get(rId) : undefined) ?? `xl/worksheets/sheet${sheets.length + 1}.xml`;
     const sheetXml = readText(target);
     if (!sheetXml) continue;

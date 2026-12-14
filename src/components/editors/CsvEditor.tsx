@@ -235,7 +235,12 @@ export function CsvEditor({
   const undoStackRef = useRef<CsvHistoryEntry[]>([]);
   const redoStackRef = useRef<CsvHistoryEntry[]>([]);
   const ownMutationPendingRef = useRef(false);
+  const pasteRowSeqRef = useRef(0);
   const prevTableRef = useRef(table);
+  const pendingGridRemapRef = useRef<{
+    filterModel?: Record<string, unknown>;
+    sortState?: Array<{ colId: string; sort: "asc" | "desc" | null; sortIndex?: number | null }>;
+  } | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
 
   // Module 3: Godot Localization QA mode & Reverse Dialogue JSON Reference Scanner
@@ -303,6 +308,7 @@ export function CsvEditor({
     setReverseRefs(null);
     setRefPopover(null);
     setSavedColWidths(loadCsvColumnWidths(widthStorageKey));
+    pendingGridRemapRef.current = null;
     const api = gridRef.current?.api;
     api?.setFilterModel?.(null);
     api?.applyColumnState?.({ defaultState: { sort: null } });
@@ -323,7 +329,21 @@ export function CsvEditor({
 
   // Clear stale undo/redo stacks when `table` is externally replaced
   // (e.g. Find & Replace, Raw-mode edit, Format, Local History restore, or external file reload).
+  // Also apply any deferred AG Grid filter/sort remap after updated columnDefs commit.
   useEffect(() => {
+    if (pendingGridRemapRef.current && gridRef.current?.api) {
+      const remap = pendingGridRemapRef.current;
+      pendingGridRemapRef.current = null;
+      if (remap.filterModel !== undefined) {
+        gridRef.current.api.setFilterModel(remap.filterModel);
+      }
+      if (remap.sortState !== undefined) {
+        gridRef.current.api.applyColumnState({
+          state: remap.sortState,
+          defaultState: { sort: null },
+        });
+      }
+    }
     if (prevTableRef.current === table) return;
     prevTableRef.current = table;
     if (ownMutationPendingRef.current) {
@@ -335,7 +355,7 @@ export function CsvEditor({
       redoStackRef.current = [];
       setHistoryVersion((v) => v + 1);
     }
-  }, [table]);
+  }, [gridRef, table]);
 
   // Reset sheet-rename commit guard whenever rename mode starts/stops
   useEffect(() => {
@@ -362,6 +382,70 @@ export function CsvEditor({
   const hiddenColKeysRef = useRef(hiddenColKeys);
   hiddenColKeysRef.current = hiddenColKeys;
 
+  const queueColumnStateRemap = useCallback(
+    (keyMap: Map<string, string>) => {
+      setExactFilterCols((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set<string>();
+        for (const oldKey of prev) {
+          const mapped = keyMap.get(oldKey);
+          if (mapped) next.add(mapped);
+        }
+        return next;
+      });
+      setQaBaseLangKey((prev) => (prev ? (keyMap.get(prev) ?? "") : prev));
+      setSavedColWidths((prev) => {
+        const entries = Object.entries(prev);
+        if (entries.length === 0) return prev;
+        const next: Record<string, number> = {};
+        for (const [oldKey, w] of entries) {
+          const mapped = keyMap.get(oldKey);
+          if (mapped) next[mapped] = w;
+        }
+        if (widthStorageKey) saveCsvColumnWidths(widthStorageKey, next);
+        return next;
+      });
+      const api = gridRef.current?.api;
+      if (!api) return;
+      const oldFilters = (api.getFilterModel?.() ?? {}) as Record<string, unknown>;
+      const nextFilters: Record<string, unknown> = {};
+      let hasFilterChange = false;
+      for (const [colId, model] of Object.entries(oldFilters)) {
+        const mapped = keyMap.get(colId);
+        if (mapped) {
+          nextFilters[mapped] = model;
+          if (mapped !== colId) hasFilterChange = true;
+        } else {
+          hasFilterChange = true;
+        }
+      }
+      const oldColState = api.getColumnState?.() ?? [];
+      const nextSortState: Array<{ colId: string; sort: "asc" | "desc" | null; sortIndex?: number | null }> = [];
+      let hasSortChange = false;
+      for (const st of oldColState) {
+        if (!st.sort) continue;
+        const mapped = keyMap.get(st.colId);
+        if (mapped) {
+          nextSortState.push({
+            colId: mapped,
+            sort: st.sort,
+            sortIndex: st.sortIndex ?? null,
+          });
+          if (mapped !== st.colId) hasSortChange = true;
+        } else {
+          hasSortChange = true;
+        }
+      }
+      if (hasFilterChange || hasSortChange) {
+        pendingGridRemapRef.current = {
+          filterModel: hasFilterChange ? nextFilters : undefined,
+          sortState: hasSortChange ? nextSortState : undefined,
+        };
+      }
+    },
+    [gridRef, widthStorageKey],
+  );
+
   const commitTableMutation = useCallback(
     (nextTable: CsvTable, recordHistory = true, cellPatches?: CsvCellPatch[]) => {
       const keysChanged =
@@ -371,6 +455,48 @@ export function CsvEditor({
         ? normalizePositionalCsvTable(nextTable)
         : { table: nextTable, oldToNewKey: null as Map<string, string> | null, remapped: false };
       const finalTable = normalized.table;
+
+      // Guard against no-op mutations (e.g. pasting identical 2D values, swapping identical columns,
+      // or column-only changes on an empty headerless CSV) so we never push duplicate undo snapshots
+      // or leave ownMutationPendingRef / pendingGridRemapRef stuck on an unchanged `table` prop.
+      const finalKeysMatch =
+        finalTable.keys.length === table.keys.length &&
+        finalTable.keys.every((k, idx) => k === table.keys[idx]);
+      const headersMatch =
+        !hasHeader ||
+        (finalTable.headers.length === table.headers.length &&
+          finalTable.headers.every((h, idx) => h === table.headers[idx]));
+      const emptyHeaderlessNoOp =
+        !hasHeader &&
+        finalTable.delimiter === table.delimiter &&
+        finalTable.rows.length === 0 &&
+        table.rows.length === 0;
+      const isNoOp =
+        emptyHeaderlessNoOp ||
+        (finalKeysMatch &&
+          finalTable.delimiter === table.delimiter &&
+          headersMatch &&
+          finalTable.rows.length === table.rows.length &&
+          finalTable.rows.every((row, rIdx) => {
+            const prevRow = table.rows[rIdx];
+            if (!prevRow) return false;
+            for (let c = 0; c < finalTable.keys.length; c += 1) {
+              const k = finalTable.keys[c];
+              if ((row[k] ?? "") !== (prevRow[k] ?? "")) return false;
+            }
+            return true;
+          }));
+      if (isNoOp) return false;
+
+      const rowsStructureChanged =
+        finalTable.rows.length !== table.rows.length ||
+        finalTable.rows.some((r, idx) => r.__rowId !== table.rows[idx]?.__rowId);
+      if (rowsStructureChanged) {
+        // Clear checkbox selection before re-indexing positional row-0..N IDs so surviving rows
+        // never silently inherit a deleted or shifted row's selection state.
+        gridRef.current?.api?.deselectAll?.();
+      }
+
       let colKeyMapEntries: Array<[string, string]> | undefined;
       let removedHiddenKeys: string[] | undefined;
 
@@ -386,6 +512,7 @@ export function CsvEditor({
           if (!mapped) return null;
           return mapped === prev.colKey ? prev : { ...prev, colKey: mapped };
         });
+        queueColumnStateRemap(keyMap);
       }
 
       if (recordHistory) {
@@ -424,8 +551,9 @@ export function CsvEditor({
       } else {
         onRowsChange(finalTable.rows);
       }
+      return true;
     },
-    [fastMode, onChangeTable, onRowsChange, table],
+    [fastMode, gridRef, hasHeader, onChangeTable, onRowsChange, queueColumnStateRemap, table],
   );
 
   useEffect(() => {
@@ -594,6 +722,10 @@ export function CsvEditor({
         if (!mapped) return null;
         return mapped === curr.colKey ? curr : { ...curr, colKey: mapped };
       });
+      queueColumnStateRemap(newToOld);
+    }
+    if (prev.rows.length !== table.rows.length) {
+      gridRef.current?.api?.deselectAll?.();
     }
     ownMutationPendingRef.current = true;
     if (onChangeTable) {
@@ -601,7 +733,7 @@ export function CsvEditor({
     } else {
       onRowsChange(prev.rows);
     }
-  }, [onChangeTable, onRowsChange, table]);
+  }, [gridRef, onChangeTable, onRowsChange, queueColumnStateRemap, table]);
 
   const handleRedo = useCallback(() => {
     if (redoStackRef.current.length === 0) return;
@@ -619,6 +751,10 @@ export function CsvEditor({
         if (!mapped) return null;
         return mapped === curr.colKey ? curr : { ...curr, colKey: mapped };
       });
+      queueColumnStateRemap(oldToNew);
+    }
+    if (next.rows.length !== table.rows.length) {
+      gridRef.current?.api?.deselectAll?.();
     }
     ownMutationPendingRef.current = true;
     if (onChangeTable) {
@@ -626,7 +762,7 @@ export function CsvEditor({
     } else {
       onRowsChange(next.rows);
     }
-  }, [onChangeTable, onRowsChange, table]);
+  }, [gridRef, onChangeTable, onRowsChange, queueColumnStateRemap, table]);
 
   // Localization QA report (computed only when QA mode is active)
   const qaReport = useMemo(() => {
@@ -1018,12 +1154,14 @@ export function CsvEditor({
     }
     if (onChangeTable) {
       const dropIds = new Set(selected.map((r) => r.__rowId));
+      gridRef.current?.api?.deselectAll?.();
       commitTableMutation({
         ...table,
         rows: table.rows.filter((r) => !dropIds.has(r.__rowId)),
       });
       onNotify?.(t("已删除 {count} 行", { count: dropIds.size }), "success");
     } else {
+      gridRef.current?.api?.deselectAll?.();
       onDeleteRows();
     }
   };
@@ -1278,8 +1416,7 @@ export function CsvEditor({
       const startCol = focusedCell ? table.keys.indexOf(focusedCell.colKey) : 0;
       if (focusedCell && startCol < 0) return;
       const result = applyClipboardMatrixToTable(table, matrix, startRow, startCol, true);
-      if (result.updatedCells > 0) {
-        commitTableMutation(result.table);
+      if (result.updatedCells > 0 && commitTableMutation(result.table)) {
         onNotify?.(t("已粘贴 {cells} 个单元格", { cells: result.updatedCells }), "success");
       }
       return;
@@ -1335,7 +1472,7 @@ export function CsvEditor({
         nextRows[rawIdx] = targetRow;
       } else {
         targetRow = Object.fromEntries([
-          ["__rowId", `paste-${Date.now()}-${r}`],
+          ["__rowId", `paste-${Date.now()}-${(pasteRowSeqRef.current += 1)}-${r}`],
           ...nextKeys.map((k) => [k, ""]),
         ]) as CsvGridRow;
         nextRows.push(targetRow);
@@ -1348,8 +1485,10 @@ export function CsvEditor({
       }
     }
 
-    if (updatedCells > 0) {
-      commitTableMutation({ ...table, keys: nextKeys, headers: nextHeaders, rows: nextRows });
+    if (
+      updatedCells > 0 &&
+      commitTableMutation({ ...table, keys: nextKeys, headers: nextHeaders, rows: nextRows })
+    ) {
       onNotify?.(t("已粘贴 {cells} 个单元格", { cells: updatedCells }), "success");
     }
   };
@@ -2000,6 +2139,7 @@ export function CsvEditor({
           }}
           onFilterChanged={() => {
             syncDisplayedRows();
+            if (pendingGridRemapRef.current !== null) return;
             const model = gridRef.current?.api?.getFilterModel?.() ?? {};
             setExactFilterCols((prev) => {
               if (prev.size === 0) return prev;

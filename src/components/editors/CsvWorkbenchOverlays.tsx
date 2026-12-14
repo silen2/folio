@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import type { CsvGridRow, CsvTable, FileEncoding } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
-import { serializeCsv } from "../../lib/csv";
+import { sanitizeWorksheetTitle, serializeCsv } from "../../lib/csv";
 import { saveExportedBinaryFile, saveExportedTextFile } from "../../lib/desktop";
 import { baseName } from "../../lib/paths";
 import {
@@ -863,9 +863,11 @@ export function CsvExportModal({
   onClose,
   t,
 }: CsvExportModalProps) {
+  const rawStem = (fileName ?? "table").replace(/\.(?:csv|tsv|xlsx)$/i, "").trim();
   const defaultTableName =
-    (fileName ?? "table").replace(/\.(?:csv|tsv|xlsx)$/i, "").replace(/[^A-Za-z0-9_]/g, "_") ||
-    "table_name";
+    rawStem.replace(/[^\p{L}\p{N}_]+/gu, "_").replace(/^_+|_+$/g, "") || "table_name";
+  const defaultFileBase =
+    rawStem.replace(/[<>:"/\\|?*\x00-\x1F]+/g, "_").replace(/^_+|_+$/g, "") || "table";
   const [format, setFormat] = useState<CsvExportFormat>("sql-insert");
   const [scope, setScope] = useState<"filtered" | "all">("filtered");
   const [tableName, setTableName] = useState(defaultTableName);
@@ -942,13 +944,13 @@ export function CsvExportModal({
       try {
         const { buildXlsxBase64FromCsvTable } = await import("../../lib/excelWorkbook");
         const base64Data = buildXlsxBase64FromCsvTable(table, sourceRows, {
-          sheetName: defaultTableName.slice(0, 31) || "Sheet1",
+          sheetName: sanitizeWorksheetTitle(rawStem) || "Sheet1",
           includeKeys: visibleColKeys,
           hasHeader,
         });
         const saved = await saveExportedBinaryFile({
           title: t("导出 Excel 工作簿 (.xlsx)"),
-          defaultPath: `${defaultTableName}-export.xlsx`,
+          defaultPath: `${defaultFileBase}-export.xlsx`,
           filterName: "Excel Workbook",
           extensions: ["xlsx"],
           base64Data,
@@ -977,7 +979,7 @@ export function CsvExportModal({
     try {
       const saved = await saveExportedTextFile({
         title: t("多格式导出与转写"),
-        defaultPath: `${defaultTableName}-export.${ext}`,
+        defaultPath: `${defaultFileBase}-export.${ext}`,
         filterName,
         extensions: [ext],
         content: outputText,

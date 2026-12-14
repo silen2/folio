@@ -226,9 +226,15 @@ export function splitTextBySeparator(text: string, rawSeparator: string): string
   const eol = detectEol(text);
   const sep = unescapeDelimiterInput(rawSeparator);
   if (!sep) return text;
-  // Normalize CRLF to LF before splitting when separator contains `\n` so `\r\n` never becomes `\r\r\n`
-  const source = sep.includes("\n") ? text.replace(/\r\n/g, "\n") : text;
-  return source.split(sep).join(eol);
+  if (sep.includes("\n")) {
+    const normalized = text.replace(/\r\n/g, "\n");
+    const parts = normalized.split(sep);
+    if (parts.length <= 1) return text;
+    return parts.join("\n").replace(/\n/g, eol);
+  }
+  const parts = text.split(sep);
+  if (parts.length <= 1) return text;
+  return parts.join(eol);
 }
 
 function toCamelCaseWord(token: string): string {

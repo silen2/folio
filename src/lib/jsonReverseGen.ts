@@ -1,6 +1,6 @@
 import { toPascalCase } from "./javaJsonTools";
 import { isSnowflakeLikeId } from "./csvWorkbench";
-import { isPlainRecord, isRawBigIntSentinel, setOwnProp } from "./jsonShared";
+import { isPlainRecord, isRawBigIntSentinel, setOwnProp, unwrapRawBigIntSentinel } from "./jsonShared";
 
 const GDSCRIPT_KEYWORDS = new Set([
   "if", "elif", "else", "for", "while", "match", "break", "continue", "pass", "return",
@@ -209,16 +209,31 @@ function mergeObjectShapes(objects: Record<string, unknown>[]): ObjectShapeField
   }));
 }
 
+const GD_RESERVED_TYPE_NAMES = new Set([
+  "Variant", "Object", "RefCounted", "Resource", "Node", "Node2D", "Node3D", "Control",
+  "Dictionary", "Array", "String", "StringName", "NodePath",
+  "PackedByteArray", "PackedInt32Array", "PackedInt64Array",
+  "PackedFloat32Array", "PackedFloat64Array", "PackedStringArray",
+  "PackedVector2Array", "PackedVector3Array", "PackedColorArray",
+  "Vector2", "Vector2i", "Vector3", "Vector3i", "Vector4", "Vector4i",
+  "Rect2", "Rect2i", "Transform2D", "Transform3D", "Basis", "Quaternion", "AABB", "Plane",
+  "Color", "Callable", "Signal", "RID", "Error",
+  "PI", "TAU", "INF", "NAN",
+  "int", "float", "bool", "void",
+]);
+
 export function generateGdscriptFromJson(
   data: unknown,
   options?: { className?: string },
 ): string {
-  const rootName = toPascalCase(options?.className || "ConfigData") || "ConfigData";
+  const rawRoot = toPascalCase(options?.className || "ConfigData") || "ConfigData";
+  const rootName = GD_RESERVED_TYPE_NAMES.has(rawRoot) ? `${rawRoot}Data` : rawRoot;
   const nestedClasses: string[] = [];
-  const usedNames = new Set<string>([rootName]);
+  const usedNames = new Set<string>([rootName, ...GD_RESERVED_TYPE_NAMES]);
 
   const allocClassName = (hint: string): string => {
-    const base = toPascalCase(hint) || "Item";
+    const rawBase = toPascalCase(hint) || "Item";
+    const base = GD_RESERVED_TYPE_NAMES.has(rawBase) ? `${rawBase}Data` : rawBase;
     let name = base;
     let i = 2;
     while (usedNames.has(name)) {
@@ -254,18 +269,22 @@ export function generateGdscriptFromJson(
       return { gdType: cls, defaultExpr: "null", nestedClass: cls };
     }
     if (nonNull.every(Array.isArray)) {
-      const flat = (nonNull as unknown[][]).flat().filter((x) => x !== null && x !== undefined);
+      const allElems = (nonNull as unknown[][]).flat();
+      const hasNullElem = allElems.some((x) => x === null || x === undefined);
+      const flat = allElems.filter((x) => x !== null && x !== undefined);
       if (flat.length === 0) return { gdType: "Array", defaultExpr: "[]" };
-      if (flat.every((x) => isRawBigIntSentinel(x) || (typeof x === "number" && Number.isInteger(x)))) {
-        return { gdType: "Array[int]", defaultExpr: "[]" };
+      if (!hasNullElem) {
+        if (flat.every((x) => isRawBigIntSentinel(x) || (typeof x === "number" && Number.isInteger(x)))) {
+          return { gdType: "Array[int]", defaultExpr: "[]" };
+        }
+        if (flat.every((x) => typeof x === "number" || isRawBigIntSentinel(x))) {
+          return { gdType: "Array[float]", defaultExpr: "[]" };
+        }
+        if (flat.every((x) => typeof x === "string" && !isRawBigIntSentinel(x))) {
+          return { gdType: "Array[String]", defaultExpr: "[]" };
+        }
+        if (flat.every((x) => typeof x === "boolean")) return { gdType: "Array[bool]", defaultExpr: "[]" };
       }
-      if (flat.every((x) => typeof x === "number" || isRawBigIntSentinel(x))) {
-        return { gdType: "Array[float]", defaultExpr: "[]" };
-      }
-      if (flat.every((x) => typeof x === "string" && !isRawBigIntSentinel(x))) {
-        return { gdType: "Array[String]", defaultExpr: "[]" };
-      }
-      if (flat.every((x) => typeof x === "boolean")) return { gdType: "Array[bool]", defaultExpr: "[]" };
       if (flat.every(isPlainRecord)) {
         const singular = fieldKey.endsWith("s") && fieldKey.length > 2 ? fieldKey.slice(0, -1) : `${fieldKey}Item`;
         const cls = allocClassName(singular);
@@ -298,7 +317,18 @@ export function generateGdscriptFromJson(
       isArrayOfClass?: string;
     }> = [];
 
-    const usedProps = new Set<string>();
+    const usedProps = new Set<string>([
+      "from_dict",
+      "to_dict",
+      "new",
+      "free",
+      "duplicate",
+      "get",
+      "set",
+      "call",
+      "connect",
+      "emit_signal",
+    ]);
     for (const f of fields) {
       const prop = toSafeGdIdentifier(f.key, usedProps);
       const inferred = inferGdType(f.key, f.samples);
@@ -401,7 +431,12 @@ export function generateTypeScriptFromJson(
       else if (typeof v === "string") parts.add("string");
       else if (typeof v === "number") parts.add("number");
       else if (typeof v === "boolean") parts.add("boolean");
-      else if (Array.isArray(v)) arrItems.push(...v);
+      else if (Array.isArray(v)) {
+        const limit = Math.min(v.length, 500);
+        for (let i = 0; i < limit && arrItems.length < 2000; i += 1) {
+          arrItems.push(v[i]);
+        }
+      }
       else if (isPlainRecord(v)) objs.push(v);
     }
 
@@ -492,9 +527,6 @@ export function generateSqlDdlFromJson(
       suffix += 1;
     }
     usedCols.add(colName.toLowerCase());
-    if (!pkCol && (colName === "id" || colName === "key" || colName === "code")) {
-      pkCol = colName;
-    }
     const nonNull = f.samples.filter((v) => v !== null && v !== undefined);
     let sqlType = dialect === "postgres" ? "TEXT" : "VARCHAR(255)";
 
@@ -504,16 +536,42 @@ export function generateSqlDdlFromJson(
       } else if (nonNull.every((v) => typeof v === "number" || isRawBigIntSentinel(v))) {
         const allInt = nonNull.every((v) => isRawBigIntSentinel(v) || Number.isInteger(v as number));
         if (allInt) {
-          const needsBig = nonNull.some(
-            (v) => isRawBigIntSentinel(v) || Math.abs(v as number) > 2_147_483_647,
-          );
-          sqlType = needsBig ? "BIGINT" : "INT";
+          const overflowsSigned64 = nonNull.some((v) => {
+            const raw = unwrapRawBigIntSentinel(v);
+            if (raw === null) return false;
+            try {
+              const bi = BigInt(raw);
+              return bi < -9223372036854775808n || bi > 9223372036854775807n;
+            } catch {
+              return true;
+            }
+          });
+          if (overflowsSigned64) {
+            sqlType = dialect === "postgres" ? "NUMERIC" : "DECIMAL(38, 0)";
+          } else {
+            const needsBig = nonNull.some(
+              (v) =>
+                isRawBigIntSentinel(v) ||
+                (v as number) > 2_147_483_647 ||
+                (v as number) < -2_147_483_648,
+            );
+            sqlType = needsBig ? "BIGINT" : "INT";
+          }
         } else {
           sqlType = "DECIMAL(18, 4)";
         }
       } else if (nonNull.every((v) => typeof v === "string" && !isRawBigIntSentinel(v))) {
         const strs = nonNull as string[];
-        if (strs.every((s) => isSnowflakeLikeId(s.trim()))) {
+        const isSafeBigIntId = (raw: string): boolean => {
+          const trimmed = raw.trim();
+          if (!isSnowflakeLikeId(trimmed) || trimmed.startsWith("0")) return false;
+          try {
+            return BigInt(trimmed) <= 9223372036854775807n;
+          } catch {
+            return false;
+          }
+        };
+        if (strs.every(isSafeBigIntId)) {
           sqlType = "BIGINT";
         } else if (strs.every((s) => /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(s))) {
           sqlType = dialect === "postgres" ? "TIMESTAMPTZ" : "DATETIME";
@@ -531,6 +589,18 @@ export function generateSqlDdlFromJson(
       } else if (nonNull.some((v) => typeof v === "object")) {
         sqlType = dialect === "postgres" ? "JSONB" : "JSON";
       }
+    }
+
+    if (
+      !pkCol &&
+      (colName === "id" || colName === "key" || colName === "code") &&
+      !f.optional &&
+      nonNull.length > 0 &&
+      sqlType !== "JSON" &&
+      sqlType !== "JSONB" &&
+      sqlType !== "TEXT"
+    ) {
+      pkCol = colName;
     }
 
     const notNull = !f.optional && nonNull.length > 0 ? " NOT NULL" : "";

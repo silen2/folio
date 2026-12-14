@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import type { FileNode, OpenTab } from "../types/workspace";
 import {
@@ -35,7 +35,9 @@ import {
   deleteJsonNodeAtPath,
   detectEmbeddedJsonString,
   diagnoseJsonSyntax,
+  detectJsonIndent,
   duplicateJsonNodeAtPath,
+  formatJsonWithDetectedIndent,
   getJsonValueAtPath,
   incrementSmartToken,
   jsonPathAtOffset,
@@ -46,7 +48,7 @@ import {
   summarizeJsonContainer,
 } from "./jsonTools";
 import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv, transformJson } from "./json";
-import { detectJsonDialect } from "./jsonFormats";
+import { detectJsonDialect, serializeJsonFlexible } from "./jsonFormats";
 import { jsonToYaml, queryStringToJson, yamlToJson } from "./jsonConversions";
 import {
   addJsonTableRow,
@@ -77,6 +79,7 @@ import {
   generateGdscriptFromJson,
   generateJsonSchemaFromSample,
   generateSqlDdlFromJson,
+  generateTypeScriptFromJson,
 } from "./jsonReverseGen";
 import {
   buildXlsxBase64,
@@ -112,6 +115,7 @@ import {
   toggleMarkdownLinePrefix,
   toggleTaskListCheckbox,
   toggleTaskListCheckboxAtLine,
+  wrapMarkdownSelection,
 } from "./markdownHelpers";
 import {
   findMarkdownTableAtOffset,
@@ -136,9 +140,12 @@ import {
   sandboxCreateEntry,
   sandboxReadFile,
   sandboxRenameEntry,
+  sandboxScanWorkspace,
+  sandboxSearchWorkspace,
   sandboxWriteFile,
 } from "./sampleSandbox";
 import {
+  extractCsvHeaderRecord,
   getCsvCursorColumnInfoFromLines,
   scanCsvLineWithState,
 } from "./rainbowCsv";
@@ -203,6 +210,16 @@ import {
   buildStandaloneHtmlDocument,
   cleanArticleForExport,
 } from "./exportDoc";
+import { estimateUtf8Bytes } from "./largeFile";
+import {
+  defaultTextTypeSettings,
+  loadStoredAppearance,
+  loadStoredRecord,
+  preferenceKeys,
+} from "./preferences";
+import { clearLocalSnapshots, listLocalSnapshots, recordLocalSnapshot } from "./localHistory";
+// @ts-expect-error ESM Node script has no .d.ts file
+import { extractFromChangelogText } from "../../scripts/extract-release-notes.mjs";
 
 function bytesToB64(bytes: Uint8Array): string {
   let bin = "";
@@ -274,15 +291,15 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
         `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="#,##0.00;[Red]-#,##0.00"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`,
       ),
       "xl/worksheets/sheet1.xml": strToU8(
-        `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="n" s="1"><v>1234.5</v></c><c r="C1" t="b"/></row><row r="2"/><row r="3"><c r="A3" t="inlineStr"><is><t>ok</t></is></c></row></sheetData></worksheet>`,
+        `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="n" s="1"><v>1234.5</v></c><c r="C1" t="b"/><c r="D1" t="inlineStr"><is><t>end</t></is></c><c r="XFD1" s="1"/></row><row r="2"/><row r="3"><c r="A3" t="inlineStr"><is><t>ok</t></is></c></row></sheetData></worksheet>`,
       ),
     };
     const b64 = bytesToB64(zipSync(files));
     const parsed = parseXlsxBase64(b64);
     expect(parsed.sheets).toHaveLength(1);
     const lines = parsed.sheets[0].csv.split(/\r?\n/);
-    expect(lines[0]).toBe("漢字,1234.5,");
-    expect(lines[2]).toBe("ok,,");
+    expect(lines[0]).toBe("漢字,1234.5,,end");
+    expect(lines[2]).toBe("ok,,,");
 
     // Multi-sheet writer sets tabSelected="1" ONLY on sheet 1
     const multiB64 = buildXlsxBase64([
@@ -1550,9 +1567,9 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(resolveWikiLinkTarget("docs/setup", mdTree)?.path).toBe("D:\\ws\\docs\\setup.markdown");
     expect(resolveWikiLinkTarget("dup", mdTree)?.path).toBe("D:\\ws\\a\\dup.md");
 
-    // 11. Pangu preserves escaped brackets / code in alt URLs and protects reference-style link IDs
+    // 11. Pangu preserves escaped brackets / code in alt URLs and protects defined reference-style link IDs
     const panguR6 = formatPanguSpacing(
-      "![示例\\[1\\]](assets/示例1.png) 参考[中文1][文档v2]和[文档v2][]",
+      "![示例\\[1\\]](assets/示例1.png) 参考[中文1][文档v2]和[文档v2][]\n\n[文档v2]: https://example.com/doc",
       true,
     ).text;
     expect(panguR6).toContain("(assets/示例1.png)");
@@ -1630,8 +1647,11 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     // 10. Find-in-Selection, replaceAllInRange, and replaceSingleOccurrence stay in strict parity
     const parityPlain = findAllMatchesInText("aaa", "aa", {}, 2000, { from: 1, to: 3 });
     const parityPlainRep = replaceAllInRange("aaa", 1, 3, "aa", "B");
-    expect(parityPlain.matches.length).toBe(parityPlainRep.count);
+    expect(parityPlain.matches.length).toBe(1);
+    expect(parityPlainRep.count).toBe(1);
+    expect(parityPlainRep.content).toBe("aB");
 
+    // Regex selection starts at rangeFrom=3 so "bar" and "foo" are BOTH matched (with $1 capture parity)
     const parityRegex = findAllMatchesInText("foobar foo", "(\\w+)", { regex: true }, 2000, {
       from: 3,
       to: 10,
@@ -1639,14 +1659,19 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     const parityRegexRep = replaceAllInRange("foobar foo", 3, 10, "(\\w+)", "[$1]", {
       regex: true,
     });
-    expect(parityRegex.matches.length).toBe(1);
-    expect(parityRegexRep.count).toBe(1);
-    expect(parityRegexRep.content).toBe("foobar [foo]");
+    expect(parityRegex.matches.length).toBe(2);
+    expect(parityRegexRep.count).toBe(2);
+    expect(parityRegexRep.content).toBe("foo[bar] [foo]");
     expect(
       replaceSingleOccurrence("foobar foo", "(\\w+)", parityRegex.matches[0], "[$1]", {
         regex: true,
       }),
-    ).toBe("foobar [foo]");
+    ).toBe("foo[bar] foo");
+    // Whole-word selection search STILL respects full-document word boundaries (no partial match on "bar" in "foobar")
+    expect(
+      findAllMatchesInText("foobar foo", "bar", { wholeWord: true }, 2000, { from: 3, to: 10 })
+        .matches,
+    ).toEqual([]);
 
     // 11. transformTextCase("camel") preserves all-caps alphanumeric acronyms and ISO-8601 timestamps
     expect(transformTextCase("B2B P2P H2O W3C I18N K8S 2026-12-13T120000Z UserProfile", "camel")).toBe(
@@ -2301,12 +2326,12 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(formatPanguSpacing("[前缀 ![中文v2](./图标v2.png)](./页面v2.md)").text).toBe(
       "[前缀 ![中文 v2](./图标v2.png)](./页面v2.md)",
     );
-    expect(formatPanguSpacing("[![中文v2][图标v2]](https://example.com)").text).toBe(
-      "[![中文 v2][图标v2]](https://example.com)",
-    );
-    expect(formatPanguSpacing("[![中文v2][]](https://example.com)").text).toBe(
-      "[![中文v2][]](https://example.com)",
-    );
+    expect(
+      formatPanguSpacing("[![中文v2][图标v2]](https://example.com)\n\n[图标v2]: ./icon.png").text,
+    ).toBe("[![中文 v2][图标v2]](https://example.com)\n\n[图标v2]: ./icon.png");
+    expect(
+      formatPanguSpacing("[![中文v2][]](https://example.com)\n\n[中文v2]: ./icon.png").text,
+    ).toBe("[![中文v2][]](https://example.com)\n\n[中文v2]: ./icon.png");
     expect(formatPanguSpacing("[[tag]](./文档v2.md)").text).toBe("[[tag]](./文档v2.md)");
 
     // Scope D3: CRLF frontmatter & code span inside [[...]] never leak sentinel
@@ -2891,5 +2916,921 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     const unprefixed = toggleMarkdownLinePrefix(prefixed.value, prefixed.selectionStart, prefixed.selectionEnd, "> ");
     expect(unprefixed.value).toBe("line1\nline2\nline3");
     expect(unprefixed.selectionEnd).toBe(6);
+  });
+
+  it("verifies Round-12 fixes #2, #5, #9-#19: selection search, POSIX/file:// paths, JSONL Schema, Godot graph, Java/GDScript/SQL codegen, JSONPath, CRLF & JSONC", () => {
+    // #2: Selection-bounded regex search & replace starts at rangeFrom so line-boundary/subword spans aren't swallowed
+    const selLines = "prefix line1\nline2\n";
+    const selMatches = findAllMatchesInText(selLines, ".+", { regex: true }, 2000, {
+      from: 7,
+      to: selLines.length,
+    });
+    expect(selMatches.matches.map((m) => selLines.slice(m.start, m.end))).toEqual(["line1", "line2"]);
+    const selReplaced = replaceAllInRange(selLines, 7, selLines.length, ".+", "[$&]", { regex: true });
+    expect(selReplaced.count).toBe(2);
+    expect(selReplaced.content).toBe("prefix [line1]\n[line2]\n");
+    const singleSel = replaceSingleOccurrence(
+      "foobar",
+      "(\\w+)",
+      { index: 0, start: 3, end: 6, line: 1, column: 4, text: "bar" },
+      "[$1]",
+      { regex: true },
+    );
+    expect(singleSel).toBe("foo[bar]");
+
+    // #5: POSIX root "/" asset resolution and file:// traversal normalization
+    expect(resolveWorkspaceAssetPath("/", "/doc.md", "./img.png")).toBe("/img.png");
+    expect(resolveWorkspaceAssetPath("/", "/docs/doc.md", "/img.png")).toBe("/img.png");
+    expect(
+      resolveWorkspaceAssetPath("D:\\ws", "D:\\ws\\docs\\a.md", "file:///D:/ws/docs/../../outside.png"),
+    ).toBeNull();
+    expect(
+      resolveWorkspaceAssetPath("D:\\ws", "D:\\ws\\docs\\a.md", "file:///D:/ws/docs/../img.png"),
+    ).toBe("D:\\ws\\img.png");
+
+    // #9: JSON Schema Hover & Completions work on multi-line JSONL documents against root array schema
+    const jsonlDoc = '{"level":"info","code":200}\n{"level":"warn","';
+    const jsonlSchema: JsonSchemaObject = {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          level: { type: "string", description: "Log severity", enum: ["info", "warn", "error"] },
+          code: { type: "integer", description: "HTTP status code" },
+        },
+      },
+    };
+    const hoverLine2 = getJsonSchemaHover(
+      '{"level":"info","code":200}\n{"level":"warn","code":500}',
+      jsonlDoc.indexOf('"warn"'),
+      jsonlSchema,
+      { isJsonl: true },
+    );
+    expect(hoverLine2?.description).toBe("Log severity");
+    const jsonlKeyComp = getJsonSchemaCompletions(jsonlDoc, jsonlDoc.length, jsonlSchema, {
+      isJsonl: true,
+    });
+    expect(jsonlKeyComp?.items.some((item) => item.label === "code")).toBe(true);
+
+    // #15: JSON Schema completions suppressed inside // and /* */ JSONC comments
+    const objSchema: JsonSchemaObject = {
+      type: "object",
+      properties: { host: { type: "string" } },
+    };
+    const lineCommentJsonc = '{\n  // "ho';
+    expect(getJsonSchemaCompletions(lineCommentJsonc, lineCommentJsonc.length, objSchema)).toBeNull();
+    const blockCommentJsonc = '{\n  /* "ho';
+    expect(getJsonSchemaCompletions(blockCommentJsonc, blockCommentJsonc.length, objSchema)).toBeNull();
+
+    // #16: Draft-07 tuple additionalItems: false and schema-valued additionalItems
+    const tupleSchemaClosed: JsonSchemaObject = {
+      type: "array",
+      items: [{ type: "string" }, { type: "number" }],
+      additionalItems: false,
+    };
+    const closedIssues = validateJsonAgainstSchema(
+      '["a", 1, "extra"]',
+      ["a", 1, "extra"],
+      tupleSchemaClosed,
+    );
+    expect(closedIssues).toHaveLength(1);
+    expect(closedIssues[0].jsonPath).toBe("$[2]");
+    expect(resolveSchemaAtPath(tupleSchemaClosed, [2])).toEqual([]);
+
+    const tupleSchemaTyped: JsonSchemaObject = {
+      type: "array",
+      items: [{ type: "string" }],
+      additionalItems: { type: "boolean" },
+    };
+    expect(validateJsonAgainstSchema('["a", true, false]', ["a", true, false], tupleSchemaTyped)).toEqual([]);
+    expect(validateJsonAgainstSchema('["a", 123]', ["a", 123], tupleSchemaTyped)).toHaveLength(1);
+    expect(resolveSchemaAtPath(tupleSchemaTyped, [1])[0]?.type).toBe("boolean");
+
+    // #10: Godot dialogue graph prioritizes sibling nodes and skips choice sub-items as dialogue nodes
+    const dialogueData = {
+      start_node: "1",
+      nodes: [
+        {
+          id: 1,
+          text_code: "DLG_1",
+          choices: [
+            { id: 1, text_code: "OPT_A", next_id: 2 },
+            { id: 2, text_code: "OPT_B", next_id: "END" },
+          ],
+        },
+        { id: 2, text_code: "DLG_2", next_id: "END" },
+      ],
+    };
+    const graph = buildDialogueNodeGraph(dialogueData);
+    expect(graph.nodesById.get("1")?.path).toBe("$.nodes[0]");
+    expect(graph.nodesById.get("2")?.path).toBe("$.nodes[1]");
+    expect(Array.from(graph.orphanNodeIds)).toEqual([]);
+
+    // #11: Java record avoids Object method component collisions; pojo avoids getClass() collision
+    const javaRecord = generateJavaFromJson(
+      JSON.stringify({ wait: 1, notify: "x", to_string: "s", hash_code: 2, clone: true }),
+      {
+        rootClassName: "Event",
+        style: "record",
+        annotation: "none",
+        camelCase: true,
+        useBigDecimalForDecimals: false,
+      },
+    );
+    expect(javaRecord).toContain("Integer waitValue");
+    expect(javaRecord).toContain("String notifyValue");
+    expect(javaRecord).toContain("String toStringValue");
+    expect(javaRecord).toContain("Integer hashCodeValue");
+    expect(javaRecord).toContain("Boolean cloneValue");
+
+    const javaPojoClass = generateJavaFromJson(JSON.stringify({ Class: "warrior" }), {
+      rootClassName: "Hero",
+      style: "pojo",
+      annotation: "none",
+      camelCase: false,
+      useBigDecimalForDecimals: false,
+    });
+    expect(javaPojoClass).not.toMatch(/\bgetClass\s*\(/);
+    expect(javaPojoClass).toContain("ClassValue");
+
+    // #12: GDScript disambiguates built-in class names and keeps nullable primitive arrays untyped
+    const gdCode = generateGdscriptFromJson(
+      { dictionary: { k: "v" }, array: { sz: 1 }, scores: [1, null, 2] },
+      { className: "Dictionary" },
+    );
+    expect(gdCode).toContain("class_name DictionaryData");
+    expect(gdCode).toContain("class ArrayData:");
+    expect(gdCode).toContain("var scores: Array = []");
+    expect(gdCode).not.toContain("Array[int]");
+
+    // #13: JSONPath parenthesized boolean filter predicates
+    const jpData = {
+      items: [
+        { price: 50, stock: 3 },
+        { price: 5, stock: 3 },
+      ],
+    };
+    const jpRes = evaluateJsonPath(jpData, "$.items[?(@.price > 10) && (@.stock > 0)]");
+    expect(jpRes.found).toBe(true);
+    expect(jpRes.value).toEqual([{ price: 50, stock: 3 }]);
+
+    // #14: JSON & JSONL serialization preserve original CRLF and trailing newline
+    const crlfJson = '{\r\n  "a": 1\r\n}\r\n';
+    expect(formatJsonWithDetectedIndent(crlfJson, { a: 2 })).toBe('{\r\n  "a": 2\r\n}\r\n');
+    const crlfJsonl = '{"a":1}\r\n{"a":2}\r\n';
+    expect(serializeJsonFlexible(crlfJsonl, [{ a: 1 }, { a: 3 }], "jsonl")).toBe(
+      '{"a":1}\r\n{"a":3}\r\n',
+    );
+
+    // #17: Lone/empty commas rejected in JSONC validation and repairDirtyJson
+    expect(isValidJson("{,}", "tsconfig.json")).toBe(false);
+    expect(isValidJson("[,]", "settings.jsonc")).toBe(false);
+    expect(isValidJson("[1,,]", "settings.jsonc")).toBe(false);
+    expect(() => repairDirtyJson("{,}")).toThrow();
+    expect(() => repairDirtyJson("[,]")).toThrow();
+
+    // #18: SQL DDL excludes JSON/TEXT primary keys and keeps leading-zero / >64-bit strings as VARCHAR
+    const sqlDdl = generateSqlDdlFromJson(
+      [
+        {
+          id: { nested: 1 },
+          zip_code: "00123",
+          huge_id: "999999999999999999999999",
+          real_pk: 1001,
+        },
+      ],
+      { tableName: "records", dialect: "mysql" },
+    );
+    expect(sqlDdl).not.toContain("PRIMARY KEY (`id`)");
+    expect(sqlDdl).toMatch(/`zip_code`\s+VARCHAR/i);
+    expect(sqlDdl).toMatch(/`huge_id`\s+VARCHAR/i);
+
+    // #19: appendJsonArrayItem smart-increments non-numeric string IDs so duplicates are never emitted
+    const appended = appendJsonArrayItem([{ id: "intro", text: "Hi" }], []);
+    const arr = appended.nextRoot as Array<{ id: string; text: string }>;
+    expect(arr).toHaveLength(2);
+    expect(arr[1].id).not.toBe("intro");
+    expect(arr[1].id).toMatch(/^intro/);
+  });
+
+  it("verifies Round-12 fixes #22, #23, #25, #26, #28: Excel/CSV edge cases, time formats, XML quotes, dict keys & SQL batchSize", () => {
+    // #22 & #25: Excel CJK single-s time format, '>' inside quoted XML attributes, and sheet name with '>'
+    const xlsxFiles: Record<string, Uint8Array> = {
+      "xl/workbook.xml": strToU8(
+        `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sales &gt; 100" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      ),
+      "xl/styles.xml": strToU8(
+        `<styleSheet><numFmts>` +
+          `<numFmt numFmtId="164" formatCode='m"分"s"秒"'/>` +
+          `<numFmt numFmtId="165" formatCode="[>0]yyyy-mm-dd;0"/>` +
+          `</numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs></styleSheet>`,
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        `<worksheet><sheetData><row r="1">` +
+          `<c r="A1" s="1"><v>${(5 * 60 + 30) / 86400}</v></c>` +
+          `<c r="B1" s="2"><v>45292</v></c>` +
+          `<c r="XFD1" s="1"/>` +
+          `</row></sheetData></worksheet>`,
+      ),
+    };
+    const wb = parseXlsxBase64(bytesToB64(zipSync(xlsxFiles)));
+    expect(wb.sheets[0].name).toBe("Sales > 100");
+    const cells = wb.sheets[0].csv.trim().split(",");
+    expect(cells).toHaveLength(2);
+    expect(cells[0]).toBe("00:05:30");
+    expect(cells[1]).toBe("2024-01-01");
+
+    // #23: exportCsvToJson dict mode disambiguates duplicate keys and empty-key collisions
+    const dupTable = parseCsvTable(
+      "key,val\nfruit,apple\nfruit,banana\nrow_2,existing\n,blank",
+      true,
+      "zh-CN",
+    );
+    const dictJson = JSON.parse(
+      exportCsvToJson(dupTable, dupTable.rows, { mode: "dict", keyCol: dupTable.keys[0] }),
+    ) as Record<string, { val: string }>;
+    expect(Object.keys(dictJson)).toEqual(["fruit", "fruit_2", "row_2", "row_4"]);
+    expect(dictJson.fruit.val).toBe("apple");
+    expect(dictJson.fruit_2.val).toBe("banana");
+
+    // #26: cloneCsvRowAt avoids colliding with whitespace-padded keys like " 1002 "
+    const paddedTable = parseCsvTable("id,label\n1001,A\n 1002 ,B", true, "zh-CN");
+    const cloned = cloneCsvRowAt(paddedTable, 0);
+    expect(cloned.rows[1].column_0.trim()).toBe("1003");
+
+    // #28: exportCsvToSqlInsert guards NaN / fractional / non-positive batchSize
+    const simpleTable = parseCsvTable("id,name\n1,A\n2,B\n3,C", true, "zh-CN");
+    const nanSql = exportCsvToSqlInsert(simpleTable, simpleTable.rows, {
+      tableName: "users",
+      batchSize: Number.NaN,
+    });
+    expect(nanSql).toContain("INSERT INTO `users`");
+    expect(nanSql).toContain("(3, 'C')");
+    const fracSql = exportCsvToSqlInsert(simpleTable, simpleTable.rows, {
+      tableName: "users",
+      batchSize: 1.5,
+    });
+    expect(fracSql.match(/INSERT INTO `users`/g)?.length).toBe(3);
+  });
+
+  it("verifies Round-12 fixes #29-#39: CommonMark comments/fences/lists, ref links, tables, heading/export slugs, multiline tasks & frontmatter", () => {
+    // #29/#30/#31: HTML comments reset IndentedCodeState & inList, work inside blockquotes/nested lists/inline
+    const commentResetA = [
+      "Paragraph",
+      "<!-- block comment -->",
+      "    # Indented Code After Comment",
+      "    [[FakeWikiA]]",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(commentResetA)).toEqual([]);
+    expect(preprocessWikiLinks(commentResetA)).toContain("    [[FakeWikiA]]");
+
+    const commentResetB = [
+      "- list item",
+      "<!-- ends list -->",
+      "    # Indented Code After List Comment",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(commentResetB)).toEqual([]);
+
+    const quoteCommentDoc = [
+      "> <!--",
+      "> # Hidden Quote Comment Heading",
+      "> 中文123",
+      "> -->",
+      "Normal <!-- 中文456 --> 文本789",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(quoteCommentDoc)).toEqual([]);
+    const panguInlineComment = formatPanguSpacing(quoteCommentDoc);
+    expect(panguInlineComment.text).toContain("> 中文123");
+    expect(panguInlineComment.text).toContain("<!-- 中文456 -->");
+    expect(panguInlineComment.text).toContain("文本 789");
+
+    // #31: 6-space indented code inside a 2-space list item (including literal ```js)
+    const listIndentedCode = [
+      "- item",
+      "",
+      "      ```js",
+      "      # Not A Fence Or Heading",
+      "      中文123",
+      "",
+      "# Real Heading After List Code",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(listIndentedCode).map((h) => h.text)).toEqual([
+      "Real Heading After List Code",
+    ]);
+    expect(formatPanguSpacing(listIndentedCode).text).toContain("      中文123");
+
+    // #32: Nested blockquote/list fence wrappers, dedent, tab stops, and $$ math containing ```
+    const mixedWrapperFence = [
+      "- > - ```js",
+      "  >   # Hidden Inside List Quote List Fence",
+      "  >   ```",
+      "> - ```js",
+      ">   # Hidden Inside Quote List Fence",
+      "> 中文456 [after](after.md)",
+      "- l1",
+      "  - l2",
+      "    > ```js",
+      "    > # Hidden Inside Nested List Quote Fence",
+      "    > ```",
+      "$$",
+      "```",
+      "$$",
+      "# Visible After Math",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(mixedWrapperFence).map((h) => h.text)).toEqual([
+      "Visible After Math",
+    ]);
+    // Verify `> - ```js` dedent exits the list fence on the `> ` line immediately below it
+    const quoteListDedentLines = ["> - ```js", ">   中文123 [in](in.md)", "> 中文456 [out](out.md)"];
+    expect(isLineIndexInsideFence(quoteListDedentLines, 1)).toBe(true);
+    expect(isLineIndexInsideFence(quoteListDedentLines, 2)).toBe(false);
+    expect(extractMarkdownLinksAndImages(quoteListDedentLines.join("\n")).map((r) => r.target)).toEqual([
+      "out.md",
+    ]);
+    expect(formatPanguSpacing(quoteListDedentLines.join("\n")).text).toBe(
+      "> - ```js\n>   中文123 [in](in.md)\n> 中文 456 [out](out.md)",
+    );
+    const mathLines = ["$$", "```", "$$", "# After"];
+    expect(isLineIndexInsideFence(mathLines, 3)).toBe(false);
+
+    // #33: Shortcut refs followed by ':', multiline ref defs, blockquote/list ref defs, escaped brackets, code spans, linked shortcut images
+    const refEdgeDoc = [
+      "参考 [指南v2]: 第一章 与 ![图\\[v1\\]] 与 [`API`] 与 [![徽标v2]](https://example.com)",
+      "",
+      "[指南v2]:",
+      "  ./docs/指南v2.md",
+      "> [图\\[v1\\]]: ./assets/架构图v1.png",
+      "- [徽标v2]: ./assets/徽标v2.png",
+      "[`API`]: https://example.com/api",
+    ].join("\n");
+    const panguRef = formatPanguSpacing(refEdgeDoc);
+    expect(panguRef.text).toContain("[指南v2]:");
+    expect(panguRef.text).toContain("![图\\[v1\\]]");
+    expect(panguRef.text).toContain("[`API`]");
+    expect(panguRef.text).toContain("[![徽标v2]](https://example.com)");
+    expect(panguRef.text).toContain("  ./docs/指南v2.md");
+    const extractedRefs = extractMarkdownLinksAndImages(refEdgeDoc);
+    expect(extractedRefs.map((r) => `${r.kind}:${r.target}`)).toEqual(
+      expect.arrayContaining([
+        "link:./docs/指南v2.md",
+        "image:./assets/架构图v1.png",
+        "link:https://example.com/api",
+        "image:./assets/徽标v2.png",
+        "link:https://example.com",
+      ]),
+    );
+
+    // #34 & #36: formatAllMarkdownTables preserves list indent; parseMarkdownTableLines rejects column-count mismatch
+    const indentedTable = ["- list item", "", "   | A | B |", "   |---|---|", "   | 1 | 2 |"].join(
+      "\n",
+    );
+    const fmtIndented = formatAllMarkdownTables(indentedTable);
+    expect(fmtIndented.formattedCount).toBe(1);
+    expect(fmtIndented.text).toContain("   | A");
+    expect(parseMarkdownTableLines(["| A | B |", "| --- |", "| 1 | 2 |"])).toBeNull();
+
+    // #35: Heading extraction (Setext + image alt + ref link), slug reservation, and standalone HTML export TOC hygiene
+    const headingDoc = [
+      "Setext Title",
+      "============",
+      "",
+      "## ![Logo](logo.png) Guide",
+      "",
+      "## See [API Docs][api]",
+      "",
+      "[api]: https://example.com/api",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(headingDoc).map((h) => [h.level, h.slug])).toEqual([
+      [1, "setext-title"],
+      [2, "logo-guide"],
+      [2, "see-api-docs"],
+    ]);
+    expect(stripMarkdownHeadingInline("![Logo](logo.png) Guide")).toBe("Logo Guide");
+    expect(stripMarkdownHeadingInline("See [API Docs][api]")).toBe("See API Docs");
+    const allocRes = createSlugAllocator();
+    allocRes.reserve("footnote-label");
+    expect(allocRes("footnote-label")).toBe("footnote-label-1");
+
+    const exportedHtml = buildStandaloneHtmlDocument(
+      "Test",
+      '<h1><img src="x.png" alt="Logo"/> Guide</h1>' +
+        '<h2>Formula <span class="katex"><span class="katex-mathml"><math><mi>x</mi></math></span><span class="katex-html">x</span></span></h2>' +
+        '<h2 id="footnote-label" class="sr-only">Footnotes</h2>' +
+        "<h2>footnote-label</h2>",
+    );
+    expect(exportedHtml).toContain('href="#logo-guide">Logo Guide</a>');
+    expect(exportedHtml).toContain('href="#formula-x">Formula x</a>');
+    expect(exportedHtml).not.toContain(">Formula xx<");
+    expect(exportedHtml).not.toContain(">Footnotes</a>");
+    expect(exportedHtml).toContain('id="footnote-label-1"');
+
+    // #37: Multiline GFM task list item counts and toggles accurately
+    const multilineTask = "- [ ]\n  next line\n- [ ] second";
+    expect(toggleTaskListCheckbox(multilineTask, 0)).toBe("- [x]\n  next line\n- [ ] second");
+    expect(toggleTaskListCheckbox(multilineTask, 1)).toBe("- [ ]\n  next line\n- [x] second");
+
+    // #38: continueMarkdownListOnEnter rejects thematic breaks, continues ordered tasks, preserves CRLF
+    expect(continueMarkdownListOnEnter("- - -", 5, 5)).toBeNull();
+    expect(continueMarkdownListOnEnter("* * *", 5, 5)).toBeNull();
+    expect(continueMarkdownListOnEnter("1. [ ] buy milk", 15, 15)?.value).toBe(
+      "1. [ ] buy milk\n2. [ ] ",
+    );
+    expect(continueMarkdownListOnEnter("- first\r\n- second", 17, 17)?.value).toBe(
+      "- first\r\n- second\r\n- ",
+    );
+
+    // #39: extractFrontmatter respects quoted commas inside YAML flow arrays
+    const fm = extractFrontmatter('---\ntags: ["a, b", \'c, d\', plain]\n---\nBody');
+    expect(fm?.entries[0]).toEqual({ key: "tags", value: ["a, b", "c, d", "plain"] });
+  });
+
+  it("verifies Round-13 Batch 1: selection search right boundary, path traversal/UNC/verbatim, release script & core utils", async () => {
+    // P1 #1: Selection regex clamps right edge (`rangeTo`) cleanly without overshooting & stays in parity on empty selection
+    expect(
+      findAllMatchesInText("foobar", "\\w+", { regex: true }, 2000, { from: 0, to: 3 }).matches.map(
+        (m) => m.text,
+      ),
+    ).toEqual(["foo"]);
+    expect(replaceAllInRange("foobar", 0, 3, "\\w+", "[$&]", { regex: true })).toEqual({
+      content: "[foo]bar",
+      count: 1,
+    });
+    // Right whole-word boundary check still rejects partial word "foo" inside "foobar" when wholeWord=true
+    expect(
+      findAllMatchesInText("foobar", "foo", { wholeWord: true }, 2000, { from: 0, to: 3 }).matches,
+    ).toEqual([]);
+    // Empty selection `{from:0, to:0}` returns 0 matches AND 0 replacements for `^`
+    expect(
+      findAllMatchesInText("abc", "^", { regex: true }, 2000, { from: 0, to: 0 }).matches,
+    ).toEqual([]);
+    expect(replaceAllInRange("abc", 0, 0, "^", "> ", { regex: true }).count).toBe(0);
+    // P2 #8: `regex: true` + `wholeWord: true` falls back cleanly on non-`/u` escapes like `foo\-bar`
+    const hyphenRes = findAllMatchesInText("say foo-bar now", "foo\\-bar", {
+      regex: true,
+      wholeWord: true,
+    });
+    expect(hyphenRes.error).toBeUndefined();
+    expect(hyphenRes.matches.map((m) => m.text)).toEqual(["foo-bar"]);
+
+    // P1 #2, #3 & P2 #4: `resolveWorkspaceLink`, `resolveWorkspaceAssetPath`, `isPathInsideWorkspace`, `parentDir`, `rewriteMovedPath`
+    const resolvedEscapedFileUri = resolveWorkspaceLink(
+      "D:/ws/docs/a.md",
+      "file:///D:/ws/docs/../../outside.md",
+      "D:/ws",
+    );
+    expect(resolvedEscapedFileUri).toBe("D:\\outside.md");
+    expect(isPathInsideWorkspace("D:/ws", resolvedEscapedFileUri!)).toBe(false);
+    const resolvedUncLink = resolveWorkspaceLink("D:/ws/docs/a.md", "//evil/share/secret.md", "D:/ws");
+    expect(resolvedUncLink).toBe("\\\\evil\\share\\secret.md");
+    expect(isPathInsideWorkspace("D:/ws", resolvedUncLink!)).toBe(false);
+    expect(resolveWorkspaceLink("/ws/a.md", "/other/b.md")).toBe("/other/b.md");
+    expect(
+      resolveWorkspaceAssetPath("D:/ws", "D:/ws/doc.md", "//evil/share/img.png"),
+    ).toBeNull();
+    expect(
+      resolveWorkspaceAssetPath("D:/ws", "D:/ws/doc.md", "file://localhost/D:/ws/assets/a.png"),
+    ).toBe("D:/ws/assets/a.png");
+    expect(
+      resolveWorkspaceAssetPath("D:/ws", "D:/ws/doc.md", "file://Folio-Playground/../../etc/passwd"),
+    ).toBeNull();
+    expect(isPathInsideWorkspace("//", "/etc/passwd")).toBe(false);
+    expect(isPathInsideWorkspace("/", "//evil/share/a.md")).toBe(false);
+    expect(parentDir("//server/share")).toBe("//server/share");
+    expect(relativePosixPath("\\\\?\\unc\\server\\share\\index.md", "\\\\?\\UNC\\server\\share\\docs\\a.md")).toBe(
+      "./docs/a.md",
+    );
+    // Turkish dotted İ length-expanding lowercase must not slice off a character in rewriteMovedPath
+    expect(rewriteMovedPath("D:/ws/İdir/sub/file.md", "D:/ws/İdir", "D:/ws/renamed", true)).toBe(
+      "D:/ws/renamed/sub/file.md",
+    );
+
+    // P1 #7: `extract-release-notes.mjs` CommonMark fence handling, BOM stripping, Keep-a-Changelog headings
+    const bomChangelog = [
+      "\uFEFF# Changelog",
+      "",
+      "## [0.14.0](https://github.com/silen2/folio/compare/v0.13.6...v0.14.0) (2026-12-15)",
+      "",
+      "### 新增功能",
+      "- 行首内联代码 ```js``` 不应误开围栏",
+      "```md",
+      "## v0.13.6 (2026-12-10)",
+      "```trailing-not-a-close",
+      "```",
+      "",
+      "## v0.13.6 (2026-12-10)",
+      "- 旧版本记录不应泄露",
+    ].join("\n");
+    const extractedNotes = extractFromChangelogText(bomChangelog, "0.14.0");
+    expect(extractedNotes).toContain("行首内联代码");
+    expect(extractedNotes).not.toContain("旧版本记录不应泄露");
+
+    // P2 #2: `sampleSandbox` & `demoWorkspace` implicit dir rename, case dedup, path validation, whitespace search
+    initSandboxWorkspace("zh-CN");
+    sandboxWriteFile(`${SANDBOX_WORKSPACE_ROOT}/sub/nested.md`, "# hi");
+    expect(() => sandboxRenameEntry(`${SANDBOX_WORKSPACE_ROOT}/sub`, "sub2")).not.toThrow();
+    expect(sandboxReadFile(`${SANDBOX_WORKSPACE_ROOT}/sub2/nested.md`)).toBe("# hi");
+    expect(() => sandboxCreateEntry(`${SANDBOX_WORKSPACE_ROOT}/../escape.md`, false)).toThrow();
+    expect(sandboxSearchWorkspace(["md"], "   ")).toEqual([]);
+    const treeNames = sandboxScanWorkspace(["md"]).map((n) => n.name.toLowerCase());
+    expect(new Set(treeNames).size).toBe(treeNames.length);
+    expect(demoSearchWorkspace(["md"], "   ")).toEqual([]);
+    expect(() => demoCreateEntry(`${DEMO_WORKSPACE_ROOT}/bad/`, false)).toThrow();
+
+    // P2 #3: `localHistory` deterministic same-ms ordering via monotonic sequence
+    const histPath = "D:/ws/round13-same-ms.md";
+    await clearLocalSnapshots(histPath);
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1700000000000);
+    try {
+      await recordLocalSnapshot(histPath, "v1", "save");
+      await recordLocalSnapshot(histPath, "v2", "save");
+      await recordLocalSnapshot(histPath, "v3", "save");
+      const snaps = await listLocalSnapshots(histPath);
+      expect(snaps.slice(0, 3).map((s) => s.content)).toEqual(["v3", "v2", "v1"]);
+    } finally {
+      nowSpy.mockRestore();
+      await clearLocalSnapshots(histPath);
+    }
+
+    // P2 #5: `preferences` null/corrupted localStorage & textTypes clamping
+    window.localStorage.setItem(preferenceKeys.appearance, JSON.stringify({ fontSize: null, lineHeight: "" }));
+    const appPrefs = loadStoredAppearance();
+    expect(appPrefs.fontSize).toBeGreaterThanOrEqual(13);
+    expect(appPrefs.lineHeight).toBeGreaterThanOrEqual(1.4);
+    window.localStorage.setItem(
+      preferenceKeys.textTypes,
+      JSON.stringify({ autoSaveDelayMs: 10, editorTabSize: 99, markdownView: "bogus" }),
+    );
+    const ttPrefs = loadStoredRecord(preferenceKeys.textTypes, defaultTextTypeSettings);
+    expect(ttPrefs.autoSaveDelayMs).toBeGreaterThanOrEqual(300);
+    expect(ttPrefs.editorTabSize).toBeLessThanOrEqual(8);
+    expect(["preview", "split", "text"]).toContain(ttPrefs.markdownView);
+    window.localStorage.removeItem(preferenceKeys.appearance);
+    window.localStorage.removeItem(preferenceKeys.textTypes);
+
+    // P2 #6: `shortcuts` accepts `Shift+F3` and rejects empty key
+    expect(canRecordShortcut({ key: "F3", shiftKey: true, ctrlKey: false, altKey: false, metaKey: false })).toBe(
+      true,
+    );
+    expect(canRecordShortcut({ key: "", shiftKey: false, ctrlKey: true, altKey: false, metaKey: false })).toBe(
+      false,
+    );
+
+    // P2 #7: `quickOpen` preserves original indices under Turkish `İ` and emoji surrogate pairs
+    const qoNodes: FileNode[] = [
+      { name: "İstanbul_note.md", path: "D:/ws/İstanbul_note.md", is_dir: false, extension: "md" },
+      { name: "🚀launch.md", path: "D:/ws/🚀launch.md", is_dir: false, extension: "md" },
+    ];
+    const qoOpts = { openPaths: new Set<string>(), recentOrder: new Map<string, number>() };
+    const qoHits = rankQuickOpenFiles(flattenWorkspaceFiles(qoNodes, "D:/ws"), "note", qoOpts);
+    expect(qoHits[0].file.name).toBe("İstanbul_note.md");
+    expect(qoHits[0].nameMatches.map((i) => qoHits[0].file.name[i]).join("").toLowerCase()).toBe(
+      "note",
+    );
+    const emojiHits = rankQuickOpenFiles(flattenWorkspaceFiles(qoNodes, "D:/ws"), "🚀", qoOpts);
+    expect(emojiHits[0].file.name).toBe("🚀launch.md");
+
+    // P2 #9: `largeFile` unpaired high surrogate does not skip following ASCII byte
+    expect(estimateUtf8Bytes("\uD800A")).toBe(4);
+  });
+
+  it("verifies Round-13 Batch 3 & 4: Godot graph, JSON Schema/Table/Codegen/YAML/JSONL, Excel, CSV & PlainText", () => {
+    // P1 #13 & #14: Godot chapter wrapper with `branches`/`items` & choice `id` not treated as jump ref
+    const chapterJson = {
+      chapters: [
+        {
+          id: "ch1",
+          branches: [
+            {
+              id: "node_start",
+              text: "dlg_001",
+              choices: [{ id: "node_end", label: "go", next: "node_mid" }],
+            },
+            { id: "node_mid", text: "dlg_002" },
+            { id: "node_end", text: "dlg_003" },
+          ],
+        },
+      ],
+    };
+    const graph = buildDialogueNodeGraph(chapterJson);
+    expect([...graph.nodesById.keys()]).toEqual(["node_start", "node_mid", "node_end"]);
+    // `node_end` was ONLY used as a choice's own `id`, NOT a jump target -> must be orphan!
+    expect(graph.orphanNodeIds.has("node_end")).toBe(true);
+    // P2 #20: Empty CSV respects `createIfMissing: false`
+    expect(() =>
+      updateCsvLocalizationCell("", {
+        keyColumn: "keys",
+        code: "dlg_001",
+        updates: { zh: "你好" },
+        createIfMissing: false,
+      }),
+    ).toThrow(/not found/i);
+
+    // P1 #15, #16 & P2 #22: JSONL bounded spans, CRLF/escaped-quote cursor context, properties+patternProperties merge
+    const brokenJsonl = '{"a":\n{"b": 1}';
+    const spans = indexJsonSourceLocations(brokenJsonl, true);
+    expect(spans.get("/1/b")?.line).toBe(2);
+    const crlfUnclosed = '{"k": "val\r\n}';
+    const comp = getJsonSchemaCompletions(crlfUnclosed, 10, {
+      type: "object",
+      properties: { k: { type: "string", enum: ["value"] } },
+    });
+    expect(comp?.to).toBe(10); // Does NOT eat `\r`!
+    // Cursor right inside escaped quote `\"` must not truncate replacement span mid-escape
+    const escQuote = '{"k": "a\\"b"}';
+    const escComp = getJsonSchemaCompletions(escQuote, 9, {
+      type: "object",
+      properties: { k: { type: "string", enum: ["a\"b", "other"] } },
+    });
+    expect(escComp?.to).toBe(11);
+    const mergedSchemas = resolveSchemaAtPath(
+      {
+        type: "object",
+        properties: { s_key: { type: "string" } },
+        patternProperties: { "^s_": { minLength: 3 } },
+      },
+      ["s_key"],
+    );
+    expect(mergedSchemas.some((s) => s.type === "string")).toBe(true);
+    expect(mergedSchemas.some((s) => s.minLength === 3)).toBe(true);
+
+    // P1 #17: User fields named `__key` / `__rowId` never collide with JsonTable internal metadata or rename dict keys
+    const dictWithMeta = {
+      itemA: { __key: "orig_inner", __rowId: 7, name: "A" },
+      itemB: { __key: "other", __rowId: 8, name: "B" },
+    };
+    const [dictMetaSrc] = discoverJsonTables(dictWithMeta);
+    const dictMetaModel = buildJsonTableModel(dictWithMeta, dictMetaSrc);
+    const userKeyColField = dictMetaModel.columns.find((c) => !c.isKeyCol && c.label === "__key")?.field;
+    expect(userKeyColField).toBeTruthy();
+    expect(userKeyColField).not.toBe("__key");
+    expect(dictMetaModel.rows[0].__rowKey).toBe("itemA");
+    expect(dictMetaModel.rows[0][userKeyColField!]).toBe("orig_inner");
+    const editedDictRes = applyJsonTableCellEdit(
+      dictWithMeta,
+      dictMetaSrc,
+      "itemA",
+      userKeyColField!,
+      "edited_inner",
+    );
+    expect(editedDictRes.error).toBeUndefined();
+    const editedDict = editedDictRes.nextRoot as Record<string, Record<string, unknown>>;
+    expect(editedDict.itemA.__key).toBe("edited_inner");
+    expect(Object.keys(editedDict)).toEqual(["itemA", "itemB"]);
+
+    // P1 #18, #19, #20, #21: GDScript reserved names, huge TS array no stack overflow, >64-bit int BigInteger/NUMERIC, Lombok case collision
+    const gd = generateGdscriptFromJson(
+      { from_dict: 1, to_dict: 2, new: 3, pi: { v: 1 } },
+      { className: "PI" },
+    );
+    expect(gd).not.toMatch(/^class_name PI$/m);
+    expect(gd).not.toMatch(/^var (?:from_dict|to_dict|new):/m);
+    expect(gd).toContain("var from_dict_2");
+    expect(gd).toContain("var to_dict_2");
+    expect(gd).toContain("var new_2");
+    const hugeArr = Array.from({ length: 140_000 }, (_, i) => i);
+    expect(() => generateTypeScriptFromJson({ items: hugeArr })).not.toThrow();
+    const u64Raw = '{"big": 18446744073709551615, "min32": -2147483648}';
+    const u64Json = parseJsonLossless(u64Raw);
+    const javaOut = generateJavaFromJson(u64Raw, {
+      style: "lombok",
+      rootClassName: "Payload",
+      annotation: "fastjson2",
+      camelCase: true,
+      useBigDecimalForDecimals: true,
+    });
+    expect(javaOut).toContain("BigInteger");
+    const sqlOut = generateSqlDdlFromJson(u64Json, { dialect: "postgres", tableName: "t" });
+    expect(sqlOut).toContain("NUMERIC");
+    const lombokCollision = generateJavaFromJson(JSON.stringify({ foo: 1, Foo: 2 }), {
+      style: "lombok",
+      rootClassName: "Collision",
+      annotation: "jackson",
+      camelCase: true,
+      useBigDecimalForDecimals: true,
+    });
+    expect(lombokCollision).toContain('@JsonProperty("Foo")');
+    expect(lombokCollision).toContain("private Integer foo2;");
+
+    // P1 #22, #23 & P2 #18, #19, #21: detectJsonIndent trailing newline, jsonToCsv invalid JSONL throw, JSONL minifyEscape/CRLF, YAML 1.2 scalars, space-padded key no-op
+    expect(detectJsonIndent('{"a":1}\n')).toBeUndefined();
+    expect(() => jsonToCsv('{"a":1}\n{bad}\n')).toThrow();
+    const jsonlCrlf = '{"b":1,"a":2}\r\n{"b":3,"a":4}\r\n';
+    expect(transformJson(jsonlCrlf, "sortKeys", "data.jsonl")).toBe('{"a":2,"b":1}\r\n{"a":4,"b":3}\r\n');
+    expect(transformJson('{"a":1}\n{"a":2}', "minifyEscape", "data.jsonl")).toContain('\\"a\\"');
+    expect(transformJson('{\\"a\\":1}\n', "unescape")).toBe('{"a":1}');
+    expect(yamlToJson("a: True\nb: FALSE\nc: NULL\nd: 0x10\ne: 0o10\nf: +42\ng: .5")).toEqual({
+      a: true,
+      b: false,
+      c: null,
+      d: 16,
+      e: 8,
+      f: 42,
+      g: 0.5,
+    });
+    const padRename = renameJsonKeyAtPath({ " padded ": 1 }, [], " padded ", " padded ");
+    expect(padRename.error).toBeUndefined();
+    expect(Object.keys(padRename.nextRoot as Record<string, unknown>)).toEqual([" padded "]);
+
+    // P1 #26 & P2 #25-#28, #30: PlainText CRLF split, Excel XML attr-order/multi-section time, CSV worksheet title, KV `!` & apostrophe, multiline Rainbow CSV header
+    expect(splitTextBySeparator("a\r\nb\r\nc", "---")).toBe("a\r\nb\r\nc");
+    expect(splitTextBySeparator("a\r\nb\r\n", "\\n")).toBe("a\r\nb\r\n");
+    expect(sanitizeWorksheetTitle("'   '")).toBe("");
+    const kv = parseKeyValueConfig("! java comment\nname = Bob's Cafe # prod comment");
+    expect(kv[0].entries).toHaveLength(1);
+    expect(kv[0].entries[0]).toMatchObject({ key: "name", rawValue: "Bob's Cafe" });
+    expect(extractCsvHeaderRecord('"First\nLine",Col2\n1,2', ",")).toBe('"First\nLine",Col2');
+    // Excel quote-aware attributes (`formatCode` containing fake `numFmtId='0'`) + multi-section/fractional time
+    const trickyXlsx = zipSync({
+      "xl/workbook.xml": strToU8(
+        '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      ),
+      "xl/styles.xml": strToU8(
+        '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+          '<numFmts count="2">' +
+          `<numFmt formatCode="m&quot;分&quot;s.0&quot;秒&quot;;0" numFmtId="164"/>` +
+          `<numFmt formatCode="0 numFmtId='0'" numFmtId="165"/>` +
+          "</numFmts>" +
+          '<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs></styleSheet>',
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"><c r="A1" s="1"><v>0.5</v></c></row>' +
+          "</sheetData></worksheet>",
+      ),
+    });
+    expect(parseXlsxBase64(bytesToB64(trickyXlsx)).sheets[0].csv).toBe("12:00:00");
+  });
+
+  it("verifies Round-13 Batch 5: Markdown CommonMark state transitions, tables, TOC, headings, Pangu & Mermaid export", () => {
+    // P1 #27: 2-level nested list fence preserves outer+inner list indents & dedents cleanly
+    const deepListFence = [
+      "- outer",
+      "  - inner",
+      "    ```js",
+      "    const x = 1;",
+      "    ```",
+      "    after [link](./ok.md) and [[Wiki]]",
+    ].join("\n");
+    expect(extractMarkdownLinksAndImages(deepListFence).map((r) => r.target)).toEqual([
+      "./ok.md",
+      "Wiki",
+    ]);
+    expect(preprocessWikiLinks(deepListFence)).toContain("[Wiki](folio-wikilink://Wiki)");
+    // Unclosed inner list fence exits when dedenting to outer list item
+    const unclosedInner = "- a\n  - b\n    ```js\n    x\n  outer中文123";
+    expect(formatPanguSpacing(unclosedInner).text).toContain("  outer 中文 123");
+
+    // P1 #28: Unclosed `> <!--` exiting directly into a fence (` ```js `) does not invert fence parity
+    const quoteCommentThenFence = [
+      "> <!--",
+      "> inside comment",
+      "```js",
+      "# Not a heading",
+      "```",
+      "# Real Heading",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(quoteCommentThenFence).map((h) => h.text)).toEqual([
+      "Real Heading",
+    ]);
+
+    // P1 #29: Table cursor at col 0 of any body row resolves to THAT row col 0 (not prev row last col)
+    const tblDoc = "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |";
+    const row2Col0 = tblDoc.indexOf("| 3");
+    const hit = findMarkdownTableAtOffset(tblDoc, row2Col0);
+    expect(hit?.activeRowIndex).toBe(1);
+    expect(hit?.activeColIndex).toBe(0);
+
+    // P1 #30: `insertOrUpdateMarkdownToc` ignores inline code containing TOC marker
+    const docWithCodeToc = [
+      "# Doc",
+      "",
+      "Use `<!-- FOLIO-TOC-START -->` in docs.",
+      "",
+      "## Keep Me",
+      "",
+      "<!-- FOLIO-TOC-START -->",
+      "- old",
+      "<!-- FOLIO-TOC-END -->",
+    ].join("\n");
+    const updatedToc = insertOrUpdateMarkdownToc(docWithCodeToc);
+    expect(updatedToc.text).toContain("## Keep Me");
+    expect(updatedToc.text).toContain("Use `<!-- FOLIO-TOC-START -->` in docs.");
+
+    // P1 #31, #32 & P2 #36: `matrix[i][j]` preserved, multiline ref def doesn't create Setext H2, empty ATX `## ###`, 4-space Setext, HTML & escaped brackets in headings
+    const headingEdges = [
+      "## matrix[i][j]",
+      "## Step \\[1\\]",
+      "## Hello <span>World</span>",
+      "## ###",
+      "",
+      "Heading 1",
+      "    Heading 2",
+      "---",
+      "",
+      "[ref]:",
+      "  https://example.com",
+      "---",
+    ].join("\n");
+    const extracted = extractMarkdownHeadingsCore(headingEdges);
+    expect(extracted.map((h) => [h.level, h.slug])).toEqual([
+      [2, "matrixij"],
+      [2, "step-1"],
+      [2, "hello-world"],
+      [2, "heading-1-heading-2"],
+    ]);
+    // TOC doesn't double-escape `\[1\]`
+    expect(insertOrUpdateMarkdownToc("## Step \\[1\\]").text).toContain("- [Step \\[1\\]](#step-1)");
+
+    // P1 #33 & P2 #35: Lazy continuation 6-space `- [ ]` inside list ignored; 3-level blockquote nested task works; empty `- [ ]` followed by `>`/`$$`/sublist not multiline task; `-\n  [ ] task` works
+    expect(toggleTaskListCheckbox("- a\n      - [ ] lazy\n- [ ] real", 0)).toBe(
+      "- a\n      - [ ] lazy\n- [x] real",
+    );
+    expect(toggleTaskListCheckbox("> - l1\n>   - l2\n>     - [ ] task3", 0)).toBe(
+      "> - l1\n>   - l2\n>     - [x] task3",
+    );
+    expect(toggleTaskListCheckbox("- [ ]\n  > quote\n- [ ] real", 0)).toBe(
+      "- [ ]\n  > quote\n- [x] real",
+    );
+    expect(toggleTaskListCheckbox("-\n  [ ] split task", 0)).toBe("-\n  [x] split task");
+    expect(toggleTaskListCheckboxAtLine("-\n  [ ] split task", 1)).toBe("-\n  [x] split task");
+
+    // P1 #34 & P2 #40: Table stops before 4-space indented code, mismatched delimiter doesn't swallow valid table, `| Col |\n---` is Setext not table, 2-level list table formatted
+    const tblThenCode = "| A | B |\n| --- | --- |\n| 1 | 2 |\n    x | y";
+    expect(formatAllMarkdownTables(tblThenCode).text).toContain("\n    x | y");
+    const mismatchThenValid = "| A | B |\n| --- |\n| C | D |\n| --- | --- |\n| 1 | 2 |";
+    expect(formatAllMarkdownTables(mismatchThenValid).formattedCount).toBe(1);
+    expect(formatAllMarkdownTables("| Col |\n---\n| val |").formattedCount).toBe(0);
+    const twoLevelListTbl = "- l1\n  - l2\n\n    | A | B |\n    |---|---|\n    | 1 | 2 |";
+    expect(formatAllMarkdownTables(twoLevelListTbl).formattedCount).toBe(1);
+
+    // P1 #35: `applyRichTextPresetHtml` skips `<p>` inside Mermaid `<svg><foreignObject>`
+    const rich = applyRichTextPresetHtml(
+      '<p>Body</p><div class="md-mermaid-canvas"><svg><foreignObject><p class="nodeLabel">MermaidText</p></foreignObject></svg></div>',
+      "wechat",
+    );
+    expect(rich).toContain('<p class="nodeLabel">MermaidText</p>');
+    expect(rich).toMatch(/<p style="[^"]*">Body<\/p>/);
+
+    // P1 #36: List HTML comments (`- <!--`, dedent termination, 4-space list `> <!--`)
+    expect(extractMarkdownHeadingsCore("- <!--\n  # hidden\n  -->\n# Visible").map((h) => h.text)).toEqual([
+      "Visible",
+    ]);
+    expect(extractMarkdownHeadingsCore("- a\n  <!--\n  # hidden\n# Dedented").map((h) => h.text)).toEqual([
+      "Dedented",
+    ]);
+
+    // P1 #37: Wide list + 4-space top-level code, list code -> top para -> heading, `-     code`, `-\n      code`, `Title\n===\n    code`
+    expect(formatPanguSpacing("100. item\n\n    中文123").text).toBe("100. item\n\n    中文123");
+    expect(formatPanguSpacing("-     中文123").text).toBe("-     中文123");
+    expect(formatPanguSpacing("-\n      中文123").text).toBe("-\n      中文123");
+    expect(formatPanguSpacing("Title\n===\n    中文123").text).toBe("Title\n===\n    中文123");
+    expect(
+      extractMarkdownHeadingsCore("- item\n\n      code\nTop para\n  ## Top Heading").map((h) => h.text),
+    ).toEqual(["Top Heading"]);
+
+    // P1 #38: Ref def cannot interrupt paragraph; `<./my (v1).png>` + next-line title; 4-space list `> [ref]:` multiline
+    expect(extractMarkdownLinksAndImages("Foo\n[bar]: ./missing.md\n\n[bar]")).toEqual([]);
+    expect(
+      formatPanguSpacing('[img]: <./my (v1).png>\n"中文123标题"').text,
+    ).toBe('[img]: <./my (v1).png>\n"中文123标题"');
+    expect(
+      extractMarkdownLinksAndImages("10. item\n    > [ref]:\n    > ./pic.png\n\n    > ![a][ref]").map(
+        (r) => r.target,
+      ),
+    ).toEqual(["./pic.png"]);
+
+    // P2 #33, #34, #37, #38, #39, #41, #43: Pangu bare URL/angle-dest/undef-ref, escaped links, bold+italic wrap, empty flow array FM, `1)` & empty `- [ ]` Enter, mid-line multiline comment, `100. > - ```js`
+    expect(formatPanguSpacing("参考https://example.com，然后安装Node20即可").text).toBe(
+      "参考https://example.com，然后安装 Node20 即可",
+    );
+    expect(formatPanguSpacing("![截图](<./assets/中文123(v1.png>)").text).toBe(
+      "![截图](<./assets/中文123(v1.png>)",
+    );
+    expect(formatPanguSpacing("[中文1][未定义v2]").text).toBe("[中文 1][未定义 v2]");
+    expect(extractMarkdownLinksAndImages("See \\[fake](a.md) and \\[[NotWiki]]")).toEqual([]);
+    expect(preprocessWikiLinks("[ref]: <./[[note]].md>\n\\[[Escaped]]")).toBe(
+      "[ref]: <./[[note]].md>\n\\[[Escaped]]",
+    );
+    expect(extractMarkdownLinksAndImages('[doc](a.md (paren title)) and [b](b.md "a \\"b\\"")').length).toBe(2);
+    expect(wrapMarkdownSelection("**bold**", 2, 6, "*").value).toBe("***bold***");
+    expect(findFrontmatterEndLine(['---', 'tags: ["", \'\']', '---', '# Hi'])).toBe(0);
+    expect(extractFrontmatter('---\ntags: ["", \'\']\n---\n# Hi')).toBeNull();
+    expect(continueMarkdownListOnEnter("1) first", 8, 8)?.value).toBe("1) first\n2) ");
+    expect(continueMarkdownListOnEnter("1234567890. too long", 20, 20)).toBeNull();
+    expect(continueMarkdownListOnEnter("- [ ]", 5, 5)?.value).toBe("");
+    // Mid-line multiline inline comment (P2 #41)
+    const midLineHtml = "前文1 <!--\n[[Wiki]]\n[a](b.md)\n中文123\n--> 后文2";
+    expect(extractMarkdownLinksAndImages(midLineHtml)).toEqual([]);
+    expect(formatPanguSpacing(midLineHtml).text).toBe("前文 1 <!--\n[[Wiki]]\n[a](b.md)\n中文123\n--> 后文 2");
+    // P2 #43: `100. > - ```js` dedenting to `     > ```py`
+    const deepQuoteListFence = "100. > - ```js\n     >   x\n     > ```py\n     > 中文123\n     > ```";
+    expect(isLineIndexInsideFence(deepQuoteListFence.split("\n"), 3)).toBe(true);
+    expect(formatPanguSpacing(deepQuoteListFence).text).toContain("     > 中文123");
   });
 });

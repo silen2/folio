@@ -62,26 +62,57 @@ function isWordBoundary(text: string, index: number): boolean {
   return prev >= "a" && prev <= "z" && curr >= "A" && curr <= "Z";
 }
 
+function buildLowerMap(text: string): { lower: string; toOrigIndex: number[] } {
+  let lower = "";
+  const toOrigIndex: number[] = [];
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const rawChar = text.slice(i, i + step);
+    const lowChar = rawChar.toLowerCase();
+    for (let k = 0; k < lowChar.length; k += 1) {
+      toOrigIndex.push(i);
+    }
+    lower += lowChar;
+    i += step;
+  }
+  return { lower, toOrigIndex };
+}
+
+function pushCodePointIndices(out: number[], text: string, startIdx: number): void {
+  const cp = text.codePointAt(startIdx);
+  out.push(startIdx);
+  if (cp !== undefined && cp > 0xffff && startIdx + 1 < text.length) {
+    out.push(startIdx + 1);
+  }
+}
+
 function scoreSingleTarget(
   text: string,
   token: string,
   baseBoost: number,
 ): { score: number; indices: number[] } | null {
   if (!text || !token) return null;
-  const lowerText = text.toLocaleLowerCase();
-  const lowerToken = token.toLocaleLowerCase();
+  const { lower: lowerText, toOrigIndex } = buildLowerMap(text);
+  const lowerToken = token.toLowerCase();
 
   // 1. Exact substring match (prefix gets extra boost)
   const subIdx = lowerText.indexOf(lowerToken);
   if (subIdx >= 0) {
+    const origSet = new Set<number>();
     const indices: number[] = [];
     for (let i = 0; i < lowerToken.length; i += 1) {
-      indices.push(subIdx + i);
+      const orig = toOrigIndex[subIdx + i];
+      if (orig !== undefined && !origSet.has(orig)) {
+        origSet.add(orig);
+        pushCodePointIndices(indices, text, orig);
+      }
     }
-    const prefixBonus = subIdx === 0 ? 35 : isWordBoundary(text, subIdx) ? 20 : 0;
+    const firstOrig = toOrigIndex[subIdx] ?? 0;
+    const prefixBonus = firstOrig === 0 ? 35 : isWordBoundary(text, firstOrig) ? 20 : 0;
     const tightness = Math.max(0, 24 - Math.min(24, text.length - lowerToken.length));
     return {
-      score: baseBoost + 90 + prefixBonus + tightness - subIdx * 0.5,
+      score: baseBoost + 90 + prefixBonus + tightness - firstOrig * 0.5,
       indices,
     };
   }
@@ -104,27 +135,28 @@ function scoreSingleTarget(
     }
   }
 
-  // 3. Fuzzy subsequence match (e.g. "rdm" -> "README.md", "stj" -> "settings.json")
+  // 3. Fuzzy subsequence match by Unicode code points (never splits surrogate pairs!)
+  const tokenPoints = Array.from(lowerToken);
   const indices: number[] = [];
   let cursor = 0;
   let score = baseBoost + 36;
-  let prevMatchIdx = -2;
+  let prevMatchOrig = -2;
 
-  for (let t = 0; t < lowerToken.length; t += 1) {
-    const ch = lowerToken[t];
+  for (const ch of tokenPoints) {
     const found = lowerText.indexOf(ch, cursor);
     if (found < 0) return null;
-    indices.push(found);
+    const orig = toOrigIndex[found] ?? found;
+    pushCodePointIndices(indices, text, orig);
 
-    if (found === prevMatchIdx + 1) {
+    if (orig === prevMatchOrig + 1) {
       score += 12; // consecutive character run
-    } else if (isWordBoundary(text, found)) {
+    } else if (isWordBoundary(text, orig)) {
       score += 10; // word boundary hit
     } else {
       score -= Math.min(6, (found - cursor) * 0.4);
     }
-    prevMatchIdx = found;
-    cursor = found + 1;
+    prevMatchOrig = orig;
+    cursor = found + ch.length;
   }
 
   score += Math.max(0, 14 - Math.min(14, text.length - lowerToken.length));

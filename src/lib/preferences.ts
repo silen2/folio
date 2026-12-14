@@ -132,13 +132,44 @@ export function snapContentZoom(zoom: number): number {
   return clamped;
 }
 
+function safeGetStorageItem(storage: Storage, key: string): string | null {
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function parseFiniteNumeric(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 export function readStoredRecord<T extends object>(serialized: string | null, defaults: T): T {
   if (!serialized) return { ...defaults };
   try {
     const parsed: unknown = JSON.parse(serialized);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? { ...defaults, ...(parsed as Partial<T>) }
-      : { ...defaults };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ...defaults };
+    }
+    const merged: Record<string, unknown> = { ...(defaults as Record<string, unknown>) };
+    const defaultsRec = defaults as Record<string, unknown>;
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v === null || v === undefined) continue;
+      if (Object.prototype.hasOwnProperty.call(defaultsRec, k)) {
+        const defVal = defaultsRec[k];
+        if (defVal !== undefined && typeof defVal !== typeof v) continue;
+        if (typeof v === "number" && !Number.isFinite(v)) continue;
+      }
+      merged[k] = v;
+    }
+    return merged as T;
   } catch {
     return { ...defaults };
   }
@@ -182,31 +213,57 @@ export function detectSystemLocale(languages?: readonly string[]): Locale {
 
 export function loadStoredAppearance(): AppearanceSettings {
   const raw = readStoredRecord(
-    window.localStorage.getItem(preferenceKeys.appearance),
+    safeGetStorageItem(window.localStorage, preferenceKeys.appearance),
     defaultAppearance,
   );
+  const parsedFontSize = parseFiniteNumeric(raw.fontSize);
+  const parsedLineHeight = parseFiniteNumeric(raw.lineHeight);
   return {
     fontFamily: typeof raw.fontFamily === "string" && raw.fontFamily ? raw.fontFamily : defaultAppearance.fontFamily,
-    fontSize: clampAppearance(defaultAppearance, "fontSize", Number(raw.fontSize)).fontSize,
-    lineHeight: clampAppearance(defaultAppearance, "lineHeight", Number(raw.lineHeight)).lineHeight,
+    fontSize:
+      parsedFontSize !== null
+        ? clampAppearance(defaultAppearance, "fontSize", parsedFontSize).fontSize
+        : defaultAppearance.fontSize,
+    lineHeight:
+      parsedLineHeight !== null
+        ? clampAppearance(defaultAppearance, "lineHeight", parsedLineHeight).lineHeight
+        : defaultAppearance.lineHeight,
     theme: normalizeTheme(raw.theme),
     pageWidth: normalizePageWidth(raw.pageWidth),
   };
 }
 
 export function loadStoredRecord<T extends object>(key: string, defaults: T): T {
-  return readStoredRecord(window.localStorage.getItem(key), defaults);
+  const rec = readStoredRecord(safeGetStorageItem(window.localStorage, key), defaults);
+  if (key === preferenceKeys.textTypes) {
+    const t = rec as unknown as TextTypeSettings;
+    if (t.markdownView !== "text" && t.markdownView !== "split" && t.markdownView !== "preview") {
+      t.markdownView = defaultTextTypeSettings.markdownView;
+    }
+    const delay = parseFiniteNumeric(t.autoSaveDelayMs);
+    t.autoSaveDelayMs =
+      delay !== null
+        ? Math.max(300, Math.min(30_000, Math.round(delay)))
+        : defaultTextTypeSettings.autoSaveDelayMs;
+    if (t.editorTabSize !== undefined && t.editorTabSize !== 2 && t.editorTabSize !== 4) {
+      t.editorTabSize = defaultTextTypeSettings.editorTabSize;
+    }
+    if (typeof t.markdownImageDir !== "string" || !t.markdownImageDir.trim()) {
+      t.markdownImageDir = defaultTextTypeSettings.markdownImageDir;
+    }
+  }
+  return rec;
 }
 
 export function loadStoredList(key: string): string[] {
-  return readStoredList(window.localStorage.getItem(key));
+  return readStoredList(safeGetStorageItem(window.localStorage, key));
 }
 
 export function loadStoredLocale(
   storage: Storage = window.localStorage,
   languages?: readonly string[],
 ): Locale {
-  const stored = storage.getItem(preferenceKeys.locale);
+  const stored = safeGetStorageItem(storage, preferenceKeys.locale);
   if (stored) {
     return normalizeLocale(stored);
   }
@@ -214,13 +271,13 @@ export function loadStoredLocale(
 }
 
 export function loadStoredSidebarWidth(): number {
-  const raw = window.localStorage.getItem(preferenceKeys.sidebarWidth);
-  return raw ? clampSidebarWidth(Number(raw)) : DEFAULT_SIDEBAR_WIDTH;
+  const parsed = parseFiniteNumeric(safeGetStorageItem(window.localStorage, preferenceKeys.sidebarWidth));
+  return parsed !== null ? clampSidebarWidth(parsed) : DEFAULT_SIDEBAR_WIDTH;
 }
 
 export function loadStoredContentZoom(): number {
-  const raw = window.localStorage.getItem(preferenceKeys.contentZoom);
-  return raw ? clampContentZoom(Number(raw)) : DEFAULT_CONTENT_ZOOM;
+  const parsed = parseFiniteNumeric(safeGetStorageItem(window.localStorage, preferenceKeys.contentZoom));
+  return parsed !== null ? clampContentZoom(parsed) : DEFAULT_CONTENT_ZOOM;
 }
 
 export function loadStoredSession(

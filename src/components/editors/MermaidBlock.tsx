@@ -26,7 +26,12 @@ let renderCounter = 0;
 
 function loadMermaid(): Promise<MermaidApi> {
   if (!mermaidLoader) {
-    mermaidLoader = import("mermaid").then((mod) => mod.default);
+    mermaidLoader = import("mermaid")
+      .then((mod) => mod.default)
+      .catch((err) => {
+        mermaidLoader = null;
+        throw err;
+      });
   }
   return mermaidLoader;
 }
@@ -40,6 +45,7 @@ function mermaidConfigForTheme(resolvedTheme: ResolvedTheme, htmlLabels = true) 
       theme: "dark" as const,
       htmlLabels,
       flowchart: { htmlLabels },
+      class: { htmlLabels },
       themeVariables: {
         background: "transparent",
         primaryColor: "#1e293b",
@@ -57,6 +63,7 @@ function mermaidConfigForTheme(resolvedTheme: ResolvedTheme, htmlLabels = true) 
       theme: "base" as const,
       htmlLabels,
       flowchart: { htmlLabels },
+      class: { htmlLabels },
       themeVariables: {
         background: "transparent",
         primaryColor: "#f4efe5",
@@ -73,6 +80,7 @@ function mermaidConfigForTheme(resolvedTheme: ResolvedTheme, htmlLabels = true) 
     theme: "default" as const,
     htmlLabels,
     flowchart: { htmlLabels },
+    class: { htmlLabels },
     themeVariables: {
       background: "transparent",
       primaryColor: "#eff6ff",
@@ -244,11 +252,13 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
   const lightboxSvg = useMemo(() => (lightboxOpen && svg ? namespaceSvgIds(svg, "lb-") : ""), [lightboxOpen, svg]);
 
   useEffect(() => {
+    setExportError(null);
     const trimmed = code.trim();
     if (!trimmed) {
       setSvg("");
       setError(undefined);
       setLoading(false);
+      setLightboxOpen(false);
       return;
     }
 
@@ -268,6 +278,7 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
           const message = reason instanceof Error ? reason.message : String(reason);
           setError(message);
           setLoading(false);
+          setLightboxOpen(false);
         });
     }, delay);
 
@@ -562,6 +573,12 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
               <X size={16} strokeWidth={2} />
             </button>
           </div>
+          {exportError && (
+            <div className="md-mermaid-error-banner" role="alert">
+              <AlertTriangle size={13} strokeWidth={2} />
+              <span>{t("导出失败：{reason}", { reason: exportError })}</span>
+            </div>
+          )}
           <div
             ref={lightboxStageRef}
             className={`mermaid-lightbox-stage ${dragging ? "is-dragging" : ""}`}

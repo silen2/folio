@@ -35,6 +35,7 @@ export interface StatusBarProps {
   saveState: SaveState;
   autoSaveEnabled?: boolean;
   contentZoom?: number;
+  zenMode?: boolean;
   showQuickControls: boolean;
   themePreference: ThemePreference;
   locale: Locale;
@@ -188,6 +189,7 @@ export function StatusBar({
   saveState,
   autoSaveEnabled = false,
   contentZoom = 100,
+  zenMode = false,
   showQuickControls,
   themePreference,
   locale,
@@ -232,6 +234,13 @@ export function StatusBar({
   useEffect(() => {
     setEncodingMenuOpen(false);
   }, [canChangeEncoding, filePath]);
+
+  useEffect(() => {
+    if (zenMode) {
+      setEncodingMenuOpen(false);
+      setZoomPopoverOpen(false);
+    }
+  }, [zenMode]);
 
   useEffect(() => {
     if (!zoomPopoverOpen && !encodingMenuOpen) return;

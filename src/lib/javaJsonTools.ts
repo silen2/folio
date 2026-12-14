@@ -49,7 +49,15 @@ export function toPascalCase(raw: string): string {
   return /^\d/.test(joined) ? `Dto${joined}` : joined;
 }
 
-function toJavaFieldName(rawKey: string, convertCamel: boolean): string {
+const JAVA_RECORD_FORBIDDEN_COMPONENT_NAMES = new Set([
+  "clone", "finalize", "getClass", "hashCode", "notify", "notifyAll", "toString", "wait",
+]);
+
+function toJavaFieldName(
+  rawKey: string,
+  convertCamel: boolean,
+  style: JavaClassStyle = "pojo",
+): string {
   let name = rawKey.trim();
   if (convertCamel) {
     const parts = name.split(/[^A-Za-z0-9$]+/).filter(Boolean);
@@ -70,7 +78,12 @@ function toJavaFieldName(rawKey: string, convertCamel: boolean): string {
   if (!name || /^_+$/.test(name) || /^\d/.test(name)) {
     name = `field_${!name || /^_+$/.test(name) ? "value" : name}`;
   }
-  if (JAVA_KEYWORDS.has(name)) {
+  if (
+    JAVA_KEYWORDS.has(name) ||
+    (style === "record"
+      ? JAVA_RECORD_FORBIDDEN_COMPONENT_NAMES.has(name)
+      : name.toLowerCase() === "class")
+  ) {
     name = `${name}Value`;
   }
   return name;
@@ -156,6 +169,20 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
         return "Double";
       }
       if (nonNull.some((v) => isRawBigIntSentinel(v))) {
+        const overflowsSigned64 = nonNull.some((v) => {
+          const raw = unwrapRawBigIntSentinel(v);
+          if (raw === null) return false;
+          try {
+            const bi = BigInt(raw);
+            return bi < -9223372036854775808n || bi > 9223372036854775807n;
+          } catch {
+            return true;
+          }
+        });
+        if (overflowsSigned64) {
+          imports.add("java.math.BigInteger");
+          return "BigInteger";
+        }
         return "Long";
       }
       const nums = nonNull as number[];
@@ -192,16 +219,24 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
   const buildClassSpec = (className: string, samples: Record<string, unknown>[]): ClassSpec => {
     const merged = mergeObjectSamples(samples);
     const usedFieldNames = new Set<string>();
+    const usedAccessorCaps = new Set<string>();
     const fields: FieldSpec[] = [];
 
     for (const [jsonKey, values] of Object.entries(merged)) {
-      let javaName = toJavaFieldName(jsonKey, options.camelCase);
-      if (usedFieldNames.has(javaName)) {
+      let javaName = toJavaFieldName(jsonKey, options.camelCase, options.style);
+      const capKey = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
+      const hasCollision = (name: string) =>
+        usedFieldNames.has(name) ||
+        (options.style === "lombok" && usedAccessorCaps.has(capKey(name)));
+      if (hasCollision(javaName)) {
         let n = 2;
-        while (usedFieldNames.has(`${javaName}${n}`)) n += 1;
+        while (hasCollision(`${javaName}${n}`)) n += 1;
         javaName = `${javaName}${n}`;
       }
       usedFieldNames.add(javaName);
+      if (options.style === "lombok") {
+        usedAccessorCaps.add(capKey(javaName));
+      }
       const javaType = inferType(values, jsonKey);
       fields.push({ jsonKey, javaName, javaType });
     }

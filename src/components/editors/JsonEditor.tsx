@@ -710,6 +710,9 @@ export function JsonEditor({
     [],
   );
 
+  const isJsonlRef = useRef(false);
+  isJsonlRef.current = flexibleParsed.dialect === "jsonl";
+
   const schemaCompletionExtension = useMemo(
     () =>
       autocompletion({
@@ -719,7 +722,9 @@ export function JsonEditor({
             const schema = loadedSchemaRef.current;
             if (!schema) return null;
             const doc = context.state.doc.toString();
-            const res = getJsonSchemaCompletions(doc, context.pos, schema);
+            const res = getJsonSchemaCompletions(doc, context.pos, schema, {
+              isJsonl: isJsonlRef.current,
+            });
             if (!res) return null;
             const translateFn = tRef.current;
             const options: Completion[] = res.items.map((item) => ({
@@ -749,7 +754,9 @@ export function JsonEditor({
       hoverTooltip((view, pos): Tooltip | null => {
         const schema = loadedSchemaRef.current;
         if (!schema) return null;
-        const info = getJsonSchemaHover(view.state.doc.toString(), pos, schema);
+        const info = getJsonSchemaHover(view.state.doc.toString(), pos, schema, {
+          isJsonl: isJsonlRef.current,
+        });
         if (!info) return null;
         const translateFn = tRef.current;
         return {

@@ -851,6 +851,13 @@ pub fn write_binary_file_base64(
 }
 
 pub fn export_binary_file_to_path(path: &Path, base64_data: &str) -> Result<(), String> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Export target must have a valid file name.")?;
+    if !valid_entry_name(file_name) {
+        return Err("Export target file name contains invalid or reserved characters.".into());
+    }
     let ext = path
         .extension()
         .map(|ext| ext.to_string_lossy().to_lowercase())
@@ -885,6 +892,13 @@ pub fn export_text_file_to_path_with_encoding(
     content: &str,
     encoding: Option<&str>,
 ) -> Result<(), String> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Export target must have a valid file name.")?;
+    if !valid_entry_name(file_name) {
+        return Err("Export target file name contains invalid or reserved characters.".into());
+    }
     let ext = path
         .extension()
         .map(|ext| ext.to_string_lossy().to_lowercase())
@@ -1356,6 +1370,11 @@ pub fn rename_workspace_entry_in_workspace(
     if !valid_entry_name(new_name) {
         return Err("The new name must not contain a path or invalid characters.".into());
     }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to rename a symbolic link.".into());
+        }
+    }
     let (canon_root, path) = resolve_workspace_path(root, path)?;
     let parent = path
         .parent()
@@ -1415,8 +1434,8 @@ pub fn rename_workspace_entry(
 }
 pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
-    if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{stripped}"));
+    if text.len() >= 8 && text[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{}", &text[8..]));
     }
     if let Some(stripped) = text.strip_prefix(r"\\?\") {
         return PathBuf::from(stripped);
@@ -1428,6 +1447,11 @@ fn delete_workspace_entry_with<F>(root: &Path, path: &Path, deleter: F) -> Resul
 where
     F: FnOnce(&Path) -> Result<(), String>,
 {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to delete a symbolic link.".into());
+        }
+    }
     let (_, canonical) = resolve_workspace_path(root, path)?;
     let normalized = strip_verbatim_prefix(&canonical);
     deleter(&normalized)
@@ -1451,11 +1475,17 @@ pub fn startup_file() -> Option<StartupFile> {
         "csv".to_string(),
     ];
     env::args_os().skip(1).find_map(|argument| {
-        let path = PathBuf::from(argument);
-        if !path.is_file() || supported(&path, &supported_types).is_none() {
+        let raw_path = PathBuf::from(argument);
+        if let Ok(meta) = fs::symlink_metadata(&raw_path) {
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+        }
+        let canonical = raw_path.canonicalize().ok()?;
+        if !canonical.is_file() || supported(&canonical, &supported_types).is_none() {
             return None;
         }
-        let path = strip_verbatim_prefix(&path.canonicalize().ok()?);
+        let path = strip_verbatim_prefix(&canonical);
         Some(StartupFile {
             path: path.to_string_lossy().into_owned(),
             workspace: path.parent()?.to_string_lossy().into_owned(),
@@ -2581,6 +2611,67 @@ mod tests {
             "failed image base64 validation must not leave empty orphan directories"
         );
 
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round13_export_ads_dos_names_verbatim_unc_and_symlink_safety() {
+        let root = fixture();
+
+        // 1. P1 #6: export_text_file_to_path_with_encoding & export_binary_file_to_path block Windows ADS and DOS device names
+        assert!(export_text_file_to_path_with_encoding(
+            &root.join("evil.exe:payload.txt"),
+            "hello",
+            Some("utf-8"),
+        )
+        .is_err());
+        assert!(export_text_file_to_path_with_encoding(
+            &root.join("NUL.txt"),
+            "hello",
+            Some("utf-8"),
+        )
+        .is_err());
+        assert!(export_binary_file_to_path(&root.join("CON.png"), "iVBORw0KGgo=").is_err());
+        assert!(export_binary_file_to_path(&root.join("bad:stream.png"), "iVBORw0KGgo=").is_err());
+
+        // Normal valid export paths still succeed
+        let ok_txt = root.join("exported.txt");
+        export_text_file_to_path_with_encoding(&ok_txt, "ok", Some("utf-8"))
+            .expect("valid export text");
+        assert_eq!(fs::read_to_string(&ok_txt).expect("read exported"), "ok");
+
+        // 2. P2 #4: strip_verbatim_prefix handles lowercase \\?\unc\ prefix
+        let unc_lower = strip_verbatim_prefix(Path::new(r"\\?\unc\server\share\doc.md"));
+        assert_eq!(unc_lower, PathBuf::from(r"\\server\share\doc.md"));
+        let unc_upper = strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\doc.md"));
+        assert_eq!(unc_upper, PathBuf::from(r"\\server\share\doc.md"));
+
+        // 3. P1 #4 & #5: refuse deleting/renaming symlinks (never destroy/rename symlink target!)
+        let outside = fixture();
+        let outside_file = outside.join("secret.md");
+        fs::write(&outside_file, "do not delete or rename").expect("write outside");
+        let link_path = root.join("link.md");
+
+        #[cfg(unix)]
+        let link_created = std::os::unix::fs::symlink(&outside_file, &link_path).is_ok();
+        #[cfg(windows)]
+        let link_created = std::os::windows::fs::symlink_file(&outside_file, &link_path).is_ok();
+
+        if link_created {
+            assert!(
+                rename_workspace_entry_in_workspace(&root, &link_path, "renamed.md").is_err(),
+                "renaming a symlink must be refused"
+            );
+            assert!(outside_file.exists(), "outside symlink target must remain untouched");
+            assert!(
+                delete_workspace_entry_with(&root, &link_path, |_| Ok(())).is_err(),
+                "deleting a symlink must be refused"
+            );
+            assert!(outside_file.exists(), "outside symlink target must not be deleted");
+            let _ = fs::remove_file(&link_path);
+        }
+
+        fs::remove_dir_all(outside).expect("cleanup outside");
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

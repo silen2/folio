@@ -69,6 +69,7 @@ import {
 } from "../../lib/cmShared";
 import {
   createRainbowCsvExtension,
+  extractCsvHeaderRecordFromDoc,
   getCsvCursorColumnInfoFromLines,
   getCsvLineStartStateInDoc,
 } from "../../lib/rainbowCsv";
@@ -377,7 +378,9 @@ export function PlainTextEditor({
       onNotify?.(t("当前没有已打书签的行"), "info");
       return;
     }
-    clearAllBookmarks(view);
+    if (res.text !== value) {
+      clearAllBookmarks(view);
+    }
     commitWholeDocTransform(res.text, t("已仅保留 {count} 行书签内容", { count: res.kept }));
   }, [commitWholeDocTransform, onNotify, resolvedRef, t, value]);
 
@@ -436,7 +439,7 @@ export function PlainTextEditor({
           if (update.selectionSet || update.docChanged) {
             const doc = update.state.doc;
             const head = update.state.selection.main.head;
-            const headerLine = doc.lines >= 1 ? doc.line(1).text : "";
+            const headerLine = extractCsvHeaderRecordFromDoc(doc, csvRainbowDelimiter);
             const curLine = doc.lineAt(head);
             const startState = getCsvLineStartStateInDoc(doc, curLine.number, csvRainbowDelimiter);
             const next = getCsvCursorColumnInfoFromLines(

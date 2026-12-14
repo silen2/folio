@@ -168,8 +168,8 @@ export function parseJsonFlexible(text: string, filePath?: string): FlexibleJson
   }
 }
 
-export function serializeJsonlDocument(records: readonly unknown[]): string {
-  return records.map((item) => stringifyJsonLossless(item)).join("\n");
+export function serializeJsonlDocument(records: readonly unknown[], eol = "\n"): string {
+  return records.map((item) => stringifyJsonLossless(item)).join(eol);
 }
 
 export function serializeJsonFlexible(
@@ -178,7 +178,9 @@ export function serializeJsonFlexible(
   dialect: JsonDialect,
 ): string {
   if (dialect === "jsonl" && Array.isArray(nextData)) {
-    return serializeJsonlDocument(nextData);
+    const eol = originalText.includes("\r\n") ? "\r\n" : "\n";
+    const trailingEol = /\r?\n$/.test(originalText) ? eol : "";
+    return `${serializeJsonlDocument(nextData, eol)}${trailingEol}`;
   }
   return formatJsonWithDetectedIndent(originalText, nextData);
 }

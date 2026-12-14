@@ -92,15 +92,29 @@ function injectHtmlHeadingIdsAndToc(articleHtml: string): {
   const tocItems: { level: number; id: string; text: string }[] = [];
   const allocSlug = createSlugAllocator(true);
 
+  // Pass 1: Reserve all pre-existing heading IDs so newly allocated slugs never collide.
+  const headingTagRe = /<h([1-6])([^>]*)>([\s\S]*?)<\/h\1>/gi;
+  let preMatch: RegExpExecArray | null;
+  while ((preMatch = headingTagRe.exec(articleHtml)) !== null) {
+    const existingId = preMatch[2].match(/\sid\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (existingId) allocSlug.reserve(existingId);
+  }
+
   const htmlWithIds = articleHtml.replace(
     /<h([1-6])([^>]*)>([\s\S]*?)<\/h\1>/gi,
     (match, levelStr: string, attrs: string, inner: string) => {
-      const plain = decodeBasicHtmlEntities(inner.replace(/<[^>]+>/g, "").trim());
+      // Strip KaTeX MathML duplicate (<math>...</math>), extract <img alt>, then strip remaining tags
+      const cleanedInner = inner
+        .replace(/<math\b[^>]*>[\s\S]*?<\/math>/gi, "")
+        .replace(/<img\b[^>]*?\balt\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi, "$1$2");
+      const plain = decodeBasicHtmlEntities(cleanedInner.replace(/<[^>]+>/g, "").trim());
       if (!plain) return match;
       const existingId = attrs.match(/\sid\s*=\s*["']([^"']+)["']/i)?.[1];
       const id = existingId || allocSlug(plain);
       const level = Number(levelStr);
-      if (level <= 3) {
+      const isHiddenFootnoteHeading =
+        /\bsr-only\b/i.test(attrs) || existingId === "footnote-label";
+      if (level <= 3 && !isHiddenFootnoteHeading) {
         tocItems.push({ level, id, text: plain });
       }
       if (existingId) return match;
@@ -393,37 +407,49 @@ export function applyRichTextPresetHtml(html: string, preset: RichTextStylePrese
   const container = document.createElement("div");
   container.innerHTML = html;
 
+  const isInsideSvgDiagram = (el: Element) => Boolean(el.closest("svg, .md-mermaid-canvas"));
+
   container.querySelectorAll("h1").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     (el as HTMLElement).style.cssText = `font-size:22px;font-weight:700;color:${s.text};margin:18px 0 12px;padding-bottom:6px;border-bottom:${s.h2Border};`;
   });
   container.querySelectorAll("h2").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     (el as HTMLElement).style.cssText = `font-size:18px;font-weight:700;color:${s.text};margin:18px 0 10px;padding-left:10px;border-left:4px solid ${s.accent};`;
   });
   container.querySelectorAll("h3").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     (el as HTMLElement).style.cssText = `font-size:16px;font-weight:600;color:${s.text};margin:14px 0 8px;`;
   });
   container.querySelectorAll("p").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     (el as HTMLElement).style.cssText = `font-size:15px;line-height:1.8;color:${s.text};margin:0 0 12px;`;
   });
   container.querySelectorAll("blockquote").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     (el as HTMLElement).style.cssText = `margin:12px 0;padding:10px 14px;border-left:3px solid ${s.accent};background:${s.quoteBg};color:#4b5563;border-radius:0 6px 6px 0;`;
   });
   container.querySelectorAll("code").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     if (el.parentElement?.tagName === "PRE") return;
     (el as HTMLElement).style.cssText = `font-family:Consolas,Menlo,monospace;font-size:13px;background:${s.codeBg};color:${s.accent};padding:2px 5px;border-radius:4px;`;
   });
   container.querySelectorAll("pre").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     (el as HTMLElement).style.cssText = `font-family:Consolas,Menlo,monospace;font-size:13px;line-height:1.6;background:${s.codeBg};padding:12px 14px;border-radius:8px;overflow-x:auto;margin:12px 0;`;
   });
   container.querySelectorAll("table").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     (el as HTMLElement).style.cssText = "width:100%;border-collapse:collapse;margin:12px 0;font-size:14px;";
   });
   container.querySelectorAll("th, td").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     const htmlEl = el as HTMLElement;
     const align = htmlEl.style.textAlign || el.getAttribute("align") || "left";
     htmlEl.style.cssText = `border:1px solid #e5e7eb;padding:7px 10px;text-align:${align};`;
   });
   container.querySelectorAll("th").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
     (el as HTMLElement).style.backgroundColor = s.codeBg;
     (el as HTMLElement).style.fontWeight = "600";
   });

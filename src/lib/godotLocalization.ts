@@ -310,6 +310,9 @@ export function updateCsvLocalizationCell(
   }
 
   if (rows.length === 0) {
+    if (!options.createIfMissing) {
+      throw new Error(`Code "${options.code}" not found in CSV.`);
+    }
     const extraLangs = Object.keys(options.updates).filter(
       (col) => col.toLowerCase() !== options.keyColumn.toLowerCase(),
     );
@@ -510,25 +513,101 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
     pathToNodeId.set(path, id);
   };
 
+  const NON_NODE_SUBCONTAINER_KEYS = new Set([
+    "choices",
+    "options",
+    "answers",
+    "replies",
+    "responses",
+    "buttons",
+    "actions",
+    "effects",
+    "rewards",
+    "conditions",
+    "requirements",
+    "metadata",
+    "meta",
+    "tags",
+  ]);
+  const AMBIGUOUS_CONTAINER_KEYS = new Set(["branches", "items"]);
+
+  const hasNestedDialogueCollection = (obj: Record<string, unknown>): boolean => {
+    for (const [k, child] of Object.entries(obj)) {
+      const lower = k.toLowerCase();
+      if (lower === "nodes" || lower === "dialogues" || AMBIGUOUS_CONTAINER_KEYS.has(lower)) {
+        if (Array.isArray(child) && child.some((el) => isPlainObject(el) && looksLikeDialogueNode(el))) {
+          return true;
+        }
+        if (isPlainObject(child)) {
+          const vals = Object.values(child).filter(isPlainObject);
+          if (vals.length >= 2 && vals.filter(looksLikeDialogueNode).length >= Math.ceil(vals.length * 0.5)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  const hasOwnLeafDialogueFields = (obj: Record<string, unknown>): boolean =>
+    Object.keys(obj).some((k) => {
+      const lower = k.toLowerCase();
+      return (
+        lower === "text" ||
+        lower === "text_code" ||
+        lower === "speaker" ||
+        lower === "code" ||
+        lower === "next" ||
+        lower === "next_id" ||
+        lower === "nextid" ||
+        lower === "goto" ||
+        lower === "target" ||
+        lower === "target_id" ||
+        lower === "choices" ||
+        lower === "options"
+      );
+    });
+
   const collectNodes = (
     val: unknown,
     path: string,
     segments: (string | number)[],
+    insideDialogueNode = false,
   ) => {
     if (Array.isArray(val)) {
+      // Register all sibling node objects first (breadth-first) so nested sub-objects
+      // inside an earlier item (e.g. choices[].id) can never hijack a later sibling's node ID.
+      const registeredIndices = new Set<number>();
+      const containerIndices = new Set<number>();
+      val.forEach((item, idx) => {
+        if (!isPlainObject(item)) return;
+        // Chapter/section wrappers ({ id: "ch1", branches: [...] } / { id: "ch1", items: [...] })
+        // without leaf dialogue fields are structural containers, not leaf dialogue nodes.
+        if (!hasOwnLeafDialogueFields(item) && hasNestedDialogueCollection(item)) {
+          containerIndices.add(idx);
+          return;
+        }
+        const childPath = formatSegmentPath(path, idx, true);
+        const childSegs = [...segments, idx];
+        for (const [k, v] of Object.entries(item)) {
+          if (NODE_ID_FIELDS.has(k.toLowerCase())) {
+            const idStr = toDialogueIdString(v);
+            if (idStr) {
+              registerNode(idStr, childPath, childSegs, item);
+              registeredIndices.add(idx);
+            }
+            if (idStr || typeof v === "string" || typeof v === "number") break;
+          }
+        }
+      });
+
       val.forEach((item, idx) => {
         const childPath = formatSegmentPath(path, idx, true);
         const childSegs = [...segments, idx];
-        if (isPlainObject(item)) {
-          for (const [k, v] of Object.entries(item)) {
-            if (NODE_ID_FIELDS.has(k.toLowerCase())) {
-              const idStr = toDialogueIdString(v);
-              if (idStr) registerNode(idStr, childPath, childSegs, item);
-              if (idStr || typeof v === "string" || typeof v === "number") break;
-            }
-          }
-        }
-        collectNodes(item, childPath, childSegs);
+        const isDialogueItem =
+          !containerIndices.has(idx) &&
+          (registeredIndices.has(idx) || (isPlainObject(item) && looksLikeDialogueNode(item)));
+        collectNodes(item, childPath, childSegs, insideDialogueNode || isDialogueItem);
       });
       return;
     }
@@ -540,7 +619,10 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
       const dialogueLikeChildren = childObjects.filter(([, child]) =>
         looksLikeDialogueNode(child as Record<string, unknown>),
       );
-      if (childObjects.length >= 2 && dialogueLikeChildren.length >= Math.ceil(childObjects.length * 0.5)) {
+      const isNodeDict =
+        childObjects.length >= 2 &&
+        dialogueLikeChildren.length >= Math.ceil(childObjects.length * 0.5);
+      if (isNodeDict) {
         for (const [k, child] of childObjects) {
           const childPath = formatSegmentPath(path, k, false);
           registerNode(k, childPath, [...segments, k], child as Record<string, unknown>);
@@ -553,8 +635,21 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
           const idStr = toDialogueIdString(child);
           if (idStr) explicitStartId = idStr;
         }
+        if (insideDialogueNode) {
+          if (NON_NODE_SUBCONTAINER_KEYS.has(lower)) continue;
+          if (AMBIGUOUS_CONTAINER_KEYS.has(lower)) {
+            // Skip choice/item lists inside a leaf dialogue node unless they hold actual dialogue nodes
+            const childLooksLikeNodeCollection =
+              (Array.isArray(child) &&
+                child.some((el) => isPlainObject(el) && looksLikeDialogueNode(el))) ||
+              (isPlainObject(child) &&
+                Object.values(child).filter(isPlainObject).filter(looksLikeDialogueNode).length >= 2);
+            if (!childLooksLikeNodeCollection) continue;
+          }
+        }
         const childPath = formatSegmentPath(path, k, false);
-        collectNodes(child, childPath, [...segments, k]);
+        const childIsDialogue = isNodeDict && isPlainObject(child);
+        collectNodes(child, childPath, [...segments, k], insideDialogueNode || childIsDialogue);
       }
     }
   };
@@ -585,8 +680,8 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
           const childSegments = [...segments, k];
           const lowerKey = k.toLowerCase();
 
-          // Never treat a node's own id declaration field as an outgoing reference
-          if (NODE_ID_FIELDS.has(lowerKey) && pathToNodeId.has(path)) {
+          // Never treat any object's own id declaration field (node or choice) as an outgoing jump reference
+          if (NODE_ID_FIELDS.has(lowerKey)) {
             continue;
           }
 

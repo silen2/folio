@@ -176,9 +176,11 @@ function splitYamlFlowItems(inner: string): string[] {
 
 function parseYamlScalar(raw: string): unknown {
   const cleaned = stripYamlInlineComment(raw).trim();
-  if (cleaned === "" || cleaned === "null" || cleaned === "~") return null;
-  if (cleaned === "true") return true;
-  if (cleaned === "false") return false;
+  if (cleaned === "" || cleaned === "null" || cleaned === "Null" || cleaned === "NULL" || cleaned === "~") {
+    return null;
+  }
+  if (cleaned === "true" || cleaned === "True" || cleaned === "TRUE") return true;
+  if (cleaned === "false" || cleaned === "False" || cleaned === "FALSE") return false;
   if (cleaned === "[]") return [];
   if (cleaned === "{}") return {};
   if (
@@ -222,9 +224,23 @@ function parseYamlScalar(raw: string): unknown {
   if (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2) {
     return cleaned.slice(1, -1).replace(/''/g, "'");
   }
-  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(cleaned)) {
-    if (isUnsafeJsonIntToken(cleaned)) {
-      return wrapRawBigIntSentinel(cleaned);
+  if (/^0x[0-9a-fA-F]+$/.test(cleaned)) {
+    const num = Number.parseInt(cleaned.slice(2), 16);
+    if (Number.isSafeInteger(num)) return num;
+    try {
+      return wrapRawBigIntSentinel(BigInt(cleaned).toString());
+    } catch {
+      return cleaned;
+    }
+  }
+  if (/^0o[0-7]+$/.test(cleaned)) {
+    const num = Number.parseInt(cleaned.slice(2), 8);
+    if (Number.isSafeInteger(num)) return num;
+  }
+  if (/^[+-]?(?:(?:0|[1-9]\d*)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(cleaned)) {
+    const normalizedInt = cleaned.startsWith("+") ? cleaned.slice(1) : cleaned;
+    if (/^-?(?:0|[1-9]\d*)$/.test(normalizedInt) && isUnsafeJsonIntToken(normalizedInt)) {
+      return wrapRawBigIntSentinel(normalizedInt);
     }
     const num = Number(cleaned);
     if (Number.isFinite(num)) {

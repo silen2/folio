@@ -66,11 +66,39 @@ export function compileSearchRegex(
   try {
     return { regex: new RegExp(pattern, flags) };
   } catch (reason) {
+    // When combining `regex: true` + `wholeWord: true`, `/u` rejects valid non-Unicode escapes like `\-`.
+    // Fall back to a non-`/u` Unicode-range word boundary if the user's raw regex itself is valid without `/u`.
+    if (options?.regex && options?.wholeWord) {
+      try {
+        new RegExp(raw, baseFlags);
+        const wordChar = "[A-Za-z0-9_$\\u00C0-\\u024F\\u0400-\\u04FF\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF]";
+        return {
+          regex: new RegExp(`(?<!${wordChar})(?:${raw})(?!${wordChar})`, baseFlags),
+        };
+      } catch {
+        // Keep the original syntax error when raw regex itself is invalid
+      }
+    }
     return {
       regex: null,
       error: reason instanceof Error ? reason.message : String(reason),
     };
   }
+}
+
+const WORD_CHAR_AT_START_RE = /^[\p{L}\p{N}_$]/u;
+const WORD_CHAR_AT_END_RE = /[\p{L}\p{N}_$]$/u;
+
+function violatesRightWholeWordBoundary(
+  fullContent: string,
+  matchText: string,
+  end: number,
+  rangeTo: number,
+  options?: PartialSearchOptions,
+): boolean {
+  if (!options?.wholeWord || end !== rangeTo || rangeTo >= fullContent.length) return false;
+  if (!options.regex && !WORD_CHAR_AT_END_RE.test(matchText)) return false;
+  return WORD_CHAR_AT_START_RE.test(fullContent.slice(rangeTo, rangeTo + 2));
 }
 
 function isInsideCrlf(content: string, idx: number): boolean {
@@ -101,11 +129,15 @@ export function findAllMatchesInText(
 
   const rangeFrom = range ? Math.max(0, Math.min(range.from, content.length)) : 0;
   const rangeTo = range ? Math.max(rangeFrom, Math.min(range.to, content.length)) : content.length;
+  if (range && rangeTo <= rangeFrom) return { matches: [] };
+  // Slice at `rangeTo` so greedy/line-end regexes cannot overshoot the right selection edge,
+  // while keeping `[0..rangeFrom]` intact so `^`, `\b`, and lookbehinds still see preceding context.
+  const scanTarget = range ? content.slice(0, rangeTo) : content;
 
   // Build line start offsets once so line/column lookup is O(log N)
   const lineStarts: number[] = [0];
-  for (let i = 0; i < content.length; i += 1) {
-    if (content.charCodeAt(i) === 10) {
+  for (let i = 0; i < scanTarget.length; i += 1) {
+    if (scanTarget.charCodeAt(i) === 10) {
       lineStarts.push(i + 1);
     }
   }
@@ -125,9 +157,10 @@ export function findAllMatchesInText(
   const matches: TextMatch[] = [];
   let lastNonEmptyEnd = -1;
   let match: RegExpExecArray | null;
-  // Scan from 0 (matching replaceAllInRange / replaceSingleOccurrence full-document semantics)
-  // while only recording and counting matches inside `range` toward `maxMatches`.
-  while ((match = regex.exec(content)) !== null) {
+  if (range) {
+    regex.lastIndex = rangeFrom;
+  }
+  while ((match = regex.exec(scanTarget)) !== null) {
     if (match[0].length === 0) {
       const rawIdx = match.index;
       if (range && rawIdx > rangeTo) break;
@@ -148,15 +181,19 @@ export function findAllMatchesInText(
         });
         if (matches.length >= maxMatches) break;
       }
-      if (rawIdx >= rangeTo || rawIdx >= content.length) break;
-      regex.lastIndex = advanceZeroLengthIndex(content, rawIdx, regex.unicode);
+      if (rawIdx >= rangeTo || rawIdx >= scanTarget.length) break;
+      regex.lastIndex = advanceZeroLengthIndex(scanTarget, rawIdx, regex.unicode);
       continue;
     }
     const start = match.index;
     const end = start + match[0].length;
     if (range) {
       if (start >= rangeTo) break;
-      if (start < rangeFrom || end > rangeTo) {
+      if (
+        start < rangeFrom ||
+        end > rangeTo ||
+        violatesRightWholeWordBoundary(content, match[0], end, rangeTo, options)
+      ) {
         lastNonEmptyEnd = end;
         continue;
       }
@@ -196,7 +233,12 @@ export function findInText(
   return results;
 }
 
-function expandRegexReplacement(match: RegExpExecArray, replacement: string): string {
+function expandRegexReplacement(
+  match: RegExpExecArray,
+  replacement: string,
+  fullInput?: string,
+): string {
+  const input = fullInput ?? match.input;
   return replacement.replace(/\$(?:\$|&|`|'|<([^>]+)>|\d{1,2})/g, (token, groupName?: string) => {
     if (groupName !== undefined) {
       if (match.groups && Object.prototype.hasOwnProperty.call(match.groups, groupName)) {
@@ -206,8 +248,8 @@ function expandRegexReplacement(match: RegExpExecArray, replacement: string): st
     }
     if (token === "$$") return "$";
     if (token === "$&") return match[0];
-    if (token === "$`") return match.input.slice(0, match.index);
-    if (token === "$'") return match.input.slice(match.index + match[0].length);
+    if (token === "$`") return input.slice(0, match.index);
+    if (token === "$'") return input.slice(match.index + match[0].length);
     const groupNum = Number(token.slice(1));
     if (groupNum >= 1 && groupNum < match.length) {
       return match[groupNum] ?? "";
@@ -235,30 +277,41 @@ export function replaceSingleOccurrence(
   const { regex } = compileSearchRegex(query, options);
   if (!regex) return content;
 
-  let lastNonEmptyEnd = -1;
-  let hit: RegExpExecArray | null;
-  while ((hit = regex.exec(content)) !== null) {
-    if (hit[0].length === 0) {
-      const rawIdx = hit.index;
-      if (
-        rawIdx !== lastNonEmptyEnd &&
-        !isInsideCrlf(content, rawIdx) &&
-        rawIdx === match.start &&
-        rawIdx === match.end
-      ) {
-        const expanded = expandRegexReplacement(hit, replacement);
+  const tryExpand = (target: string): string | null => {
+    let lastNonEmptyEnd = -1;
+    let hit: RegExpExecArray | null;
+    regex.lastIndex = Math.max(0, Math.min(match.start, target.length));
+    while ((hit = regex.exec(target)) !== null) {
+      if (hit[0].length === 0) {
+        const rawIdx = hit.index;
+        if (
+          rawIdx !== lastNonEmptyEnd &&
+          !isInsideCrlf(content, rawIdx) &&
+          rawIdx === match.start &&
+          rawIdx === match.end
+        ) {
+          const expanded = expandRegexReplacement(hit, replacement, content);
+          return content.slice(0, match.start) + expanded + content.slice(match.end);
+        }
+        if (rawIdx > match.start || rawIdx >= target.length) break;
+        regex.lastIndex = advanceZeroLengthIndex(target, rawIdx, regex.unicode);
+        continue;
+      }
+      lastNonEmptyEnd = hit.index + hit[0].length;
+      if (hit.index === match.start && hit.index + hit[0].length === match.end) {
+        const expanded = expandRegexReplacement(hit, replacement, content);
         return content.slice(0, match.start) + expanded + content.slice(match.end);
       }
-      if (rawIdx > match.start || rawIdx >= content.length) break;
-      regex.lastIndex = advanceZeroLengthIndex(content, rawIdx, regex.unicode);
-      continue;
+      if (hit.index > match.start) break;
     }
-    lastNonEmptyEnd = hit.index + hit[0].length;
-    if (hit.index === match.start && hit.index + hit[0].length === match.end) {
-      const expanded = expandRegexReplacement(hit, replacement);
-      return content.slice(0, match.start) + expanded + content.slice(match.end);
-    }
-    if (hit.index > match.start) break;
+    return null;
+  };
+
+  const fullMatch = tryExpand(content);
+  if (fullMatch !== null) return fullMatch;
+  if (match.end < content.length) {
+    const scopedMatch = tryExpand(content.slice(0, Math.max(match.start, match.end)));
+    if (scopedMatch !== null) return scopedMatch;
   }
   return content.slice(0, match.start) + replacement + content.slice(match.end);
 }
@@ -319,15 +372,17 @@ export function replaceAllInRange(
   if (error) return { content, count: 0, error };
   if (!regex) return { content, count: 0 };
 
+  const scanTarget = content.slice(0, to);
   let count = 0;
   let cursor = 0;
   let lastNonEmptyEnd = -1;
   let out = "";
   let hit: RegExpExecArray | null;
 
-  // Match against the full document so ^, $, and whole-word boundaries behave
-  // identically to Find-in-Selection instead of fabricating artificial slice edges.
-  while ((hit = regex.exec(content)) !== null) {
+  // Match against `content.slice(0, to)` starting at `from` so greedy/line-end regexes
+  // stop cleanly at `to` while `^`, `\b`, and lookbehinds still see preceding text.
+  regex.lastIndex = from;
+  while ((hit = regex.exec(scanTarget)) !== null) {
     if (hit[0].length === 0) {
       const rawIdx = hit.index;
       if (
@@ -338,21 +393,25 @@ export function replaceAllInRange(
         rawIdx >= cursor
       ) {
         out += content.slice(cursor, rawIdx);
-        out += options?.regex ? expandRegexReplacement(hit, replacement) : replacement;
+        out += options?.regex ? expandRegexReplacement(hit, replacement, content) : replacement;
         cursor = rawIdx;
         count += 1;
       }
-      if (rawIdx > to || rawIdx >= content.length) break;
-      regex.lastIndex = advanceZeroLengthIndex(content, rawIdx, regex.unicode);
+      if (rawIdx >= to || rawIdx >= scanTarget.length) break;
+      regex.lastIndex = advanceZeroLengthIndex(scanTarget, rawIdx, regex.unicode);
       continue;
     }
     const start = hit.index;
     const end = start + hit[0].length;
     lastNonEmptyEnd = end;
-    if (start > to) break;
-    if (start >= from && end <= to) {
+    if (start >= to) break;
+    if (
+      start >= from &&
+      end <= to &&
+      !violatesRightWholeWordBoundary(content, hit[0], end, to, options)
+    ) {
       out += content.slice(cursor, start);
-      out += options?.regex ? expandRegexReplacement(hit, replacement) : replacement;
+      out += options?.regex ? expandRegexReplacement(hit, replacement, content) : replacement;
       cursor = end;
       count += 1;
     }

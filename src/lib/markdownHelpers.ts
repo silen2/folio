@@ -7,7 +7,9 @@ import {
   createIndentedCodeState,
   findFrontmatterEndLine,
   isLineIndexInsideFence,
+  parseYamlFlowArray,
   resetIndentedCodeStateAfterBlock,
+  unquoteYamlFlowScalar,
   updateFenceState,
 } from "./markdownCore";
 
@@ -21,16 +23,7 @@ export interface ParsedFrontmatter {
   body: string;
 }
 
-function unquoteYamlScalar(raw: string): string {
-  const trimmed = raw.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
+const unquoteYamlScalar = unquoteYamlFlowScalar;
 
 export function extractFrontmatter(markdown: string): ParsedFrontmatter | null {
   const allLines = markdown.split(/\r?\n/);
@@ -102,11 +95,7 @@ export function extractFrontmatter(markdown: string): ParsedFrontmatter | null {
 
     activeAcceptsList = false;
     if (rawValue.startsWith("[") && rawValue.endsWith("]")) {
-      const items = rawValue
-        .slice(1, -1)
-        .split(",")
-        .map((part) => unquoteYamlScalar(part))
-        .filter(Boolean);
+      const items = parseYamlFlowArray(rawValue);
       const entry: FrontmatterEntry = { key, value: items };
       entries.push(entry);
       activeEntry = entry;
@@ -126,12 +115,13 @@ export function extractFrontmatter(markdown: string): ParsedFrontmatter | null {
 }
 
 // Linear-time GFM task line parser supporting nested list/blockquote prefixes
-// (e.g. `- [ ]`, `> - [ ]`, `- - [ ]`, `1. - [ ]`, `- > - [ ]`) with zero ReDoS risk.
+// (e.g. `- [ ]`, `> - [ ]`, `- - [ ]`, `1. - [ ]`, `- > - [ ]`, `> - l1\n>   - l2\n>     - [ ] t`) with zero ReDoS risk.
 // Index scanning requires non-whitespace task text after `]` (per GFM spec), whereas
 // line-targeted toggling also accepts `- [ ]\n  continuation` lines already confirmed by DOM AST.
 function matchGfmTaskLine(
   line: string,
   requireText: boolean,
+  bqMaxListIndent = 0,
 ): { prefix: string; mark: string; suffix: string } | null {
   let pos = 0;
   let col = 0;
@@ -162,8 +152,12 @@ function matchGfmTaskLine(
         col += step;
         pos += 1;
       }
-      // CommonMark §5.1 + §4.4: 4+ columns after the optional space starts an indented code block inside the quote
-      if (extraCols >= 4) return null;
+      // CommonMark §5.1 + §4.4: 4+ columns after the optional space starts an indented code block inside
+      // the quote UNLESS we are inside a nested list in that quote (bqMaxListIndent > 0) or DOM-confirmed (< 0).
+      if (bqMaxListIndent >= 0) {
+        const bqLimit = bqMaxListIndent > 0 ? bqMaxListIndent + 4 : 4;
+        if (extraCols >= bqLimit) return null;
+      }
       lastWasListMarker = false;
       continue;
     }
@@ -202,17 +196,75 @@ function matchGfmTaskLine(
   };
 }
 
+// Linear-time helpers (zero ReDoS risk) for newline-split GFM task items (`-\n  [ ] task` / `> -\n>   [ ] task`)
+function stripQuotePrefixLinear(line: string): { prefix: string; rest: string } {
+  let pos = 0;
+  const len = line.length;
+  while (pos < len) {
+    let spaces = 0;
+    let p = pos;
+    while (p < len && line[p] === " " && spaces < 3) {
+      spaces += 1;
+      p += 1;
+    }
+    if (p < len && line[p] === ">") {
+      p += 1;
+      if (p < len && (line[p] === " " || line[p] === "\t")) p += 1;
+      pos = p;
+      continue;
+    }
+    break;
+  }
+  return { prefix: line.slice(0, pos), rest: line.slice(pos) };
+}
+
+function isEmptyListMarkerLine(line: string): boolean {
+  const { rest } = stripQuotePrefixLinear(line);
+  return /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]*$/.test(rest);
+}
+
+function matchIndentedTaskBoxLine(
+  line: string,
+  requireText: boolean,
+): { prefix: string; mark: string; suffix: string } | null {
+  const { prefix, rest } = stripQuotePrefixLinear(line);
+  const m = requireText
+    ? /^([ \t]+)\[([ xX])(\][ \t]+\S.*)$/.exec(rest)
+    : /^([ \t]+)\[([ xX])(\](?:[ \t]+\S.*|[ \t]*))$/.exec(rest);
+  if (!m) return null;
+  return { prefix: `${prefix}${m[1]}[`, mark: m[2], suffix: m[3] };
+}
+
 export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based: number): string {
   if (lineNumber1Based < 1) return markdown;
   const lineEnding = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
   const idx = lineNumber1Based - 1;
   if (idx < 0 || idx >= lines.length) return markdown;
-  const match = matchGfmTaskLine(lines[idx], false);
-  if (!match) return markdown;
-  const nextMark = match.mark.toLowerCase() === "x" ? " " : "x";
-  lines[idx] = `${match.prefix}${nextMark}${match.suffix}`;
-  return lines.join(lineEnding);
+  const match = matchGfmTaskLine(lines[idx], false, -1);
+  if (match) {
+    const nextMark = match.mark.toLowerCase() === "x" ? " " : "x";
+    lines[idx] = `${match.prefix}${nextMark}${match.suffix}`;
+    return lines.join(lineEnding);
+  }
+  // Support CommonMark/GFM newline-split task items (`-\n  [ ] task`) where AST line points to `-` or `  [ ] task`
+  if (isEmptyListMarkerLine(lines[idx]) && idx + 1 < lines.length) {
+    const nextBox = matchIndentedTaskBoxLine(lines[idx + 1], false);
+    if (nextBox) {
+      const nextMark = nextBox.mark.toLowerCase() === "x" ? " " : "x";
+      lines[idx + 1] = `${nextBox.prefix}${nextMark}${nextBox.suffix}`;
+      return lines.join(lineEnding);
+    }
+  }
+  if (idx > 0 && isEmptyListMarkerLine(lines[idx - 1])) {
+    const curBox = matchIndentedTaskBoxLine(lines[idx], false);
+    if (curBox) {
+      const nextMark = curBox.mark.toLowerCase() === "x" ? " " : "x";
+      lines[idx] = `${curBox.prefix}${nextMark}${curBox.suffix}`;
+      return lines.join(lineEnding);
+    }
+  }
+  return markdown;
 }
 
 export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number): string {
@@ -226,23 +278,31 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
   const indentState = createIndentedCodeState();
   const bqIndentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
+  let inBlockMath = false;
   let lastQuoteDepth = 0;
   let count = 0;
 
   for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
+    if (!fence.inFence && !inBlockMath && htmlComment.inComment) {
+      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
+    }
     const wasListFence = (fence.minIndent ?? 0) > 0;
+    const prevFenceMinIndent = fence.minIndent;
     if (
+      !inBlockMath &&
       !htmlComment.inComment &&
       updateFenceState(line, fence, {
         allowListIndent: indentState.inList,
         listContentIndent: indentState.listContentIndent,
+        maxListContentIndent: indentState.maxListContentIndent,
+        listIndents: indentState.listIndents,
       })
     ) {
       resetIndentedCodeStateAfterBlock(
         indentState,
         fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-        fence.minIndent,
+        fence.inFence ? fence.minIndent : prevFenceMinIndent,
       );
       resetIndentedCodeStateAfterBlock(bqIndentState);
       lastQuoteDepth = 0;
@@ -250,15 +310,36 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
     }
     if (fence.inFence) continue;
 
-    if (htmlComment.inComment) {
-      advanceHtmlCommentBlockState(line, htmlComment);
+    const trimmed = line.trim();
+    if (inBlockMath) {
+      if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
+        inBlockMath = false;
+        resetIndentedCodeStateAfterBlock(indentState);
+      }
       continue;
     }
 
-    if (advanceIndentedCodeState(line, indentState)) continue;
-    if (countLeadingIndentColumns(line) >= 4 && !indentState.inList) continue;
+    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
 
-    if (advanceHtmlCommentBlockState(line, htmlComment)) continue;
+    if (advanceIndentedCodeState(line, indentState)) continue;
+    const codeThreshold = indentState.inList ? indentState.maxListContentIndent + 4 : 4;
+    if (countLeadingIndentColumns(line) >= codeThreshold) continue;
+
+    if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
+      inBlockMath = true;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (
+      countLeadingIndentColumns(line) <= 3 &&
+      trimmed.startsWith("$$") &&
+      trimmed.endsWith("$$") &&
+      trimmed.length > 4 &&
+      !trimmed.slice(2, -2).includes("$$")
+    ) {
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
 
     // Track indented code blocks nested inside blockquotes (e.g. `>     - [ ] code`)
     let quoteDepth = 0;
@@ -275,13 +356,79 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
         lastQuoteDepth = quoteDepth;
       }
       if (advanceIndentedCodeState(afterQuote, bqIndentState)) continue;
-      if (countLeadingIndentColumns(afterQuote) >= 4 && !bqIndentState.inList) continue;
+      const bqThreshold = bqIndentState.inList ? bqIndentState.maxListContentIndent + 4 : 4;
+      if (countLeadingIndentColumns(afterQuote) >= bqThreshold) continue;
     } else if (lastQuoteDepth > 0) {
       resetIndentedCodeStateAfterBlock(bqIndentState);
       lastQuoteDepth = 0;
     }
 
-    const match = matchGfmTaskLine(line, true);
+    const activeBqMaxListIndent = quoteDepth > 0 ? bqIndentState.maxListContentIndent : 0;
+
+    // Support newline-split task items (`-\n  [ ] task` or `> -\n>   [ ] task`)
+    if (isEmptyListMarkerLine(line) && i + 1 < lines.length) {
+      const nextRaw = lines[i + 1];
+      let nextAfterQ = nextRaw;
+      let nextQuoteOk = true;
+      for (let d = 0; d < quoteDepth; d += 1) {
+        const qm = /^ {0,3}>[ \t]?/.exec(nextAfterQ);
+        if (!qm) {
+          nextQuoteOk = false;
+          break;
+        }
+        nextAfterQ = nextAfterQ.slice(qm[0].length);
+      }
+      const nextIndentLimit = quoteDepth > 0
+        ? (bqIndentState.inList ? bqIndentState.maxListContentIndent + 4 : 4)
+        : codeThreshold;
+      if (nextQuoteOk && countLeadingIndentColumns(nextAfterQ) < nextIndentLimit) {
+        const splitBox = matchIndentedTaskBoxLine(nextRaw, true);
+        if (splitBox) {
+          if (count === checkboxIndex) {
+            const nextMark = splitBox.mark.toLowerCase() === "x" ? " " : "x";
+            lines[i + 1] = `${splitBox.prefix}${nextMark}${splitBox.suffix}`;
+            return lines.join(lineEnding);
+          }
+          count += 1;
+          continue;
+        }
+      }
+    }
+
+    let match = matchGfmTaskLine(line, true, activeBqMaxListIndent);
+    if (!match) {
+      const emptyMatch = matchGfmTaskLine(line, false, activeBqMaxListIndent);
+      if (emptyMatch && i + 1 < lines.length) {
+        let nextLine = lines[i + 1];
+        let nextQuoteOk = true;
+        for (let d = 0; d < quoteDepth; d += 1) {
+          const qm = /^ {0,3}>[ \t]?/.exec(nextLine);
+          if (!qm) {
+            nextQuoteOk = false;
+            break;
+          }
+          nextLine = nextLine.slice(qm[0].length);
+        }
+        const nextTrim = nextLine.trim();
+        const nextThreshold =
+          quoteDepth > 0
+            ? bqIndentState.inList
+              ? bqIndentState.maxListContentIndent + 4
+              : 4
+            : codeThreshold;
+        const isContinuation =
+          nextQuoteOk &&
+          nextTrim.length > 0 &&
+          countLeadingIndentColumns(nextLine) < nextThreshold &&
+          !/^\s*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/.test(nextLine) &&
+          !/^\s*(?:>|\$\$|#{1,6}(?:\s|$)|`{3,}|~{3,}|<!--|(?:\*\s*){3,}$|(?:-\s*){3,}$|(?:_\s*){3,}$)/.test(
+            nextLine,
+          );
+        if (isContinuation) {
+          match = emptyMatch;
+        }
+      }
+    }
     if (match) {
       if (count === checkboxIndex) {
         const nextMark = match.mark.toLowerCase() === "x" ? " " : "x";
@@ -313,7 +460,23 @@ export function wrapMarkdownSelection(
   // Toggle off if already wrapped right around selection
   const before = value.slice(Math.max(0, selectionStart - prefix.length), selectionStart);
   const after = value.slice(selectionEnd, selectionEnd + suffix.length);
-  if (selected.length > 0 && before === prefix && after === suffix) {
+  let canToggleOff = selected.length > 0 && before === prefix && after === suffix;
+  if (
+    canToggleOff &&
+    prefix.length === 1 &&
+    suffix === prefix &&
+    (prefix === "*" || prefix === "_")
+  ) {
+    // Avoid stripping bold markers (`**bold**`) when toggling single-char italic (`*` / `_`)
+    let leftRun = 0;
+    for (let i = selectionStart - 1; i >= 0 && value[i] === prefix; i -= 1) leftRun += 1;
+    let rightRun = 0;
+    for (let i = selectionEnd; i < value.length && value[i] === suffix; i += 1) rightRun += 1;
+    if (leftRun % 2 === 0 || rightRun % 2 === 0) {
+      canToggleOff = false;
+    }
+  }
+  if (canToggleOff) {
     const nextValue =
       value.slice(0, selectionStart - prefix.length) +
       selected +
@@ -435,26 +598,39 @@ export function continueMarkdownListOnEnter(
     const currentLineIdx = value.slice(0, lineStart).split(/\r?\n/).length - 1;
     if (isLineIndexInsideFence(allLines, currentLineIdx)) return null;
   }
+  const eol = value.includes("\r\n") ? "\r\n" : "\n";
   const lineEndRaw = value.indexOf("\n", selectionStart);
   const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
+  const lineContentEnd = lineEnd > lineStart && value[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd;
 
   // Only handle Enter at or inside the current line; check text before cursor
   const beforeCursor = value.slice(lineStart, selectionStart);
-  const afterCursor = value.slice(selectionStart, lineEnd);
+  const afterCursor = value.slice(selectionStart, lineContentEnd);
+  const fullLine = beforeCursor + afterCursor;
 
-  // Task list: "- [ ] text" or "- [x] text"
-  const taskMatch = /^(\s*)([-*+])\s+\[[ xX]\]\s+(.*)$/.exec(beforeCursor);
+  // Do not auto-continue thematic breaks (`- - -`, `* * *`, `_ _ _`)
+  if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(fullLine)) {
+    return null;
+  }
+
+  // Task list: "- [ ] text", "- [x] text", empty "- [ ]", or ordered "1. [ ] text" / "1) [ ] text"
+  const taskMatch = /^(\s*)(?:([-*+])|(\d{1,9})([.)]))\s+\[[ xX]\](?:(\s+)(.*)|()())$/.exec(
+    beforeCursor,
+  );
   if (taskMatch) {
-    const [, indent, marker, rest] = taskMatch;
-    if (!rest.trim() && !afterCursor.trim()) {
-      // Empty task item -> exit list cleanly
-      const nextValue = value.slice(0, lineStart) + value.slice(lineEnd);
-      return { value: nextValue, selectionStart: lineStart, selectionEnd: lineStart };
+    const [, indent, bullet, numStr, numDelim, spaceAfterBox, rest] = taskMatch;
+    if (spaceAfterBox || !afterCursor.trim()) {
+      if (!(rest ?? "").trim() && !afterCursor.trim()) {
+        // Empty task item (`- [ ] ` or `- [ ]`) -> exit list cleanly (preserving trailing \r\n if present)
+        const nextValue = value.slice(0, lineStart) + value.slice(lineContentEnd);
+        return { value: nextValue, selectionStart: lineStart, selectionEnd: lineStart };
+      }
+      const nextMarker = bullet ? bullet : `${Number.parseInt(numStr, 10) + 1}${numDelim}`;
+      const insertion = `${eol}${indent}${nextMarker} [ ] `;
+      const nextValue = value.slice(0, selectionStart) + insertion + value.slice(selectionEnd);
+      const pos = selectionStart + insertion.length;
+      return { value: nextValue, selectionStart: pos, selectionEnd: pos };
     }
-    const insertion = `\n${indent}${marker} [ ] `;
-    const nextValue = value.slice(0, selectionStart) + insertion + value.slice(selectionEnd);
-    const pos = selectionStart + insertion.length;
-    return { value: nextValue, selectionStart: pos, selectionEnd: pos };
   }
 
   // Unordered list: "- text", "* text", "+ text"
@@ -462,25 +638,25 @@ export function continueMarkdownListOnEnter(
   if (ulMatch) {
     const [, indent, marker, rest] = ulMatch;
     if (!rest.trim() && !afterCursor.trim()) {
-      const nextValue = value.slice(0, lineStart) + value.slice(lineEnd);
+      const nextValue = value.slice(0, lineStart) + value.slice(lineContentEnd);
       return { value: nextValue, selectionStart: lineStart, selectionEnd: lineStart };
     }
-    const insertion = `\n${indent}${marker} `;
+    const insertion = `${eol}${indent}${marker} `;
     const nextValue = value.slice(0, selectionStart) + insertion + value.slice(selectionEnd);
     const pos = selectionStart + insertion.length;
     return { value: nextValue, selectionStart: pos, selectionEnd: pos };
   }
 
-  // Ordered list: "1. text"
-  const olMatch = /^(\s*)(\d+)\.\s+(.*)$/.exec(beforeCursor);
+  // Ordered list: "1. text" or "1) text" (CommonMark §5.2: 1-9 digits)
+  const olMatch = /^(\s*)(\d{1,9})([.)])\s+(.*)$/.exec(beforeCursor);
   if (olMatch) {
-    const [, indent, numStr, rest] = olMatch;
+    const [, indent, numStr, delim, rest] = olMatch;
     if (!rest.trim() && !afterCursor.trim()) {
-      const nextValue = value.slice(0, lineStart) + value.slice(lineEnd);
+      const nextValue = value.slice(0, lineStart) + value.slice(lineContentEnd);
       return { value: nextValue, selectionStart: lineStart, selectionEnd: lineStart };
     }
     const nextNum = Number.parseInt(numStr, 10) + 1;
-    const insertion = `\n${indent}${nextNum}. `;
+    const insertion = `${eol}${indent}${nextNum}${delim} `;
     const nextValue = value.slice(0, selectionStart) + insertion + value.slice(selectionEnd);
     const pos = selectionStart + insertion.length;
     return { value: nextValue, selectionStart: pos, selectionEnd: pos };
@@ -491,10 +667,10 @@ export function continueMarkdownListOnEnter(
   if (quoteMatch) {
     const [, prefix, rest] = quoteMatch;
     if (!rest.trim() && !afterCursor.trim()) {
-      const nextValue = value.slice(0, lineStart) + value.slice(lineEnd);
+      const nextValue = value.slice(0, lineStart) + value.slice(lineContentEnd);
       return { value: nextValue, selectionStart: lineStart, selectionEnd: lineStart };
     }
-    const insertion = `\n${prefix}`;
+    const insertion = `${eol}${prefix}`;
     const nextValue = value.slice(0, selectionStart) + insertion + value.slice(selectionEnd);
     const pos = selectionStart + insertion.length;
     return { value: nextValue, selectionStart: pos, selectionEnd: pos };

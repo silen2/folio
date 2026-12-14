@@ -409,7 +409,7 @@ function parseConfigValue(raw: string): string {
       else if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if ((ch === '"' || ch === "'") && (i === 0 || !/\w/.test(trimmed[i - 1]))) {
       quote = ch;
     } else if ((ch === "#" || ch === ";") && i > 0 && /\s/.test(trimmed[i - 1])) {
       return trimmed.slice(0, i).trimEnd();
@@ -444,7 +444,7 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
 
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim();
-    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";") || trimmed.startsWith("!")) continue;
 
     const sectionMatch = /^\[([^\]\r\n]+)\](?:\s*(?:[#;].*)?)?$/.exec(trimmed);
     if (sectionMatch) {

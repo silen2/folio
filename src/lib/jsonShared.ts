@@ -225,8 +225,9 @@ export function stripJsoncCommentsAndTrailingCommas(input: string): string {
     i += 1;
   }
 
-  // Strip trailing commas before ] or } (outside strings)
+  // Strip trailing commas before ] or } (outside strings), preserving invalid lone commas in `{,}` / `[,]` / `[1,,]`
   let cleaned = "";
+  let lastNonWs = "";
   inString = false;
   escaped = false;
   for (let j = 0; j < out.length; j += 1) {
@@ -235,7 +236,10 @@ export function stripJsoncCommentsAndTrailingCommas(input: string): string {
       cleaned += ch;
       if (escaped) escaped = false;
       else if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
+      else if (ch === '"') {
+        inString = false;
+        lastNonWs = '"';
+      }
       continue;
     }
     if (ch === '"') {
@@ -246,11 +250,20 @@ export function stripJsoncCommentsAndTrailingCommas(input: string): string {
     if (ch === ",") {
       let k = j + 1;
       while (k < out.length && /\s/.test(out[k])) k += 1;
-      if (out[k] === "}" || out[k] === "]") {
+      if (
+        (out[k] === "}" || out[k] === "]") &&
+        lastNonWs !== "" &&
+        lastNonWs !== "{" &&
+        lastNonWs !== "[" &&
+        lastNonWs !== ","
+      ) {
         continue;
       }
     }
     cleaned += ch;
+    if (!/\s/.test(ch)) {
+      lastNonWs = ch;
+    }
   }
 
   return cleaned;

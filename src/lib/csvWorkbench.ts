@@ -172,7 +172,7 @@ export function cloneCsvRowAt(table: CsvTable, rowIndex: number): CsvTable {
       // Try the immediate next value first; if already taken, jump directly past
       // the largest matching numeric suffix in O(N) so large tables (>100 rows)
       // never collide.
-      const existing = new Set(table.rows.map((r) => r[firstKey] ?? ""));
+      const existing = new Set(table.rows.map((r) => (r[firstKey] ?? "").trim()));
       let candidate = incremented;
       if (existing.has(candidate)) {
         const trimmed = rawKey.trim();
@@ -866,7 +866,9 @@ export function exportCsvToSqlInsert(
     })
     .join(", ");
 
-  const batchSize = Math.max(1, options.batchSize ?? 50);
+  const batchSize = Number.isFinite(options.batchSize)
+    ? Math.max(1, Math.floor(options.batchSize!))
+    : 50;
   const statements: string[] = [];
   for (let i = 0; i < rows.length; i += batchSize) {
     const chunk = rows.slice(i, i + batchSize);
@@ -970,8 +972,19 @@ export function exportCsvToJson(
     const dictKeyCol = options.keyCol && table.keys.includes(options.keyCol) ? options.keyCol : keys[0];
     const valueKeys = keys.filter((k) => k !== dictKeyCol);
     const out: Record<string, Record<string, unknown>> = {};
+    const usedKeys = new Set<string>();
     rows.forEach((row, index) => {
-      const kName = (row[dictKeyCol] ?? "").trim() || `row_${index + 1}`;
+      const baseKey = (row[dictKeyCol] ?? "").trim() || `row_${index + 1}`;
+      let kName = baseKey;
+      if (usedKeys.has(kName)) {
+        let suffix = 2;
+        kName = `${baseKey}_${suffix}`;
+        while (usedKeys.has(kName)) {
+          suffix += 1;
+          kName = `${baseKey}_${suffix}`;
+        }
+      }
+      usedKeys.add(kName);
       const entry: Record<string, unknown> = {};
       for (const vk of valueKeys) {
         setOwnProp(entry, headerOf(vk), cellValue(row[vk] ?? ""));
