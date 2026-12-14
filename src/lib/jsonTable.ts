@@ -49,7 +49,7 @@ export interface JsonTableModel {
 }
 
 const USER_FIELD_ESCAPE_PREFIX = "__folio_col_";
-const RESERVED_ROW_META_KEYS = new Set(["__rowId", "__rowKey", "__rawObject", "__key"]);
+const RESERVED_ROW_META_KEYS = new Set(["__rowId", "__rowKey", "__rawObject", "__key", "__proto__"]);
 
 function encodeUserGridField(rawKey: string, isEsHits = false): string {
   if (
@@ -97,7 +97,7 @@ function isEsHitsArray(arr: unknown[]): boolean {
   if (arr.length === 0) return false;
   let sourceCount = 0;
   for (const item of arr) {
-    if (isPlainObject(item) && isPlainObject(item._source)) {
+    if (isPlainObject(item) && isPlainObject(readOwnProp(item, "_source"))) {
       sourceCount += 1;
     }
   }
@@ -180,14 +180,16 @@ export function discoverJsonTables(root: unknown): JsonTableSource[] {
 
     if (isPlainObject(val)) {
       // Prioritize ES hits envelope: { hits: { hits: [...] } }
-      if (isPlainObject(val.hits) && Array.isArray(val.hits.hits) && isEsHitsArray(val.hits.hits)) {
+      const hitsEnvelope = readOwnProp(val, "hits");
+      const innerHits = isPlainObject(hitsEnvelope) ? readOwnProp(hitsEnvelope, "hits") : undefined;
+      if (Array.isArray(innerHits) && isEsHitsArray(innerHits)) {
         const hitsPath = formatPath(formatPath(path, "hits"), "hits");
         pushSource({
           id: hitsPath,
           pathSegments: [...segments, "hits", "hits"],
           kind: "es-hits",
-          rowCount: val.hits.hits.length,
-          label: `ES _source (${hitsPath} · ${val.hits.hits.length})`,
+          rowCount: innerHits.length,
+          label: `ES _source (${hitsPath} · ${innerHits.length})`,
         });
       }
 
@@ -292,7 +294,8 @@ export function buildJsonTableModel(
     const rows: JsonTableRow[] = [];
     target.forEach((item, index) => {
       if (!isPlainObject(item)) return;
-      const src = isPlainObject(item._source) ? item._source : item;
+      const rawSource = readOwnProp(item, "_source");
+      const src = isPlainObject(rawSource) ? rawSource : item;
       for (const k of Object.keys(src)) {
         if (!colSet.has(k)) {
           colSet.add(k);
@@ -309,7 +312,12 @@ export function buildJsonTableModel(
         true,
       );
       for (const m of metaFields) {
-        row[`__es_${m}`] = readOwnProp(item, m);
+        Object.defineProperty(row, `__es_${m}`, {
+          value: readOwnProp(item, m),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       rows.push(row);
     });
@@ -499,7 +507,7 @@ export function readJsonTableCellRawValue(
     }
     const propKey = decodeUserGridField(field);
     const rowObj = getJsonValueAtPath(root, [...source.pathSegments, idx]);
-    if (isPlainObject(rowObj) && isPlainObject(rowObj._source)) {
+    if (isPlainObject(rowObj) && isPlainObject(readOwnProp(rowObj, "_source"))) {
       return getJsonValueAtPath(root, [...source.pathSegments, idx, "_source", propKey]);
     }
     return getJsonValueAtPath(root, [...source.pathSegments, idx, propKey]);
@@ -545,7 +553,7 @@ export function applyJsonTableCellEdit(
     }
     const propKey = decodeUserGridField(field);
     const rowObj = getJsonValueAtPath(root, [...source.pathSegments, idx]);
-    if (isPlainObject(rowObj) && isPlainObject(rowObj._source)) {
+    if (isPlainObject(rowObj) && isPlainObject(readOwnProp(rowObj, "_source"))) {
       return {
         nextRoot: setJsonValueAtPath(
           root,
@@ -576,7 +584,7 @@ export function addJsonTableRow(root: unknown, source: JsonTableSource): unknown
     const keys = Object.keys(target);
     let lastObjectKey: string | undefined;
     for (let i = keys.length - 1; i >= 0; i -= 1) {
-      if (isPlainObject(target[keys[i]])) {
+      if (isPlainObject(readOwnProp(target, keys[i]))) {
         lastObjectKey = keys[i];
         break;
       }

@@ -97,16 +97,27 @@ import {
   resolveWikiLinkTarget,
 } from "./markdownKnowledge";
 import {
+  advanceHtmlCommentBlockState,
+  advanceIndentedCodeState,
+  collectDefinedMarkdownRefLabels,
   createFenceState,
+  createHtmlCommentBlockState,
+  createIndentedCodeState,
   createSlugAllocator,
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
   findInlineCodeSpans,
   isLineIndexInsideFence,
+  parseReferenceLinkDefAt,
   slugifyPlainText,
+  stripBlockquotePrefixes,
   stripMarkdownHeadingInline,
   updateFenceState,
 } from "./markdownCore";
+import {
+  extractMarkdownHeadings as extractOutlineHeadings,
+  rehypeGithubAlerts,
+} from "../components/editors/MarkdownEditor";
 import {
   continueMarkdownListOnEnter,
   extractFrontmatter,
@@ -3832,5 +3843,324 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     const deepQuoteListFence = "100. > - ```js\n     >   x\n     > ```py\n     > 中文123\n     > ```";
     expect(isLineIndexInsideFence(deepQuoteListFence.split("\n"), 3)).toBe(true);
     expect(formatPanguSpacing(deepQuoteListFence).text).toContain("     > 中文123");
+  });
+
+  it("verifies Round-14 Worker 5: all 16 Markdown, CommonMark, Pangu, Table & Helper fixes (incl. ReDoS)", () => {
+    // 1. [P0-3] Linear-time link-title regexes across markdownCore, markdownKnowledge, and pangu (zero Fibonacci ReDoS)
+    const evilSlashes = "\\".repeat(64);
+    const t0 = performance.now();
+    expect(parseReferenceLinkDefAt([`[a]: https://x.com "${evilSlashes}`], 0)).toBeNull();
+    expect(parseReferenceLinkDefAt([`[a]: https://x.com '${evilSlashes}`], 0)).toBeNull();
+    expect(parseReferenceLinkDefAt([`[a]: https://x.com (${evilSlashes}`], 0)).toBeNull();
+    expect(parseReferenceLinkDefAt(["[a]: https://x.com", `  "${evilSlashes}`], 0)?.endIdx).toBe(0);
+    expect(parseReferenceLinkDefAt(["[a]: https://x.com", `  '${evilSlashes}`], 0)?.endIdx).toBe(0);
+    expect(parseReferenceLinkDefAt(["[a]: https://x.com", `  (${evilSlashes}`], 0)?.endIdx).toBe(0);
+    expect(extractMarkdownLinksAndImages(`[a](https://x.com "${evilSlashes}) [[Ok]]`).map((r) => r.target)).toEqual(["Ok"]);
+    expect(preprocessWikiLinks(`[a](https://x.com '${evilSlashes}) [[Ok]]`)).toContain("folio-wikilink://Ok");
+    expect(preprocessWikiLinks(`[a](https://x.com (${evilSlashes}) [[Ok]]`)).toContain("folio-wikilink://Ok");
+    expect(formatPanguSpacing(`[中文1](<https://x.com> "${evilSlashes})`).text).toContain("中文 1");
+    expect(formatPanguSpacing(`[中文1](<https://x.com> '${evilSlashes})`).text).toContain("中文 1");
+    expect(formatPanguSpacing(`[中文1](<https://x.com> (${evilSlashes})`).text).toContain("中文 1");
+    expect(performance.now() - t0).toBeLessThan(100);
+
+    // 2. [P1-14] stripMarkdownHeadingInline: preserve autolinks, strip HTML comments, strip empty-label links
+    expect(stripMarkdownHeadingInline("Visit <https://example.com> & <alice@example.com>")).toBe(
+      "Visit https://example.com & alice@example.com",
+    );
+    expect(stripMarkdownHeadingInline("Title <!-- secret -->")).toBe("Title");
+    expect(stripMarkdownHeadingInline("<!-- secret --> Visible <!--> End")).toBe("Visible  End");
+    expect(stripMarkdownHeadingInline("[](https://example.com) Clean Heading")).toBe("Clean Heading");
+    expect(stripMarkdownHeadingInline("Empty [](https://example.com)")).toBe("Empty");
+    expect(stripMarkdownHeadingInline("![Logo](logo.png) and ![](empty.png) ok")).toBe("Logo and  ok");
+    expect(stripMarkdownHeadingInline("[unmatched [link](https://example.com)")).toBe("[unmatched link");
+
+    // 3. [P1-15] GFM tables and HTML blocks followed by `---` or `===` must NOT become Setext headings
+    const tableThenRule = [
+      "| A | B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "---",
+      "",
+      "| C | D |",
+      "| --- | --- |",
+      "===",
+      "",
+      "<div>hello</div>",
+      "---",
+      "",
+      "<div>hello</div>",
+      "===",
+      "",
+      "Real Setext",
+      "---",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(tableThenRule).map((h) => [h.level, h.text])).toEqual([
+      [2, "Real Setext"],
+    ]);
+
+    // 4. [P1-16] updateFenceState: blockquote-nested list fence, `> 100. > ```js`, 4-space nested list minIndent=6
+    const bqNestedListFence = [
+      "> - item 1",
+      ">   - item 2",
+      ">     ```js",
+      ">     - [ ] inside fence",
+      ">     ```",
+      "> - [ ] real task",
+    ].join("\n");
+    expect(isLineIndexInsideFence(bqNestedListFence.split("\n"), 3)).toBe(true);
+    expect(toggleTaskListCheckbox(bqNestedListFence, 0)).toBe(
+      bqNestedListFence.replace("> - [ ] real task", "> - [x] real task"),
+    );
+
+    const quoteWideListQuoteFence = [
+      "> 100. > ```js",
+      ">      > const x = 1;",
+      ">      > - [ ] still inside",
+      ">      > ```",
+      "> - [ ] after fence",
+    ].join("\n");
+    expect(isLineIndexInsideFence(quoteWideListQuoteFence.split("\n"), 1)).toBe(true);
+    expect(isLineIndexInsideFence(quoteWideListQuoteFence.split("\n"), 2)).toBe(true);
+    expect(isLineIndexInsideFence(quoteWideListQuoteFence.split("\n"), 4)).toBe(false);
+    expect(toggleTaskListCheckbox(quoteWideListQuoteFence, 0)).toBe(
+      quoteWideListQuoteFence.replace("> - [ ] after fence", "> - [x] after fence"),
+    );
+
+    const fence4Space = createFenceState();
+    const indent4Space = createIndentedCodeState();
+    advanceIndentedCodeState("- item", indent4Space);
+    expect(
+      updateFenceState("    - ```js", fence4Space, {
+        allowListIndent: indent4Space.inList,
+        listContentIndent: indent4Space.listContentIndent,
+        maxListContentIndent: indent4Space.maxListContentIndent,
+        listIndents: indent4Space.listIndents,
+      }),
+    ).toBe(true);
+    expect(fence4Space.minIndent).toBe(6);
+    expect(isLineIndexInsideFence(["- item", "    - ```js", "      inside", "    outside"], 2)).toBe(true);
+    expect(isLineIndexInsideFence(["- item", "    - ```js", "      inside", "    outside"], 3)).toBe(false);
+
+    // 5. [P1-17] CommonMark §2.2 virtual tab expansion on blockquote prefix (`>\t  ` = 4 spaces = indented code)
+    expect(stripBlockquotePrefixes(">\t  code").rest).toBe("    code");
+    const tabQuoteFence = createFenceState();
+    expect(updateFenceState(">\t  ```js", tabQuoteFence)).toBe(false);
+    expect(tabQuoteFence.inFence).toBe(false);
+    const tabQuoteComment = createHtmlCommentBlockState();
+    expect(advanceHtmlCommentBlockState(">\t  <!--", tabQuoteComment)).toBe(false);
+    expect(tabQuoteComment.inComment).toBe(false);
+    expect(toggleTaskListCheckbox(">\t  - [ ] code\n> - [ ] real", 0)).toBe(
+      ">\t  - [ ] code\n> - [x] real",
+    );
+
+    // 6. [P1-18] Blockquote paragraph cannot be interrupted by a reference link definition
+    expect(extractMarkdownLinksAndImages("> Foo\n> [bar]: ./x.md\n\n> [bar]")).toEqual([]);
+    expect(
+      collectDefinedMarkdownRefLabels(["> Foo", "> [bar]: ./x.md"], 0).labels.has("bar"),
+    ).toBe(false);
+    // Consecutive ref defs inside a blockquote (without preceding paragraph) still both resolve
+    expect(
+      extractMarkdownLinksAndImages("> [a]: ./a.md\n> [b]: ./b.md\n\n> [a] [b]").map((r) => r.target),
+    ).toEqual(["./a.md", "./b.md"]);
+
+    // 7. [P1-19] All 6 inline HTML comment bugs
+    // (a) Ref def title containing `"<!--"` does not poison subsequent ref defs
+    const refCommentTitle = '[a]: ./a.md "<!--"\n[b]: ./b.md\n\n[a] [b]';
+    expect(extractMarkdownLinksAndImages(refCommentTitle).map((r) => r.target)).toEqual([
+      "./a.md",
+      "./b.md",
+    ]);
+    expect(collectDefinedMarkdownRefLabels(refCommentTitle.split("\n"), 0).labels).toEqual(
+      new Set(["a", "b"]),
+    );
+    // (b) Blockquote-prefixed multiline inline HTML comment
+    const bqInlineComment = "> Hello <!--\n> [[NotALink]]\n> 中文123\n> --> [[RealLink]]";
+    expect(extractMarkdownLinksAndImages(bqInlineComment).map((r) => r.target)).toEqual(["RealLink"]);
+    expect(preprocessWikiLinks(bqInlineComment)).toBe(
+      "> Hello <!--\n> [[NotALink]]\n> 中文123\n> --> [RealLink](folio-wikilink://RealLink)",
+    );
+    expect(formatPanguSpacing(bqInlineComment).text).toBe(
+      "> Hello <!--\n> [[NotALink]]\n> 中文123\n> --> [[RealLink]]",
+    );
+    // (c) Escaped `\<!--` and inline math `$a <!-- b$` do NOT open multiline inline comments
+    const escAndMathComment = "\\<!--\n[[AfterEsc]]\n-->\n\n$a <!-- b$\n[[AfterMath]]\n-->";
+    expect(extractMarkdownLinksAndImages(escAndMathComment).map((r) => r.target)).toEqual([
+      "AfterEsc",
+      "AfterMath",
+    ]);
+    // (d) Unclosed `<!--` before paragraph/container end stays literal text
+    const unclosedComment = "Hello <!-- unclosed\n[[VisibleLink]]\n中文123\n\n-->";
+    expect(extractMarkdownLinksAndImages(unclosedComment).map((r) => r.target)).toEqual([
+      "VisibleLink",
+    ]);
+    expect(formatPanguSpacing(unclosedComment).text).toContain("中文 123");
+    // (e) Short comments `<!-->` and `<!--->` close immediately without swallowing prose up to next `-->`
+    expect(formatPanguSpacing("前文 <!--> 中文123 <!-- hidden -->").text).toBe(
+      "前文 <!--> 中文 123 <!-- hidden -->",
+    );
+    expect(formatPanguSpacing("前文 <!---> 中文123 <!-- hidden -->").text).toBe(
+      "前文 <!---> 中文 123 <!-- hidden -->",
+    );
+    expect(
+      extractMarkdownLinksAndImages("See <!--> [[Real1]] <!---> [[Real2]] <!-- [[Skip]] -->").map(
+        (r) => r.target,
+      ),
+    ).toEqual(["Real1", "Real2"]);
+    expect(preprocessWikiLinks("See <!--> [[Real1]] <!---> [[Real2]] <!-- [[Skip]] -->")).toBe(
+      "See <!--> [Real1](folio-wikilink://Real1) <!---> [Real2](folio-wikilink://Real2) <!-- [[Skip]] -->",
+    );
+    // Column-0 `<!-->` remains a CommonMark §4.6 Type-2 HTML block line
+    expect(formatPanguSpacing("<!--> 中文123 <!-- hidden -->").text).toBe(
+      "<!--> 中文123 <!-- hidden -->",
+    );
+    // (f) insertOrUpdateMarkdownToc does NOT replace `[[TOC]]` inside inline HTML comments
+    const tocInInlineComment = "# Doc\n\nHello <!--\n[[TOC]]\n-->\n\n## Section 1";
+    const tocUpdated = insertOrUpdateMarkdownToc(tocInInlineComment);
+    expect(tocUpdated.text).toContain("Hello <!--\n[[TOC]]\n-->");
+    expect(tocUpdated.text).toContain("<!-- FOLIO-TOC-START -->");
+
+    // 8. [P1-20] All 5 advanceIndentedCodeState + wide-list gap bugs
+    // (a) Empty list marker `-` after list item does not act as Setext or pop listIndents
+    expect(extractMarkdownLinksAndImages("- item 1\n-\n    [[MyNote]]").map((r) => r.target)).toEqual([
+      "MyNote",
+    ]);
+    // (b) `- # Heading\n      code` sets canStartIndentedCode = true
+    expect(formatPanguSpacing("- # Heading\n      中文123").text).toBe("- # Heading\n      中文123");
+    // (c) `- - item\n\n      prose` pushes both nested list indents [2, 4]
+    const nestedSameLine = createIndentedCodeState();
+    advanceIndentedCodeState("- - item", nestedSameLine);
+    expect(nestedSameLine.listIndents).toEqual([2, 4]);
+    expect(formatPanguSpacing("- - item\n\n      中文123").text).toBe("- - item\n\n      中文 123");
+    // (d) `> # Heading\n    code` and `> quote\n>\n    code` allow indented code
+    expect(formatPanguSpacing("> # Heading\n    中文123").text).toBe("> # Heading\n    中文123");
+    expect(formatPanguSpacing("> quote\n>\n    中文123").text).toBe("> quote\n>\n    中文123");
+    // (e) Wide nested list gap (`- outer\n\n  100. inner\n\n      ```js`) treats 6-space line as code in outer
+    const wideListGap = "- outer\n\n  100. inner\n\n      ```js\n# Real Top Heading";
+    expect(extractMarkdownHeadingsCore(wideListGap).map((h) => h.text)).toEqual(["Real Top Heading"]);
+    const wideGapComment = "- outer\n\n  100. inner\n\n      <!--\n# Real Top Heading";
+    expect(extractMarkdownHeadingsCore(wideGapComment).map((h) => h.text)).toEqual(["Real Top Heading"]);
+
+    // 9. [P1-21] Newline-split task helpers & outer list stripped before `>`
+    expect(toggleTaskListCheckbox("-\n [ ] too shallow", 0)).toBe("-\n [ ] too shallow");
+    expect(toggleTaskListCheckbox("100.\n  [ ] too shallow", 0)).toBe("100.\n  [ ] too shallow");
+    expect(toggleTaskListCheckbox("-\n>   [ ] mismatch quote", 0)).toBe("-\n>   [ ] mismatch quote");
+    expect(toggleTaskListCheckbox("> -\n> >   [ ] mismatch quote", 0)).toBe("> -\n> >   [ ] mismatch quote");
+    expect(toggleTaskListCheckbox("-\n      [ ] indented code", 0)).toBe("-\n      [ ] indented code");
+    expect(toggleTaskListCheckboxAtLine("-\n [ ] too shallow", 1)).toBe("-\n [ ] too shallow");
+    expect(toggleTaskListCheckboxAtLine("100.\n  [ ] too shallow", 1)).toBe("100.\n  [ ] too shallow");
+    expect(toggleTaskListCheckboxAtLine("-\n>   [ ] mismatch quote", 1)).toBe("-\n>   [ ] mismatch quote");
+    expect(toggleTaskListCheckboxAtLine("> -\n> >   [ ] mismatch quote", 1)).toBe("> -\n> >   [ ] mismatch quote");
+    expect(toggleTaskListCheckboxAtLine("-\n      [ ] indented code", 1)).toBe("-\n      [ ] indented code");
+    const outerListQuoteTask = [
+      "100. item",
+      "     > - l1",
+      "     >   - l2",
+      "     >     - [ ] real task",
+    ].join("\n");
+    expect(toggleTaskListCheckbox(outerListQuoteTask, 0)).toBe(
+      outerListQuoteTask.replace("- [ ] real task", "- [x] real task"),
+    );
+
+    // 10. [P2-23] Outline & WikiLink `#` headings pass definedRefLabels & resolve shortcut refs
+    const outlineDoc = "## Array [i][j]\n## [API] Guide\n\n[api]: https://example.com";
+    expect(extractOutlineHeadings(outlineDoc).map((h) => h.text)).toEqual([
+      "Array [i][j]",
+      "API Guide",
+    ]);
+    expect(stripMarkdownHeadingInline("[API] Guide", new Set(["api"]))).toBe("API Guide");
+    expect(stripMarkdownHeadingInline("Array [i][j]", new Set())).toBe("Array [i][j]");
+
+    // 11. [P2-24] Inline math preceded by even number of backslashes (`\\$...$`) is protected
+    expect(formatPanguSpacing("\\\\$中文1$").text).toBe("\\\\$中文1$");
+    expect(formatPanguSpacing("\\$中文1$").text).toBe("\\$中文 1$");
+    expect(preprocessWikiLinks("\\\\$[[NotWiki]]$")).toBe("\\\\$[[NotWiki]]$");
+    expect(extractMarkdownLinksAndImages("\\\\$[[NotWiki]]$")).toEqual([]);
+    expect(extractMarkdownLinksAndImages("\\$[[RealWiki]]$").map((r) => r.target)).toEqual(["RealWiki"]);
+
+    // 12. [P2-25] Pangu preserves CJK ideographs inside bare URLs while stopping at CJK/fullwidth punctuation
+    expect(formatPanguSpacing("参考https://zh.wikipedia.org/wiki/中文123，然后安装Node20").text).toBe(
+      "参考https://zh.wikipedia.org/wiki/中文123，然后安装 Node20",
+    );
+
+    // 13. [P2-26] preprocessWikiLinks preserves `[[...]]` inside raw HTML tags/attributes & CommonMark autolinks
+    expect(
+      preprocessWikiLinks('<a title="[[NotWiki]]">[[RealWiki]]</a> and <https://a.com/[[NotWiki]]>'),
+    ).toBe(
+      '<a title="[[NotWiki]]">[RealWiki](folio-wikilink://RealWiki)</a> and <https://a.com/[[NotWiki]]>',
+    );
+    expect(
+      extractMarkdownLinksAndImages('<a title="[[NotWiki]]">[[RealWiki]]</a> <https://a.com/[[NotWiki]]>').map(
+        (r) => r.target,
+      ),
+    ).toEqual(["RealWiki"]);
+
+    // 14. [P2-27] findAllTableBlocks ignores lazy continuation at outer indent & resets with deepestListIndentAtOrBelow
+    const lazyListTable = "- outer\n  - inner\n  | A | B |\n  |---|---|\n  | 1 | 2 |";
+    expect(formatAllMarkdownTables(lazyListTable).formattedCount).toBe(0);
+    const outerTableThenCode = [
+      "- outer",
+      "  - inner",
+      "",
+      "  | A | B |",
+      "  |---|---|",
+      "  | 1 | 2 |",
+      "",
+      "      | C | D |",
+      "      |---|---|",
+    ].join("\n");
+    const fmtOuter = formatAllMarkdownTables(outerTableThenCode);
+    expect(fmtOuter.formattedCount).toBe(1);
+    expect(fmtOuter.text).toContain("      | C | D |\n      |---|---|");
+
+    // 15. [P2-28] rehypeGithubAlerts does not mis-convert `> [!NOTE]**bold**` or `> [!NOTE][link](url)`
+    const runAlerts = (pChildren: Array<{ type: string; value?: string; tagName?: string; children?: never[] }>) => {
+      const tree = {
+        type: "root",
+        children: [
+          {
+            type: "element",
+            tagName: "blockquote",
+            properties: {} as Record<string, unknown>,
+            children: [{ type: "element", tagName: "p", children: pChildren }],
+          },
+        ],
+      };
+      rehypeGithubAlerts()(tree);
+      return tree.children[0].properties["data-alert"];
+    };
+    expect(
+      runAlerts([
+        { type: "text", value: "[!NOTE]" },
+        { type: "element", tagName: "strong", children: [] },
+      ]),
+    ).toBeUndefined();
+    expect(
+      runAlerts([
+        { type: "text", value: "[!NOTE]" },
+        { type: "element", tagName: "a", children: [] },
+      ]),
+    ).toBeUndefined();
+    expect(
+      runAlerts([
+        { type: "text", value: "[!NOTE]\n" },
+        { type: "element", tagName: "strong", children: [] },
+      ]),
+    ).toBe("note");
+    expect(
+      runAlerts([
+        { type: "text", value: "[!NOTE]" },
+        { type: "element", tagName: "br", children: [] },
+        { type: "element", tagName: "strong", children: [] },
+      ]),
+    ).toBe("note");
+    expect(runAlerts([{ type: "text", value: "[!TIP]" }])).toBe("tip");
+
+    // 16. [P2-29] continueMarkdownListOnEnter inside `[ ]` does not corrupt into `"- [ ]\n-  task"`
+    expect(continueMarkdownListOnEnter("- [ ] task", 5, 5)).toBeNull();
+    expect(continueMarkdownListOnEnter("- [ ] task", 4, 4)).toBeNull();
+    expect(continueMarkdownListOnEnter("- [ ] task", 3, 3)).toBeNull();
+    expect(continueMarkdownListOnEnter("1. [ ] task", 6, 6)).toBeNull();
+    expect(continueMarkdownListOnEnter("- [ ] task", 6, 6)?.value).toBe("- [ ] \n- [ ] task");
+    expect(continueMarkdownListOnEnter("- [ ]", 5, 5)?.value).toBe("");
   });
 });

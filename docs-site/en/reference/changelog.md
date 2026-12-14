@@ -2,6 +2,35 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.8 (2026-12-14)
+
+### 🐛 Bug Fixes
+- **Critical Stability Hotfixes (P0 Crash / Silent Data Loss / ReDoS) & CI Pipeline Fixes**:
+  - Fixed a deterministic UTF-8 char-boundary panic in Rust `strip_verbatim_prefix` on top-level CJK/non-ASCII paths (e.g. `\\?\D:\文档\notes.md`, `D:\文档\notes.md`) by switching to safe byte-slice matching.
+  - Fixed a `v0.13.7` regression in `CsvEditor` where AG Grid mutated shared `table.rows` references in-place before `onCellValueChanged`, causing the `isNoOp` guard to silently drop every inline CSV/TSV/XLSX table cell edit; rows are now shallow-cloned for the grid, cleared `null` cells normalize to `""`, and real in-place mutation regression tests were added.
+  - Eliminated exponential Fibonacci ReDoS in all 4 Markdown link-title regexes (`markdownCore.ts`, `markdownKnowledge.ts`, `pangu.ts`) by excluding `\\` in their negated character classes, with 64-backslash linear timing tests.
+  - Fixed both `Test Folio` GitHub Actions CI failures: installed standalone `docs-site` dependencies (`npm --prefix docs-site ci`) before `npm run docs:build`, and replaced `cleaned.chunks_exact(4)` in `src-tauri/src/workspace.rs` with `cleaned.as_chunks::<4>().0` for Rust 1.100.0 Clippy `-D warnings`.
+- **Rust Security, Path Normalization, Search & Sandbox**:
+  - Normalized trailing slashes and `/.` segments before `symlink_metadata` in `delete_workspace_entry` / `rename_workspace_entry` so directory symlinks/junctions cannot bypass refusal; added `valid_entry_name` checks to `copy_image_to_workspace_assets_in_workspace` (blocking NTFS ADS and reserved DOS names); fixed `.gitignore` bracket `--` and post-range `-` escaping (`[a--b].md`, `[a-z-0]`).
+  - Added right whole-word checks for zero-length regex matches at `rangeTo` and passed `rangeTo` to `replaceSingleOccurrence` so selection lookahead captures (`$1`) expand cleanly; hardened `relativePath`, `resolvePathFromBase`, and `relativePosixPath` for extended UNC (`\\?\UNC\server\share`), cross-UNC shares, and Unicode case-expanding names (`İ`); blocked workspace-root renames and creating entries under regular files in sandbox/demo workspaces.
+- **Watcher State Machine, Updater Lifecycle & Workspace Interaction**:
+  - Fixed clean tabs deleted -> "Keep content" -> recreated with different disk content flipping `isTabDirty` back to `false` (disabling Save and silently overwriting kept content on next focus/event), and fixed `dismissedExternalChange` early-continue leaving stale modified or red "Deleted" banners permanently stuck across both text and `.xlsx` tabs.
+  - Fixed `useUpdater` leaking late-resolving Tauri `Update` handles after timeout/cancel/unmount, synchronous `statusRef` races wedging `"checking"`, and missing `installingRef` guards on manual checks and cancels.
+  - Dismissed context/tab menus on `Ctrl+B` and modal/find shortcuts, fixed z-index stacking so `.modal-backdrop` sits above `.context-menu` and `.lightbox-backdrop`, added top-level IME composition guards, excluded `.find-bar` inputs and unfocused split Preview selections from `Ctrl+F`/`Ctrl+H`, auto-switched JSON Tree/Table to Code view on Replace, cleared stale `.csv-search-hit` highlights on Find close/schema transitions, and flushed uncommitted CSV edits across tab clicks, CSV source toggle, and Split Compare.
+- **JSON / YAML / Schema / Codegen / Godot Localization**:
+  - Fixed Godot dialogue graph detection for `dialogue`/`lines` wrappers, structural chapter dicts, and leaf-node `branches` options being registered as orphan nodes.
+  - Added `"BigInteger"` to `JAVA_RESERVED_TYPE_NAMES`, upgraded >64-bit scientific-notation integers (`1e20`, `1e30`) to Java `BigInteger` and SQL `NUMERIC`/`DECIMAL(38, 0)`, quoted YAML 1.2 octals (`0o755`) with >53-bit BigInt sentinel fallback, isolated `"__proto__"` columns in `jsonTable`, fixed trailing `\` before newlines in `jsonSchema`, and restored unbalanced-parenthesis validation in `jsonPath`.
+- **CSV / Excel (.xlsx) / Plain Text / Split Compare**:
+  - Enforced the `visibleColKeys.length >= 1` invariant across column deletion and delimiter changes in `CsvEditor`, cleared AG Grid row selection when toggling `hasHeader`, and added a trimming `filterValueGetter` so GroupBy bucket clicks match whitespace-padded and blank/NULL cells.
+  - Fixed `classifyExcelTemporalFormat` for conditional zero-date suppression formats (`[=0]"";yyyy-mm-dd`, `[<=0]"N/A";yyyy/mm/dd`) and backslash-escaped quotes (`\"yyyy-mm-dd\"`).
+  - Fixed `parseConfigValue` truncating unspaced `;`/`#` after closing quotes (`PATH="C:\App";C:\Tools`), normalized `\r\n` separators in `splitTextBySeparator`, preserved/cleared bookmarks cleanly on whole-document line transforms in `PlainTextEditor`, and added `searchHighlight` dependency in `SplitCompareView` to stop phantom `1 / N` diff find counts.
+- **Markdown CommonMark, Tables, Pangu & Task Lists**:
+  - Preserved CommonMark autolinks, stripped inline HTML comments and empty-label links `[](url)` in `stripMarkdownHeadingInline`, passed `definedRefLabels` from Outline/WikiLink `#` autocomplete with shortcut-ref resolution, and blocked GFM tables and HTML blocks followed by `---`/`===` from false Setext extraction.
+  - Fixed `updateFenceState` for blockquote-nested lists, `> 100. > ```js`, and 4-space nested list inline fences; implemented CommonMark §2.2 virtual tab expansion on blockquote prefixes; enforced §4.7 paragraph-interruption guards inside blockquotes; fixed 5 `advanceIndentedCodeState`/wide-list gap transitions and 6 inline HTML comment defects (ref-def `"<!--"` titles, blockquote multiline comments, `\<!--`/math guards, unclosed `<!--`, `<!-->` short comments, and `[[TOC]]` protection).
+  - Tightened newline-split task validation and outer-list blockquote task toggling, fixed `Enter` inside task checkboxes `[ ]`, fixed Pangu CJK bare URLs (`PANGU_BARE_URL_STOP`) and even-backslash inline math (`\\$...$`), skipped raw HTML tags/autolinks in `preprocessWikiLinks`, prevented lazy nested-list table mis-formatting, and blocked `> [!NOTE]**bold**` from falsely converting into GitHub Alerts.
+
+---
+
 ## v0.13.7 (2026-12-14)
 
 ### 🎨 Experience & Polish

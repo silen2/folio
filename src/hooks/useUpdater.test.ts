@@ -242,4 +242,200 @@ describe("useUpdater", () => {
     });
     expect(downloadAndInstall).toHaveBeenCalledTimes(1);
   });
+
+  it("clears timeout timers and closes late-resolved Update handles on timeout, cancelCheck, and unmount (P2-11)", async () => {
+    vi.useFakeTimers();
+    const onError = vi.fn();
+
+    // 1. Timeout followed by late resolve -> must close late Update handle with 0 timers left
+    let resolveTimedOut: ((val: unknown) => void) | undefined;
+    const lateTimeoutClose = vi.fn().mockResolvedValue(undefined);
+    mockCheck.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTimedOut = resolve;
+        }),
+    );
+
+    const { result, unmount } = renderHook(() => useUpdater(t, onError));
+    act(() => {
+      void result.current.checkForUpdates();
+    });
+    expect(result.current.status).toBe("checking");
+    expect(vi.getTimerCount()).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    expect(result.current.status).toBe("error");
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      resolveTimedOut?.({
+        version: "0.99.0",
+        body: "late",
+        close: lateTimeoutClose,
+        downloadAndInstall: vi.fn(),
+      });
+      await Promise.resolve();
+    });
+    expect(lateTimeoutClose).toHaveBeenCalledTimes(1);
+    expect(result.current.status).toBe("error");
+
+    // 2. cancelCheck clears timer immediately and closes late-resolved Update handle
+    let resolveCanceled: ((val: unknown) => void) | undefined;
+    const lateCancelClose = vi.fn().mockResolvedValue(undefined);
+    mockCheck.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCanceled = resolve;
+        }),
+    );
+
+    act(() => {
+      void result.current.checkForUpdates();
+    });
+    expect(result.current.status).toBe("checking");
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      result.current.cancelCheck();
+    });
+    expect(result.current.status).toBe("idle");
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      resolveCanceled?.({
+        version: "0.99.1",
+        body: "late-cancel",
+        close: lateCancelClose,
+        downloadAndInstall: vi.fn(),
+      });
+      await Promise.resolve();
+    });
+    expect(lateCancelClose).toHaveBeenCalledTimes(1);
+    expect(result.current.status).toBe("idle");
+
+    // 3. Unmount while a check is in flight clears timer and closes late-resolved Update handle
+    let resolveAfterUnmount: ((val: unknown) => void) | undefined;
+    const lateUnmountClose = vi.fn().mockResolvedValue(undefined);
+    mockCheck.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAfterUnmount = resolve;
+        }),
+    );
+
+    act(() => {
+      void result.current.checkForUpdates();
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      resolveAfterUnmount?.({
+        version: "0.99.2",
+        body: "late-unmount",
+        close: lateUnmountClose,
+        downloadAndInstall: vi.fn(),
+      });
+      await Promise.resolve();
+    });
+    expect(lateUnmountClose).toHaveBeenCalledTimes(1);
+
+    // 4. Unmount closes an already-discovered pendingUpdate handle
+    const pendingClose = vi.fn().mockResolvedValue(undefined);
+    mockCheck.mockResolvedValueOnce({
+      version: "0.99.3",
+      body: "pending",
+      close: pendingClose,
+      downloadAndInstall: vi.fn(),
+    });
+    const hook2 = renderHook(() => useUpdater(t, onError));
+    await act(async () => {
+      await hook2.result.current.checkForUpdates();
+    });
+    expect(hook2.result.current.status).toBe("available");
+    expect(pendingClose).not.toHaveBeenCalled();
+
+    hook2.unmount();
+    expect(pendingClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("updates statusRef synchronously so rapid checkForUpdates + silent check before render never wedges on checking (P2-11)", async () => {
+    const onError = vi.fn();
+    let resolveManual: ((val: unknown) => void) | undefined;
+    mockCheck.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveManual = resolve;
+        }),
+    );
+
+    const { result } = renderHook(() => useUpdater(t, onError));
+    let manualPromise: Promise<void>;
+    let silentPromise: Promise<void>;
+    act(() => {
+      manualPromise = result.current.checkForUpdates();
+      // Called synchronously BEFORE React re-renders!
+      silentPromise = result.current.checkForUpdates({ silent: true });
+    });
+
+    expect(mockCheck).toHaveBeenCalledTimes(1);
+    expect(result.current.status).toBe("checking");
+
+    await act(async () => {
+      resolveManual?.(null);
+      await Promise.all([manualPromise!, silentPromise!]);
+    });
+    expect(result.current.status).toBe("current");
+  });
+
+  it("blocks non-silent checkForUpdates and cancelCheck during active install without closing pendingUpdate (P2-11)", async () => {
+    const onError = vi.fn();
+    let resolveInstall: (() => void) | undefined;
+    const closeSpy = vi.fn().mockResolvedValue(undefined);
+    const downloadAndInstall = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+    mockCheck.mockResolvedValueOnce({
+      version: "0.15.0",
+      body: "notes",
+      close: closeSpy,
+      downloadAndInstall,
+    });
+
+    const { result } = renderHook(() => useUpdater(t, onError));
+    await act(async () => {
+      await result.current.checkForUpdates();
+    });
+    expect(result.current.status).toBe("available");
+
+    let installPromise: Promise<void>;
+    act(() => {
+      installPromise = result.current.installUpdate();
+    });
+    expect(result.current.status).toBe("installing");
+
+    // Both non-silent checkForUpdates() and cancelCheck() MUST be ignored while installing
+    await act(async () => {
+      await result.current.checkForUpdates();
+      await result.current.checkForUpdates({ silent: true });
+      result.current.cancelCheck();
+    });
+    expect(mockCheck).toHaveBeenCalledTimes(1);
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(result.current.status).toBe("installing");
+
+    await act(async () => {
+      resolveInstall?.();
+      await installPromise!;
+    });
+    expect(closeSpy).not.toHaveBeenCalled();
+  });
 });

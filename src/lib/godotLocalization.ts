@@ -516,6 +516,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
   const NON_NODE_SUBCONTAINER_KEYS = new Set([
     "choices",
     "options",
+    "branch",
     "answers",
     "replies",
     "responses",
@@ -534,7 +535,13 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
   const hasNestedDialogueCollection = (obj: Record<string, unknown>): boolean => {
     for (const [k, child] of Object.entries(obj)) {
       const lower = k.toLowerCase();
-      if (lower === "nodes" || lower === "dialogues" || AMBIGUOUS_CONTAINER_KEYS.has(lower)) {
+      if (
+        lower === "nodes" ||
+        lower === "dialogues" ||
+        lower === "dialogue" ||
+        lower === "lines" ||
+        AMBIGUOUS_CONTAINER_KEYS.has(lower)
+      ) {
         if (Array.isArray(child) && child.some((el) => isPlainObject(el) && looksLikeDialogueNode(el))) {
           return true;
         }
@@ -568,6 +575,9 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
       );
     });
 
+  const isStructuralContainer = (obj: Record<string, unknown>): boolean =>
+    !hasOwnLeafDialogueFields(obj) && hasNestedDialogueCollection(obj);
+
   const collectNodes = (
     val: unknown,
     path: string,
@@ -581,9 +591,9 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
       const containerIndices = new Set<number>();
       val.forEach((item, idx) => {
         if (!isPlainObject(item)) return;
-        // Chapter/section wrappers ({ id: "ch1", branches: [...] } / { id: "ch1", items: [...] })
+        // Chapter/section wrappers ({ id: "ch1", branches: [...] } / { id: "ch1", dialogue: [...] } / ...)
         // without leaf dialogue fields are structural containers, not leaf dialogue nodes.
-        if (!hasOwnLeafDialogueFields(item) && hasNestedDialogueCollection(item)) {
+        if (isStructuralContainer(item)) {
           containerIndices.add(idx);
           return;
         }
@@ -616,14 +626,18 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
       const entries = Object.entries(val);
       // Detect dictionary map of dialogue nodes: { "start": { speaker: ..., next: ... }, ... }
       const childObjects = entries.filter(([, child]) => isPlainObject(child));
-      const dialogueLikeChildren = childObjects.filter(([, child]) =>
+      const nonContainerChildren = childObjects.filter(
+        ([, child]) => !isStructuralContainer(child as Record<string, unknown>),
+      );
+      const dialogueLikeChildren = nonContainerChildren.filter(([, child]) =>
         looksLikeDialogueNode(child as Record<string, unknown>),
       );
       const isNodeDict =
-        childObjects.length >= 2 &&
+        !insideDialogueNode &&
+        nonContainerChildren.length >= 2 &&
         dialogueLikeChildren.length >= Math.ceil(childObjects.length * 0.5);
       if (isNodeDict) {
-        for (const [k, child] of childObjects) {
+        for (const [k, child] of nonContainerChildren) {
           const childPath = formatSegmentPath(path, k, false);
           registerNode(k, childPath, [...segments, k], child as Record<string, unknown>);
         }
@@ -636,19 +650,13 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
           if (idStr) explicitStartId = idStr;
         }
         if (insideDialogueNode) {
-          if (NON_NODE_SUBCONTAINER_KEYS.has(lower)) continue;
-          if (AMBIGUOUS_CONTAINER_KEYS.has(lower)) {
-            // Skip choice/item lists inside a leaf dialogue node unless they hold actual dialogue nodes
-            const childLooksLikeNodeCollection =
-              (Array.isArray(child) &&
-                child.some((el) => isPlainObject(el) && looksLikeDialogueNode(el))) ||
-              (isPlainObject(child) &&
-                Object.values(child).filter(isPlainObject).filter(looksLikeDialogueNode).length >= 2);
-            if (!childLooksLikeNodeCollection) continue;
+          if (NON_NODE_SUBCONTAINER_KEYS.has(lower) || AMBIGUOUS_CONTAINER_KEYS.has(lower)) {
+            continue;
           }
         }
         const childPath = formatSegmentPath(path, k, false);
-        const childIsDialogue = isNodeDict && isPlainObject(child);
+        const childIsDialogue =
+          isNodeDict && isPlainObject(child) && !isStructuralContainer(child);
         collectNodes(child, childPath, [...segments, k], insideDialogueNode || childIsDialogue);
       }
     }

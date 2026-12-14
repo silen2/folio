@@ -75,4 +75,70 @@ describe("JSON Module 6: Java entity generator & structured JSON diff", () => {
     expect(diff.entries.find((e) => e.path === "$.extra")?.kind).toBe("added");
     expect(diff.entries.find((e) => e.path === "$.legacy")?.kind).toBe("removed");
   });
+
+  it("avoids BigInteger class name collision for root and nested types alongside >64-bit integers", () => {
+    const rootCollision = generateJavaFromJson('{"huge": 99999999999999999999}', {
+      rootClassName: "BigInteger",
+      style: "lombok",
+      annotation: "jackson",
+      camelCase: true,
+      useBigDecimalForDecimals: true,
+    });
+    expect(rootCollision).toContain("import java.math.BigInteger;");
+    expect(rootCollision).toContain("public class BigIntegerDto {");
+    expect(rootCollision).not.toContain("public class BigInteger {");
+    expect(rootCollision).toContain("private BigInteger huge;");
+
+    const nestedCollision = generateJavaFromJson(
+      '{"huge": 99999999999999999999, "big_integer": {"x": 1}}',
+      {
+        rootClassName: "LedgerPayload",
+        style: "lombok",
+        annotation: "jackson",
+        camelCase: true,
+        useBigDecimalForDecimals: true,
+      },
+    );
+    expect(nestedCollision).toContain("import java.math.BigInteger;");
+    expect(nestedCollision).toContain("private BigInteger huge;");
+    expect(nestedCollision).toContain("private BigIntegerDto bigInteger;");
+    expect(nestedCollision).toContain("public static class BigIntegerDto {");
+    expect(nestedCollision).not.toContain("public static class BigInteger {");
+  });
+
+  it("emits BigInteger for scientific-notation integers exceeding signed 64-bit range while keeping in-range ints as Long/Integer", () => {
+    // Raw JSON string with literal scientific notation so tokens parse as JS numbers (not BigInt sentinels)
+    const raw = `{
+      "pos_huge": 1e20,
+      "very_huge": 1e30,
+      "neg_huge": -1e20,
+      "edge_overflow": 9.223372036854776e+18,
+      "ten_e19": 1e19,
+      "sci_min_signed64": -9.223372036854776e+18,
+      "exact_min_signed64": -9223372036854775808,
+      "exact_max_signed64": 9223372036854775807,
+      "safe_long": 1e15,
+      "small_int": 1e5
+    }`;
+
+    const java = generateJavaFromJson(raw, {
+      rootClassName: "MetricsDto",
+      style: "lombok",
+      annotation: "none",
+      camelCase: true,
+      useBigDecimalForDecimals: true,
+    });
+
+    expect(java).toContain("import java.math.BigInteger;");
+    expect(java).toContain("private BigInteger posHuge;");
+    expect(java).toContain("private BigInteger veryHuge;");
+    expect(java).toContain("private BigInteger negHuge;");
+    expect(java).toContain("private BigInteger edgeOverflow;");
+    expect(java).toContain("private BigInteger tenE19;");
+    expect(java).toContain("private Long sciMinSigned64;");
+    expect(java).toContain("private Long exactMinSigned64;");
+    expect(java).toContain("private Long exactMaxSigned64;");
+    expect(java).toContain("private Long safeLong;");
+    expect(java).toContain("private Integer smallInt;");
+  });
 });

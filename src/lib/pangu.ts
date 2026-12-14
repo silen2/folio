@@ -6,11 +6,15 @@ import {
   createFenceState,
   createHtmlCommentBlockState,
   createIndentedCodeState,
+  createInlineHtmlCommentState,
   findFrontmatterEndLine,
   findInlineCodeSpans,
+  isEscapedAt,
+  markReferenceLinkDefConsumed,
   normalizeMarkdownRefLabel,
   partitionLineForInlineHtmlComment,
   resetIndentedCodeStateAfterBlock,
+  resetInlineHtmlCommentState,
   updateFenceState,
 } from "./markdownCore";
 
@@ -78,18 +82,19 @@ function protectExactCodeSpans(line: string): {
 
 const PANGU_LABEL_INNER = "(?:\\\\.|\\[(?:\\\\.|[^\\[\\]\\\\\\n])*\\]|[^\\[\\]\\\\\\n])*";
 const PANGU_URL_INNER =
-  "(?:\\s*<[^>\\n]+>(?:\\s+(?:\"(?:\\\\.|[^\"\\n])*\"|'(?:\\\\.|[^'\\n])*'|\\((?:\\\\.|[^)\\n])*\\)))?\\s*|(?:[^()\\n]|\\([^()\\n]*\\))+)";
-// Stop bare URLs before whitespace, delimiters, CJK characters, or CJK/fullwidth punctuation
-const PANGU_BARE_URL_STOP =
-  "\\s)>\\]\\u2e80-\\u2fff\\u3000-\\u303f\\u3040-\\u30ff\\u3100-\\u32ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff\\uff00-\\uffef";
+  "(?:\\s*<[^>\\n]+>(?:\\s+(?:\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|\\((?:\\\\.|[^)\\\\\\n])*\\)))?\\s*|(?:[^()\\n]|\\([^()\\n]*\\))+)";
+// Stop bare URLs before whitespace, delimiters, or CJK/fullwidth punctuation (keep CJK ideographs valid in IRIs)
+const PANGU_BARE_URL_STOP = "\\s)>\\]\\u3000-\\u303f\\uff00-\\uffef";
 const PANGU_BARE_HTTP_RE = `https?:\\/\\/(?:\\([^()${PANGU_BARE_URL_STOP}]*\\)|[^${PANGU_BARE_URL_STOP}])+`;
 const PANGU_BARE_MAILTO_RE = `mailto:[^${PANGU_BARE_URL_STOP}]+`;
+const PANGU_INLINE_MATH_RE =
+  "\\$\\$[^\\n]+?\\$\\$|\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$";
+const PANGU_INLINE_COMMENT_RE = "<!--(?:-?>|(?:(?!-->)[^\\n])*-->)";
 
 // Non-recursive protected tokens inside simple image alt text (inline math, URLs, HTML comments/tags)
 const INLINE_SIMPLE_LABEL_RE = new RegExp(
-  "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
-    "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
-    "|<!--(?:(?!-->)[^\\n])*-->" +
+  `${PANGU_INLINE_MATH_RE}` +
+    `|${PANGU_INLINE_COMMENT_RE}` +
     "|<https?:\\/\\/[^>\\s]+>" +
     `|${PANGU_BARE_HTTP_RE}` +
     `|${PANGU_BARE_MAILTO_RE}` +
@@ -105,6 +110,13 @@ function spaceSimpleLabel(label: string): { text: string; changes: number } {
   INLINE_SIMPLE_LABEL_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = INLINE_SIMPLE_LABEL_RE.exec(label)) !== null) {
+    if (
+      (match[0][0] === "$" || match[0].startsWith("<!--")) &&
+      isEscapedAt(label, match.index)
+    ) {
+      INLINE_SIMPLE_LABEL_RE.lastIndex = match.index + 1;
+      continue;
+    }
     if (match.index > cursor) {
       const spaced = spacePlainSegment(label.slice(cursor, match.index));
       result += spaced.text;
@@ -125,9 +137,8 @@ function spaceSimpleLabel(label: string): { text: string; changes: number } {
 
 // Inline protected constructs inside link labels: nested inline/ref/shortcut images, math, URLs, HTML comments/tags
 const INLINE_LABEL_RE = new RegExp(
-  "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
-    "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
-    "|<!--(?:(?!-->)[^\\n])*-->" +
+  `${PANGU_INLINE_MATH_RE}` +
+    `|${PANGU_INLINE_COMMENT_RE}` +
     `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\((${PANGU_URL_INNER})\\)` +
     `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\[((?:\\\\.|[^\\[\\]\\\\\\n])*)\\](?!\\()` +
     `|!\\[((?:\\\\.|[^\\[\\]\\\\\\n])+)\\](?![(\\[])` +
@@ -150,6 +161,13 @@ function spaceLabelSegment(
   INLINE_LABEL_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = INLINE_LABEL_RE.exec(label)) !== null) {
+    if (
+      (match[0][0] === "$" || match[0].startsWith("<!--")) &&
+      isEscapedAt(label, match.index)
+    ) {
+      INLINE_LABEL_RE.lastIndex = match.index + 1;
+      continue;
+    }
     if (match[5] !== undefined) {
       if (
         definedRefLabels.size === 0 ||
@@ -215,9 +233,8 @@ function spaceLabelSegment(
 // 7. Autolinks & bare URLs / emails
 // 8. Raw HTML tags (<tag ...>)
 const INLINE_TOKEN_RE = new RegExp(
-  "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
-    "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
-    "|<!--(?:(?!-->)[^\\n])*-->" +
+  `${PANGU_INLINE_MATH_RE}` +
+    `|${PANGU_INLINE_COMMENT_RE}` +
     "|\\[\\[[^[\\]\\n]+\\]\\](?!\\()" +
     "|\\[\\^[^\\]\\s]+\\]" +
     `|\\[!\\[(${PANGU_LABEL_INNER})\\]\\((${PANGU_URL_INNER})\\)\\]\\((${PANGU_URL_INNER})\\)` +
@@ -244,6 +261,13 @@ function spaceMarkdownLine(
   let match: RegExpExecArray | null;
 
   while ((match = INLINE_TOKEN_RE.exec(masked)) !== null) {
+    if (
+      (match[0][0] === "$" || match[0].startsWith("<!--")) &&
+      isEscapedAt(masked, match.index)
+    ) {
+      INLINE_TOKEN_RE.lastIndex = match.index + 1;
+      continue;
+    }
     if (match[11] !== undefined) {
       const bang = match[10] ?? "";
       const rawCandidate = restore(match[11]);
@@ -361,7 +385,7 @@ export function formatPanguSpacing(
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
-  const inlineComment = { inInlineComment: false };
+  const inlineComment = createInlineHtmlCommentState();
   let inBlockMath = false;
 
   for (; index < lines.length; index += 1) {
@@ -391,7 +415,7 @@ export function formatPanguSpacing(
           fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
           fence.inFence ? fence.minIndent : prevFenceMinIndent,
         );
-        inlineComment.inInlineComment = false;
+        resetInlineHtmlCommentState(inlineComment);
         outLines.push(line);
         continue;
       }
@@ -414,20 +438,20 @@ export function formatPanguSpacing(
     }
 
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       outLines.push(line);
       continue;
     }
 
     if (advanceIndentedCodeState(line, indentState)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       outLines.push(line);
       continue;
     }
 
     if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
       inBlockMath = true;
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       outLines.push(line);
       continue;
@@ -439,7 +463,7 @@ export function formatPanguSpacing(
       trimmed.length > 4 &&
       !trimmed.slice(2, -2).includes("$$")
     ) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       outLines.push(line);
       continue;
@@ -447,15 +471,14 @@ export function formatPanguSpacing(
 
     // 4. Preserve Markdown reference link definitions (single-line, multiline, quoted, nested-list)
     if (defLineIndices.has(index)) {
-      indentState.inParagraph = false;
-      indentState.canStartIndentedCode = true;
-      inlineComment.inInlineComment = false;
+      markReferenceLinkDefConsumed(indentState);
+      resetInlineHtmlCommentState(inlineComment);
       outLines.push(line);
       continue;
     }
 
     // 5. Preserve CommonMark §6.6 mid-line multiline inline HTML comments (`Text <!--\n...\n-->`)
-    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment);
+    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment, lines, index);
     if (inlinePart.skipEntireLine) {
       outLines.push(line);
       continue;

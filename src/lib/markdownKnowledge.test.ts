@@ -127,4 +127,26 @@ describe("Markdown knowledge-base tools (WikiLinks, Backlinks, TOC, Health Audit
     expect(sanitizeImageSubdir("../../etc/passwd")).toBe("etc/passwd");
     expect(sanitizeImageSubdir("   ")).toBe("assets");
   });
+
+  it("protects WikiLinks in raw HTML attributes, autolinks, even-backslash math, and inline HTML comments", () => {
+    const md = [
+      '<a title="[[AttrSkip]]">[[LinkOk]]</a>',
+      "<https://example.com/[[UrlSkip]]>",
+      "\\\\$[[MathSkip]]$",
+      "> Hello <!--",
+      "> [[QuoteCommentSkip]]",
+      "> --> [[AfterComment]]",
+    ].join("\n");
+    const out = preprocessWikiLinks(md);
+    expect(out).toContain('<a title="[[AttrSkip]]">[LinkOk](folio-wikilink://LinkOk)</a>');
+    expect(out).toContain("<https://example.com/[[UrlSkip]]>");
+    expect(out).toContain("\\\\$[[MathSkip]]$");
+    expect(out).toContain("> [[QuoteCommentSkip]]");
+    expect(out).toContain("> --> [AfterComment](folio-wikilink://AfterComment)");
+
+    const tocDoc = "# Title\n\nIntro <!--\n[[TOC]]\n-->\n\n## Real Section";
+    const tocRes = insertOrUpdateMarkdownToc(tocDoc);
+    expect(tocRes.text).toContain("Intro <!--\n[[TOC]]\n-->");
+    expect(tocRes.text).toContain("- [Real Section](#real-section)");
+  });
 });

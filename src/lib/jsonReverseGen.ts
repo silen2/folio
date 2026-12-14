@@ -487,6 +487,9 @@ export function generateTypeScriptFromJson(
 
 export type SqlDdlDialect = "mysql" | "postgres";
 
+// Exact IEEE-754 float64 power of two: signed 64-bit BIGINT spans [-2^63, 2^63 - 1].
+const SIGNED_INT64_BOUND = 2 ** 63;
+
 export function generateSqlDdlFromJson(
   data: unknown,
   options?: { tableName?: string; dialect?: SqlDdlDialect },
@@ -538,13 +541,16 @@ export function generateSqlDdlFromJson(
         if (allInt) {
           const overflowsSigned64 = nonNull.some((v) => {
             const raw = unwrapRawBigIntSentinel(v);
-            if (raw === null) return false;
-            try {
-              const bi = BigInt(raw);
-              return bi < -9223372036854775808n || bi > 9223372036854775807n;
-            } catch {
-              return true;
+            if (raw !== null) {
+              try {
+                const bi = BigInt(raw);
+                return bi < -9223372036854775808n || bi > 9223372036854775807n;
+              } catch {
+                return true;
+              }
             }
+            const n = v as number;
+            return n >= SIGNED_INT64_BOUND || n < -SIGNED_INT64_BOUND;
           });
           if (overflowsSigned64) {
             sqlType = dialect === "postgres" ? "NUMERIC" : "DECIMAL(38, 0)";

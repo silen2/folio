@@ -168,7 +168,10 @@ export function findAllMatchesInText(
       if (
         rawIdx !== lastNonEmptyEnd &&
         !isInsideCrlf(content, rawIdx) &&
-        (!range || (rawIdx >= rangeFrom && rawIdx <= rangeTo))
+        (!range ||
+          (rawIdx >= rangeFrom &&
+            rawIdx <= rangeTo &&
+            !violatesRightWholeWordBoundary(content, "", rawIdx, rangeTo, options)))
       ) {
         const { line, column } = locate(rawIdx);
         matches.push({
@@ -270,6 +273,7 @@ export function replaceSingleOccurrence(
   match: TextMatch,
   replacement: string,
   options?: PartialSearchOptions,
+  rangeTo?: number,
 ): string {
   if (!options?.regex) {
     return content.slice(0, match.start) + replacement + content.slice(match.end);
@@ -307,6 +311,13 @@ export function replaceSingleOccurrence(
     return null;
   };
 
+  if (typeof rangeTo === "number" && Number.isFinite(rangeTo)) {
+    const boundedEnd = Math.max(0, Math.min(rangeTo, content.length));
+    if (match.end <= boundedEnd) {
+      const boundedMatch = tryExpand(content.slice(0, boundedEnd));
+      if (boundedMatch !== null) return boundedMatch;
+    }
+  }
   const fullMatch = tryExpand(content);
   if (fullMatch !== null) return fullMatch;
   if (match.end < content.length) {
@@ -390,7 +401,8 @@ export function replaceAllInRange(
         !isInsideCrlf(content, rawIdx) &&
         rawIdx >= from &&
         rawIdx <= to &&
-        rawIdx >= cursor
+        rawIdx >= cursor &&
+        !violatesRightWholeWordBoundary(content, "", rawIdx, to, options)
       ) {
         out += content.slice(cursor, rawIdx);
         out += options?.regex ? expandRegexReplacement(hit, replacement, content) : replacement;

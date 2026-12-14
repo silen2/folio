@@ -385,7 +385,7 @@ export function SplitCompareView({
     if (textDiffMode || jsonDiffMode || csvDiffMode) {
       onPreviewMatchCount?.(0);
     }
-  }, [csvDiffMode, jsonDiffMode, onPreviewMatchCount, textDiffMode]);
+  }, [csvDiffMode, jsonDiffMode, onPreviewMatchCount, searchHighlight, textDiffMode]);
 
   const leftFocused = activePath === leftTab.node.path;
   const rightFocused = activePath === rightTab.node.path;

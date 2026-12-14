@@ -26,6 +26,7 @@ import {
   summarizeJsonContainer,
 } from "./jsonTools";
 import { transformJson } from "./json";
+import { evaluateJsonPath } from "./jsonPath";
 
 describe("JSON Module 1: jsonTools", () => {
   it("sorts object keys recursively while keeping array item order intact", () => {
@@ -342,5 +343,50 @@ describe("JSON Module 7: zero-config homogeneity anomaly detector", () => {
       key: "spaker",
       suggestedKey: "speaker",
     });
+  });
+
+  it("rejects unbalanced parentheses in JSONPath filter expressions while preserving valid nested and quoted parens", () => {
+    const items = [
+      { a: 1, b: 2, s: ")" },
+      { a: 1, b: 9, s: "(" },
+      { a: 2, b: 2, s: "ok" },
+    ];
+
+    // Unbalanced parens must report syntax error
+    for (const invalidExpr of [
+      "$[?(@.a == 1]",
+      "$[?@.a == 1)]",
+      "$[?((@.a == 1)]",
+      "$[?(@.a == 1))]",
+      "$[?)(]",
+      "$[?(@.a == 1) && (@.b == 2]",
+    ]) {
+      const res = evaluateJsonPath(items, invalidExpr);
+      expect(res.active).toBe(true);
+      expect(res.found).toBe(false);
+      expect(res.error).toBe("JSONPath 语法无效");
+    }
+
+    // Valid nested balanced parens still pass
+    const nested = evaluateJsonPath(items, "$[?((@.a == 1) && (@.b == 2))]");
+    expect(nested.error).toBeUndefined();
+    expect(nested.found).toBe(true);
+    expect(nested.value).toEqual([{ a: 1, b: 2, s: ")" }]);
+
+    // Parens inside quoted string literals and regex literals still pass
+    const quotedDouble = evaluateJsonPath(items, '$[?(@.s == ")")]');
+    expect(quotedDouble.error).toBeUndefined();
+    expect(quotedDouble.found).toBe(true);
+    expect(quotedDouble.value).toEqual([{ a: 1, b: 2, s: ")" }]);
+
+    const quotedSingle = evaluateJsonPath(items, "$[?(@.s == '(')]");
+    expect(quotedSingle.error).toBeUndefined();
+    expect(quotedSingle.found).toBe(true);
+    expect(quotedSingle.value).toEqual([{ a: 1, b: 9, s: "(" }]);
+
+    const regexParen = evaluateJsonPath(items, "$[?(@.s =~ /\\(/)]");
+    expect(regexParen.error).toBeUndefined();
+    expect(regexParen.found).toBe(true);
+    expect(regexParen.value).toEqual([{ a: 1, b: 9, s: "(" }]);
   });
 });

@@ -2,6 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import {
+  relativePath,
+  relativePosixPath,
+  resolveWorkspaceAssetPath,
+  resolveWorkspaceLink,
+} from "./paths";
+import {
+  findAllMatchesInText,
+  replaceAllInRange,
+  replaceSingleOccurrence,
+} from "./search";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, "../..");
@@ -11,6 +22,7 @@ const WORKSPACE_RS_PATH = path.join(REPO_ROOT, "src-tauri/src/workspace.rs");
 const TAURI_CONF_PATH = path.join(REPO_ROOT, "src-tauri/tauri.conf.json");
 const DESKTOP_TS_PATH = path.join(SRC_DIR, "lib/desktop.ts");
 const DOCS_YML_PATH = path.join(REPO_ROOT, ".github/workflows/docs.yml");
+const TEST_YML_PATH = path.join(REPO_ROOT, ".github/workflows/test.yml");
 
 function walkSourceFiles(dir: string, exts: string[]): string[] {
   const results: string[] = [];
@@ -398,5 +410,136 @@ describe("Frontend <-> Rust / Tauri / CI cross-layer contracts", () => {
         `${srcRel} is imported by docs-site and must be listed in .github/workflows/docs.yml paths`,
       ).toBe(true);
     }
+  });
+
+  it("installs standalone docs-site dependencies before running docs:build in test.yml", () => {
+    const testYml = fs.readFileSync(TEST_YML_PATH, "utf8");
+    const docsInstallIdx = testYml.indexOf("npm --prefix docs-site ci");
+    const docsBuildIdx = testYml.indexOf("npm run docs:build");
+    expect(docsInstallIdx).toBeGreaterThan(-1);
+    expect(docsBuildIdx).toBeGreaterThan(docsInstallIdx);
+  });
+});
+
+describe("Search range boundary & bounded single-replace regressions", () => {
+  it("blocks zero-length regex+wholeWord matches at rangeTo when followed by a word character", () => {
+    const opts = { regex: true, wholeWord: true };
+    const found = findAllMatchesInText(" foo", "x*", opts, 2000, { from: 0, to: 1 });
+    expect(found.matches.map((m) => m.start)).toEqual([0]);
+
+    const replaced = replaceAllInRange(" foo", 0, 1, "x*", "!", opts);
+    expect(replaced.count).toBe(1);
+    expect(replaced.content).toBe("! foo");
+
+    // Non-ASCII & astral word characters at rangeTo are also protected
+    const cjkReplaced = replaceAllInRange(" 中文", 0, 1, "x*", "!", opts);
+    expect(cjkReplaced.content).toBe("! 中文");
+    const astralReplaced = replaceAllInRange(" 𠀀", 0, 1, "x*", "!", opts);
+    expect(astralReplaced.content).toBe("! 𠀀");
+
+    // Non-word character at rangeTo still allows zero-length match at rangeTo
+    const nonWord = findAllMatchesInText("  ", "x*", opts, 2000, { from: 0, to: 1 });
+    expect(nonWord.matches.map((m) => m.start)).toEqual([0, 1]);
+  });
+
+  it("expands capture groups in replaceSingleOccurrence when selection regex uses lookahead ending at rangeTo", () => {
+    const content = "foo barbaz";
+    const query = "(foo)(?= bar\\b)";
+    const opts = { regex: true };
+    const { matches } = findAllMatchesInText(content, query, opts, 2000, { from: 0, to: 7 });
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({ start: 0, end: 3, text: "foo" });
+
+    const single = replaceSingleOccurrence(content, query, matches[0], "[$1]", opts, 7);
+    const bulk = replaceAllInRange(content, 0, 7, query, "[$1]", opts);
+    expect(single).toBe("[foo] barbaz");
+    expect(bulk.content).toBe("[foo] barbaz");
+
+    // Capture group inside lookahead respects bounded rangeTo instead of over-capturing past selection
+    const boundedContent = "foo123bar";
+    const boundedQuery = "(foo)(?=(123\\w*))";
+    const boundedFound = findAllMatchesInText(boundedContent, boundedQuery, opts, 2000, {
+      from: 0,
+      to: 6,
+    });
+    expect(boundedFound.matches).toHaveLength(1);
+    expect(
+      replaceSingleOccurrence(
+        boundedContent,
+        boundedQuery,
+        boundedFound.matches[0],
+        "[$1:$2]",
+        opts,
+        6,
+      ),
+    ).toBe("[foo:123]123bar");
+
+    // Backward compatibility when callers omit rangeTo
+    const plainMatches = findAllMatchesInText("foo bar", "(foo)", opts).matches;
+    expect(replaceSingleOccurrence("foo bar", "(foo)", plainMatches[0], "[$1]", opts)).toBe(
+      "[foo] bar",
+    );
+  });
+});
+
+describe("Path normalization, Unicode relativePath, and UNC safety regressions", () => {
+  it("computes relativePath safely across Unicode case-expanding segments and POSIX root vs UNC paths", () => {
+    expect(relativePath("/Users/İdocs", "/Users/i\u0307docs/sub/notes.md")).toBe("sub/notes.md");
+    expect(relativePath("/Users/i\u0307docs", "/Users/İdocs/sub/notes.md")).toBe("sub/notes.md");
+    expect(relativePath("D:\\İdocs", "D:\\İdocs\\notes.md")).toBe("notes.md");
+
+    // POSIX root "/" must never strip a leading slash from UNC paths
+    expect(relativePath("/", "//server/share/a.md")).toBe("//server/share/a.md");
+    expect(relativePath("/", "\\\\server\\share\\a.md")).toBe("\\\\server\\share\\a.md");
+    expect(relativePath("/", "\\\\?\\UNC\\server\\share\\a.md")).toBe(
+      "\\\\?\\UNC\\server\\share\\a.md",
+    );
+    expect(relativePath("/", "/Users/alice/a.md")).toBe("Users/alice/a.md");
+  });
+
+  it("locks server and share segments when resolving .. on extended UNC paths", () => {
+    expect(
+      resolveWorkspaceLink(
+        "\\\\?\\UNC\\server\\share\\docs\\a.md",
+        "../../../../other/file.md",
+      ),
+    ).toBe("\\\\?\\UNC\\server\\share\\other\\file.md");
+    expect(
+      resolveWorkspaceLink(
+        "\\\\?\\unc\\server\\share\\docs\\a.md",
+        "../../../../other/file.md",
+      ),
+    ).toBe("\\\\?\\unc\\server\\share\\other\\file.md");
+    expect(
+      resolveWorkspaceLink(
+        "\\\\?\\UNC\\server\\share\\docs\\a.md",
+        "\\\\?\\UNC\\server\\share\\docs\\..\\..\\..\\..\\other\\file.md",
+      ),
+    ).toBe("\\\\?\\UNC\\server\\share\\other\\file.md");
+    expect(
+      resolveWorkspaceAssetPath(
+        "\\\\?\\UNC\\server\\share\\docs",
+        "\\\\?\\UNC\\server\\share\\docs\\a.md",
+        "../../../../other/img.png",
+      ),
+    ).toBeNull();
+  });
+
+  it("returns absolute POSIX paths from relativePosixPath across distinct UNC servers or shares", () => {
+    expect(relativePosixPath("\\\\srvA\\s1\\a.md", "\\\\srvB\\s2\\b.md")).toBe("//srvB/s2/b.md");
+    expect(relativePosixPath("\\\\srvA\\s1\\a.md", "\\\\srvA\\s2\\b.md")).toBe("//srvA/s2/b.md");
+    expect(
+      relativePosixPath("\\\\?\\UNC\\srvA\\s1\\a.md", "\\\\?\\UNC\\srvA\\s2\\b.md"),
+    ).toBe("//srvA/s2/b.md");
+    expect(relativePosixPath("\\\\srvA\\s1\\a.md", "D:\\docs\\b.md")).toBe("D:/docs/b.md");
+    expect(relativePosixPath("D:\\docs\\a.md", "\\\\srvA\\s1\\b.md")).toBe("//srvA/s1/b.md");
+
+    // Same server + same share still forms a proper relative path
+    expect(relativePosixPath("\\\\srvA\\s1\\docs\\a.md", "\\\\srvA\\s1\\assets\\img.png")).toBe(
+      "../assets/img.png",
+    );
+    expect(relativePosixPath("\\\\SRVA\\S1\\a.md", "\\\\srva\\s1\\sub\\b.md")).toBe(
+      "./sub/b.md",
+    );
   });
 });

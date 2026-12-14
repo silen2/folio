@@ -1462,9 +1462,10 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     let esc = escaped;
     while (endScan < rawJson.length) {
       const c = rawJson[endScan];
+      if (c === "\n" || c === "\r") break;
       if (esc) esc = false;
       else if (c === "\\") esc = true;
-      else if (c === '"' || c === "\n" || c === "\r") break;
+      else if (c === '"') break;
       endScan += 1;
     }
     tokenTo = endScan;

@@ -8,10 +8,21 @@ import {
   initSandboxWorkspace,
   isSandboxFileModified,
   isVirtualSandboxPath,
+  sandboxCreateEntry,
   sandboxReadFile,
+  sandboxRenameEntry,
   sandboxScanWorkspace,
   sandboxWriteFile,
 } from "./sampleSandbox";
+import {
+  DEMO_WORKSPACE_ROOT,
+  demoCreateEntry,
+  demoDeleteEntry,
+  demoReadFile,
+  demoRenameEntry,
+  demoScanWorkspace,
+  demoWriteFile,
+} from "./demoWorkspace";
 import { parseCsvTable } from "./csv";
 import { detectGodotLocalizationCsv } from "./csvWorkbench";
 import { analyzeLogLines, parseKeyValueConfig } from "./plainTextAnalysis";
@@ -103,5 +114,92 @@ describe("Virtual Sample Sandbox (4-language showcase)", () => {
     initSandboxWorkspace("en-US", { forceReset: true });
     expect(isSandboxFileModified(mdPath)).toBe(false);
     expect(sandboxReadFile(mdPath)).toContain("Welcome to Folio Showcase");
+  });
+
+  it("hardens sandbox root rename, file-as-parent creation, and Unicode case-expanding folder renames", () => {
+    initSandboxWorkspace("en-US", { forceReset: true });
+
+    // 1. Reject renaming the workspace root itself or paths outside the sandbox
+    expect(() => sandboxRenameEntry(SANDBOX_WORKSPACE_ROOT, "Hijacked")).toThrow();
+    expect(() => sandboxRenameEntry(`${SANDBOX_WORKSPACE_ROOT}/`, "Hijacked")).toThrow();
+    expect(() => sandboxRenameEntry(SANDBOX_WORKSPACE_ROOT.toLowerCase(), "Hijacked")).toThrow();
+    expect(() => sandboxRenameEntry("Other-Workspace/a.md", "b.md")).toThrow();
+    expect(sandboxReadFile(SANDBOX_SAMPLE_PATHS.md)).toContain("Welcome to Folio Showcase");
+
+    // 2. Reject creating a file or folder whose parent/ancestor is an existing regular file
+    expect(() => sandboxCreateEntry(`${SANDBOX_SAMPLE_PATHS.md}/child.md`, false)).toThrow();
+    expect(() => sandboxCreateEntry(`${SANDBOX_SAMPLE_PATHS.md}/sub`, true)).toThrow();
+    expect(() => sandboxCreateEntry(`${SANDBOX_SAMPLE_PATHS.md}/sub/deep.md`, false)).toThrow();
+    expect(() =>
+      sandboxCreateEntry(`${SANDBOX_WORKSPACE_ROOT}/WELCOME.MD/case-child.md`, false),
+    ).toThrow();
+
+    // 3. Unicode case-expanding directory name (`İ` -> `i\u0307`) scans & renames without slicing mid-segment
+    const unicodeDir = `${SANDBOX_WORKSPACE_ROOT}/İdocs`;
+    const unicodeSub = `${unicodeDir}/sub`;
+    const unicodeFile = `${unicodeSub}/notes.md`;
+    sandboxCreateEntry(unicodeDir, true);
+    sandboxCreateEntry(unicodeSub, true);
+    sandboxCreateEntry(unicodeFile, false);
+    sandboxWriteFile(unicodeFile, "# Turkish dotted I");
+
+    const treeBefore = sandboxScanWorkspace(ALL_FILE_KINDS);
+    const dirNode = treeBefore.find((n) => n.name === "İdocs");
+    expect(dirNode?.is_dir).toBe(true);
+    const subNode = dirNode?.children?.find((n) => n.name === "sub");
+    expect(subNode?.is_dir).toBe(true);
+    expect(subNode?.children?.map((n) => n.name)).toEqual(["notes.md"]);
+
+    // Rename using decomposed lowercase alias (`i\u0307docs`) to verify segment-safe rewriting
+    const renamedDir = sandboxRenameEntry(`${SANDBOX_WORKSPACE_ROOT}/i\u0307docs`, "renamed-docs");
+    expect(renamedDir).toBe(`${SANDBOX_WORKSPACE_ROOT}/renamed-docs`);
+    expect(sandboxReadFile(`${SANDBOX_WORKSPACE_ROOT}/renamed-docs/sub/notes.md`)).toBe(
+      "# Turkish dotted I",
+    );
+    const treeAfter = sandboxScanWorkspace(ALL_FILE_KINDS);
+    const movedNode = treeAfter.find((n) => n.name === "renamed-docs");
+    expect(movedNode?.children?.[0]?.name).toBe("sub");
+    expect(movedNode?.children?.[0]?.children?.[0]?.name).toBe("notes.md");
+
+    // Restore clean sandbox state
+    initSandboxWorkspace("en-US", { forceReset: true });
+  });
+
+  it("hardens demo workspace scan for Unicode case-expanding dirs, root rename, and file-as-parent creation", () => {
+    const unicodeDir = `${DEMO_WORKSPACE_ROOT}\\İdocs`;
+    const unicodeSub = `${unicodeDir}\\sub`;
+    const unicodeFile = `${unicodeDir}\\note.md`;
+    const unicodeNestedFile = `${unicodeSub}\\guide.md`;
+    try {
+      // 1. Reject renaming demo workspace root (must not wipe existing files)
+      expect(() => demoRenameEntry(DEMO_WORKSPACE_ROOT, "Wiped")).toThrow();
+      expect(() => demoRenameEntry(`${DEMO_WORKSPACE_ROOT}\\`, "Wiped")).toThrow();
+      expect(() => demoRenameEntry(DEMO_WORKSPACE_ROOT.toLowerCase(), "Wiped")).toThrow();
+      expect(demoReadFile(`${DEMO_WORKSPACE_ROOT}\\README.md`)).toContain("Folio");
+
+      // 2. Reject creating files or folders under an existing regular file
+      expect(() => demoCreateEntry(`${DEMO_WORKSPACE_ROOT}\\README.md\\child.md`, false)).toThrow();
+      expect(() => demoCreateEntry(`${DEMO_WORKSPACE_ROOT}\\README.md\\sub`, true)).toThrow();
+      expect(() =>
+        demoCreateEntry(`${DEMO_WORKSPACE_ROOT}\\readme.md\\deep\\child.md`, false),
+      ).toThrow();
+
+      // 3. demoScanWorkspace preserves full child names under `İdocs` (`İ`.toLowerCase().length === 2)
+      demoCreateEntry(unicodeDir, true);
+      demoCreateEntry(unicodeSub, true);
+      demoCreateEntry(unicodeFile, false);
+      demoCreateEntry(unicodeNestedFile, false);
+      demoWriteFile(unicodeFile, "# Hello");
+      demoWriteFile(unicodeNestedFile, "# Nested");
+
+      const tree = demoScanWorkspace(ALL_FILE_KINDS);
+      const idocsNode = tree.find((n) => n.name === "İdocs");
+      expect(idocsNode?.is_dir).toBe(true);
+      expect(idocsNode?.children?.map((n) => n.name)).toEqual(["sub", "note.md"]);
+      const subNode = idocsNode?.children?.find((n) => n.name === "sub");
+      expect(subNode?.children?.map((n) => n.name)).toEqual(["guide.md"]);
+    } finally {
+      demoDeleteEntry(unicodeDir);
+    }
   });
 });

@@ -18,6 +18,10 @@ const toggleBookmarkEffect = StateEffect.define<{ pos: number }>({
 
 const clearBookmarksEffect = StateEffect.define<null>();
 
+const setBookmarksEffect = StateEffect.define<number[]>();
+
+export type WholeDocBookmarkStrategy = "preserve" | "clear" | number[];
+
 class BookmarkMarker extends GutterMarker {
   toDOM(): HTMLElement {
     const dot = document.createElement("span");
@@ -39,6 +43,20 @@ export const bookmarkStateField = StateField.define<RangeSet<GutterMarker>>({
     for (const effect of tr.effects) {
       if (effect.is(clearBookmarksEffect)) {
         next = RangeSet.empty;
+      } else if (effect.is(setBookmarksEffect)) {
+        const builder = new RangeSetBuilder<GutterMarker>();
+        const uniqueSorted = Array.from(
+          new Set(
+            effect.value.filter(
+              (n) => Number.isInteger(n) && n >= 1 && n <= tr.state.doc.lines,
+            ),
+          ),
+        ).sort((a, b) => a - b);
+        for (const lineNum of uniqueSorted) {
+          const line = tr.state.doc.line(lineNum);
+          builder.add(line.from, line.from, bookmarkMarker);
+        }
+        next = builder.finish();
       } else if (effect.is(toggleBookmarkEffect)) {
         const line = tr.state.doc.lineAt(Math.min(effect.value.pos, tr.state.doc.length));
         let exists = false;
@@ -85,6 +103,48 @@ export function clearAllBookmarks(view: EditorView): boolean {
     effects: clearBookmarksEffect.of(null),
   });
   return true;
+}
+
+export function setBookmarkedLines(view: EditorView, lineNumbers: number[]): boolean {
+  view.dispatch({
+    effects:
+      lineNumbers.length > 0
+        ? setBookmarksEffect.of(lineNumbers)
+        : clearBookmarksEffect.of(null),
+  });
+  return true;
+}
+
+/**
+ * Dispatch a full-document text replacement atomically with an explicit bookmark policy:
+ * - `"preserve"`: restores existing 1-based bookmarked line numbers when line count is unchanged
+ *   (e.g. Trim, Add Prefix/Suffix, Case transforms), or clears if line count changed unexpectedly;
+ * - `"clear"`: clears bookmarks cleanly in the same transaction so deleted/reordered Line 1
+ *   never leaves a ghost bookmark on an unrelated Line 1;
+ * - `number[]`: restores an explicit list of 1-based line numbers on the post-change document.
+ */
+export function dispatchWholeDocWithBookmarks(
+  view: EditorView,
+  nextLfText: string,
+  strategy: WholeDocBookmarkStrategy = "clear",
+): void {
+  let targetLines: number[] = [];
+  if (Array.isArray(strategy)) {
+    targetLines = strategy;
+  } else if (strategy === "preserve") {
+    const prevLines = view.state.doc.lines;
+    const nextLineCount = nextLfText.split("\n").length;
+    if (nextLineCount === prevLines) {
+      targetLines = getBookmarkedLineNumbers(view);
+    }
+  }
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: nextLfText },
+    effects:
+      targetLines.length > 0
+        ? setBookmarksEffect.of(targetLines)
+        : clearBookmarksEffect.of(null),
+  });
 }
 
 export function getBookmarkedLineNumbers(view: EditorView): number[] {

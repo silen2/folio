@@ -319,9 +319,14 @@ fn glob_to_regex(pattern: &str, anchored: bool) -> Option<Regex> {
                         out.push('^');
                         out.push('/');
                     }
+                    #[derive(Clone, Copy, PartialEq, Eq)]
+                    enum ClassState {
+                        None,
+                        Literal(char),
+                        InRange,
+                    }
                     let mut k = content_start;
-                    let mut prev_char: Option<char> = None;
-                    let mut prev_was_range_end = false;
+                    let mut state = ClassState::None;
                     while k < end {
                         if chars[k] == '\\' && k + 1 < end {
                             let escaped = chars[k + 1];
@@ -329,8 +334,11 @@ fn glob_to_regex(pattern: &str, anchored: bool) -> Option<Regex> {
                                 out.push('\\');
                             }
                             out.push(escaped);
-                            prev_char = Some(escaped);
-                            prev_was_range_end = false;
+                            state = if state == ClassState::InRange || escaped == '-' {
+                                ClassState::None
+                            } else {
+                                ClassState::Literal(escaped)
+                            };
                             k += 2;
                         } else {
                             let ch = chars[k];
@@ -344,20 +352,18 @@ fn glob_to_regex(pattern: &str, anchored: bool) -> Option<Regex> {
                                 } else {
                                     None
                                 };
-                                let valid_range = !prev_was_range_end
-                                    && prev_char.is_some()
-                                    && next_char.is_some()
-                                    && next_char != Some('-')
-                                    && prev_char.unwrap() <= next_char.unwrap();
+                                let valid_range = matches!(
+                                    state,
+                                    ClassState::Literal(start)
+                                        if next_char.is_some_and(|next| next != '-' && start <= next)
+                                );
                                 if !valid_range {
                                     out.push('\\');
                                     out.push('-');
-                                    prev_char = Some('-');
-                                    prev_was_range_end = false;
+                                    state = ClassState::None;
                                 } else {
                                     out.push('-');
-                                    prev_char = None;
-                                    prev_was_range_end = true;
+                                    state = ClassState::InRange;
                                 }
                                 k += 1;
                                 continue;
@@ -368,8 +374,11 @@ fn glob_to_regex(pattern: &str, anchored: bool) -> Option<Regex> {
                                 out.push('\\');
                             }
                             out.push(ch);
-                            prev_char = Some(ch);
-                            prev_was_range_end = false;
+                            state = if state == ClassState::InRange {
+                                ClassState::None
+                            } else {
+                                ClassState::Literal(ch)
+                            };
                             k += 1;
                         }
                     }
@@ -534,6 +543,62 @@ mod tests {
         // Valid character range `[a-c]` still works
         assert!(stack.is_gitignored(&root.join("b.txt"), false));
         assert!(!stack.is_gitignored(&root.join("d.txt"), false));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn bracket_double_dash_and_post_range_dash_do_not_form_bogus_ranges() {
+        let root = temp_workspace("bracket-double-dash");
+        fs::write(
+            root.join(".gitignore"),
+            "[a--b].md\n[--b].txt\n[a-z-0].log\n[a-c-z].ini\n[0-9-a].cfg\n",
+        )
+        .expect("gi");
+        let stack = IgnoreStack::for_root(&root);
+
+        // `[a--b].md` must only match `a`, `-`, `b` (never ASCII range `'-'..='b'`)
+        assert!(stack.is_gitignored(&root.join("a.md"), false));
+        assert!(stack.is_gitignored(&root.join("-.md"), false));
+        assert!(stack.is_gitignored(&root.join("b.md"), false));
+        assert!(!stack.is_gitignored(&root.join("0.md"), false));
+        assert!(!stack.is_gitignored(&root.join("5.md"), false));
+        assert!(!stack.is_gitignored(&root.join("M.md"), false));
+        assert!(!stack.is_gitignored(&root.join("_.md"), false));
+
+        // `[--b].txt` must only match `-` and `b`
+        assert!(stack.is_gitignored(&root.join("-.txt"), false));
+        assert!(stack.is_gitignored(&root.join("b.txt"), false));
+        assert!(!stack.is_gitignored(&root.join("0.txt"), false));
+        assert!(!stack.is_gitignored(&root.join("M.txt"), false));
+        assert!(!stack.is_gitignored(&root.join("_.txt"), false));
+
+        // `[a-z-0].log` matches `a..=z`, literal `-`, and `0` (not `5` or `_`)
+        assert!(stack.is_gitignored(&root.join("a.log"), false));
+        assert!(stack.is_gitignored(&root.join("m.log"), false));
+        assert!(stack.is_gitignored(&root.join("z.log"), false));
+        assert!(stack.is_gitignored(&root.join("-.log"), false));
+        assert!(stack.is_gitignored(&root.join("0.log"), false));
+        assert!(!stack.is_gitignored(&root.join("5.log"), false));
+        assert!(!stack.is_gitignored(&root.join("_.log"), false));
+
+        // `[a-c-z].ini` matches `a..=c`, literal `-`, and `z` (not `d`..`y`!)
+        assert!(stack.is_gitignored(&root.join("a.ini"), false));
+        assert!(stack.is_gitignored(&root.join("b.ini"), false));
+        assert!(stack.is_gitignored(&root.join("c.ini"), false));
+        assert!(stack.is_gitignored(&root.join("-.ini"), false));
+        assert!(stack.is_gitignored(&root.join("z.ini"), false));
+        assert!(!stack.is_gitignored(&root.join("d.ini"), false));
+        assert!(!stack.is_gitignored(&root.join("m.ini"), false));
+
+        // `[0-9-a].cfg` matches `0..=9`, literal `-`, and `a` (not `=` or `m`)
+        assert!(stack.is_gitignored(&root.join("0.cfg"), false));
+        assert!(stack.is_gitignored(&root.join("5.cfg"), false));
+        assert!(stack.is_gitignored(&root.join("9.cfg"), false));
+        assert!(stack.is_gitignored(&root.join("-.cfg"), false));
+        assert!(stack.is_gitignored(&root.join("a.cfg"), false));
+        assert!(!stack.is_gitignored(&root.join("=.cfg"), false));
+        assert!(!stack.is_gitignored(&root.join("m.cfg"), false));
+
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

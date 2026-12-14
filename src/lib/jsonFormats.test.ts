@@ -7,6 +7,7 @@ import {
   stripJsoncCommentsAndTrailingCommas,
 } from "./jsonFormats";
 import { jsonToQueryString, jsonToYaml, queryStringToJson, yamlToJson } from "./jsonConversions";
+import { stringifyJsonLossless } from "./jsonShared";
 import { moveArrayItemInJson } from "./jsonTools";
 
 describe("JSONL / NDJSON / JSONC formats & full JSONPath query engine", () => {
@@ -130,5 +131,20 @@ describe("JSONL / NDJSON / JSONC formats & full JSONPath query engine", () => {
 
     const moved = moveArrayItemInJson(config, ["nodes"], 1, 0) as typeof config;
     expect(moved.nodes.map((n) => n.id)).toEqual(["N2", "N1"]);
+  });
+
+  it("quotes YAML 1.2 octal strings on jsonToYaml roundtrip and preserves >53-bit 0o octals via BigInt sentinel", () => {
+    const permObj = { mode: "0o755", upper: "0O644" };
+    const yaml = jsonToYaml(permObj);
+    expect(yaml).toContain('mode: "0o755"');
+    expect(yaml).toContain('upper: "0O644"');
+    expect(yamlToJson(yaml)).toEqual(permObj);
+
+    // Unquoted YAML 1.2 octal still parses as integer, and >53-bit octals keep lossless precision
+    expect(yamlToJson("mode: 0o755")).toEqual({ mode: 493 });
+    const parsedBigOctal = yamlToJson("max_i64: 0o777777777777777777777\nbeyond_safe: 0o400000000000000000");
+    expect(stringifyJsonLossless(parsedBigOctal)).toBe(
+      '{"max_i64":9223372036854775807,"beyond_safe":9007199254740992}',
+    );
   });
 });

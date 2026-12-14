@@ -9,7 +9,7 @@ import {
 } from "./jsonShared";
 
 const YAML_SPECIAL_SCALAR =
-  /^(?:true|false|yes|no|on|off|null|~|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+)$/i;
+  /^(?:true|false|yes|no|on|off|null|~|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+|0o[0-7_]+)$/i;
 
 function formatYamlString(str: string, indent: number): string {
   if (str.length === 0) return '""';
@@ -236,6 +236,11 @@ function parseYamlScalar(raw: string): unknown {
   if (/^0o[0-7]+$/.test(cleaned)) {
     const num = Number.parseInt(cleaned.slice(2), 8);
     if (Number.isSafeInteger(num)) return num;
+    try {
+      return wrapRawBigIntSentinel(BigInt(cleaned).toString());
+    } catch {
+      return cleaned;
+    }
   }
   if (/^[+-]?(?:(?:0|[1-9]\d*)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(cleaned)) {
     const normalizedInt = cleaned.startsWith("+") ? cleaned.slice(1) : cleaned;

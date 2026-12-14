@@ -109,6 +109,7 @@ import {
   resolveWorkspaceAssetPath,
 } from "../../lib/paths";
 import {
+  collectDefinedMarkdownRefLabels,
   createSlugAllocator,
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
@@ -195,7 +196,7 @@ function createRehypeSourceLines(lineOffset: number) {
 
 type GithubAlertKind = "note" | "tip" | "important" | "warning" | "caution";
 
-const GITHUB_ALERT_PATTERN = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\r?\n|[ \t]+|$)/i;
+const GITHUB_ALERT_PATTERN = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]([ \t]*\r?\n|[ \t]+|$)/i;
 
 const GITHUB_ALERT_META: Record<
   GithubAlertKind,
@@ -208,7 +209,7 @@ const GITHUB_ALERT_META: Record<
   caution: { label: "注意", Icon: ShieldAlert },
 };
 
-function rehypeGithubAlerts() {
+export function rehypeGithubAlerts() {
   return (tree: HastNode) => {
     const visit = (node: HastNode) => {
       if (!node.children || node.children.length === 0) return;
@@ -229,23 +230,33 @@ function rehypeGithubAlerts() {
           if (firstChild && firstChild.type === "text" && typeof firstChild.value === "string") {
             const match = GITHUB_ALERT_PATTERN.exec(firstChild.value);
             if (match) {
-              const kind = match[1].toLowerCase() as GithubAlertKind;
-              const remainder = firstChild.value.slice(match[0].length);
-              if (remainder.length > 0) {
-                firstChild.value = remainder;
-              } else {
-                pChildren.shift();
-                if (pChildren[0]?.type === "element" && pChildren[0].tagName === "br") {
+              const separator = match[2];
+              const nextSibling = pChildren[1];
+              const followedByBr =
+                nextSibling?.type === "element" && nextSibling.tagName === "br";
+              // Reject when `[!NOTE]` matched `$` (no newline/whitespace) while immediately
+              // followed on the same line by another inline element (`> [!NOTE]**bold**`, `> [!NOTE][link](url)`).
+              const validEnding =
+                separator.length > 0 || pChildren.length === 1 || followedByBr;
+              if (validEnding) {
+                const kind = match[1].toLowerCase() as GithubAlertKind;
+                const remainder = firstChild.value.slice(match[0].length);
+                if (remainder.length > 0) {
+                  firstChild.value = remainder;
+                } else {
                   pChildren.shift();
+                  if (pChildren[0]?.type === "element" && pChildren[0].tagName === "br") {
+                    pChildren.shift();
+                  }
                 }
+                if (pChildren.length === 0) {
+                  node.children.splice(firstMeaningfulIdx, 1);
+                }
+                node.properties = {
+                  ...(node.properties ?? {}),
+                  "data-alert": kind,
+                };
               }
-              if (pChildren.length === 0) {
-                node.children.splice(firstMeaningfulIdx, 1);
-              }
-              node.properties = {
-                ...(node.properties ?? {}),
-                "data-alert": kind,
-              };
             }
           }
         }
@@ -428,12 +439,17 @@ export interface OutlineHeading {
 }
 
 export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
+  const lines = markdown.split(/\r?\n/);
+  const { labels: definedRefLabels } = collectDefinedMarkdownRefLabels(
+    lines,
+    findFrontmatterEndLine(lines),
+  );
   return extractMarkdownHeadingsCore(markdown)
     .filter((h) => h.level <= 3)
     .map((h, idx) => ({
       index: idx,
       level: h.level as 1 | 2 | 3,
-      text: stripMarkdownHeadingInline(h.text),
+      text: stripMarkdownHeadingInline(h.text, definedRefLabels),
       line: h.line,
       slug: h.slug,
     }));
@@ -1932,9 +1948,18 @@ export function MarkdownEditor({
             const options: Completion[] = [];
 
             if (query.startsWith("#")) {
-              const headings = extractMdHeadingsWithSlug(context.state.doc.toString());
+              const docText = context.state.doc.toString();
+              const docLines = docText.split(/\r?\n/);
+              const { labels: definedRefLabels } = collectDefinedMarkdownRefLabels(
+                docLines,
+                findFrontmatterEndLine(docLines),
+              );
+              const headings = extractMdHeadingsWithSlug(docText);
               for (const h of headings) {
-                const cleanHeading = stripMarkdownHeadingInline(h.text).replace(/[[\]]/g, "");
+                const cleanHeading = stripMarkdownHeadingInline(h.text, definedRefLabels).replace(
+                  /[[\]]/g,
+                  "",
+                );
                 if (!cleanHeading) continue;
                 options.push({
                   label: `#${cleanHeading}`,

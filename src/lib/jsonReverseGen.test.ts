@@ -88,4 +88,36 @@ describe("JSON reverse generators (Schema, GDScript, TypeScript, SQL DDL) & remo
       fetchSpy.mockRestore();
     }
   });
+
+  it("emits arbitrary-precision SQL types (NUMERIC / DECIMAL) for scientific-notation integers overflowing signed 64-bit BIGINT", () => {
+    const sample = [
+      {
+        pos_huge: 1e20,
+        very_huge: 1e30,
+        neg_huge: -1e20,
+        edge_overflow: 9.223372036854776e18,
+        ten_e19: 1e19,
+        min_i64: -(2 ** 63),
+        safe_big: 1e15,
+        small_int: 42,
+      },
+    ];
+
+    const pg = generateSqlDdlFromJson(sample, { tableName: "big_metrics", dialect: "postgres" });
+    expect(pg).toContain('"pos_huge" NUMERIC NOT NULL');
+    expect(pg).toContain('"very_huge" NUMERIC NOT NULL');
+    expect(pg).toContain('"neg_huge" NUMERIC NOT NULL');
+    expect(pg).toContain('"edge_overflow" NUMERIC NOT NULL');
+    expect(pg).toContain('"ten_e19" NUMERIC NOT NULL');
+    expect(pg).toContain('"min_i64" BIGINT NOT NULL');
+    expect(pg).toContain('"safe_big" BIGINT NOT NULL');
+    expect(pg).toContain('"small_int" INT NOT NULL');
+
+    const mysql = generateSqlDdlFromJson(sample, { tableName: "big_metrics", dialect: "mysql" });
+    expect(mysql).toContain("`pos_huge` DECIMAL(38, 0) NOT NULL");
+    expect(mysql).toContain("`edge_overflow` DECIMAL(38, 0) NOT NULL");
+    expect(mysql).toContain("`min_i64` BIGINT NOT NULL");
+    expect(mysql).toContain("`safe_big` BIGINT NOT NULL");
+    expect(mysql).toContain("`small_int` INT NOT NULL");
+  });
 });

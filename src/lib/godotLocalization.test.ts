@@ -154,4 +154,117 @@ describe("JSON Module 3: Godot localization CSV, BBCode & dialogue graph", () =>
     expect(step.choices[0].labelResolved).toBe("出发！");
     expect(step.choices[0].nextId).toBe("accept");
   });
+
+  it("ignores structural chapter wrappers (dialogue/lines arrays & dict-mode branches) and nested choice/branch option IDs", () => {
+    // (a) Array chapter/scene wrappers using `dialogue` and `lines`
+    const chapterDialogue = {
+      chapters: [
+        {
+          id: "ch1",
+          title: "Chapter 1",
+          dialogue: [
+            { id: "n1", speaker: "Hero", text: "Hello", next: "n2" },
+            { id: "n2", speaker: "NPC", text: "Hi there", next: "end" },
+          ],
+        },
+      ],
+    };
+    const chGraph = buildDialogueNodeGraph(chapterDialogue);
+    expect([...chGraph.nodesById.keys()]).toEqual(["n1", "n2"]);
+    expect(chGraph.nodesById.has("ch1")).toBe(false);
+    expect(chGraph.startNodeId).toBe("n1");
+    expect(chGraph.orphanNodeIds.size).toBe(0);
+    expect(chGraph.deadLinks).toEqual([]);
+
+    const sceneLines = {
+      scenes: [
+        {
+          id: "scene_1",
+          lines: [
+            { id: "l1", text: "First line", next: "l2" },
+            { id: "l2", text: "Second line", next: "end" },
+          ],
+        },
+      ],
+    };
+    const linesGraph = buildDialogueNodeGraph(sceneLines);
+    expect([...linesGraph.nodesById.keys()]).toEqual(["l1", "l2"]);
+    expect(linesGraph.nodesById.has("scene_1")).toBe(false);
+    expect(linesGraph.startNodeId).toBe("l1");
+    expect(linesGraph.orphanNodeIds.size).toBe(0);
+
+    // (b) Dict-mode structural chapter wrappers: { ch1: { branches: [...] }, ch2: { branches: [...] } }
+    const dictChapters = {
+      ch1: {
+        branches: [
+          { id: "n1", text: "Chapter 1 start", next: "n2" },
+          { id: "n2", text: "Chapter 1 end", next: "n3" },
+        ],
+      },
+      ch2: {
+        branches: [
+          { id: "n3", text: "Chapter 2 start", next: "end" },
+        ],
+      },
+    };
+    const dictChGraph = buildDialogueNodeGraph(dictChapters);
+    expect([...dictChGraph.nodesById.keys()]).toEqual(["n1", "n2", "n3"]);
+    expect(dictChGraph.nodesById.has("ch1")).toBe(false);
+    expect(dictChGraph.nodesById.has("ch2")).toBe(false);
+    expect(dictChGraph.startNodeId).toBe("n1");
+    expect(dictChGraph.orphanNodeIds.size).toBe(0);
+    expect(dictChGraph.deadLinks).toEqual([]);
+
+    // (c) Nested `branches` and `choices` option objects with own `id` inside leaf dialogue nodes
+    const nestedOptionsArray = {
+      nodes: [
+        {
+          id: "n1",
+          speaker: "Guard",
+          text: "Who goes there?",
+          branches: [
+            { id: "opt_1", text: "Friend", next: "n2" },
+            { id: "opt_2", text: "Foe", next: "n3" },
+          ],
+        },
+        {
+          id: "n2",
+          speaker: "Guard",
+          text: "Pass.",
+          choices: [{ id: "opt_3", text: "Thanks", next: "end" }],
+        },
+        { id: "n3", speaker: "Guard", text: "Halt!", next: "end" },
+      ],
+    };
+    const optArrGraph = buildDialogueNodeGraph(nestedOptionsArray);
+    expect([...optArrGraph.nodesById.keys()]).toEqual(["n1", "n2", "n3"]);
+    expect(optArrGraph.nodesById.has("opt_1")).toBe(false);
+    expect(optArrGraph.nodesById.has("opt_2")).toBe(false);
+    expect(optArrGraph.nodesById.has("opt_3")).toBe(false);
+    expect(optArrGraph.startNodeId).toBe("n1");
+    expect(optArrGraph.orphanNodeIds.size).toBe(0);
+    expect(optArrGraph.deadLinks).toEqual([]);
+    expect(optArrGraph.refsByFieldPath.get("$.nodes[0].branches[0].next")?.valid).toBe(true);
+    expect(optArrGraph.refsByFieldPath.get("$.nodes[0].branches[1].next")?.valid).toBe(true);
+
+    // Dict-mode leaf nodes with nested `branches` option objects
+    const nestedOptionsDict = {
+      nodes: {
+        n1: {
+          speaker: "Guard",
+          text: "Who goes there?",
+          branches: [
+            { id: "opt_1", text: "Friend", next: "n2" },
+            { id: "opt_2", text: "Foe", next: "n3" },
+          ],
+        },
+        n2: { speaker: "Guard", text: "Pass." },
+        n3: { speaker: "Guard", text: "Halt!" },
+      },
+    };
+    const optDictGraph = buildDialogueNodeGraph(nestedOptionsDict);
+    expect([...optDictGraph.nodesById.keys()]).toEqual(["n1", "n2", "n3"]);
+    expect(optDictGraph.orphanNodeIds.size).toBe(0);
+    expect(optDictGraph.deadLinks).toEqual([]);
+  });
 });

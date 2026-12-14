@@ -126,9 +126,13 @@ const JAVA_RESERVED_TYPE_NAMES = new Set([
   "Object", "String", "Integer", "Long", "Double", "Float", "Boolean",
   "Byte", "Short", "Character", "Void", "Number", "Class", "Enum", "Record",
   "Math", "System", "Throwable", "Exception", "Error", "Override",
-  "List", "Map", "Set", "Collection", "BigDecimal",
+  "List", "Map", "Set", "Collection", "BigDecimal", "BigInteger",
   "Data", "JSONField", "JsonProperty",
 ]);
+
+// Exact IEEE-754 float64 power of two: signed 64-bit integers span [-2^63, 2^63 - 1].
+// Any finite integer JS number >= 2^63 or < -2^63 overflows signed 64-bit Long.
+const SIGNED_INT64_BOUND = 2 ** 63;
 
 export function generateJavaFromJson(jsonText: string, options: JavaGenOptions): string {
   const parsed: unknown = parseJsonLossless(jsonText);
@@ -168,21 +172,24 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
         }
         return "Double";
       }
-      if (nonNull.some((v) => isRawBigIntSentinel(v))) {
-        const overflowsSigned64 = nonNull.some((v) => {
-          const raw = unwrapRawBigIntSentinel(v);
-          if (raw === null) return false;
+      const overflowsSigned64 = nonNull.some((v) => {
+        const raw = unwrapRawBigIntSentinel(v);
+        if (raw !== null) {
           try {
             const bi = BigInt(raw);
             return bi < -9223372036854775808n || bi > 9223372036854775807n;
           } catch {
             return true;
           }
-        });
-        if (overflowsSigned64) {
-          imports.add("java.math.BigInteger");
-          return "BigInteger";
         }
+        const n = v as number;
+        return n >= SIGNED_INT64_BOUND || n < -SIGNED_INT64_BOUND;
+      });
+      if (overflowsSigned64) {
+        imports.add("java.math.BigInteger");
+        return "BigInteger";
+      }
+      if (nonNull.some((v) => isRawBigIntSentinel(v))) {
         return "Long";
       }
       const nums = nonNull as number[];

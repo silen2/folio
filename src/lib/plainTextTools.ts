@@ -228,7 +228,8 @@ export function splitTextBySeparator(text: string, rawSeparator: string): string
   if (!sep) return text;
   if (sep.includes("\n")) {
     const normalized = text.replace(/\r\n/g, "\n");
-    const parts = normalized.split(sep);
+    const normSep = sep.replace(/\r\n/g, "\n");
+    const parts = normalized.split(normSep);
     if (parts.length <= 1) return text;
     return parts.join("\n").replace(/\n/g, eol);
   }

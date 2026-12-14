@@ -143,9 +143,11 @@ function parseSharedStrings(xml: string): string[] {
 
 type ExcelTemporalKind = "date" | "time" | "duration";
 
-function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null {
-  // Inspect only the primary (first) `;`-delimited format section outside quotes
-  let primarySection = rawCode;
+const EXCEL_CONDITIONAL_BRACKET_RE = /\[(?:<=|>=|<>|=|<|>)[^\]]*\]/;
+
+function splitExcelFormatSections(rawCode: string): string[] {
+  const sections: string[] = [];
+  let start = 0;
   let inQuotes = false;
   let esc = false;
   for (let i = 0; i < rawCode.length; i += 1) {
@@ -163,22 +165,57 @@ function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null 
       continue;
     }
     if (ch === ";" && !inQuotes) {
-      primarySection = rawCode.slice(0, i);
-      break;
+      sections.push(rawCode.slice(start, i));
+      start = i + 1;
     }
   }
-  // Replace quoted literals with a space so adjacent tokens (e.g. `mm"分"ss"秒"`) don't glue together
-  const withoutQuoted = primarySection.replace(/"[^"]*"/g, " ");
+  sections.push(rawCode.slice(start));
+  return sections;
+}
+
+/**
+ * Strip backslash-escaped single literal chars (`\.`) and unescaped `"..."` quoted string
+ * literals from an Excel number format section, replacing each removed literal with a space
+ * so adjacent tokens (e.g. `mm"分"ss"秒"`, `\"yyyy-mm-dd\"`) stay cleanly separated.
+ */
+function stripExcelQuotedAndEscaped(section: string): string {
+  let out = "";
+  let inQuotes = false;
+  for (let i = 0; i < section.length; i += 1) {
+    const ch = section[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        inQuotes = false;
+        out += " ";
+      }
+      continue;
+    }
+    if (ch === "\\") {
+      if (i + 1 < section.length) {
+        i += 1;
+      }
+      out += " ";
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function classifyExcelTemporalSection(withoutQuoted: string): ExcelTemporalKind | null {
   if (/\[(?:h+|m+|s+)\]/i.test(withoutQuoted)) {
     return "duration";
   }
-  // Strip [Color]/[Locale] brackets, backslash-escaped literals,
+  // Strip [Color]/[Locale]/[Condition] brackets,
   // Excel width-padding/repeat tokens (_x / *x like `#,##0_s` or `0.00_m`),
   // fractional-second placeholders (e.g. `s.0`, `ss.000`),
   // and non-temporal General/Standard keywords (e.g. `Standard` contains `d`).
   const stripped = withoutQuoted
     .replace(/\[[^\]]*\]/g, " ")
-    .replace(/\\./g, " ")
     .replace(/[_*]./g, " ")
     .toLowerCase()
     .replace(/\b(?:general|standard)\b/g, " ");
@@ -197,6 +234,40 @@ function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null 
   }
   if (/\bm+\b/.test(withoutFracSec) && !/[0#]/.test(withoutFracSec)) {
     return "date";
+  }
+  return null;
+}
+
+function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null {
+  const sections = splitExcelFormatSections(rawCode);
+  if (sections.length === 0) return null;
+
+  const firstWithoutQuoted = stripExcelQuotedAndEscaped(sections[0]);
+  const firstKind = classifyExcelTemporalSection(firstWithoutQuoted);
+  if (firstKind) return firstKind;
+
+  // If section 1 is a conditional zero/negative suppression guard (e.g. `[=0]"";yyyy-mm-dd`,
+  // `[<=0]"N/A";yyyy/mm/dd`) containing a conditional bracket and NO numeric digit placeholders
+  // (`0`, `#`, `?`) or text `@`, fall through to inspect subsequent non-text value sections (2..3).
+  if (!EXCEL_CONDITIONAL_BRACKET_RE.test(firstWithoutQuoted)) {
+    return null;
+  }
+  const firstBare = firstWithoutQuoted.replace(/\[[^\]]*\]/g, " ").replace(/[_*]./g, " ");
+  if (/[0#?@]/.test(firstBare)) {
+    return null;
+  }
+
+  const maxSections = Math.min(sections.length, 3);
+  for (let i = 1; i < maxSections; i += 1) {
+    const secWithoutQuoted = stripExcelQuotedAndEscaped(sections[i]);
+    // Skip text sections containing unquoted `@`
+    if (secWithoutQuoted.includes("@")) continue;
+    const kind = classifyExcelTemporalSection(secWithoutQuoted);
+    if (kind) return kind;
+    const secBare = secWithoutQuoted.replace(/\[[^\]]*\]/g, " ").replace(/[_*]./g, " ");
+    if (/[0#?]/.test(secBare)) {
+      return null;
+    }
   }
   return null;
 }

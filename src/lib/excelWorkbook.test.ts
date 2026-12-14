@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { unzipSync, strFromU8 } from "fflate";
+import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import {
   buildXlsxBase64,
   buildXlsxBase64FromCsvTable,
@@ -85,5 +85,72 @@ describe("Excel .xlsx multi-sheet OOXML codec & Godot CSV reverse ref scanner", 
     expect(refs.get("DLG_INTRO_01")?.[0].nodeId).toBe("node_start");
     expect(refs.get("DLG_CHOICE_YES")).toHaveLength(1);
     expect(refs.has("DLG_UNUSED_99")).toBe(false);
+  });
+
+  it("classifies conditional zero/negative-date suppression formats and backslash-escaped quote formats cleanly (P1-13)", () => {
+    const escapeXmlAttr = (s: string) =>
+      s
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+    const buildStyledXlsx = (formatCode: string, serialValue: number): string => {
+      const archive = zipSync({
+        "xl/workbook.xml": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ` +
+            `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+            `<sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+        ),
+        "xl/_rels/workbook.xml.rels": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+            `<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+        ),
+        "xl/styles.xml": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+            `<numFmts count="1"><numFmt numFmtId="164" formatCode="${escapeXmlAttr(formatCode)}"/></numFmts>` +
+            `<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs>` +
+            `</styleSheet>`,
+        ),
+        "xl/worksheets/sheet1.xml": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+            `<sheetData><row r="1"><c r="A1" s="1"><v>${serialValue}</v></c></row></sheetData>` +
+            `</worksheet>`,
+        ),
+      });
+      let bin = "";
+      for (let i = 0; i < archive.length; i += 1) bin += String.fromCharCode(archive[i]);
+      return btoa(bin);
+    };
+
+    const parseSingleCell = (formatCode: string, serialValue: number) =>
+      parseXlsxBase64(buildStyledXlsx(formatCode, serialValue)).sheets[0].csv.trim();
+
+    // (a) Conditional zero/negative-date suppression formats fall through section 1 to temporal section
+    // Excel serial 45658 = 2025-01-01 (1900 date system)
+    expect(parseSingleCell('[=0]"";yyyy-mm-dd', 45658)).toBe("2025-01-01");
+    expect(parseSingleCell('[=0]"-";yyyy-mm-dd', 45658)).toBe("2025-01-01");
+    expect(parseSingleCell('[<=0]"N/A";yyyy/mm/dd', 45658)).toBe("2025-01-01");
+    expect(parseSingleCell('[<0]"";[=0]"-";hh:mm:ss;@', 0.5)).toBe("12:00:00");
+    expect(parseSingleCell('[=0]"";[h]:mm:ss', 1.5)).toBe("36:00:00");
+
+    // Non-temporal numeric formats & 4th/text sections MUST remain raw numbers (not mangled into dates)
+    expect(parseSingleCell('0.00;"N/A"', 45658)).toBe("45658");
+    expect(parseSingleCell('#,##0;"-";"0";"yyyy-mm-dd @"', 45658)).toBe("45658");
+    expect(parseSingleCell("[>0]0.00;yyyy-mm-dd", 45658)).toBe("45658");
+    expect(parseSingleCell('[=0]"";0.00;yyyy-mm-dd', 45658)).toBe("45658");
+    expect(parseSingleCell('[=0]"";;;yyyy-mm-dd', 45658)).toBe("45658");
+    expect(parseSingleCell('[=0]"";@"yyyy"', 45658)).toBe("45658");
+
+    // (b) Backslash-escaped literal quotes `\"` around temporal tokens are not eaten as quoted strings
+    expect(parseSingleCell('\\"yyyy-mm-dd\\"', 45658)).toBe("2025-01-01");
+    expect(parseSingleCell('\\"hh:mm:ss\\"', 0.5)).toBe("12:00:00");
+    expect(parseSingleCell('\\"[h]:mm\\"', 1.5)).toBe("36:00:00");
+    // Unescaped quoted literal `"yyyy-mm-dd"` is still text, NOT temporal
+    expect(parseSingleCell('"yyyy-mm-dd"', 45658)).toBe("45658");
   });
 });

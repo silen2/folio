@@ -152,6 +152,50 @@ function splitTopLevelLogical(expr: string, op: "&&" | "||"): string[] {
   return parts;
 }
 
+function hasBalancedFilterParens(expr: string): boolean {
+  let depth = 0;
+  let quote: string | null = null;
+  let inRegex = false;
+  let inRegexClass = false;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (inRegex) {
+      if (ch === "\\" && i + 1 < expr.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === "[") inRegexClass = true;
+      else if (ch === "]" && inRegexClass) inRegexClass = false;
+      else if (ch === "/" && !inRegexClass) inRegex = false;
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\" && i + 1 < expr.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "/" && /=~\s*$/.test(expr.slice(0, i))) {
+      inRegex = true;
+      inRegexClass = false;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      depth -= 1;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0 && quote === null && !inRegex;
+}
+
 function stripOuterParens(expr: string): string {
   let s = expr.trim();
   while (s.startsWith("(") && s.endsWith(")")) {
@@ -549,7 +593,9 @@ function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
         continue;
       }
       if (inner.startsWith("?")) {
-        const filterBody = stripOuterParens(inner.slice(1).trim());
+        const rawFilter = inner.slice(1).trim();
+        if (!hasBalancedFilterParens(rawFilter)) return null;
+        const filterBody = stripOuterParens(rawFilter);
         if (!filterBody) return null;
         segments.push({ kind: "filter", expr: filterBody });
         continue;

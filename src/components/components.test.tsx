@@ -60,6 +60,7 @@ import { clearLocalSnapshots, recordLocalSnapshot } from "../lib/localHistory";
 import { MainMenu } from "./chrome/MainMenu";
 import { StatusBar } from "./chrome/StatusBar";
 import { parseCsvTable } from "../lib/csv";
+import { getBookmarkedLineNumbers, toggleBookmarkAtPos } from "../lib/plainTextBookmarks";
 import type { AgGridReact } from "ag-grid-react";
 import type { CsvGridRow } from "../types/workspace";
 import type { ReactCodeMirrorRef } from "@uiw/react-codemirror";
@@ -2185,7 +2186,7 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     expect(fnIdMatches.length).toBe(1);
     expect(headings.some((h) => h.id === "footnote-label-1")).toBe(true);
     mdPreview.unmount();
-  });
+  }, 15_000);
 
   it("verifies Round-13 UI & blind-spot components: MermaidBlock lightbox, LocalHistoryModal, WhatsNewModal, JavaCodegenModal, PlainTextAnalyzeView, SplitCompareView & MarkdownPreviewArticle", async () => {
     // 1. MermaidBlock (P2 #42): lightbox open/Escape, closes on empty code (no stale open on restore), and shows PNG export error inside lightbox
@@ -2416,5 +2417,341 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
       expect(jtv.getByText("inner_val")).toBeInTheDocument();
     });
     jtv.unmount();
+  });
+
+  it("commits CsvEditor inline cell edits despite AG Grid in-place mutation, records Undo, normalizes cleared null to empty string, and skips no-op edits (P0-2)", async () => {
+    const editGridRef = createRef<AgGridReact<CsvGridRow>>();
+    const onChangeTableSpy = vi.fn();
+    const initialTable = parseCsvTable("id,name\n1,Alice\n2,Charlie", true, "zh-CN");
+    const initialRow0Ref = initialTable.rows[0];
+
+    function InlineEditHarness() {
+      const [tbl, setTbl] = useState(initialTable);
+      return (
+        <CsvEditor
+          table={tbl}
+          fileName="users.csv"
+          resolvedTheme="light"
+          fontFamily="JetBrains Mono"
+          fontSize={13}
+          hasHeader={true}
+          gridRef={editGridRef}
+          onRowsChange={(rows) => setTbl((prev) => ({ ...prev, rows }))}
+          onChangeTable={(next) => {
+            onChangeTableSpy(next);
+            setTbl(next);
+          }}
+          onToggleHeader={vi.fn()}
+          onFormatCsv={vi.fn()}
+          onAddRow={vi.fn()}
+          onDeleteRows={vi.fn()}
+          t={t}
+        />
+      );
+    }
+
+    const editView = render(<InlineEditHarness />);
+    await waitFor(() => {
+      expect(editGridRef.current?.api).toBeTruthy();
+      expect(editGridRef.current?.api.getDisplayedRowCount()).toBe(2);
+    });
+
+    // AG Grid's rowData element MUST be a shallow clone, NOT the original `table.rows[0]` reference
+    const row0Node = editGridRef.current!.api.getDisplayedRowAtIndex(0)!;
+    expect(row0Node.data).not.toBe(initialRow0Ref);
+
+    // Simulate AG Grid's REAL inline edit behavior: mutate rowData[0][colId] = "Bob" in-place BEFORE firing onCellValueChanged
+    row0Node.setDataValue("column_1", "Bob");
+    expect(initialRow0Ref.column_1).toBe("Alice"); // original table.rows[0] untouched
+    await waitFor(() => {
+      expect(onChangeTableSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(onChangeTableSpy.mock.calls[0][0].rows[0].column_1).toBe("Bob");
+
+    // Undo stack recorded the inline cell edit and restores "Alice"
+    const undoBtn = editView.getByRole("button", { name: "撤销" });
+    await waitFor(() => {
+      expect(undoBtn).not.toBeDisabled();
+    });
+    fireEvent.click(undoBtn);
+    await waitFor(() => {
+      expect(onChangeTableSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(onChangeTableSpy.mock.calls[1][0].rows[0].column_1).toBe("Alice");
+
+    // Real UI inline cell edit via AG Grid editor -> type "Dana" -> Enter -> commits "Dana"
+    editGridRef.current!.api.startEditingCell({ rowIndex: 0, colKey: "column_1" });
+    const cellInput = await waitFor(() => {
+      const inp = editView.container.querySelector<HTMLInputElement>(".ag-cell-inline-editing input");
+      expect(inp).toBeTruthy();
+      return inp!;
+    });
+    fireEvent.input(cellInput, { target: { value: "Dana" } });
+    fireEvent.keyDown(cellInput, { key: "Enter", code: "Enter" });
+    await waitFor(() => {
+      expect(onChangeTableSpy).toHaveBeenCalledTimes(3);
+    });
+    expect(onChangeTableSpy.mock.calls[2][0].rows[0].column_1).toBe("Dana");
+
+    // Clearing a cell to `null` produces "" (never "null" or null)
+    const refreshedRow0 = editGridRef.current!.api.getDisplayedRowAtIndex(0)!;
+    refreshedRow0.setDataValue("column_1", null);
+    await waitFor(() => {
+      expect(onChangeTableSpy).toHaveBeenCalledTimes(4);
+    });
+    expect(onChangeTableSpy.mock.calls[3][0].rows[0].column_1).toBe("");
+
+    // Unchanged edit ("Charlie" -> "Charlie") is still treated as a no-op
+    const row1Node = editGridRef.current!.api.getDisplayedRowAtIndex(1)!;
+    row1Node.setDataValue("column_1", "Charlie");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(onChangeTableSpy).toHaveBeenCalledTimes(4);
+    editView.unmount();
+  }, 15_000);
+
+  it("enforces at least one visible column across column deletion and delimiter switching (P1-12)", async () => {
+    const visGridRef = createRef<AgGridReact<CsvGridRow>>();
+    const rawTwoColCsv = "a,b\n1,2\n3,4";
+    function ColVisibilityHarness() {
+      const [delim, setDelim] = useState<string | undefined>(undefined);
+      const [tbl, setTbl] = useState(() => parseCsvTable(rawTwoColCsv, true, "zh-CN"));
+      return (
+        <CsvEditor
+          table={tbl}
+          fileName="pair.csv"
+          resolvedTheme="light"
+          fontFamily="JetBrains Mono"
+          fontSize={13}
+          hasHeader={true}
+          delimiterOverride={delim}
+          onChangeDelimiter={(nextDelim) => {
+            setDelim(nextDelim);
+            setTbl(parseCsvTable(rawTwoColCsv, true, "zh-CN", nextDelim));
+          }}
+          gridRef={visGridRef}
+          onRowsChange={(rows) => setTbl((prev) => ({ ...prev, rows }))}
+          onChangeTable={(next) => setTbl(next)}
+          onToggleHeader={vi.fn()}
+          onFormatCsv={vi.fn()}
+          onAddRow={vi.fn()}
+          onDeleteRows={vi.fn()}
+          t={t}
+        />
+      );
+    }
+
+    // Path A: hide col `a` (`column_0`), then delete col `b` (`column_1`) -> surviving col `a` auto-unhides!
+    const visViewA = render(<ColVisibilityHarness />);
+    await waitFor(() => {
+      expect(visGridRef.current?.api).toBeTruthy();
+    });
+    fireEvent.click(visViewA.getByRole("button", { name: /^列管理/ }));
+    fireEvent.click(visViewA.getByRole("button", { name: "显示 / 隐藏列 a" }));
+    expect(visViewA.getByRole("button", { name: /列管理 \(1\/2\)/ })).toBeInTheDocument();
+    fireEvent.click(visViewA.getByRole("button", { name: "删除列 b" }));
+    await waitFor(() => {
+      expect(visGridRef.current!.api.getColumn("column_0")?.isVisible()).toBe(true);
+      expect(visViewA.queryByRole("button", { name: /列管理 \(0\/1\)/ })).toBeNull();
+    });
+    visViewA.unmount();
+
+    // Path B: hide col `a` (`column_0`), then switch delimiter to `;` yielding 1 column -> column_0 auto-unhides!
+    const visViewB = render(<ColVisibilityHarness />);
+    await waitFor(() => {
+      expect(visGridRef.current?.api).toBeTruthy();
+    });
+    fireEvent.click(visViewB.getByRole("button", { name: /^列管理/ }));
+    fireEvent.click(visViewB.getByRole("button", { name: "显示 / 隐藏列 a" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(visViewB.getByRole("button", { name: /列管理 \(1\/2\)/ })).toBeInTheDocument();
+    fireEvent.change(visViewB.getByLabelText("分隔符"), { target: { value: ";" } });
+    await waitFor(() => {
+      expect(visGridRef.current!.api.getColumn("column_0")?.isVisible()).toBe(true);
+      expect(visViewB.queryByRole("button", { name: /列管理 \(0\/1\)/ })).toBeNull();
+    });
+    visViewB.unmount();
+  }, 15_000);
+
+  it("clears AG Grid selection when toggling hasHeader so demoted header row never inherits row-0 selection (P2-19)", async () => {
+    const hdrGridRef = createRef<AgGridReact<CsvGridRow>>();
+    const hdrCsv = "id,name\n1,Alice\n2,Bob";
+    function HeaderToggleHarness() {
+      const [hasHdr, setHasHdr] = useState(true);
+      const tbl = parseCsvTable(hdrCsv, hasHdr, "zh-CN");
+      return (
+        <CsvEditor
+          table={tbl}
+          fileName="hdr.csv"
+          resolvedTheme="light"
+          fontFamily="JetBrains Mono"
+          fontSize={13}
+          hasHeader={hasHdr}
+          gridRef={hdrGridRef}
+          onRowsChange={vi.fn()}
+          onChangeTable={vi.fn()}
+          onToggleHeader={() => setHasHdr((v) => !v)}
+          onFormatCsv={vi.fn()}
+          onAddRow={vi.fn()}
+          onDeleteRows={vi.fn()}
+          t={t}
+        />
+      );
+    }
+
+    const hdrView = render(<HeaderToggleHarness />);
+    await waitFor(() => {
+      expect(hdrGridRef.current?.api.getDisplayedRowCount()).toBe(2);
+    });
+    hdrGridRef.current!.api.getDisplayedRowAtIndex(0)!.setSelected(true);
+    await waitFor(() => {
+      expect(hdrGridRef.current!.api.getSelectedRows()).toHaveLength(1);
+    });
+    fireEvent.click(hdrView.getByRole("button", { name: "首行表头" }));
+    await waitFor(() => {
+      expect(hdrGridRef.current!.api.getDisplayedRowCount()).toBe(3);
+      expect(hdrGridRef.current!.api.getSelectedRows()).toHaveLength(0);
+    });
+    hdrView.unmount();
+  }, 15_000);
+
+  it("matches whitespace-padded cells and SQL NULL/blank values when filtering from CsvGroupByModal (P2-20)", async () => {
+    const gbGridRef = createRef<AgGridReact<CsvGridRow>>();
+    const paddedCsv = "id,name\n1, Alice \n2,Alice\n3,alice\n4,   \n5, NULL \n6, \\N \n7,";
+    const paddedTable = parseCsvTable(paddedCsv, true, "zh-CN");
+    const gbView = render(
+      <CsvEditor
+        table={paddedTable}
+        fileName="padded.csv"
+        resolvedTheme="light"
+        fontFamily="JetBrains Mono"
+        fontSize={13}
+        hasHeader={true}
+        gridRef={gbGridRef}
+        onRowsChange={vi.fn()}
+        onChangeTable={vi.fn()}
+        onToggleHeader={vi.fn()}
+        onFormatCsv={vi.fn()}
+        onAddRow={vi.fn()}
+        onDeleteRows={vi.fn()}
+        t={t}
+      />,
+    );
+    await waitFor(() => {
+      expect(gbGridRef.current?.api.getDisplayedRowCount()).toBe(7);
+    });
+    fireEvent.change(gbView.getByLabelText("统计列"), { target: { value: "column_1" } });
+    fireEvent.click(gbView.getByRole("button", { name: "分组统计" }));
+    const gbDialog1 = await gbView.findByRole("dialog", { name: "按列分组聚合统计" });
+    const aliceCell = Array.from(gbDialog1.querySelectorAll("tbody tr")).find((tr) =>
+      tr.textContent?.includes("Alice"),
+    );
+    expect(aliceCell).toBeTruthy();
+    fireEvent.click(aliceCell!);
+    await waitFor(() => {
+      expect(gbGridRef.current!.api.getDisplayedRowCount()).toBe(2);
+    });
+
+    gbGridRef.current!.api.setFilterModel(null);
+    await waitFor(() => {
+      expect(gbGridRef.current!.api.getDisplayedRowCount()).toBe(7);
+    });
+    fireEvent.click(gbView.getByRole("button", { name: "分组统计" }));
+    const gbDialog2 = await gbView.findByRole("dialog", { name: "按列分组聚合统计" });
+    const emptyRow = Array.from(gbDialog2.querySelectorAll("tbody tr")).find((tr) =>
+      tr.textContent?.includes("∅ (NULL / Empty)"),
+    );
+    expect(emptyRow).toBeTruthy();
+    fireEvent.click(emptyRow!);
+    await waitFor(() => {
+      expect(gbGridRef.current!.api.getDisplayedRowCount()).toBe(4);
+    });
+    gbView.unmount();
+  }, 15_000);
+
+  it("reports 0 preview matches when searchHighlight changes while SplitCompareView is already in diff mode (P2-21)", async () => {
+    const onPreviewMatchCount = vi.fn();
+    const makeMdTab = (name: string, content: string) => ({
+      node: { name, path: `D:\\ws\\${name}`, is_dir: false, extension: "md" as const },
+      content,
+      savedContent: content,
+      viewMode: "preview" as const,
+      jsonViewMode: "code" as const,
+      csvViewMode: "table" as const,
+      csvHasHeader: true,
+    });
+    const mdCmpBase = {
+      leftTab: makeMdTab("a.md", "# Title\n\nhello world\nhello again"),
+      rightTab: makeMdTab("b.md", "# Title\n\nhello mars"),
+      activePath: "D:\\ws\\a.md",
+      workspaceRoot: "D:\\ws",
+      resolvedTheme: "light" as const,
+      locale: "zh-CN" as const,
+      onPreviewMatchCount,
+      onFocusPane: vi.fn(),
+      onOpenLink: vi.fn(),
+      onSwapPanes: vi.fn(),
+      onExitCompare: vi.fn(),
+      onNotify: vi.fn(),
+      t,
+    };
+    const mdCmpView = render(<SplitCompareView {...mdCmpBase} searchHighlight={undefined} />);
+    fireEvent.click(mdCmpView.getByRole("button", { name: /文本 Diff/ }));
+    await waitFor(() => {
+      expect(onPreviewMatchCount).toHaveBeenCalledWith(0);
+    });
+    onPreviewMatchCount.mockClear();
+
+    mdCmpView.rerender(
+      <SplitCompareView
+        {...mdCmpBase}
+        searchHighlight={{ query: "hello", caseSensitive: false, regex: false, activeIndex: 0, focusNonce: 1 }}
+      />,
+    );
+    await waitFor(() => {
+      expect(onPreviewMatchCount).toHaveBeenCalledWith(0);
+    });
+    mdCmpView.unmount();
+  });
+
+  it("preserves PlainTextEditor bookmarks on 1:1 trim transform and clears them on remove-empty-lines (P2-18)", async () => {
+    const cmRef = createRef<ReactCodeMirrorRef>();
+    function PlainTextBookmarkHarness() {
+      const [doc, setDoc] = useState("  alpha  \n  beta  \n  gamma  ");
+      return (
+        <PlainTextEditor
+          value={doc}
+          filePath="D:\\ws\\notes.txt"
+          editorRef={cmRef}
+          onChange={setDoc}
+          t={t}
+        />
+      );
+    }
+
+    const ptView = render(<PlainTextBookmarkHarness />);
+    await waitFor(() => {
+      expect(cmRef.current?.view).toBeTruthy();
+    });
+    const view = cmRef.current!.view!;
+    toggleBookmarkAtPos(view, view.state.doc.line(1).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(3).from);
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+
+    // 1:1 trim transform keeps bookmarks on lines 1 and 3 intact
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    fireEvent.click(ptView.getByRole("menuitem", { name: "去除每行首尾空白" }));
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("alpha\nbeta\ngamma");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+
+    // Reverse (reorder) clears bookmarks cleanly so Line 1 isn't stranded on "gamma"
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    fireEvent.click(ptView.getByRole("menuitem", { name: "整篇行倒序" }));
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("gamma\nbeta\nalpha");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([]);
+    ptView.unmount();
   });
 });

@@ -391,8 +391,9 @@ function parseConfigValue(raw: string): string {
       }
     }
     if (closeIdx > 0) {
-      const rest = trimmed.slice(closeIdx + 1).trim();
-      if (!rest || rest.startsWith("#") || rest.startsWith(";")) {
+      const trailing = trimmed.slice(closeIdx + 1);
+      // Only treat `#` or `;` after a closing quote as an inline comment when preceded by whitespace
+      if (trailing.length === 0 || /^\s+[#;]/.test(trailing)) {
         return trimmed.slice(1, closeIdx);
       }
     }

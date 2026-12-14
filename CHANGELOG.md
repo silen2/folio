@@ -2,6 +2,35 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.13.8 (2026-12-14)
+
+### 🐛 Bug 修复
+- **紧急稳定性热修（P0 崩溃 / 数据丢失 / 主线程卡死）与 CI 链路修复**：
+  - 修复 Rust `strip_verbatim_prefix` 对中文/非 ASCII 顶层路径执行 `&str` 字节索引切片导致的 UTF-8 字符边界 panic（如 `\\?\D:\文档\notes.md`、`D:\文档\notes.md`），改为安全字节切片比较，彻底消除桌面监听线程与工作区命令崩溃。
+  - 修复 `CsvEditor` 将原始 `table.rows` 行引用直接传给 AG Grid 导致内联双击编辑原地修改后被 `isNoOp` 误判跳过、所有 CSV/TSV/XLSX 表格内联修改静默丢失的回归问题（改用浅拷贝行快照、显式规范清空 `null -> ""` 并保留非空 `cellPatches` 变更），同时补齐模拟 AG Grid 原地修改语义的组件回归测试。
+  - 消除 Markdown 链接标题正则（`markdownCore.ts`、`markdownKnowledge.ts`、`pangu.ts` 共 4 处）因否定字符类遗漏 `\\` 引发的指数级 Fibonacci ReDoS（45 个反斜杠可冻结主线程 2 分钟以上），并补齐 64 个连续反斜杠线性耗时断言。
+  - 修复 GitHub Actions `Test Folio` 两条 CI 失败：在 `frontend` 任务运行 `npm run docs:build` 前补齐 `npm --prefix docs-site ci`；将 `src-tauri/src/workspace.rs` 的 `cleaned.chunks_exact(4)` 升级为 `cleaned.as_chunks::<4>().0` 以通过 Rust 1.100.0 Clippy `-D warnings`。
+- **Rust 工作区安全、路径规范化、搜索与沙盒**：
+  - 修复 `delete_workspace_entry` / `rename_workspace_entry` 在目录符号链接或 Windows 联接点带尾随分隔符或 `/.` 时绕过软链拒绝校验的问题；为 `copy_image_to_workspace_assets_in_workspace` 补齐 `valid_entry_name` 校验以阻断 NTFS ADS 与 DOS 保留名；修复 Rust `.gitignore` 字符类 `--` 及区间后 `-`（如 `[a--b].md`、`[a-z-0]`）误生成 ASCII 范围的匹配缺陷。
+  - 修复选区查找/替换在 `rangeTo` 处零长度正则缺少右侧整词边界检查，以及选区边界前瞻正则替换（`replaceSingleOccurrence`）传入 `rangeTo` 正确展开 `$1` 捕获组；统一 `relativePath`、`resolvePathFromBase`、`relativePosixPath` 对扩展 UNC（`\\?\UNC\server\share`）、跨 UNC 共享与 `İ` 变长大小写的处理；加固沙盒/演示工作区拒绝重命名根目录与在普通文件下创建子项。
+- **文件监听状态机、更新器资源安全与全应用交互**：
+  - 修复干净标签页被外部删除并点「保留内容」后磁盘重建新内容时 `isTabDirty` 误翻为 `false`、禁用保存且下次聚焦静默覆盖用户内容的回归问题；修复 `dismissedExternalChange` 命中后直接跳过导致陈旧外部修改横幅或红色「已删除」横幅永久卡死的问题（文本与 `.xlsx` 双分支同步修复）。
+  - 修复 `useUpdater` 超时/取消/卸载后延迟返回的 Tauri `Update` 句柄未关闭泄漏、`statusRef` 滞后与静默检查竞态卡死在 `"checking"` 及安装中重入校验缺失。
+  - 修复 `Ctrl+B` 与弹窗/查找快捷键未关闭右键菜单及 `ImageLightbox`（`z-index`）遮挡 `ConfirmDialog`/`ErrorDialog` 的层级倒置问题；修复全局快捷键缺少 IME 组合态守卫、替换框选区覆盖查找词、Markdown 分屏预览多行选区错锁左侧 CodeMirror 选区；修复 JSON 树/表视图触发替换自动切回源码视图、关闭查找与表结构变更时残留 `.csv-search-hit` 高亮，以及标签栏切换/切源码/开启对比前统一刷新未提交的 CSV 单元格草稿。
+- **JSON / YAML / Schema / 代码生成 / Godot 本地化**：
+  - 修复 Godot 对话图谱遗漏 `dialogue`/`lines` 容器键、章节包装字典误判为节点字典及叶节点内部 `branches` 选项误注册为孤立对话节点的问题。
+  - 修复 Java 保留类型名遗漏 `"BigInteger"` 冲突，以及科学计数法超 64 位整数（`1e20`、`1e30`）在 Java/SQL 生成中误降级为 `Long`/`BIGINT` 的问题；修复 YAML 1.2 八进制字符串（`0o755`）往返被篡改为数字及超 53 位八进制缺少 BigInt 精度保护；隔离 `jsonTable` 中的 `"__proto__"` 列防止原型 setter 吞噬编辑；修复 JSON Schema 行尾孤立 `\` 吞换行与 JSONPath 过滤表达式不平衡括号漏检。
+- **CSV / Excel (.xlsx) / 纯文本 / 双栏对比**：
+  - 修复 `CsvEditor` 隐藏列后删除可见列或切换分隔符导致 100% 列被隐藏（白屏、导出空串、粘贴丢失）的问题，强制保持至少 1 列可见；切换「首行表头」时清空 AG Grid 行勾选，防止原表头行继承选中态；为 CSV 文本筛选增加去首尾空白 `filterValueGetter`，使分组统计点击含空格或空白/NULL 单元格精准匹配。
+  - 修复 `classifyExcelTemporalFormat` 在条件零值日期格式（如 `[=0]"";yyyy-mm-dd`、`[<=0]"N/A";yyyy/mm/dd`）与反斜杠转义引号（`\"yyyy-mm-dd\"`）下退化为原始序列号的问题。
+  - 修复纯文本 `parseConfigValue` 对紧贴闭合引号的 `;`/`#`（如 `PATH="C:\App";C:\Tools`）误截断、`splitTextBySeparator` 含 `\r\n` 分隔符拆分失效、整篇行操作误清第 2..N 行书签却残留第 1 行错误书签，以及 Markdown 双栏对比已处于 Diff 模式时再按 `Ctrl+F` 显示虚假 `1 / N` 计数的问题。
+- **Markdown CommonMark 解析、表格、盘古之白与任务列表**：
+  - 修复 `stripMarkdownHeadingInline` 保留自动链接、剥除内联 HTML 注释与空标签链接 `[](url)`，并同步大纲/WikiLink `#` 补全的 `definedRefLabels` 与快捷引用标题解析；禁止紧跟 `---`/`===` 的 GFM 表格与 HTML 块误提为 Setext 标题。
+  - 修复 `updateFenceState` 引用嵌套列表围栏、`> 100. > ```js` 过早关闭与 4 空格嵌套列表行内围栏缩进；实现 CommonMark §2.2 引用块前导 Tab 虚拟空格展开；禁止引用段落后接 `[bar]: ./x.md` 误判为链接定义（§4.7）；修复 `advanceIndentedCodeState` 与宽嵌套列表间隙 5 处块级状态误判，以及内联 HTML 注释 6 处联动缺陷（引用定义标题含 `"<!--"`、引用块多行注释、`\<!--`/公式内注释、未闭合 `<!--`、`<!-->` 短注释与 `[[TOC]]` 保护）。
+  - 修复换行拆分任务项的缩进/引用层级/缩进代码校验与外层列表含 `>` 嵌套任务切换、任务复选框内按 `Enter` 错拆、盘古之白中文 URL（`PANGU_BARE_URL_STOP`）与双反斜杠公式（`\\$...$`）、`preprocessWikiLinks` 跳过原始 HTML 属性与自动链接、嵌套列表懒续行表格误格式化，以及 `> [!NOTE]**bold**` 误转 GitHub Alert。
+
+---
+
 ## v0.13.7 (2026-12-14)
 
 ### 🎨 体验与视觉优化

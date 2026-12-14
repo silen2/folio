@@ -67,4 +67,17 @@ describe("Markdown CJK-aware table formatter & structural editor", () => {
     tbl = deleteMdTableColumn(tbl, 2);
     expect(tbl.headers).toEqual(["A", "B"]);
   });
+
+  it("ignores lazy continuation lines in nested lists and preserves outer list indent after formatting", () => {
+    const lazy = "- outer\n  - inner\n  | A | B |\n  |---|---|\n  | 1 | 2 |";
+    expect(formatAllMarkdownTables(lazy)).toEqual({ text: lazy, formattedCount: 0 });
+
+    const wideGap = "- outer\n  100. inner\n      | A | B |\n      |---|---|\n      | 1 | 2 |";
+    expect(formatAllMarkdownTables(wideGap)).toEqual({ text: wideGap, formattedCount: 0 });
+
+    const dedentedBody = "- outer\n  - inner\n    | A | B |\n    |---|---|\n  | 1 | 2 |";
+    const dedentedRes = formatAllMarkdownTables(dedentedBody);
+    expect(dedentedRes.formattedCount).toBe(1);
+    expect(dedentedRes.text.endsWith("\n  | 1 | 2 |")).toBe(true);
+  });
 });

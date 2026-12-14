@@ -50,6 +50,7 @@ export function ImageLightbox({ src, alt, onClose, t }: ImageLightboxProps) {
     const el = backdropRef.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
+      if (document.querySelector(".modal-backdrop")) return;
       event.preventDefault();
       const delta = event.deltaY < 0 ? STEP : -STEP;
       setScale((prev) => clampScale(prev + delta));

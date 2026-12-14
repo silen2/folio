@@ -243,6 +243,9 @@ function getActiveSelectionText(
   fallbackViews?: Array<ReactCodeMirrorRef["view"] | undefined>,
 ): string {
   const activeEl = document.activeElement;
+  if (activeEl instanceof HTMLElement && activeEl.closest(".find-bar")) {
+    return "";
+  }
   if (
     activeEl instanceof HTMLTextAreaElement ||
     (activeEl instanceof HTMLInputElement &&
@@ -331,6 +334,7 @@ export function App() {
   }, []);
   useEffect(() => {
     setCursorPosition(null);
+    setCsvSearchCell(undefined);
   }, [activeTabPath]);
   const [whatsNewNotice, setWhatsNewNotice] = useState<PostUpdateNotice | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt?: string } | null>(null);
@@ -496,13 +500,17 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [checkForUpdates, isPrimaryWindow, prefs.general.autoCheckUpdates]);
 
-  const flushCsvAndCheckAnyDirty = useCallback((): boolean => {
-    csvGridRef.current?.api?.stopEditing(false);
+  const flushActiveCsvEdit = useCallback(() => {
+    csvGridRef.current?.api?.stopEditing?.(false);
     window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
+  }, []);
+
+  const flushCsvAndCheckAnyDirty = useCallback((): boolean => {
+    flushActiveCsvEdit();
     return tabsRef.current.some(
       (tab) => isTabDirty(tab) && !isVirtualSandboxPath(tab.node.path),
     );
-  }, []);
+  }, [flushActiveCsvEdit]);
 
   const requestInstallUpdate = useCallback(() => {
     if (flushCsvAndCheckAnyDirty()) {
@@ -808,8 +816,7 @@ export function App() {
     async (node: FileNode, recordHistory = true, nextHistoryIndex?: number) => {
       const seq = ++openFileSeqRef.current;
       if (activeTabPathRef.current && !samePath(node.path, activeTabPathRef.current)) {
-        csvGridRef.current?.api?.stopEditing(false);
-        window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
+        flushActiveCsvEdit();
       }
 
       const pushHistory = (targetNode: FileNode) => {
@@ -931,7 +938,7 @@ export function App() {
         setErrorMessage(t("无法打开文件：{reason}", { reason: String(reason) }));
       }
     },
-    [prefs.textTypes.markdownView, t],
+    [flushActiveCsvEdit, prefs.textTypes.markdownView, t],
   );
 
   const removeTabsNow = useCallback((paths: string[], recordClosed = true) => {
@@ -1000,8 +1007,7 @@ export function App() {
       if (paths.length === 0) return;
       const activePath = activeTabPathRef.current;
       if (activePath && paths.some((p) => samePath(p, activePath))) {
-        csvGridRef.current?.api?.stopEditing(false);
-        window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
+        flushActiveCsvEdit();
       }
       const targetSet = new Set(paths);
       const dirtyTargets = tabsRef.current.filter(
@@ -1017,7 +1023,7 @@ export function App() {
       }
       setPendingAction({ type: "close-tabs", paths });
     },
-    [removeTabsNow],
+    [flushActiveCsvEdit, removeTabsNow],
   );
 
   const requestCloseTab = useCallback(
@@ -1056,6 +1062,8 @@ export function App() {
 
   const handleToggleCompareTab = useCallback(
     (targetPath: string) => {
+      flushActiveCsvEdit();
+      setCsvSearchCell(undefined);
       if (isPathInComparePair(comparePair, targetPath)) {
         setComparePair(null);
         return;
@@ -1067,7 +1075,7 @@ export function App() {
       setActiveTabPath(targetPath);
       setOutlineOpen(false);
     },
-    [comparePair],
+    [comparePair, flushActiveCsvEdit],
   );
 
   const handleSwapComparePanes = useCallback(() => {
@@ -1459,6 +1467,7 @@ export function App() {
       allSandboxKeys.has(normalizePathKey(n.path)),
     );
     setClosedTabsCount(closedTabsRef.current.length);
+    setCsvSearchCell(undefined);
     if (activeTabPath && !nextTabs.some((tab) => samePath(tab.node.path, activeTabPath))) {
       setActiveTabPath(nextTabs[0]?.node.path);
     }
@@ -1995,11 +2004,10 @@ export function App() {
   const saveCurrent = useCallback(async (): Promise<boolean> => {
     if (!activeTabPath) return true;
     // Commit any active CSV inline cell edit or Formula Bar draft before saving
-    csvGridRef.current?.api?.stopEditing(false);
-    window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
+    flushActiveCsvEdit();
     await Promise.resolve();
     return saveTabByPath(activeTabPath);
-  }, [activeTabPath, saveTabByPath]);
+  }, [activeTabPath, flushActiveCsvEdit, saveTabByPath]);
 
   const saveTabsByPaths = useCallback(
     async (paths: string[]): Promise<boolean> => {
@@ -2067,6 +2075,7 @@ export function App() {
       setActiveTabPath(undefined);
       setComparePair(null);
       setTabMenu(undefined);
+      setCsvSearchCell(undefined);
       setFileHistory([]);
       setFileHistoryIndex(-1);
       closedTabsRef.current = [];
@@ -2134,39 +2143,48 @@ export function App() {
 
   const viewMode: ViewMode = activeTab?.viewMode ?? prefs.textTypes.markdownView;
 
-  const getCurrentEditorSelectionRange = useCallback((): { from: number; to: number } | null => {
-    const latestTab = tabsRef.current.find((tab) =>
-      samePath(tab.node.path, activeTabPathRef.current),
-    );
-    const latestContent = latestTab?.content ?? "";
-    const ext = latestTab?.node.extension;
-    const view =
-      ext === "md"
-        ? markdownEditorRef.current?.view
-        : ext === "json"
-          ? jsonEditorRef.current?.view
-          : plainTextEditorRef.current?.view;
-    if (view) {
-      const main = view.state.selection.main;
-      if (main.to > main.from) {
+  const getCurrentEditorSelectionRange = useCallback(
+    (requireFocus = false): { from: number; to: number } | null => {
+      const latestTab = tabsRef.current.find((tab) =>
+        samePath(tab.node.path, activeTabPathRef.current),
+      );
+      const latestContent = latestTab?.content ?? "";
+      const ext = latestTab?.node.extension;
+      const activeEl = document.activeElement;
+      const view =
+        ext === "md"
+          ? markdownEditorRef.current?.view
+          : ext === "json"
+            ? jsonEditorRef.current?.view
+            : plainTextEditorRef.current?.view;
+      if (view) {
+        const main = view.state.selection.main;
+        const isFocused =
+          !requireFocus ||
+          view.hasFocus ||
+          Boolean(activeEl && view.dom.contains(activeEl));
+        if (isFocused && main.to > main.from) {
+          return {
+            from: lfOffsetToRawOffset(latestContent, main.from),
+            to: lfOffsetToRawOffset(latestContent, main.to),
+          };
+        }
+      }
+      const ta = textareaRef.current;
+      if (ta && ta.selectionEnd > ta.selectionStart && (!requireFocus || activeEl === ta)) {
         return {
-          from: lfOffsetToRawOffset(latestContent, main.from),
-          to: lfOffsetToRawOffset(latestContent, main.to),
+          from: lfOffsetToRawOffset(latestContent, ta.selectionStart),
+          to: lfOffsetToRawOffset(latestContent, ta.selectionEnd),
         };
       }
-    }
-    const ta = textareaRef.current;
-    if (ta && ta.selectionEnd > ta.selectionStart) {
-      return {
-        from: lfOffsetToRawOffset(latestContent, ta.selectionStart),
-        to: lfOffsetToRawOffset(latestContent, ta.selectionEnd),
-      };
-    }
-    return null;
-  }, []);
+      return null;
+    },
+    [],
+  );
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (
         settingsOpen ||
         localHistoryOpen ||
@@ -2213,8 +2231,11 @@ export function App() {
       if (root && key === "Ctrl+P") {
         event.preventDefault();
         setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         setProjectSearchOpen(false);
         setFindBarOpen(false);
+        setCsvSearchCell(undefined);
         setShortcutsOpen(false);
         setQuickOpenVisible((open) => !open);
         return;
@@ -2227,6 +2248,8 @@ export function App() {
       ) {
         event.preventDefault();
         setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         setProjectSearchOpen(false);
         setQuickOpenVisible(false);
         setShortcutsOpen((open) => !open);
@@ -2236,6 +2259,8 @@ export function App() {
       if (key === "Ctrl+," || key === "Ctrl+Alt+S") {
         event.preventDefault();
         setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         setProjectSearchOpen(false);
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
@@ -2247,7 +2272,10 @@ export function App() {
       if (root && prefs.shortcuts.projectFind && key === prefs.shortcuts.projectFind) {
         event.preventDefault();
         setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         setFindBarOpen(false);
+        setCsvSearchCell(undefined);
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
         setProjectSearchOpen(true);
@@ -2298,8 +2326,7 @@ export function App() {
           const target = digit === 9 ? list[list.length - 1] : list[digit - 1];
           if (target) {
             if (!samePath(target.node.path, activeTabPath)) {
-              csvGridRef.current?.api?.stopEditing(false);
-              window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
+              flushActiveCsvEdit();
             }
             setActiveTabPath(target.node.path);
             setCsvSearchCell(undefined);
@@ -2316,8 +2343,7 @@ export function App() {
         const nextTab = list[(currIdx + step + list.length) % list.length];
         if (nextTab) {
           if (!samePath(nextTab.node.path, activeTabPath)) {
-            csvGridRef.current?.api?.stopEditing(false);
-            window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
+            flushActiveCsvEdit();
           }
           setActiveTabPath(nextTab.node.path);
           setCsvSearchCell(undefined);
@@ -2326,7 +2352,7 @@ export function App() {
       }
 
       if (root && key === "Ctrl+B") {
-        const targetEl = event.target as HTMLElement | null;
+        const targetEl = event.target instanceof HTMLElement ? event.target : null;
         if (
           targetEl?.classList.contains("source-textarea") ||
           targetEl?.closest(".markdown-cm-editor")
@@ -2334,10 +2360,10 @@ export function App() {
           return;
         }
         event.preventDefault();
-        setSidebarVisible((v) => {
-          if (v) setMenuOpen(false);
-          return !v;
-        });
+        setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
+        setSidebarVisible((prev) => !prev);
         return;
       }
 
@@ -2377,6 +2403,8 @@ export function App() {
       if (root && prefs.shortcuts.find && key === prefs.shortcuts.find) {
         event.preventDefault();
         setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
         if (current) {
@@ -2409,7 +2437,7 @@ export function App() {
           plainTextEditorRef.current?.view,
         ]);
         if (selectedText && selectedText.includes("\n")) {
-          const selRange = getCurrentEditorSelectionRange();
+          const selRange = getCurrentEditorSelectionRange(true);
           if (selRange) {
             const latestContent =
               tabsRef.current.find((tab) => samePath(tab.node.path, current.path))?.content ?? "";
@@ -2432,6 +2460,12 @@ export function App() {
         if (current.extension === "md" && viewMode === "preview" && !isComparingActive) {
           updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
         } else if (
+          current.extension === "json" &&
+          (activeTab?.jsonViewMode ?? "code") !== "code" &&
+          !isComparingActive
+        ) {
+          updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }));
+        } else if (
           current.extension === "text" &&
           activeTab?.textViewMode === "analyze" &&
           !isComparingActive
@@ -2439,6 +2473,8 @@ export function App() {
           updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
         }
         setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
         setProjectSearchOpen(false);
@@ -2451,6 +2487,8 @@ export function App() {
       if (root && current && key === "Ctrl+G" && !isComparingActive) {
         event.preventDefault();
         setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
         setProjectSearchOpen(false);
@@ -2462,6 +2500,7 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    activeTab?.jsonViewMode,
     activeTab?.textViewMode,
     activeTabPath,
     contextMenu,
@@ -2470,6 +2509,7 @@ export function App() {
     entryModal,
     errorMessage,
     findBarOpen,
+    flushActiveCsvEdit,
     getCurrentEditorSelectionRange,
     goToLineOpen,
     isComparingActive,
@@ -3291,8 +3331,17 @@ export function App() {
   }, [activeFileMatchCount, findActiveIndex]);
 
   const focusMatchInEditor = useCallback(
-    (match: TextMatch, moveFocusToEditor = false, scrollOnly = false) => {
+    (
+      match: TextMatch,
+      moveFocusToEditor = false,
+      scrollOnly = false,
+      highlightCsvCell = true,
+    ) => {
       if (!current) return;
+      if (isComparingActive) {
+        setCsvSearchCell(undefined);
+        return;
+      }
       if (current.extension === "csv" && csvViewMode === "table") {
         const { rowIndex, colIndex } = mapCsvOffsetToCell(
           content,
@@ -3317,7 +3366,11 @@ export function App() {
           });
         }
         if (row && key) {
-          setCsvSearchCell({ rowId: row.__rowId, key });
+          if (highlightCsvCell) {
+            setCsvSearchCell({ rowId: row.__rowId, key });
+          } else {
+            setCsvSearchCell(undefined);
+          }
           requestAnimationFrame(() => {
             const api = csvGridRef.current?.api;
             const rowNode = api?.getRowNode?.(row.__rowId);
@@ -3359,8 +3412,10 @@ export function App() {
         if (moveFocusToEditor) view.focus();
       };
 
-      if (current.extension === "json" && jsonViewMode === "code") {
-        requestAnimationFrame(() => selectCmView(jsonEditorRef.current?.view));
+      if (current.extension === "json") {
+        if (jsonViewMode === "code") {
+          requestAnimationFrame(() => selectCmView(jsonEditorRef.current?.view));
+        }
         return;
       }
 
@@ -3400,6 +3455,7 @@ export function App() {
       findQuery,
       findRegex,
       findWholeWord,
+      isComparingActive,
       jsonViewMode,
       prefs.appearance.fontSize,
       prefs.appearance.lineHeight,
@@ -3432,7 +3488,7 @@ export function App() {
     }
     pendingFindResetIdxRef.current = null;
     if (!findBarOpen || isMarkdownPreviewOnly || isComparingActive || matches.length === 0) {
-      if (findBarOpen && matches.length === 0) {
+      if (isComparingActive || (findBarOpen && matches.length === 0)) {
         setCsvSearchCell(undefined);
       }
       return;
@@ -3475,6 +3531,10 @@ export function App() {
       updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
       return;
     }
+    if (current.extension === "json" && jsonViewMode !== "code") {
+      updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }));
+      return;
+    }
     if (current.extension === "text" && activeTab?.textViewMode === "analyze") {
       updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
       return;
@@ -3494,6 +3554,7 @@ export function App() {
       target,
       replaceQuery,
       opts,
+      findInSelection && findSelectionRange ? findSelectionRange.to : undefined,
     );
     if (nextContent !== content) {
       const delta = nextContent.length - content.length;
@@ -3542,6 +3603,7 @@ export function App() {
     findWholeWord,
     isComparingActive,
     isMarkdownPreviewOnly,
+    jsonViewMode,
     replaceQuery,
     setActiveContent,
     showToolFeedback,
@@ -3553,6 +3615,10 @@ export function App() {
     if (isComparingActive || !current || fileFindResult.error) return;
     if (isMarkdownPreviewOnly) {
       updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
+      return;
+    }
+    if (current.extension === "json" && jsonViewMode !== "code") {
+      updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }));
       return;
     }
     if (current.extension === "text" && activeTab?.textViewMode === "analyze") {
@@ -3591,6 +3657,7 @@ export function App() {
     findWholeWord,
     isComparingActive,
     isMarkdownPreviewOnly,
+    jsonViewMode,
     replaceQuery,
     setActiveContent,
     showToolFeedback,
@@ -4477,6 +4544,9 @@ export function App() {
                 }}
                 onCsvViewMode={(mode) => {
                   if (isComparingActive && mode !== "table") return;
+                  if (mode !== csvViewMode) {
+                    flushActiveCsvEdit();
+                  }
                   updateActiveTab((tab) => ({ ...tab, csvViewMode: mode }));
                 }}
                 onTextViewMode={(mode) => {
@@ -4492,6 +4562,9 @@ export function App() {
                 activePath={activeTabPath}
                 comparePair={compareTabs ? comparePair : null}
                 onSelectTab={(path) => {
+                  if (activeTabPath && !samePath(path, activeTabPath)) {
+                    flushActiveCsvEdit();
+                  }
                   setActiveTabPath(path);
                   setCsvSearchCell(undefined);
                 }}
@@ -4669,20 +4742,20 @@ export function App() {
                     onQueryChange={setFindQuery}
                     onReplaceChange={setReplaceQuery}
                     onToggleReplace={() => {
-                      setFindBarReplaceOpen((v) => {
-                        const next = !v;
-                        if (next && isMarkdownPreviewOnly && !isComparingActive) {
+                      const next = !findBarReplaceOpen;
+                      setFindBarReplaceOpen(next);
+                      if (next && !isComparingActive) {
+                        if (isMarkdownPreviewOnly) {
                           updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
+                        } else if (current.extension === "json" && jsonViewMode !== "code") {
+                          updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }));
                         } else if (
-                          next &&
                           current.extension === "text" &&
-                          activeTab?.textViewMode === "analyze" &&
-                          !isComparingActive
+                          activeTab?.textViewMode === "analyze"
                         ) {
                           updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
                         }
-                        return next;
-                      });
+                      }
                     }}
                     onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
                     onToggleRegex={() => setFindRegex((v) => !v)}
@@ -4711,6 +4784,7 @@ export function App() {
                       setProjectRegex(findRegex);
                       setFindBarOpen(false);
                       setFindBarReplaceOpen(false);
+                      setCsvSearchCell(undefined);
                       setProjectSearchOpen(true);
                     }}
                     onClose={() => {
@@ -4718,13 +4792,18 @@ export function App() {
                       setFindBarReplaceOpen(false);
                       setFindInSelection(false);
                       setFindSelectionRange(null);
-                      if (!isMarkdownPreviewOnly && fileFindResult.matches.length > 0) {
+                      setCsvSearchCell(undefined);
+                      if (
+                        !isMarkdownPreviewOnly &&
+                        !isComparingActive &&
+                        fileFindResult.matches.length > 0
+                      ) {
                         const idx = Math.max(
                           0,
                           Math.min(findActiveIndex, fileFindResult.matches.length - 1),
                         );
                         const match = fileFindResult.matches[idx];
-                        if (match) focusMatchInEditor(match, true);
+                        if (match) focusMatchInEditor(match, true, false, false);
                       }
                     }}
                     t={t}
@@ -4763,6 +4842,7 @@ export function App() {
                       onFocusPane={(path) => {
                         if (activeTabPath !== path) {
                           setActiveTabPath(path);
+                          setCsvSearchCell(undefined);
                         }
                       }}
                       onOpenLink={handleOpenMarkdownLinkFrom}
@@ -5067,6 +5147,7 @@ export function App() {
                         writeCsv(nextTable, nextTable.rows, csvHasHeader, nextTable.delimiter);
                       }}
                       onChangeDelimiter={(nextDelimiter) => {
+                        setCsvSearchCell(undefined);
                         if (activeTab) {
                           const pathKey = normalizePathKey(activeTab.node.path);
                           const score = scoreCsvDelimiterParse(content, csvTable.delimiter);
@@ -5080,6 +5161,7 @@ export function App() {
                         }));
                       }}
                       onConvertDelimiter={(nextDelimiter) => {
+                        setCsvSearchCell(undefined);
                         const pathKey = activeTab ? normalizePathKey(activeTab.node.path) : "";
                         const priorDelimiter = pathKey ? prevCsvDelimiterRef.current[pathKey] : undefined;
                         let sourceTable = csvTable;
@@ -5137,12 +5219,13 @@ export function App() {
                           "success",
                         );
                       }}
-                      onToggleHeader={() =>
+                      onToggleHeader={() => {
+                        setCsvSearchCell(undefined);
                         updateActiveTab((tab) => ({
                           ...tab,
                           csvHasHeader: !tab.csvHasHeader,
-                        }))
-                      }
+                        }));
+                      }}
                       onFormatCsv={handleFormatCsv}
                       onAddRow={handleAddCsvRow}
                       onDeleteRows={handleDeleteCsvRows}

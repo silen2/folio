@@ -2,6 +2,34 @@
 
 このページでは、**Folio** の各バージョンにおけるすべての新機能、体験・ビジュアル改善、およびバグ修正を記録しています。新しいリリースが公開されると、GitHub Releases ページにも同じ変更内容が自動反映されます。
 
+## v0.13.8 (2026-12-14)
+
+### 🐛 バグ修正
+- **緊急安定性ホットフィックス（P0 クラッシュ・データ消失・ReDoS）および CI 修復**：
+  - Rust `strip_verbatim_prefix` が日本語・中国語などの非 ASCII 頂層パス（例：`\\?\D:\文档\notes.md`）で UTF-8 文字境界外スライスによる確定パニックを起こす問題を安全なバイトスライス比較へ修正しました。
+  - `v0.13.7` で混入した `CsvEditor` の回帰を修正：AG Grid が `onCellValueChanged` 前に `table.rows` をインプレース変更したことで `isNoOp` 判定がすべての CSV/TSV/XLSX インラインセル編集を静かに破棄していた問題を、行のシャローコピー・空セル `null -> ""` 正規化・実変更パッチ保護で完全解消し、インプレース変更再現テストを追加しました。
+  - Markdown リンクタイトル正規表現 4 箇所（`markdownCore.ts`・`markdownKnowledge.ts`・`pangu.ts`）の否定文字クラスに `\\` 除外を追加し、連続バックスラッシュによる指数的 Fibonacci ReDoS を解消しました。
+  - GitHub Actions `Test Folio` の 2 件の失敗を修正：`npm run docs:build` 前に `npm --prefix docs-site ci` を実行し、`src-tauri/src/workspace.rs` の `chunks_exact(4)` を Rust 1.100.0 Clippy 対応の `as_chunks::<4>().0` へ更新しました。
+- **Rust セキュリティ・パス正規化・検索・サンドボックス**：
+  - `delete_workspace_entry` / `rename_workspace_entry` で末尾スラッシュや `/.` を正規化してからシンボリックリンク／ジャンクション判定を実行し回避経路を遮断。`copy_image_to_workspace_assets_in_workspace` へ `valid_entry_name` 検証を追加し、`.gitignore` 文字クラス内の `--` や範囲直後 `-`（`[a--b].md` 等）の誤範囲化を修正しました。
+  - 選択範囲検索の `rangeTo` 端におけるゼロ長正規表現の右単語境界検査と `replaceSingleOccurrence` の `rangeTo` 連携（`$1` 展開）を追加。`\\?\UNC\server\share`・別 UNC 共有間・`İ` 変長大文字小文字でのパス処理、およびサンドボックスでのルート改名・ファイル配下作成拒否を修正しました。
+- **ファイル監視状態遷移・アップデータ・UI インタラクション**：
+  - 未編集タブが外部削除→「内容を保持」→別内容で再作成された際に `isTabDirty` が `false` へ戻り保存不可・次回フォーカス時上書きとなる回帰、および `dismissedExternalChange` 一致時に古い変更／赤い「削除済み」バナーが永久残留する不具合をテキスト・`.xlsx` 両分岐で修正しました。
+  - `useUpdater` でタイムアウト／キャンセル／アンマウント後に遅延解決した `Update` ハンドルのリーク防止、`statusRef` 同期更新による `"checking"` 固着回避、およびインストール中の再入ガードを追加しました。
+  - `Ctrl+B` やモーダル／検索ショートカット時のコンテキストメニュー終了、`.modal-backdrop` が `.context-menu`・`.lightbox-backdrop` より前面に来る z-index 整理、グローバルショートカットの IME 変換中ガード、置換入力欄・分割プレビュー選択の誤取得防止、JSON ツリー／表での置換時ソース自動切替、`.csv-search-hit` 残留解消、タブ切替・ソース切替・比較開始前の CSV 編集中値フラッシュを修正しました。
+- **JSON / YAML / Schema / コード生成 / Godot ローカライズ**：
+  - Godot 会話ツリー解析の `dialogue`/`lines` コンテナ認識、章ラッパー辞書除外、葉ノード内 `branches` 選択肢の孤立ノード誤登録防止を修正しました。
+  - Java 予約型名へ `"BigInteger"` を追加し、64bit 超指数表記整数（`1e20` 等）を Java `BigInteger` / SQL `NUMERIC` へ昇格。YAML 1.2 の 8 進文字列（`0o755`）引用と 53bit 超 8 進数 BigInt 保護、`jsonTable` の `"__proto__"` 列隔離、`jsonSchema` の改行直前 `\` 処理、`jsonPath` の不均衡括弧検証を修正しました。
+- **CSV / Excel (.xlsx) / プレーンテキスト / 並排比較**：
+  - `CsvEditor` で列削除や区切り文字変更により全列非表示となる状態を防止（常時 1 列以上表示）、先頭行ヘッダ切替時の選択行解除、および前後空白／空白のみ／NULL セルをグループ集計フィルタと一致させるトリミング `filterValueGetter` を追加しました。
+  - `classifyExcelTemporalFormat` の条件付きゼロ日付非表示書式（`[=0]"";yyyy-mm-dd` 等）および `\"yyyy-mm-dd\"` エスケープ引用符対応、`parseConfigValue` のクォート直後 `;`/`#` 誤切り捨て防止、`splitTextBySeparator` の `\r\n` 区切り対応、全文行操作時のブックマーク保持／クリア整合、並排 Diff モード時の検索件数誤表示を修正しました。
+- **Markdown CommonMark・表・盤古スペース・タスクリスト**：
+  - `stripMarkdownHeadingInline` の自動リンク保持・インライン HTML コメント除去・空ラベルリンク `[](url)` 対応、アウトライン／WikiLink `#` 補完への `definedRefLabels` 受け渡し、および GFM 表・HTML ブロック直後の `---`/`===` の Setext 誤抽出防止を修正しました。
+  - `updateFenceState` の引用ネストリスト・`> 100. > ```js`・4 空白ネストフェンス修正、CommonMark §2.2 引用タブ仮想展開、§4.7 引用段落内参照定義禁止、`advanceIndentedCodeState` と幅広ネストリスト 5 件、およびインライン HTML コメント 6 件の不具合を解消しました。
+  - 改行分割タスクのインデント／引用深さ／コードブロック検証と外層リスト内引用タスク切替、チェックボックス内 `Enter` 誤分割、盤古スペースの CJK URL（`PANGU_BARE_URL_STOP`）と偶数バックスラッシュ数式（`\\$...$`）、WikiLink の生 HTML 属性／自動リンク除外、ネストリスト表の遅延継続誤整形、`> [!NOTE]**bold**` の誤 Alert 変換を修正しました。
+
+---
+
 ## v0.13.7 (2026-12-14)
 
 ### 🎨 体験改善と最適化

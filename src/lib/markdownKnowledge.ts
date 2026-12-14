@@ -14,14 +14,18 @@ import {
   createFenceState,
   createHtmlCommentBlockState,
   createIndentedCodeState,
+  createInlineHtmlCommentState,
+  deepestListIndentAtOrBelow,
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
   findInlineCodeSpans,
   isEscapedAt,
+  markReferenceLinkDefConsumed,
   normalizeMarkdownRefLabel,
   parseReferenceLinkDefAt,
   partitionLineForInlineHtmlComment,
   resetIndentedCodeStateAfterBlock,
+  resetInlineHtmlCommentState,
   slugifyHeading,
   stripMarkdownHeadingInline,
   updateFenceState,
@@ -128,10 +132,11 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
   });
   const block = `${TOC_START_MARKER}${eol}${tocLines.join(eol)}${eol}${TOC_END_MARKER}`;
 
-  // Scan lines skipping fenced code blocks, indented code blocks, display math, and HTML comment blocks
+  // Scan lines skipping fenced code blocks, indented code blocks, display math, and HTML comments (block & inline)
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
+  const inlineComment = createInlineHtmlCommentState();
   let inBlockMath = false;
   let tocStartLine = -1;
   let tocEndLine = -1;
@@ -159,6 +164,7 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
         fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
         fence.inFence ? fence.minIndent : prevFenceMinIndent,
       );
+      resetInlineHtmlCommentState(inlineComment);
       continue;
     }
     if (fence.inFence) continue;
@@ -171,14 +177,18 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
       continue;
     }
     const lineIndent = countLeadingIndentColumns(line);
-    const codeThreshold = indentState.inList ? indentState.maxListContentIndent + 4 : 4;
+    const activeListIndent = indentState.inList
+      ? deepestListIndentAtOrBelow(indentState.listIndents, lineIndent, 0)
+      : 0;
+    const codeThreshold = activeListIndent > 0 ? activeListIndent + 4 : 4;
     const isIndentedCodeCandidate =
       lineIndent >= codeThreshold &&
       (indentState.inIndentedCode || indentState.canStartIndentedCode);
-    if (!isIndentedCodeCandidate) {
+    if (!isIndentedCodeCandidate && !inlineComment.inInlineComment) {
       if (tocStartLine < 0 && TOC_START_LINE_RE.test(line)) {
         tocStartLine = i;
         resetIndentedCodeStateAfterBlock(indentState, false);
+        resetInlineHtmlCommentState(inlineComment);
         continue;
       }
       if (tocStartLine >= 0 && tocEndLine < 0 && TOC_END_LINE_RE.test(line)) {
@@ -186,18 +196,35 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
         break;
       }
     }
-    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
-    if (advanceIndentedCodeState(line, indentState)) continue;
+    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+      resetInlineHtmlCommentState(inlineComment);
+      continue;
+    }
+    if (advanceIndentedCodeState(line, indentState)) {
+      resetInlineHtmlCommentState(inlineComment);
+      continue;
+    }
     if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
       inBlockMath = true;
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       continue;
     }
     if (isSingleLineDisplayMathFence(line, trimmed)) {
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       continue;
     }
-    if (placeholderLine < 0 && /^[ \t]*\[\[TOC\]\][ \t]*$/i.test(line)) {
+
+    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment, lines, i);
+    if (inlinePart.skipEntireLine) continue;
+
+    if (
+      placeholderLine < 0 &&
+      !inlinePart.prefixVerbatim &&
+      !inlinePart.suffixVerbatim &&
+      /^[ \t]*\[\[TOC\]\][ \t]*$/i.test(inlinePart.prose)
+    ) {
       placeholderLine = i;
     }
   }
@@ -231,14 +258,23 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
 const LINK_LABEL_INNER = "(?:\\\\.|\\[(?:\\\\.|[^\\[\\]\\\\\\r\\n])*\\]|[^\\[\\]\\\\\\r\\n])*";
 const LINK_TARGET_INNER = "(?:<([^>\\r\\n]+)>|((?:[^()\\s]|\\([^()\\s]*\\))+))";
 const LINK_TITLE_OPT =
-  "(?:\\s+(?:\"(?:\\\\.|[^\"\\r\\n])*\"|'(?:\\\\.|[^'\\r\\n])*'|\\((?:\\\\.|[^)\\r\\n])*\\)))?";
+  "(?:\\s+(?:\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'|\\((?:\\\\.|[^)\\\\\\r\\n])*\\)))?";
 const INLINE_MATH_TOKEN =
-  "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$";
+  "\\$\\$[^\\n]+?\\$\\$|\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$";
+const INLINE_HTML_COMMENT_TOKEN = "<!--(?:-?>|(?:(?!-->)[^\\r\\n])*-->)";
+const CM_AUTOLINK_TOKEN =
+  "<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\\s<>\\r\\n]*>" +
+  "|<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*>";
+const CM_RAW_HTML_TAG_TOKEN =
+  "<[A-Za-z][A-Za-z0-9-]*(?:[ \\t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \\t]*=[ \\t]*(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s\"'=<>`\\r\\n]+))?)*[ \\t]*\\/?>" +
+  "|<\\/[A-Za-z][A-Za-z0-9-]*[ \\t]*>";
 
 const WIKILINK_PROTECTED_TOKEN_RE = new RegExp(
   `!?\\[${LINK_LABEL_INNER}\\]\\(\\s*${LINK_TARGET_INNER}${LINK_TITLE_OPT}\\s*\\)` +
     `|${INLINE_MATH_TOKEN}` +
-    `|<!--(?:(?!-->)[^\\r\\n])*-->`,
+    `|${INLINE_HTML_COMMENT_TOKEN}` +
+    `|${CM_AUTOLINK_TOKEN}` +
+    `|${CM_RAW_HTML_TAG_TOKEN}`,
   "g",
 );
 
@@ -256,14 +292,17 @@ const INNER_HTML_IMG_RE = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>
 // 1. Inline math ($$...$$ or $...$) & inline HTML comments (`<!-- ... -->`) — skipped
 // 2. Inline Markdown image/link (!?[label](target "title"))
 // 3. HTML <img src="...">
-// 4. WikiLink ([[Target#Heading|Alias]])
-// 5. Full/collapsed reference link/image (!?[label][id] or ![label][])
-// 6. Shortcut reference link/image (!?[id])
+// 4. CommonMark autolinks & raw HTML tags — skipped
+// 5. WikiLink ([[Target#Heading|Alias]])
+// 6. Full/collapsed reference link/image (!?[label][id] or ![label][])
+// 7. Shortcut reference link/image (!?[id])
 const EXTRACT_LINE_TOKEN_RE = new RegExp(
   `(?<math>${INLINE_MATH_TOKEN})` +
-    `|(?<htmlComment><!--(?:(?!-->)[^\\r\\n])*-->)` +
+    `|(?<htmlComment>${INLINE_HTML_COMMENT_TOKEN})` +
     `|(?<inlineBang>!?)\\[(?<inlineLabel>${LINK_LABEL_INNER})\\]\\(\\s*(?:<(?<inlineAngle>[^>\\r\\n]+)>|(?<inlineBare>(?:[^()\\s]|\\([^()\\s]*\\))+))${LINK_TITLE_OPT}\\s*\\)` +
     `|<img\\b[^>]*?\\bsrc\\s*=\\s*(?:"(?<imgDbl>[^"]+)"|'(?<imgSgl>[^']+)')[^>]*>` +
+    `|(?<autolink>${CM_AUTOLINK_TOKEN})` +
+    `|(?<rawHtml>${CM_RAW_HTML_TAG_TOKEN})` +
     `|\\[\\[(?<wiki>[^[\\]\\r\\n]+)\\]\\](?!\\()` +
     `|(?<refBang>!?)\\[(?<refLabel>${LINK_LABEL_INNER})\\]\\[(?<refId>(?:\\\\.|[^[\\]\\\\\\r\\n])*)\\](?!\\()` +
     `|(?<shortBang>!?)\\[(?!\\^)(?<shortId>(?:\\\\.|[^[\\]\\\\\\r\\n])+)\\](?![(\\[])`,
@@ -323,7 +362,7 @@ export function preprocessWikiLinks(markdown: string): string {
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
-  const inlineComment = { inInlineComment: false };
+  const inlineComment = createInlineHtmlCommentState();
   let inBlockMath = false;
 
   const rewriteSegment = (seg: string, sentinel: string) =>
@@ -355,7 +394,11 @@ export function preprocessWikiLinks(markdown: string): string {
     let cursor = 0;
     let match: RegExpExecArray | null;
     while ((match = WIKILINK_PROTECTED_TOKEN_RE.exec(masked)) !== null) {
-      if ((match[0].startsWith("[") || match[0].startsWith("!")) && isEscapedAt(masked, match.index)) {
+      const firstCh = match[0][0];
+      if (
+        (firstCh === "[" || firstCh === "!" || firstCh === "$" || firstCh === "<") &&
+        isEscapedAt(masked, match.index)
+      ) {
         WIKILINK_PROTECTED_TOKEN_RE.lastIndex = match.index + 1;
         continue;
       }
@@ -401,7 +444,7 @@ export function preprocessWikiLinks(markdown: string): string {
         fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
         fence.inFence ? fence.minIndent : prevFenceMinIndent,
       );
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       outLines.push(line);
       continue;
     }
@@ -420,44 +463,56 @@ export function preprocessWikiLinks(markdown: string): string {
       continue;
     }
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       outLines.push(line);
       continue;
     }
     if (advanceIndentedCodeState(line, indentState)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       outLines.push(line);
       continue;
     }
     if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
       inBlockMath = true;
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       outLines.push(line);
       continue;
     }
     if (isSingleLineDisplayMathFence(line, trimmed)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       outLines.push(line);
       continue;
     }
 
-    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment);
-    if (inlinePart.skipEntireLine) {
-      outLines.push(line);
-      continue;
-    }
-
-    // Do not rewrite [[...]] inside CommonMark reference link definitions (`[ref]: <./[[note]].md>`)
-    if (!inlinePart.prefixVerbatim && !inlinePart.suffixVerbatim) {
+    // Parse reference link definitions BEFORE inline HTML comment partitioning so a ref def
+    // title containing `"<!--"` never poisons `inlineComment`, and `[[...]]` inside ref defs stays untouched.
+    if (!inlineComment.inInlineComment) {
       const def = parseReferenceLinkDefAt(lines, idx, indentState);
       if (def) {
         for (let d = idx; d <= def.endIdx; d += 1) {
           outLines.push(lines[d]);
         }
-        indentState.inParagraph = false;
-        indentState.canStartIndentedCode = true;
+        markReferenceLinkDefConsumed(indentState);
+        idx = def.endIdx;
+        continue;
+      }
+    }
+
+    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment, lines, idx);
+    if (inlinePart.skipEntireLine) {
+      outLines.push(line);
+      continue;
+    }
+
+    if (!inlinePart.prefixVerbatim && !inlinePart.suffixVerbatim && !inlineComment.inInlineComment) {
+      const def = parseReferenceLinkDefAt(lines, idx, indentState);
+      if (def) {
+        for (let d = idx; d <= def.endIdx; d += 1) {
+          outLines.push(lines[d]);
+        }
+        markReferenceLinkDefConsumed(indentState);
         idx = def.endIdx;
         continue;
       }
@@ -548,7 +603,7 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
-  const inlineComment = { inInlineComment: false };
+  const inlineComment = createInlineHtmlCommentState();
   let inBlockMath = false;
 
   // Pass 1: identify active prose lines and collect CommonMark reference-link definitions
@@ -578,7 +633,7 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
         fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
         fence.inFence ? fence.minIndent : prevFenceMinIndent,
       );
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       continue;
     }
     if (fence.inFence) continue;
@@ -592,29 +647,28 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
       continue;
     }
     if (advanceHtmlCommentBlockState(rawLine, htmlComment, indentState)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       continue;
     }
     if (advanceIndentedCodeState(rawLine, indentState)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       continue;
     }
     if (trimmed === "$$" && countLeadingIndentColumns(rawLine) <= 3) {
       inBlockMath = true;
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       continue;
     }
     if (isSingleLineDisplayMathFence(rawLine, trimmed)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       continue;
     }
 
-    const inlinePart = partitionLineForInlineHtmlComment(rawLine, inlineComment);
-    if (inlinePart.skipEntireLine) continue;
-
-    if (!inlinePart.prefixVerbatim && !inlinePart.suffixVerbatim) {
+    // Parse reference link definitions BEFORE inline HTML comment partitioning so a ref def
+    // title containing `"<!--"` never poisons `inlineComment` for subsequent ref defs.
+    if (!inlineComment.inInlineComment) {
       const def = parseReferenceLinkDefAt(lines, i, indentState);
       if (def) {
         if (!refDefs.has(def.key)) {
@@ -623,8 +677,25 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
         for (let d = i; d <= def.endIdx; d += 1) {
           refDefLineIndices.add(d);
         }
-        indentState.inParagraph = false;
-        indentState.canStartIndentedCode = true;
+        markReferenceLinkDefConsumed(indentState);
+        i = def.endIdx;
+        continue;
+      }
+    }
+
+    const inlinePart = partitionLineForInlineHtmlComment(rawLine, inlineComment, lines, i);
+    if (inlinePart.skipEntireLine) continue;
+
+    if (!inlinePart.prefixVerbatim && !inlinePart.suffixVerbatim && !inlineComment.inInlineComment) {
+      const def = parseReferenceLinkDefAt(lines, i, indentState);
+      if (def) {
+        if (!refDefs.has(def.key)) {
+          refDefs.set(def.key, def.target);
+        }
+        for (let d = i; d <= def.endIdx; d += 1) {
+          refDefLineIndices.add(d);
+        }
+        markReferenceLinkDefConsumed(indentState);
         i = def.endIdx;
         continue;
       }
@@ -722,7 +793,15 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
     let m: RegExpExecArray | null;
     while ((m = EXTRACT_LINE_TOKEN_RE.exec(cleanLine)) !== null) {
       const groups = m.groups ?? {};
-      if (groups.math !== undefined || groups.htmlComment !== undefined) {
+      if (
+        groups.math !== undefined ||
+        groups.htmlComment !== undefined ||
+        groups.autolink !== undefined ||
+        groups.rawHtml !== undefined
+      ) {
+        if (isEscapedAt(cleanLine, m.index)) {
+          EXTRACT_LINE_TOKEN_RE.lastIndex = m.index + 1;
+        }
         continue;
       }
 

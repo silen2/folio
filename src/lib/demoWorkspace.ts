@@ -1,8 +1,11 @@
 import type { FileKind, FileNode, SearchMatch, SearchOptions } from "../types/workspace";
 import {
+  isPathInsideWorkspace,
   isSameOrDescendantPath,
   isXlsxPath,
   normalizePathKey,
+  parentDir,
+  relativePath,
   rewriteMovedPath,
   samePath,
   supportedFileKind,
@@ -147,27 +150,40 @@ function hasDemoDirOrImplicit(dirPath: string): boolean {
 
 function validateDemoRelativeSegments(path: string): boolean {
   const norm = path.replaceAll("/", "\\").replace(/\\+$/, "");
-  const normRoot = DEMO_WORKSPACE_ROOT.replaceAll("/", "\\").replace(/\\+$/, "");
-  if (!norm.toLowerCase().startsWith(`${normRoot.toLowerCase()}\\`)) return false;
-  const rel = norm.slice(normRoot.length + 1);
+  if (!isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, norm)) return false;
+  const rel = relativePath(DEMO_WORKSPACE_ROOT, norm);
   if (!rel) return false;
-  return rel.split("\\").every((seg) => isValidDemoEntryName(seg));
+  return rel.split("/").every((seg) => isValidDemoEntryName(seg));
+}
+
+function hasDemoFileAncestor(normalizedPath: string): boolean {
+  let cursor = parentDir(normalizedPath);
+  while (
+    cursor &&
+    !samePath(cursor, DEMO_WORKSPACE_ROOT) &&
+    isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, cursor)
+  ) {
+    if (findDemoFileKey(cursor) !== undefined) return true;
+    const next = parentDir(cursor);
+    if (samePath(next, cursor)) break;
+    cursor = next;
+  }
+  return false;
 }
 
 export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
   const allowed = new Set(extensions);
   const buildDir = (dirPath: string): FileNode[] => {
     const normDir = dirPath.replace(/[\\/]+$/, "").replaceAll("/", "\\");
-    const prefixLower = `${normDir.toLowerCase()}\\`;
     const childDirsByKey = new Map<string, string>();
     const files: FileNode[] = [];
 
     for (const d of demoDirs) {
-      const normD = d.replaceAll("/", "\\");
-      if (normD.toLowerCase().startsWith(prefixLower)) {
-        const rest = normD.slice(prefixLower.length);
-        if (rest && !rest.includes("\\")) {
-          const key = normD.toLowerCase();
+      const normD = d.replace(/[\\/]+$/, "").replaceAll("/", "\\");
+      if (isPathInsideWorkspace(normDir, normD)) {
+        const rest = relativePath(normDir, normD);
+        if (rest && !rest.includes("/")) {
+          const key = normalizePathKey(normD);
           if (!childDirsByKey.has(key)) childDirsByKey.set(key, normD);
         }
       }
@@ -175,12 +191,13 @@ export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
 
     for (const filePath of demoFiles.keys()) {
       const normF = filePath.replaceAll("/", "\\");
-      if (!normF.toLowerCase().startsWith(prefixLower)) continue;
-      const rest = normF.slice(prefixLower.length);
-      if (rest.includes("\\")) {
-        const sub = rest.split("\\")[0];
+      if (!isPathInsideWorkspace(normDir, normF)) continue;
+      const rest = relativePath(normDir, normF);
+      if (!rest) continue;
+      if (rest.includes("/")) {
+        const sub = rest.split("/")[0];
         const candidate = `${normDir}\\${sub}`;
-        const key = candidate.toLowerCase();
+        const key = normalizePathKey(candidate);
         if (!childDirsByKey.has(key)) childDirsByKey.set(key, candidate);
         continue;
       }
@@ -229,6 +246,9 @@ export function demoCreateEntry(path: string, isDir: boolean): void {
   if (!validateDemoRelativeSegments(normalized)) {
     throw new Error("The name must not contain a path or invalid characters.");
   }
+  if (hasDemoFileAncestor(normalized)) {
+    throw new Error("Cannot create an entry inside an existing file.");
+  }
   if (findDemoFileKey(normalized) !== undefined || hasDemoDirOrImplicit(normalized)) {
     throw new Error("A file or folder with this name already exists.");
   }
@@ -247,6 +267,12 @@ export function demoRenameEntry(path: string, newName: string): string {
     throw new Error("The new name must not contain a path or invalid characters.");
   }
   const trimmedPath = path.replace(/[\\/]+$/, "");
+  if (
+    samePath(trimmedPath, DEMO_WORKSPACE_ROOT) ||
+    !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, trimmedPath)
+  ) {
+    throw new Error("Cannot rename the workspace root or paths outside the demo workspace.");
+  }
   const sep = trimmedPath.includes("/") && !trimmedPath.includes("\\") ? "/" : "\\";
   const parent = trimmedPath.split(/[\\/]/).slice(0, -1).join(sep);
   const nextPath = parent ? `${parent}${sep}${newName}` : newName;

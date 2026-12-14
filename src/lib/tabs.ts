@@ -22,12 +22,10 @@ export function areXlsxSheetsEqual(
 }
 
 /**
- * Single authoritative dirty-state check across all document formats:
- * - Multi-sheet `.xlsx` compares EVERY sheet against `savedXlsxWorkbook`
- * - Text formats compare `content` AND `encoding`
+ * Checks whether in-memory document content/encoding (or any `.xlsx` worksheet)
+ * differs from the last saved disk baseline, independent of `missingOnDisk`.
  */
-export function isTabDirty(tab: OpenTab): boolean {
-  if (tab.missingOnDisk) return true;
+export function isTabContentDirty(tab: OpenTab): boolean {
   if (tab.xlsxWorkbook && tab.savedXlsxWorkbook) {
     const currentSheets = mergeActiveXlsxSheets(tab);
     return !areXlsxSheetsEqual(currentSheets, tab.savedXlsxWorkbook.sheets);
@@ -36,6 +34,16 @@ export function isTabDirty(tab: OpenTab): boolean {
     tab.content !== tab.savedContent ||
     (tab.encoding ?? "utf-8") !== (tab.savedEncoding ?? "utf-8")
   );
+}
+
+/**
+ * Single authoritative dirty-state check across all document formats:
+ * - Missing-on-disk tabs whose content the user chose to keep remain dirty
+ * - Multi-sheet `.xlsx` compares EVERY sheet against `savedXlsxWorkbook`
+ * - Text formats compare `content` AND `encoding`
+ */
+export function isTabDirty(tab: OpenTab): boolean {
+  return Boolean(tab.missingOnDisk) || isTabContentDirty(tab);
 }
 
 export function isPathInComparePair(

@@ -7,8 +7,12 @@ import type {
 } from "../types/workspace";
 import {
   isPathInsideWorkspace,
+  isSameOrDescendantPath,
   isXlsxPath,
   normalizePathKey,
+  parentDir,
+  relativePath,
+  rewriteMovedPath,
   samePath,
   supportedFileKind,
 } from "./paths";
@@ -515,25 +519,38 @@ function hasSandboxDir(dirPath: string): boolean {
 
 function validateVirtualRelativeSegments(path: string, rootPrefix: string): boolean {
   const norm = path.replaceAll("\\", "/").replace(/\/+$/, "");
-  const normRoot = rootPrefix.replaceAll("\\", "/").replace(/\/+$/, "");
-  if (!norm.toLowerCase().startsWith(`${normRoot.toLowerCase()}/`)) return false;
-  const rel = norm.slice(normRoot.length + 1);
+  if (!isPathInsideWorkspace(rootPrefix, norm)) return false;
+  const rel = relativePath(rootPrefix, norm);
   if (!rel) return false;
   return rel.split("/").every((seg) => isValidSandboxEntryName(seg));
+}
+
+function hasSandboxFileAncestor(normalizedPath: string): boolean {
+  let cursor = parentDir(normalizedPath);
+  while (
+    cursor &&
+    !samePath(cursor, SANDBOX_WORKSPACE_ROOT) &&
+    isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, cursor)
+  ) {
+    if (findSandboxKey(cursor) !== undefined) return true;
+    const next = parentDir(cursor);
+    if (samePath(next, cursor)) break;
+    cursor = next;
+  }
+  return false;
 }
 
 export function sandboxScanWorkspace(extensions: FileKind[]): FileNode[] {
   const allowed = new Set(extensions);
   const buildDir = (dirPath: string): FileNode[] => {
     const normDir = dirPath.replace(/[\\/]+$/, "").replaceAll("\\", "/");
-    const prefix = `${normDir}/`;
     const childDirsByKey = new Map<string, string>();
     const files: FileNode[] = [];
 
     for (const d of sandboxDirs) {
-      const normD = d.replaceAll("\\", "/");
-      if (normD.toLowerCase().startsWith(prefix.toLowerCase())) {
-        const rest = normD.slice(prefix.length);
+      const normD = d.replace(/[\\/]+$/, "").replaceAll("\\", "/");
+      if (isPathInsideWorkspace(normDir, normD)) {
+        const rest = relativePath(normDir, normD);
         if (rest && !rest.includes("/")) {
           const key = normalizePathKey(normD);
           if (!childDirsByKey.has(key)) childDirsByKey.set(key, normD);
@@ -543,8 +560,9 @@ export function sandboxScanWorkspace(extensions: FileKind[]): FileNode[] {
 
     for (const filePath of sandboxFiles.keys()) {
       const normF = filePath.replaceAll("\\", "/");
-      if (!normF.toLowerCase().startsWith(prefix.toLowerCase())) continue;
-      const rest = normF.slice(prefix.length);
+      if (!isPathInsideWorkspace(normDir, normF)) continue;
+      const rest = relativePath(normDir, normF);
+      if (!rest) continue;
       if (rest.includes("/")) {
         const sub = rest.split("/")[0];
         const candidate = `${normDir}/${sub}`;
@@ -630,6 +648,9 @@ export function sandboxCreateEntry(path: string, isDir: boolean): void {
   if (!validateVirtualRelativeSegments(normalized, SANDBOX_WORKSPACE_ROOT)) {
     throw new Error("The name must not contain a path or invalid characters.");
   }
+  if (hasSandboxFileAncestor(normalized)) {
+    throw new Error("Cannot create an entry inside an existing file.");
+  }
   const normKey = normalizePathKey(normalized);
   if (findSandboxKey(normalized) || hasSandboxDir(normalized)) {
     throw new Error("A file or folder with this name already exists.");
@@ -650,6 +671,12 @@ export function sandboxRenameEntry(path: string, newName: string): string {
     throw new Error("The new name must not contain a path or invalid characters.");
   }
   const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (
+    samePath(normalized, SANDBOX_WORKSPACE_ROOT) ||
+    !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized)
+  ) {
+    throw new Error("Cannot rename the workspace root or paths outside the sandbox workspace.");
+  }
   const parent = normalized.split("/").slice(0, -1).join("/");
   const nextPath = `${parent}/${newName}`;
   const existingFileKey = findSandboxKey(normalized);
@@ -679,24 +706,32 @@ export function sandboxRenameEntry(path: string, newName: string): string {
     if (!isCaseOnly && (findSandboxKey(nextPath) || hasSandboxDir(nextPath))) {
       throw new Error("A file or folder with this name already exists.");
     }
-    const oldPrefix = `${(matchingDir ?? normalized).replaceAll("\\", "/")}/`;
-    const newPrefix = `${nextPath}/`;
-    if (matchingDir) sandboxDirs.delete(matchingDir);
-    sandboxDirs.add(nextPath);
+    const oldBase = (matchingDir ?? normalized).replaceAll("\\", "/");
+    const movedDirs: string[] = [];
     for (const dir of [...sandboxDirs]) {
-      if (dir.toLowerCase().startsWith(oldPrefix.toLowerCase())) {
+      if (isSameOrDescendantPath(oldBase, dir, true)) {
         sandboxDirs.delete(dir);
-        sandboxDirs.add(newPrefix + dir.slice(oldPrefix.length));
+        movedDirs.push(rewriteMovedPath(dir, oldBase, nextPath, true));
       }
     }
+    if (!movedDirs.some((dir) => samePath(dir, nextPath))) {
+      movedDirs.push(nextPath);
+    }
+    for (const dir of movedDirs) {
+      sandboxDirs.add(dir);
+    }
+    const movedFiles: Array<[string, string, string]> = [];
     for (const [fileKey, content] of [...sandboxFiles.entries()]) {
-      if (fileKey.toLowerCase().startsWith(oldPrefix.toLowerCase())) {
-        const moved = newPrefix + fileKey.slice(oldPrefix.length);
+      if (isPathInsideWorkspace(oldBase, fileKey)) {
+        const moved = rewriteMovedPath(fileKey, oldBase, nextPath, true);
         sandboxFiles.delete(fileKey);
-        sandboxFiles.set(moved, content);
-        modifiedSandboxKeys.add(normalizePathKey(fileKey));
-        modifiedSandboxKeys.add(normalizePathKey(moved));
+        movedFiles.push([fileKey, moved, content]);
       }
+    }
+    for (const [oldKey, moved, content] of movedFiles) {
+      sandboxFiles.set(moved, content);
+      modifiedSandboxKeys.add(normalizePathKey(oldKey));
+      modifiedSandboxKeys.add(normalizePathKey(moved));
     }
   }
   return nextPath;

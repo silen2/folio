@@ -137,4 +137,30 @@ describe("JSON Schema validation, AST indexing, autocomplete & hover", () => {
     expect(hover!.enumValues).toEqual(['"happy"', '"angry"', '"sad"']);
     expect(hover!.required).toBe(true);
   });
+
+  it("stops string completion scan at newline even when preceded by a lone trailing backslash", () => {
+    // Cursor before and after trailing `\` right before `\n` must not swallow the newline into the next line
+    const lfDoc = '{\n  "id": "DLG_001",\n  "nodes": [{\n    "mood": "ha\\\n    "speaker": "Hero"\n  }]\n}';
+    const newlineOffset = lfDoc.indexOf("\n", lfDoc.indexOf('"ha\\'));
+
+    const cursorBeforeSlash = lfDoc.indexOf('"ha\\') + 3; // after `ha`, before `\`
+    const compBefore = getJsonSchemaCompletions(lfDoc, cursorBeforeSlash, SAMPLE_SCHEMA);
+    expect(compBefore).not.toBeNull();
+    expect(compBefore!.items.map((i) => i.label)).toEqual(["happy", "angry", "sad"]);
+    expect(compBefore!.to).toBe(newlineOffset);
+
+    const cursorAfterSlash = lfDoc.indexOf('"ha\\') + 4; // after `\`, right before `\n`
+    const compAfter = getJsonSchemaCompletions(lfDoc, cursorAfterSlash, SAMPLE_SCHEMA);
+    expect(compAfter).not.toBeNull();
+    expect(compAfter!.items.map((i) => i.label)).toEqual(["happy", "angry", "sad"]);
+    expect(compAfter!.to).toBe(newlineOffset);
+
+    // Also verify CRLF (`\r\n`)
+    const crlfDoc = lfDoc.replace(/\n/g, "\r\n");
+    const crOffset = crlfDoc.indexOf("\r", crlfDoc.indexOf('"ha\\'));
+    const crlfCursor = crlfDoc.indexOf('"ha\\') + 4;
+    const compCrlf = getJsonSchemaCompletions(crlfDoc, crlfCursor, SAMPLE_SCHEMA);
+    expect(compCrlf).not.toBeNull();
+    expect(compCrlf!.to).toBe(crOffset);
+  });
 });

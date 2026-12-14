@@ -5,6 +5,7 @@ import {
   createFenceState,
   createHtmlCommentBlockState,
   createIndentedCodeState,
+  deepestListIndentAtOrBelow,
   findFrontmatterEndLine,
   resetIndentedCodeStateAfterBlock,
   updateFenceState,
@@ -389,14 +390,27 @@ function findAllTableBlocks(
       resetIndentedCodeStateAfterBlock(indentState);
       continue;
     }
-    const tableIndentLimit = indentState.inList ? indentState.maxListContentIndent + 4 : 4;
     const rawIndent = countLeadingIndentColumns(raw);
+    const activeListIndent = indentState.inList
+      ? deepestListIndentAtOrBelow(indentState.listIndents, rawIndent, 0)
+      : 0;
+    const tableIndentLimit = activeListIndent > 0 ? activeListIndent + 4 : 4;
     if (rawIndent >= tableIndentLimit) continue;
-    const stripCols = indentState.inList && rawIndent >= indentState.listContentIndent ? rawIndent : 0;
+    // Per CommonMark/GFM, a line indented less than an active list item's content column
+    // immediately after a paragraph line is a lazy continuation, NOT a GFM table.
+    if (
+      indentState.inList &&
+      indentState.wasInParagraphBeforeLine &&
+      rawIndent < indentState.maxListContentIndent
+    ) {
+      continue;
+    }
+    const stripCols = activeListIndent;
     if (isBlockInterruptingLine(raw, stripCols)) continue;
 
     if (
       i + 1 < spans.length &&
+      countLeadingIndentColumns(spans[i + 1].text) >= activeListIndent &&
       countLeadingIndentColumns(spans[i + 1].text) < tableIndentLimit &&
       isLikelyTableRow(raw) &&
       isSeparatorLine(spans[i + 1].text, splitMdTableRow(raw).length, raw)
@@ -404,6 +418,7 @@ function findAllTableBlocks(
       let endLine = i + 1;
       while (
         endLine + 1 < spans.length &&
+        countLeadingIndentColumns(spans[endLine + 1].text) >= activeListIndent &&
         countLeadingIndentColumns(spans[endLine + 1].text) < tableIndentLimit &&
         !isBlockInterruptingLine(spans[endLine + 1].text, stripCols) &&
         isLikelyTableRow(spans[endLine + 1].text)
@@ -417,8 +432,8 @@ function findAllTableBlocks(
         blocks.push({ startLine: i, endLine, table: parsed });
         resetIndentedCodeStateAfterBlock(
           indentState,
-          indentState.inList && rawIndent >= indentState.listContentIndent,
-          rawIndent >= indentState.listContentIndent ? indentState.maxListContentIndent : undefined,
+          activeListIndent > 0,
+          activeListIndent > 0 ? activeListIndent : undefined,
         );
         i = endLine;
       }

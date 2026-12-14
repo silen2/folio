@@ -34,6 +34,7 @@ import {
 import {
   buildBookmarkExtension,
   clearAllBookmarks,
+  dispatchWholeDocWithBookmarks,
   getBookmarkedLineNumbers,
   jumpBookmark,
   toggleBookmarkAtPos,
@@ -378,5 +379,95 @@ describe("Module 5 — Whole Word search, Replace in Selection, and CodeMirror h
     });
     expect(tailRes.truncated).toBe(true);
     expect(tailRes.items.map((item) => item.lineNumber)).toEqual([8, 9, 10]);
+  });
+
+  it("preserves non-whitespace-delimited suffixes after quotes in parseKeyValueConfig (P2-17)", () => {
+    const cfg = [
+      'PATH="C:\\Program Files\\App";C:\\Tools',
+      'URL="https://example.com"#section',
+      'ITEMS="a"; "b"',
+      'PATH_COMMENT="C:\\App";C:\\Tools # trailing comment',
+      'KEY_HASH="value" # inline comment',
+      'KEY_SEMI="value" ; inline comment',
+      "KEY_SINGLE='value' # single-quoted comment",
+      'KEY_PLAIN="plain"',
+    ].join("\n");
+
+    const sections = parseKeyValueConfig(cfg);
+    expect(sections).toHaveLength(1);
+    const byKey = new Map(sections[0].entries.map((e) => [e.key, e.rawValue]));
+
+    expect(byKey.get("PATH")).toBe('"C:\\Program Files\\App";C:\\Tools');
+    expect(byKey.get("URL")).toBe('"https://example.com"#section');
+    expect(byKey.get("ITEMS")).toBe('"a"; "b"');
+    expect(byKey.get("PATH_COMMENT")).toBe('"C:\\App";C:\\Tools');
+    expect(byKey.get("KEY_HASH")).toBe("value");
+    expect(byKey.get("KEY_SEMI")).toBe("value");
+    expect(byKey.get("KEY_SINGLE")).toBe("value");
+    expect(byKey.get("KEY_PLAIN")).toBe("plain");
+  });
+
+  it("preserves bookmarks across 1:1 whole-doc transforms and clears them cleanly on filtering/reordering (P2-18)", () => {
+    const host = document.createElement("div");
+    let latestCount = -1;
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc: "  alpha  \n  beta  \n  gamma  \n  delta  ",
+        extensions: buildBookmarkExtension((count) => {
+          latestCount = count;
+        }),
+      }),
+    });
+
+    toggleBookmarkAtPos(view, view.state.doc.line(1).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(2).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(4).from);
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 4]);
+    expect(latestCount).toBe(3);
+
+    // 1:1 in-place transforms preserve bookmarks on lines 1..N (not destroying lines 2..N)
+    const trimmed = trimLineWhitespace(view.state.doc.toString(), "both").text;
+    dispatchWholeDocWithBookmarks(view, trimmed, "preserve");
+    expect(view.state.doc.toString()).toBe("alpha\nbeta\ngamma\ndelta");
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 4]);
+    expect(latestCount).toBe(3);
+
+    const affixed = affixLines(view.state.doc.toString(), "- ", ";").text;
+    dispatchWholeDocWithBookmarks(view, affixed, "preserve");
+    expect(view.state.doc.toString()).toBe("- alpha;\n- beta;\n- gamma;\n- delta;");
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 4]);
+
+    const upper = transformTextCase(view.state.doc.toString(), "upper");
+    dispatchWholeDocWithBookmarks(view, upper, "preserve");
+    expect(view.state.doc.toString()).toBe("- ALPHA;\n- BETA;\n- GAMMA;\n- DELTA;");
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 4]);
+
+    // Filtering / reordering transform (e.g. Remove Empty Lines when Line 1 is blank & bookmarked)
+    // clears bookmarks atomically so a deleted Line 1 never leaves a ghost bookmark on new Line 1
+    dispatchWholeDocWithBookmarks(view, "\nkeep1\nkeep2", [1, 3]);
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+    expect(latestCount).toBe(2);
+
+    const removedEmpty = removeEmptyLines(view.state.doc.toString(), true).text;
+    dispatchWholeDocWithBookmarks(view, removedEmpty, "clear");
+    expect(view.state.doc.toString()).toBe("keep1\nkeep2");
+    expect(getBookmarkedLineNumbers(view)).toEqual([]);
+    expect(latestCount).toBe(0);
+
+    // Reordering (Sort / Reverse) also clears instead of stranding Line 1 bookmark on wrong line
+    toggleBookmarkAtPos(view, view.state.doc.line(1).from);
+    expect(getBookmarkedLineNumbers(view)).toEqual([1]);
+    dispatchWholeDocWithBookmarks(view, sortLines(view.state.doc.toString(), "reverse"), "clear");
+    expect(view.state.doc.toString()).toBe("keep2\nkeep1");
+    expect(getBookmarkedLineNumbers(view)).toEqual([]);
+    expect(latestCount).toBe(0);
+
+    view.destroy();
+  });
+
+  it("normalizes literal CRLF inside splitTextBySeparator separators (P2-22)", () => {
+    expect(splitTextBySeparator("a;\r\nb;\r\nc", ";\r\n")).toBe("a\r\nb\r\nc");
+    expect(splitTextBySeparator("a;\nb;\nc", ";\r\n")).toBe("a\nb\nc");
   });
 });

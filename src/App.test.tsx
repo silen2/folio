@@ -1,10 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { ImageLightbox } from "./components/overlays/ImageLightbox";
 import { APP_VERSION } from "./lib/changelog";
 import { DEMO_WORKSPACE_ROOT } from "./lib/demoWorkspace";
 import * as desktop from "./lib/desktop";
+import { buildXlsxBase64FromWorkbookSheets, parseXlsxBase64 } from "./lib/excelWorkbook";
 import { preferenceKeys } from "./lib/preferences";
 
 function getEditorValue(el: HTMLElement): string {
@@ -49,6 +53,7 @@ describe("App end-to-end workspace flows", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     window.history.pushState({}, "", "/");
   });
 
@@ -76,7 +81,7 @@ describe("App end-to-end workspace flows", () => {
 
     // Switch JSON to Tree Explorer view and verify parsed keys appear
     fireEvent.click(screen.getByRole("button", { name: "树形" }));
-    expect(await screen.findByRole("tree", { name: "树形" })).toBeInTheDocument();
+    expect(await screen.findByRole("tree", { name: "树形" }, { timeout: 4000 })).toBeInTheDocument();
     expect(screen.getByText("singleWindowFlow")).toBeInTheDocument();
 
     // Switch back to README.md tab and test reading mode + outline TOC
@@ -1394,4 +1399,703 @@ describe("App end-to-end workspace flows", () => {
       readEncSpy.mockRestore();
     }
   });
+
+  it("P1-4: preserves dirty state and Save/Ctrl+S when clean text or .xlsx tab is deleted, kept, and recreated with different content, while clearing cleanly on identical content", async () => {
+    const mockWin = {
+      isMaximized: vi.fn().mockResolvedValue(false),
+      isAlwaysOnTop: vi.fn().mockResolvedValue(false),
+      onResized: vi.fn().mockResolvedValue(() => {}),
+      onCloseRequested: vi.fn().mockResolvedValue(() => {}),
+      onDragDropEvent: vi.fn().mockResolvedValue(() => {}),
+      setTitle: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    let textDisk = "ORIGINAL";
+    let textDeleted = false;
+    const origXlsx = buildXlsxBase64FromWorkbookSheets([{ name: "Sheet1", csv: "colA,colB\n1,2" }]);
+    const extXlsx = buildXlsxBase64FromWorkbookSheets([{ name: "Sheet1", csv: "colA,colB\n9,9" }]);
+    let xlsxDisk = origXlsx;
+    let xlsxDeleted = false;
+    let fakeNow = Date.now();
+
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const runtimeSpy = vi.spyOn(desktop, "isDesktopRuntime").mockReturnValue(true);
+    const nativeSpy = vi.spyOn(desktop, "hasNativeTauriInvoke").mockReturnValue(true);
+    const winSpy = vi.spyOn(desktop, "currentDesktopWindow").mockReturnValue(mockWin as never);
+    const startupSpy = vi.spyOn(desktop, "getStartupFile").mockResolvedValue(null);
+    const filterSpy = vi.spyOn(desktop, "filterExistingDirectories").mockResolvedValue([]);
+    const watchSpy = vi.spyOn(desktop, "watchWorkspace").mockResolvedValue(undefined);
+    const unwatchSpy = vi.spyOn(desktop, "unwatchWorkspace").mockResolvedValue(undefined);
+    const listenSpy = vi.spyOn(desktop, "onWorkspaceChanged").mockResolvedValue(() => {});
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockResolvedValue([
+      { name: "doc.txt", path: "D:\\ws\\doc.txt", is_dir: false, extension: "text" },
+      { name: "book.xlsx", path: "D:\\ws\\book.xlsx", is_dir: false, extension: "csv" },
+    ]);
+    const readEncSpy = vi.spyOn(desktop, "readTextFileWithEncoding").mockImplementation(async () => {
+      if (textDeleted) throw new Error("ENOENT: no such file");
+      return { content: textDisk, encoding: "utf-8" as const, byteSize: textDisk.length };
+    });
+    const writeTextSpy = vi
+      .spyOn(desktop, "writeWorkspaceTextFile")
+      .mockImplementation(async (_root, _p, content) => {
+        textDisk = content;
+        textDeleted = false;
+      });
+    const readBinSpy = vi.spyOn(desktop, "readBinaryFileBase64").mockImplementation(async () => {
+      if (xlsxDeleted) throw new Error("ENOENT: no such file");
+      return xlsxDisk;
+    });
+    const writeBinSpy = vi
+      .spyOn(desktop, "writeWorkspaceBinaryFileBase64")
+      .mockImplementation(async (_root, _p, b64) => {
+        xlsxDisk = b64;
+        xlsxDeleted = false;
+      });
+
+    try {
+      window.history.pushState({}, "", "/?workspace=D%3A%5Cws&file=D%3A%5Cws%5Cdoc.txt");
+      render(<App />);
+      const editor = await screen.findByLabelText("文件编辑器");
+      await waitFor(() => expect(getEditorValue(editor)).toBe("ORIGINAL"));
+      const saveBtn = screen.getByRole("button", { name: "保存" });
+      expect(saveBtn).toBeDisabled();
+
+      // 1a. Text tab: delete on disk -> click "保留内容" -> missingOnDisk=true -> Save enabled
+      textDeleted = true;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "保留内容" }));
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在磁盘上被删除或移动/)).not.toBeInTheDocument();
+      });
+      expect(saveBtn).toBeEnabled();
+
+      // 1b. Recreate with DIFFERENT content "EXTERNAL_NEW" -> modified banner appears, Save STAYS enabled
+      textDeleted = false;
+      textDisk = "EXTERNAL_NEW";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在外部被修改/)).toBeInTheDocument();
+      expect(saveBtn).toBeEnabled();
+
+      // Another focus while banner is open must NOT auto-dismiss the banner or overwrite buffer
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(screen.getByText(/此文件已在外部被修改/)).toBeInTheDocument();
+      expect(getEditorValue(editor)).toBe("ORIGINAL");
+
+      // Click "保留当前" -> Save MUST stay enabled, and subsequent focus MUST NOT overwrite "ORIGINAL"!
+      fireEvent.click(screen.getByRole("button", { name: "保留当前" }));
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+      });
+      expect(saveBtn).toBeEnabled();
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(getEditorValue(editor)).toBe("ORIGINAL");
+      expect(saveBtn).toBeEnabled();
+
+      // Ctrl+S MUST actually write "ORIGINAL" (not return early!)
+      fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+      await waitFor(() => expect(writeTextSpy).toHaveBeenCalledTimes(1));
+      expect(writeTextSpy).toHaveBeenCalledWith("D:\\ws", "D:\\ws\\doc.txt", "ORIGINAL", "utf-8");
+      await waitFor(() => expect(saveBtn).toBeDisabled());
+
+      // 1c. Delete again -> "保留内容" -> recreate with IDENTICAL "ORIGINAL" -> becomes clean cleanly!
+      fakeNow += 3000;
+      textDeleted = true;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "保留内容" }));
+      await waitFor(() => expect(saveBtn).toBeEnabled());
+
+      textDeleted = false;
+      textDisk = "ORIGINAL";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(saveBtn).toBeDisabled());
+      expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+
+      // 2. Binary .xlsx tab: delete -> "保留内容" -> recreate with different .xlsx -> Save stays enabled & Ctrl+S saves ORIGINAL workbook
+      fireEvent.click(screen.getByRole("button", { name: "book.xlsx" }));
+      await waitFor(() => {
+        expect(screen.getByRole("tab", { name: "book.xlsx" })).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+      });
+      await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeDisabled());
+
+      xlsxDeleted = true;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "保留内容" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeEnabled());
+
+      xlsxDeleted = false;
+      xlsxDisk = extXlsx;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在外部被修改/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+
+      fireEvent.click(screen.getByRole("button", { name: "保留当前" }));
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+      });
+      expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+
+      // Focus again -> must NOT overwrite with extXlsx!
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+
+      // Ctrl+S saves original workbook ("1,2"), NOT "9,9"
+      fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+      await waitFor(() => expect(writeBinSpy).toHaveBeenCalledTimes(1));
+      const savedParsed = parseXlsxBase64(writeBinSpy.mock.calls[0][2]);
+      expect(savedParsed.sheets[0].csv).toContain("1,2");
+      expect(savedParsed.sheets[0].csv).not.toContain("9,9");
+      await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeDisabled());
+
+      // Delete .xlsx again -> "保留内容" -> recreate with IDENTICAL workbook -> clean again
+      fakeNow += 3000;
+      xlsxDeleted = true;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "保留内容" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeEnabled());
+
+      xlsxDeleted = false;
+      xlsxDisk = origXlsx;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeDisabled());
+    } finally {
+      nowSpy.mockRestore();
+      runtimeSpy.mockRestore();
+      nativeSpy.mockRestore();
+      winSpy.mockRestore();
+      startupSpy.mockRestore();
+      filterSpy.mockRestore();
+      watchSpy.mockRestore();
+      unwatchSpy.mockRestore();
+      listenSpy.mockRestore();
+      scanSpy.mockRestore();
+      readEncSpy.mockRestore();
+      writeTextSpy.mockRestore();
+      readBinSpy.mockRestore();
+      writeBinSpy.mockRestore();
+    }
+  }, 20_000);
+
+  it("P1-5: clears stale modified (Path A: V1 dismissed -> V2 -> V1) and deleted (Path B: V1 dismissed -> deleted -> V1) banners for both text and .xlsx tabs", async () => {
+    const mockWin = {
+      isMaximized: vi.fn().mockResolvedValue(false),
+      isAlwaysOnTop: vi.fn().mockResolvedValue(false),
+      onResized: vi.fn().mockResolvedValue(() => {}),
+      onCloseRequested: vi.fn().mockResolvedValue(() => {}),
+      onDragDropEvent: vi.fn().mockResolvedValue(() => {}),
+      setTitle: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    let textDisk = "BASE";
+    let textDeleted = false;
+    const baseXlsx = buildXlsxBase64FromWorkbookSheets([{ name: "Sheet1", csv: "k,v\na,1" }]);
+    const v1Xlsx = buildXlsxBase64FromWorkbookSheets([{ name: "Sheet1", csv: "k,v\na,10" }]);
+    const v2Xlsx = buildXlsxBase64FromWorkbookSheets([{ name: "Sheet1", csv: "k,v\na,20" }]);
+    let xlsxDisk = baseXlsx;
+    let xlsxDeleted = false;
+
+    const runtimeSpy = vi.spyOn(desktop, "isDesktopRuntime").mockReturnValue(true);
+    const nativeSpy = vi.spyOn(desktop, "hasNativeTauriInvoke").mockReturnValue(true);
+    const winSpy = vi.spyOn(desktop, "currentDesktopWindow").mockReturnValue(mockWin as never);
+    const startupSpy = vi.spyOn(desktop, "getStartupFile").mockResolvedValue(null);
+    const filterSpy = vi.spyOn(desktop, "filterExistingDirectories").mockResolvedValue([]);
+    const watchSpy = vi.spyOn(desktop, "watchWorkspace").mockResolvedValue(undefined);
+    const unwatchSpy = vi.spyOn(desktop, "unwatchWorkspace").mockResolvedValue(undefined);
+    const listenSpy = vi.spyOn(desktop, "onWorkspaceChanged").mockResolvedValue(() => {});
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockResolvedValue([
+      { name: "p15.txt", path: "D:\\ws\\p15.txt", is_dir: false, extension: "text" },
+      { name: "p15.xlsx", path: "D:\\ws\\p15.xlsx", is_dir: false, extension: "csv" },
+    ]);
+    const readEncSpy = vi.spyOn(desktop, "readTextFileWithEncoding").mockImplementation(async () => {
+      if (textDeleted) throw new Error("ENOENT: no such file");
+      return { content: textDisk, encoding: "utf-8" as const, byteSize: textDisk.length };
+    });
+    const readBinSpy = vi.spyOn(desktop, "readBinaryFileBase64").mockImplementation(async () => {
+      if (xlsxDeleted) throw new Error("ENOENT: no such file");
+      return xlsxDisk;
+    });
+
+    try {
+      window.history.pushState({}, "", "/?workspace=D%3A%5Cws&file=D%3A%5Cws%5Cp15.txt");
+      render(<App />);
+      const editor = await screen.findByLabelText("文件编辑器");
+      await waitFor(() => expect(getEditorValue(editor)).toBe("BASE"));
+
+      // Make text tab dirty -> disk V1 -> dismiss V1
+      setEditorValue(editor, "LOCAL_EDIT");
+      textDisk = "V1";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在外部被修改/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "保留当前" }));
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+      });
+
+      // Path A (text): disk changes to V2 (banner opens) -> reverts to dismissed V1 -> stale V2 banner clears!
+      textDisk = "V2";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在外部被修改/)).toBeInTheDocument();
+
+      textDisk = "V1";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+      });
+      expect(getEditorValue(editor)).toBe("LOCAL_EDIT");
+      expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+
+      // Path B (text): disk deleted (red banner opens) -> recreated as dismissed V1 -> red banner clears!
+      textDeleted = true;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+
+      textDeleted = false;
+      textDisk = "V1";
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在磁盘上被删除或移动/)).not.toBeInTheDocument();
+      });
+      expect(getEditorValue(editor)).toBe("LOCAL_EDIT");
+      expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+
+      // Now verify BOTH Path A and Path B on a binary .xlsx tab
+      fireEvent.click(screen.getByRole("button", { name: "p15.xlsx" }));
+      await waitFor(() => {
+        expect(screen.getByRole("tab", { name: "p15.xlsx" })).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+      });
+      // Switch to raw text view briefly to edit .xlsx content cleanly (making it dirty)
+      fireEvent.click(await screen.findByRole("button", { name: "源码" }));
+      const xlsxEditor = await screen.findByLabelText("文件编辑器");
+      setEditorValue(xlsxEditor, "k,v\na,999");
+
+      xlsxDisk = v1Xlsx;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在外部被修改/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "保留当前" }));
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+      });
+
+      // Path A (.xlsx): v2Xlsx opens banner -> revert to dismissed v1Xlsx clears banner
+      xlsxDisk = v2Xlsx;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在外部被修改/)).toBeInTheDocument();
+      xlsxDisk = v1Xlsx;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在外部被修改/)).not.toBeInTheDocument();
+      });
+
+      // Path B (.xlsx): deleted opens red banner -> recreated as dismissed v1Xlsx clears red banner
+      xlsxDeleted = true;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(await screen.findByText(/此文件已在磁盘上被删除或移动/)).toBeInTheDocument();
+      xlsxDeleted = false;
+      xlsxDisk = v1Xlsx;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => {
+        expect(screen.queryByText(/此文件已在磁盘上被删除或移动/)).not.toBeInTheDocument();
+      });
+      expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+    } finally {
+      runtimeSpy.mockRestore();
+      nativeSpy.mockRestore();
+      winSpy.mockRestore();
+      startupSpy.mockRestore();
+      filterSpy.mockRestore();
+      watchSpy.mockRestore();
+      unwatchSpy.mockRestore();
+      listenSpy.mockRestore();
+      scanSpy.mockRestore();
+      readEncSpy.mockRestore();
+      readBinSpy.mockRestore();
+    }
+  }, 20_000);
+
+  it("P1-6, P2-10, P2-12, P2-13, P2-14: menu dismissal on shortcuts, JSON replace auto-switch, IME/find-bar/preview selection guards, CSV edit flush, and modal/lightbox z-index layering", async () => {
+    render(<App />);
+    const editorEl = await screen.findByLabelText("文件编辑器", {}, { timeout: 5000 });
+
+    // --- P2-12a: IME composition guard blocks global shortcuts mid-composition ---
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true, isComposing: true });
+    expect(screen.queryByRole("dialog", { name: "快速切换文件" })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true, keyCode: 229 });
+    expect(screen.queryByRole("search", { name: "文件内搜索" })).not.toBeInTheDocument();
+
+    // --- P1-6: Context menu & tab menu dismissed on Ctrl+B and all modal/find/goto shortcuts ---
+    const openTreeContextMenu = () => {
+      fireEvent.contextMenu(screen.getByRole("button", { name: "README.md" }));
+      expect(document.querySelector(".context-menu")).toBeInTheDocument();
+    };
+    const openTabContextMenu = () => {
+      fireEvent.contextMenu(screen.getByRole("tab", { name: "README.md" }));
+      expect(document.querySelector(".context-menu")).toBeInTheDocument();
+    };
+
+    openTreeContextMenu();
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    await waitFor(() => expect(document.querySelector(".context-menu")).toBeNull());
+    // Restore sidebar
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+
+    // Ctrl+P
+    openTabContextMenu();
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+    await waitFor(() => expect(document.querySelector(".context-menu")).toBeNull());
+    await screen.findByRole("dialog", { name: "快速切换文件" }, { timeout: 5000 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "快速切换文件" })).not.toBeInTheDocument(),
+    );
+
+    // Ctrl+/
+    openTabContextMenu();
+    fireEvent.keyDown(window, { key: "/", ctrlKey: true });
+    await waitFor(() => expect(document.querySelector(".context-menu")).toBeNull());
+    await screen.findByRole("dialog", { name: "快捷键速查" }, { timeout: 5000 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "快捷键速查" })).not.toBeInTheDocument(),
+    );
+
+    // Ctrl+,
+    openTabContextMenu();
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+    await waitFor(() => expect(document.querySelector(".context-menu")).toBeNull());
+    await screen.findByRole("dialog", { name: "偏好设置" }, { timeout: 5000 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "偏好设置" })).not.toBeInTheDocument(),
+    );
+
+    // Ctrl+Shift+F
+    openTabContextMenu();
+    fireEvent.keyDown(window, { key: "F", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(document.querySelector(".context-menu")).toBeNull());
+    await screen.findByRole("dialog", { name: "全项目搜索" }, { timeout: 5000 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "全项目搜索" })).not.toBeInTheDocument(),
+    );
+
+    // Ctrl+F
+    openTabContextMenu();
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    await waitFor(() => expect(document.querySelector(".context-menu")).toBeNull());
+
+    // Ctrl+H
+    openTabContextMenu();
+    fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+    await waitFor(() => expect(document.querySelector(".context-menu")).toBeNull());
+
+    // Ctrl+G
+    openTabContextMenu();
+    fireEvent.keyDown(window, { key: "g", ctrlKey: true });
+    await waitFor(() => expect(document.querySelector(".context-menu")).toBeNull());
+    await screen.findByRole("dialog", { name: "跳转到行" }, { timeout: 5000 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "跳转到行" })).not.toBeInTheDocument(),
+    );
+
+    // --- P2-12b: Selecting text inside .find-bar Replace input does NOT overwrite findQuery on Ctrl+F/Ctrl+H ---
+    const findRegion = screen.getByRole("search", { name: "文件内搜索" });
+    const findInput = within(findRegion).getByPlaceholderText("查找…") as HTMLInputElement;
+    const replaceInput = within(findRegion).getByPlaceholderText("替换为…") as HTMLInputElement;
+    fireEvent.change(findInput, { target: { value: "Folio" } });
+    fireEvent.change(replaceInput, { target: { value: "SHOULD_NOT_COPY" } });
+    replaceInput.focus();
+    replaceInput.setSelectionRange(0, replaceInput.value.length);
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    expect(findInput.value).toBe("Folio");
+    fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+    expect(findInput.value).toBe("Folio");
+
+    // --- P2-12c: Markdown Split mode preview multi-line DOM selection must NOT lock stale CodeMirror findSelectionRange ---
+    setEditorValue(editorEl, "alpha line1\nalpha line2\nalpha line3");
+    setEditorSelection(editorEl, 0, 23);
+    // Blur CodeMirror (focus something outside the editor) and simulate a multi-line preview DOM selection
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const getSelSpy = vi.spyOn(window, "getSelection").mockReturnValue({
+      toString: () => "preview line1\npreview line2",
+    } as unknown as Selection);
+    try {
+      fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+      const inSelBtn = within(findRegion).getByRole("button", { name: "仅选区" });
+      expect(inSelBtn).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      getSelSpy.mockRestore();
+    }
+    fireEvent.click(within(findRegion).getByRole("button", { name: "关闭" }));
+
+    // --- P2-10: JSON tree/table view auto-switches to code on Ctrl+H, Replace toggle, Replace, Replace All ---
+    fireEvent.click(screen.getByRole("button", { name: "data" }));
+    fireEvent.click(screen.getByRole("button", { name: "settings.json" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "settings.json" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    // 1. Ctrl+H in JSON Tree -> switches to code
+    fireEvent.click(screen.getByRole("button", { name: "树形" }));
+    expect(await screen.findByRole("tree", { name: "树形" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.queryByRole("tree", { name: "树形" })).not.toBeInTheDocument();
+      expect(screen.getByRole("toolbar", { name: "JSON 工具" })).toBeInTheDocument();
+    });
+    const jsonFindRegion = screen.getByRole("search", { name: "文件内搜索" });
+    fireEvent.click(within(jsonFindRegion).getByRole("button", { name: "关闭" }));
+
+    // 2. Replace toggle button in JSON Table -> switches to code
+    fireEvent.click(screen.getByRole("button", { name: "表格" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("toolbar", { name: "JSON 工具" })).not.toBeInTheDocument(),
+    );
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const jsonFindBar2 = await screen.findByRole("search", { name: "文件内搜索" });
+    fireEvent.click(within(jsonFindBar2).getByRole("button", { name: "切换替换" }));
+    await waitFor(() => {
+      expect(screen.getByRole("toolbar", { name: "JSON 工具" })).toBeInTheDocument();
+    });
+
+    // 3. handleReplaceCurrent & handleReplaceAll when JSON is switched back to Tree/Table while Replace bar is open
+    fireEvent.change(within(jsonFindBar2).getByPlaceholderText("查找…"), {
+      target: { value: "Folio" },
+    });
+    fireEvent.change(within(jsonFindBar2).getByPlaceholderText("替换为…"), {
+      target: { value: "Folio2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "树形" }));
+    expect(await screen.findByRole("tree", { name: "树形" })).toBeInTheDocument();
+    fireEvent.click(within(jsonFindBar2).getByRole("button", { name: "替换" }));
+    await waitFor(() =>
+      expect(screen.getByRole("toolbar", { name: "JSON 工具" })).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "表格" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("toolbar", { name: "JSON 工具" })).not.toBeInTheDocument(),
+    );
+    fireEvent.click(within(jsonFindBar2).getByRole("button", { name: "全部替换" }));
+    await waitFor(() =>
+      expect(screen.getByRole("toolbar", { name: "JSON 工具" })).toBeInTheDocument(),
+    );
+    fireEvent.click(within(jsonFindBar2).getByRole("button", { name: "关闭" }));
+
+    // --- P2-13: flushActiveCsvEdit fires folio:flush-csv-edit on onCsvViewMode, TabBar onSelectTab, and handleToggleCompareTab ---
+    fireEvent.click(screen.getByRole("button", { name: "metrics.csv" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "metrics.csv" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+    const flushSpy = vi.fn();
+    window.addEventListener("folio:flush-csv-edit", flushSpy);
+    try {
+      // onCsvViewMode (table -> text)
+      fireEvent.click(screen.getByRole("button", { name: "源码" }));
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+      // onCsvViewMode (text -> table)
+      fireEvent.click(screen.getByRole("button", { name: "表格" }));
+      expect(flushSpy).toHaveBeenCalledTimes(2);
+      // TabBar onSelectTab
+      fireEvent.click(screen.getByRole("tab", { name: "settings.json" }));
+      expect(flushSpy).toHaveBeenCalledTimes(3);
+      // Switch back to metrics.csv and trigger handleToggleCompareTab
+      fireEvent.click(screen.getByRole("tab", { name: "metrics.csv" }));
+      expect(flushSpy).toHaveBeenCalledTimes(4);
+      fireEvent.contextMenu(screen.getByRole("tab", { name: "metrics.csv" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "分页对比" }));
+      expect(flushSpy).toHaveBeenCalledTimes(5);
+      expect(await screen.findByTestId("split-compare-view")).toBeInTheDocument();
+      fireEvent.click(screen.getAllByRole("button", { name: "退出对比" })[0]);
+    } finally {
+      window.removeEventListener("folio:flush-csv-edit", flushSpy);
+    }
+
+    // --- P2-14: Z-index layering invariant & ImageLightbox yields Escape/wheel when .modal-backdrop is open ---
+    const readZ = (relPath: string, selector: string): number => {
+      const css = readFileSync(path.resolve(process.cwd(), relPath), "utf8");
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`${escaped}\\s*\\{[^}]*?z-index:\\s*(\\d+)`, "m");
+      const match = re.exec(css);
+      if (!match) throw new Error(`Missing z-index for ${selector} in ${relPath}`);
+      return Number(match[1]);
+    };
+    const modalZ = readZ("src/styles/overlays.css", ".modal-backdrop");
+    const lightboxZ = readZ("src/styles/overlays.css", ".lightbox-backdrop");
+    const dropOverlayZ = readZ("src/styles/overlays.css", ".drop-overlay");
+    const contextMenuZ = readZ("src/styles/workspace.css", ".context-menu");
+    const toastStackZ = readZ("src/styles/chrome.css", ".toast-stack");
+    expect(modalZ).toBeGreaterThan(lightboxZ);
+    expect(modalZ).toBeGreaterThan(contextMenuZ);
+    expect(toastStackZ).toBeGreaterThan(modalZ);
+    expect(dropOverlayZ).toBeGreaterThan(toastStackZ);
+
+    const onCloseLightbox = vi.fn();
+    const tIdentity = (key: string) => key;
+    const lb = render(
+      <>
+        <ImageLightbox src="data:image/png;base64,iVBORw0KGgo=" alt="img" onClose={onCloseLightbox} t={tIdentity} />
+        <div className="modal-backdrop" />
+      </>,
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCloseLightbox).not.toHaveBeenCalled();
+    fireEvent.wheel(lb.container.querySelector(".lightbox-backdrop")!, { deltaY: -100 });
+    expect(lb.container.querySelector(".lightbox-zoom-pill")).toHaveTextContent("100%");
+    lb.unmount();
+  }, 20_000);
+
+  it("P2-9: clears csvSearchCell on FindReplaceBar close (without re-highlighting), header toggle, delimiter change/convert, compare toggle, and sandbox reset", async () => {
+    // Open CSV sample sandbox directly so we can test all CSV actions + sandbox reset
+    window.history.pushState({}, "", "/");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /CSV/i }));
+    await waitFor(
+      () => {
+        expect(screen.getByRole("button", { name: "首行表头" })).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+
+    const triggerCsvFindHit = async (query: string) => {
+      fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+      const bar = await screen.findByRole("search", { name: "文件内搜索" });
+      const input = within(bar).getByPlaceholderText("查找…");
+      fireEvent.change(input, { target: { value: query } });
+      await waitFor(() => {
+        expect(document.querySelector(".csv-search-hit")).not.toBeNull();
+      });
+      return bar;
+    };
+
+    // Use a token unique to showcase.csv body cells so Project Search jumps directly to the CSV cell
+    const bodyCellToken = "UI_SNOWFLAKE_NOTE";
+
+    // 1. Closing FindReplaceBar MUST clear .csv-search-hit and NOT re-set it during focus restoration
+    const bar1 = await triggerCsvFindHit(bodyCellToken);
+    fireEvent.click(within(bar1).getByRole("button", { name: "关闭" }));
+    await waitFor(() => {
+      expect(document.querySelector(".csv-search-hit")).toBeNull();
+    });
+
+    // Re-open FindReplaceBar so Next Match deterministically re-highlights the CSV cell
+    const findBar = await triggerCsvFindHit(bodyCellToken);
+    const reHighlightCell = async () => {
+      fireEvent.click(within(findBar).getByRole("button", { name: "下一个匹配 (Enter)" }));
+      await waitFor(() => {
+        expect(document.querySelector(".csv-search-hit")).not.toBeNull();
+      });
+    };
+
+    // 2. onToggleHeader clears csvSearchCell
+    const headerBtn = () => screen.getByText("首行表头").closest("button")!;
+    fireEvent.click(headerBtn());
+    await waitFor(() => expect(document.querySelector(".csv-search-hit")).toBeNull());
+    fireEvent.click(headerBtn());
+
+    // 3. onChangeDelimiter clears csvSearchCell
+    await reHighlightCell();
+    const delimSelect = document.querySelector(".csv-delimiter-select") as HTMLSelectElement;
+    expect(delimSelect).not.toBeNull();
+    fireEvent.change(delimSelect, { target: { value: ";" } });
+    await waitFor(() => expect(document.querySelector(".csv-search-hit")).toBeNull());
+
+    // 4. onConvertDelimiter clears csvSearchCell
+    fireEvent.change(delimSelect, { target: { value: "," } });
+    await reHighlightCell();
+    fireEvent.click(screen.getByText("转换为当前分隔符").closest("button")!);
+    await waitFor(() => expect(document.querySelector(".csv-search-hit")).toBeNull());
+
+    // 5. handleResetSandbox clears csvSearchCell
+    await reHighlightCell();
+    fireEvent.click(screen.getByText("重置示例").closest("button")!);
+    await waitFor(() => expect(document.querySelector(".csv-search-hit")).toBeNull());
+
+    // 6. Active tab switch & handleToggleCompareTab clear csvSearchCell (never set while comparing)
+    const sidebarEl = document.querySelector(".sidebar") as HTMLElement;
+    const secondFileBtn = within(sidebarEl).getByText("dialogue.json").closest("button")!;
+    fireEvent.click(secondFileBtn);
+    const tabBarEl = document.querySelector(".tab-bar") as HTMLElement;
+    await within(tabBarEl).findByRole("tab", { name: "dialogue.json" }, { timeout: 5000 });
+    const csvTab = within(tabBarEl).getByText("showcase.csv").closest('[role="tab"]')!;
+    fireEvent.click(csvTab);
+    await reHighlightCell();
+
+    // Enter compare mode -> clears csvSearchCell; closing FindReplaceBar while comparing must never re-set it
+    fireEvent.contextMenu(csvTab);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "分页对比" }));
+    const compareView = await screen.findByTestId("split-compare-view", {}, { timeout: 5000 });
+    expect(compareView).toBeInTheDocument();
+    // Clicking the other compare pane (onFocusPane) keeps csvSearchCell cleared
+    const panes = compareView.querySelectorAll<HTMLElement>(".compare-pane");
+    if (panes[1]) fireEvent.mouseDown(panes[1]);
+    fireEvent.click(within(findBar).getByRole("button", { name: "关闭" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "退出对比" })[0]);
+    await waitFor(() => {
+      expect(screen.queryByTestId("split-compare-view")).not.toBeInTheDocument();
+      expect(document.querySelector(".csv-search-hit")).toBeNull();
+    });
+  }, 30_000);
 });

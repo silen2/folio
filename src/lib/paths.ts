@@ -226,12 +226,12 @@ export function joinEntryPath(parentPath: string, name: string, kind: EntryKind)
 
 export function relativePath(root: string | undefined, target: string): string {
   if (!root) return baseName(target);
+  if (!isPathInsideWorkspace(root, target)) return target;
   const normRoot = stripVerbatimPrefixStr(root).replace(/[\\/]+$/, "").replaceAll("\\", "/");
   const normTarget = stripVerbatimPrefixStr(target).replaceAll("\\", "/");
-  if (normTarget.toLowerCase().startsWith(`${normRoot.toLowerCase()}/`)) {
-    return normTarget.slice(normRoot.length + 1);
-  }
-  return target;
+  const rootSegCount = normRoot.split("/").filter(Boolean).length;
+  const targetSegs = normTarget.split("/").filter(Boolean);
+  return targetSegs.slice(rootSegCount).join("/");
 }
 
 export function normalizePathKey(path: string): string {
@@ -318,11 +318,15 @@ function resolvePathFromBase(base: string, rel: string, separator: string): stri
   const parts = (isUnc ? cleanBase.slice(2) : cleanBase)
     .split(/[\\/]+/)
     .filter(Boolean);
-  const minDepth = isUnc
-    ? Math.min(2, parts.length)
-    : !isPosixAbs && parts.length > 0 && /^[A-Za-z]:$/.test(parts[0])
-      ? 1
-      : 0;
+  const isExtendedUnc =
+    isUnc && parts.length >= 2 && parts[0] === "?" && parts[1].toUpperCase() === "UNC";
+  const minDepth = isExtendedUnc
+    ? Math.min(4, parts.length)
+    : isUnc
+      ? Math.min(2, parts.length)
+      : !isPosixAbs && parts.length > 0 && /^[A-Za-z]:$/.test(parts[0])
+        ? 1
+        : 0;
   for (const part of rel.split(/[\\/]+/)) {
     if (!part || part === ".") continue;
     if (part === "..") {
@@ -346,6 +350,13 @@ function normalizeAbsoluteRawPath(absRaw: string, separator: string): string {
   if (absRaw.startsWith("\\\\") || absRaw.startsWith("//")) {
     const rest = absRaw.slice(2);
     const segs = rest.split(/[\\/]+/).filter(Boolean);
+    if (segs.length >= 4 && segs[0] === "?" && segs[1].toUpperCase() === "UNC") {
+      return resolvePathFromBase(
+        `//${segs.slice(0, 4).join("/")}`,
+        segs.slice(4).join("/"),
+        separator,
+      );
+    }
     if (segs.length >= 2) {
       return resolvePathFromBase(`//${segs[0]}/${segs[1]}`, segs.slice(2).join("/"), separator);
     }
@@ -385,7 +396,9 @@ export function resolveWorkspaceLink(
   href: string,
   workspaceRoot?: string,
 ): string {
-  const beforeFragment = href.split(/[?#]/)[0];
+  const beforeFragment = href.startsWith("\\\\?\\")
+    ? `\\\\?\\${href.slice(4).split(/[?#]/)[0]}`
+    : href.split(/[?#]/)[0];
   let rawPath = beforeFragment;
   try {
     rawPath = decodeURIComponent(beforeFragment);
@@ -421,13 +434,32 @@ export function relativePosixPath(fromFilePath: string, toFilePath: string): str
   const fromParts = fromDir.split("/").filter(Boolean);
   const toParts = toNorm.split("/").filter(Boolean);
 
-  // Different Windows drives: cannot form relative path
+  const fromIsUnc = fromDir.startsWith("//");
+  const toIsUnc = toNorm.startsWith("//");
+  // Distinct UNC servers/shares or UNC vs non-UNC: cannot form relative path
+  if (fromIsUnc || toIsUnc) {
+    if (
+      !fromIsUnc ||
+      !toIsUnc ||
+      fromParts.length < 2 ||
+      toParts.length < 2 ||
+      fromParts[0].toLowerCase() !== toParts[0].toLowerCase() ||
+      fromParts[1].toLowerCase() !== toParts[1].toLowerCase()
+    ) {
+      return toNorm;
+    }
+  }
+
+  const fromIsDrive = Boolean(
+    fromParts[0] && !fromDir.startsWith("/") && /^[A-Za-z]:$/.test(fromParts[0]),
+  );
+  const toIsDrive = Boolean(
+    toParts[0] && !toNorm.startsWith("/") && /^[A-Za-z]:$/.test(toParts[0]),
+  );
+  // Different Windows drives or drive vs non-drive: cannot form relative path
   if (
-    fromParts[0] &&
-    toParts[0] &&
-    /^[A-Za-z]:$/.test(fromParts[0]) &&
-    /^[A-Za-z]:$/.test(toParts[0]) &&
-    fromParts[0].toLowerCase() !== toParts[0].toLowerCase()
+    (fromIsDrive || toIsDrive) &&
+    (!fromIsDrive || !toIsDrive || fromParts[0].toLowerCase() !== toParts[0].toLowerCase())
   ) {
     return toNorm;
   }
@@ -459,7 +491,9 @@ export function resolveWorkspaceAssetPath(
     return null;
   }
 
-  const withoutQuery = trimmed.split(/[?#]/)[0];
+  const withoutQuery = trimmed.startsWith("\\\\?\\")
+    ? `\\\\?\\${trimmed.slice(4).split(/[?#]/)[0]}`
+    : trimmed.split(/[?#]/)[0];
   if (!withoutQuery) return null;
 
   let decoded = withoutQuery;

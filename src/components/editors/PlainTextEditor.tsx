@@ -56,9 +56,11 @@ import {
 import {
   buildBookmarkExtension,
   clearAllBookmarks,
+  dispatchWholeDocWithBookmarks,
   getBookmarkedLineNumbers,
   jumpBookmark,
   toggleBookmarkAtPos,
+  type WholeDocBookmarkStrategy,
 } from "../../lib/plainTextBookmarks";
 import { Modal } from "../overlays/Modal";
 import { PlainTextAnalyzeView } from "./PlainTextAnalyzeView";
@@ -264,7 +266,11 @@ export function PlainTextEditor({
    * Notepad++ line operation remains 100% undoable with Ctrl+Z.
    */
   const commitWholeDocTransform = useCallback(
-    (nextText: string, feedback?: string) => {
+    (
+      nextText: string,
+      feedback?: string,
+      bookmarkStrategy: WholeDocBookmarkStrategy = "clear",
+    ) => {
       if (nextText === value) {
         if (feedback) onNotify?.(feedback, "info");
         return;
@@ -272,9 +278,7 @@ export function PlainTextEditor({
       const nextLf = nextText.replace(/\r\n/g, "\n");
       const view = resolvedRef.current?.view;
       if (view) {
-        view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: nextLf },
-        });
+        dispatchWholeDocWithBookmarks(view, nextLf, bookmarkStrategy);
         view.focus();
       } else {
         onChange(nextText);
@@ -304,7 +308,7 @@ export function PlainTextEditor({
           return;
         }
       }
-      commitWholeDocTransform(transformTextCase(value, mode), t("已转换全文格式"));
+      commitWholeDocTransform(transformTextCase(value, mode), t("已转换全文格式"), "preserve");
     },
     [commitWholeDocTransform, onNotify, resolvedRef, t, value],
   );
@@ -360,8 +364,11 @@ export function PlainTextEditor({
       onNotify?.(t("当前没有已打书签的行"), "info");
       return;
     }
-    clearAllBookmarks(view);
-    commitWholeDocTransform(res.text, t("已删除 {count} 行书签内容", { count: res.removed }));
+    commitWholeDocTransform(
+      res.text,
+      t("已删除 {count} 行书签内容", { count: res.removed }),
+      "clear",
+    );
   }, [commitWholeDocTransform, onNotify, resolvedRef, t, value]);
 
   const handleKeepOnlyBookmarked = useCallback(() => {
@@ -378,10 +385,11 @@ export function PlainTextEditor({
       onNotify?.(t("当前没有已打书签的行"), "info");
       return;
     }
-    if (res.text !== value) {
-      clearAllBookmarks(view);
-    }
-    commitWholeDocTransform(res.text, t("已仅保留 {count} 行书签内容", { count: res.kept }));
+    commitWholeDocTransform(
+      res.text,
+      t("已仅保留 {count} 行书签内容", { count: res.kept }),
+      "clear",
+    );
   }, [commitWholeDocTransform, onNotify, resolvedRef, t, value]);
 
   const cmBasicSetup = useMemo(
@@ -734,6 +742,7 @@ export function PlainTextEditor({
                         res.changed > 0
                           ? t("已清理 {count} 行的首尾空白", { count: res.changed })
                           : t("没有需要清理的空白"),
+                        "preserve",
                       );
                     }}
                   >
@@ -1157,6 +1166,7 @@ export function PlainTextEditor({
                       commitWholeDocTransform(
                         res.text,
                         t("已为 {count} 行添加前后缀", { count: res.affected }),
+                        "preserve",
                       );
                       setBatchModalOpen(false);
                     }}

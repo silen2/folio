@@ -2,6 +2,34 @@
 
 이 문서에는 **Folio**의 모든 버전별 새 기능, 사용성·시각 개선 및 버그 수정 내역이 기록되어 있습니다. 새 버전이 배포되면 GitHub Releases 페이지와 앱 내 변경 기록에도 동일한 내용이 동기화됩니다.
 
+## v0.13.8 (2026-12-14)
+
+### 🐛 버그 수정
+- **긴급 안정성 핫픽스(P0 충돌 · 데이터 손실 · ReDoS) 및 CI 복구**:
+  - Rust `strip_verbatim_prefix`가 한글·중국어 등 비-ASCII 최상위 경로(`\\?\D:\文档\notes.md` 등)에서 UTF-8 문자 경계 밖 슬라이스로 확정 패닉을 일으키던 문제를 안전한 바이트 슬라이스 비교로 수정했습니다.
+  - `v0.13.7`에서 유입된 `CsvEditor` 회귀를 수정했습니다: AG Grid가 `onCellValueChanged` 직전에 `table.rows` 참조를 제자리 변경해 `isNoOp` 가드가 모든 CSV/TSV/XLSX 인라인 셀 편집을 조용히 버리던 문제를 행 얕은 복사·빈 셀 `null -> ""` 정규화·실제 패치 보호로 완전히 해결하고 제자리 변경 재현 테스트를 추가했습니다.
+  - Markdown 링크 제목 정규식 4곳(`markdownCore.ts`, `markdownKnowledge.ts`, `pangu.ts`)의 부정 문자 클래스에 `\\` 제외를 추가해 연속 백슬래시 지수 Fibonacci ReDoS를 제거했습니다.
+  - GitHub Actions `Test Folio` CI 오류 2건을 해결했습니다: `npm run docs:build` 전에 `npm --prefix docs-site ci`를 실행하고, `src-tauri/src/workspace.rs`의 `chunks_exact(4)`를 Rust 1.100.0 Clippy 호환 `as_chunks::<4>().0`으로 교체했습니다.
+- **Rust 보안 · 경로 정규화 · 검색 · 샌드박스**:
+  - `delete_workspace_entry` / `rename_workspace_entry`에서 끝 슬래시 및 `/.`를 정규화한 뒤 심볼릭 링크/정션을 검사해 우회를 차단하고, `copy_image_to_workspace_assets_in_workspace`에 `valid_entry_name` 검증을 추가했으며, `.gitignore` 문자 클래스 `--` 및 범위 뒤 `-`(` [a--b].md` 등)의 오범위 매칭을 수정했습니다.
+  - 선택 영역 검색 `rangeTo` 경계 제로 길이 정규식의 오른쪽 단어 경계 검사와 `replaceSingleOccurrence`의 `rangeTo` 연동(`$1` 확장)을 추가하고, `\\?\UNC\server\share`·타 UNC 공유 간·`İ` 가변 길이 대소문자 경로 정규화 및 샌드박스 루트 이름 변경·일반 파일 하위 생성 차단을 보강했습니다.
+- **파일 감시 상태 머신 · 업데이터 · UI 상호작용**:
+  - 깨끗한 탭이 외부 삭제→「내용 유지」→다른 내용으로 재생성될 때 `isTabDirty`가 `false`로 돌아가 저장이 비활성화되고 다음 포커스 시 덮어써지던 회귀와, `dismissedExternalChange` 일치 시 오래된 수정/빨간 「삭제됨」 배너가 영구 고착되던 문제를 텍스트·`.xlsx` 양쪽 모두 수정했습니다.
+  - `useUpdater`의 타임아웃/취소/언마운트 이후 지연 반환된 `Update` 핸들 누수 차단, `statusRef` 동기 갱신으로 `"checking"` 고착 방지, 설치 중 재진입 가드를 추가했습니다.
+  - `Ctrl+B` 및 모달/찾기 단축키 실행 시 컨텍스트 메뉴 닫기, `.modal-backdrop`이 `.context-menu`·`.lightbox-backdrop` 위로 오도록 z-index 정리, 전역 단축키 IME 조합 가드, 바꾸기 입력창·분할 미리보기 선택 오읽기 방지, JSON 트리/표에서 바꾸기 시 코드 뷰 자동 전환, `.csv-search-hit` 잔류 제거, 탭/소스 전환·분할 비교 진입 전 미확정 CSV 편집 자동 커밋을 구현했습니다.
+- **JSON / YAML / Schema / 코드 생성 / Godot 로컬라이제이션**:
+  - Godot 대화 그래프의 `dialogue`/`lines` 컨테이너 인식, 챕터 래퍼 딕셔너리 제외, 리프 노드 내 `branches` 선택지의 고아 노드 오등록 차단을 수정했습니다.
+  - Java 예약 타입명에 `"BigInteger"`를 추가하고 64비트 초과 과학적 표기 정수(`1e20` 등)를 Java `BigInteger` / SQL `NUMERIC`으로 승격했습니다. YAML 1.2 8진 문자열(`0o755`) 따옴표 보호 및 53비트 초과 8진수 BigInt 폴백, `jsonTable` `"__proto__"` 열 격리, `jsonSchema` 줄 끝 `\` 처리, `jsonPath` 불균형 괄호 검증을 수정했습니다.
+- **CSV / Excel (.xlsx) / 일반 텍스트 / 분할 비교**:
+  - `CsvEditor`에서 열 삭제나 구분자 변경 시 모든 열이 숨겨지는 상태를 차단(최소 1개 열 유지)하고, 첫 행 헤더 토글 시 AG Grid 선택 행을 해제했으며, 앞뒤 공백·공백 전용·NULL 셀이 그룹 통계 필터와 일치하도록 트림 `filterValueGetter`를 추가했습니다.
+  - `classifyExcelTemporalFormat`의 조건부 0-날짜 숨김 서식(`[=0]"";yyyy-mm-dd` 등) 및 `\"yyyy-mm-dd\"` 이스케이프 따옴표 처리, `parseConfigValue`의 닫는 따옴표 직후 `;`/`#` 오절단 방지, `splitTextBySeparator`의 `\r\n` 구분자 정규화, 전체 행 변환 시 북마크 보존/정리 일관성, 분할 Diff 모드 검색 카운트 오표시를 수정했습니다.
+- **Markdown CommonMark · 표 · 판구 공백 · 작업 목록**:
+  - `stripMarkdownHeadingInline`의 자동 링크 보존·인라인 HTML 주석 및 빈 라벨 링크 `[](url)` 제거, 개요/WikiLink `#` 자동완성의 `definedRefLabels` 전달 및 단축 참조 제목 해석, GFM 표·HTML 블록 직후 `---`/`===`의 Setext 오추출 차단을 수정했습니다.
+  - `updateFenceState`의 인용 중첩 목록·`> 100. > ```js`·4공백 중첩 펜스 수정, CommonMark §2.2 인용 탭 가상 공백 확장, §4.7 인용 단락 내 참조 정의 차단, `advanceIndentedCodeState` 및 넓은 중첩 목록 5건, 인라인 HTML 주석 6건의 결함을 해결했습니다.
+  - 줄바꿈 분할 작업의 들여쓰기·인용 깊이·코드 블록 검증과 외부 목록 내 인용 작업 토글, 체크박스 내부 `Enter` 오분할, 판구 공백의 CJK URL(`PANGU_BARE_URL_STOP`) 및 짝수 백슬래시 수식(`\\$...$`), `preprocessWikiLinks`의 원시 HTML 속성/자동 링크 제외, 중첩 목록 표 지연 연속 오정렬, `> [!NOTE]**bold**`의 GitHub Alert 오변환을 수정했습니다.
+
+---
+
 ## v0.13.7 (2026-12-14)
 
 ### 🎨 사용성 개선 및 최적화

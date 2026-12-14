@@ -383,7 +383,7 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
         return Err("Invalid base64 payload length.".into());
     }
     let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
-    for chunk in cleaned.chunks_exact(4) {
+    for chunk in cleaned.as_chunks::<4>().0 {
         let a = val(chunk[0]).ok_or_else(|| "Invalid base64 character.".to_string())?;
         let b = val(chunk[1]).ok_or_else(|| "Invalid base64 character.".to_string())?;
         out.push((a << 2) | (b >> 4));
@@ -505,6 +505,14 @@ pub fn copy_image_to_workspace_assets_in_workspace(
     source_path: &Path,
     target_dir: &Path,
 ) -> Result<String, String> {
+    let orig_name = source_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid source image name.")?
+        .to_string();
+    if !valid_entry_name(&orig_name) {
+        return Err("Invalid source image name.".into());
+    }
     if !source_path.is_file() {
         return Err("Source image file does not exist.".into());
     }
@@ -513,6 +521,14 @@ pub fn copy_image_to_workspace_assets_in_workspace(
         .map_err(|error| error.to_string())?;
     if !canonical_source.is_file() {
         return Err("Source image file does not exist.".into());
+    }
+    let canonical_name = canonical_source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid source image name.")?
+        .to_string();
+    if !valid_entry_name(&canonical_name) {
+        return Err("Invalid source image name.".into());
     }
     if image_mime_type(source_path).is_none() || image_mime_type(&canonical_source).is_none() {
         return Err("Unsupported image file extension.".into());
@@ -526,11 +542,6 @@ pub fn copy_image_to_workspace_assets_in_workspace(
 
     let canonical_dir = ensure_workspace_image_dir(root, target_dir)?;
 
-    let orig_name = source_path
-        .file_name()
-        .ok_or("Invalid source image name.")?
-        .to_string_lossy()
-        .into_owned();
     let stem = source_path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -541,11 +552,6 @@ pub fn copy_image_to_workspace_assets_in_workspace(
         .unwrap_or_else(|| "png".into());
 
     if canonical_source.parent() == Some(canonical_dir.as_path()) {
-        let canonical_name = canonical_source
-            .file_name()
-            .ok_or("Invalid source image name.")?
-            .to_string_lossy()
-            .into_owned();
         return Ok(canonical_name);
     }
 
@@ -1254,18 +1260,61 @@ pub fn write_text_file(
 fn allowed_extensions() -> Vec<String> {
     vec!["md".into(), "json".into(), "text".into(), "csv".into()]
 }
+fn normalize_path_for_symlink_check(path: &Path) -> PathBuf {
+    let mut components: Vec<Component<'_>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {
+                if components.is_empty() {
+                    components.push(component);
+                }
+            }
+            Component::Normal(part) if part == "." => {
+                // Verbatim paths (`\\?\...`) emit `.` as `Component::Normal(".")`.
+                if components.is_empty() {
+                    components.push(Component::CurDir);
+                }
+            }
+            other => components.push(other),
+        }
+    }
+    if components.is_empty() {
+        return path.to_path_buf();
+    }
+    let mut normalized = PathBuf::new();
+    for component in components {
+        normalized.push(component.as_os_str());
+    }
+    normalized
+}
+
+fn is_symlink_or_junction(path: &Path) -> bool {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if fs::read_link(path).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 fn resolve_workspace_path(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf), String> {
     let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let path = if path.symlink_metadata().is_ok() {
-        path.canonicalize()
+    let normalized_path = normalize_path_for_symlink_check(path);
+    let path = if normalized_path.symlink_metadata().is_ok() {
+        normalized_path
+            .canonicalize()
             .map_err(|_| "Cannot operate on a broken or external symbolic link.".to_string())?
     } else {
-        let parent = path
+        let parent = normalized_path
             .parent()
             .ok_or("The target path has no parent directory.")?
             .canonicalize()
             .map_err(|error| error.to_string())?;
-        let name = path
+        let name = normalized_path
             .file_name()
             .ok_or("The target path has no file name.")?;
         parent.join(name)
@@ -1370,12 +1419,11 @@ pub fn rename_workspace_entry_in_workspace(
     if !valid_entry_name(new_name) {
         return Err("The new name must not contain a path or invalid characters.".into());
     }
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err("Refusing to rename a symbolic link.".into());
-        }
+    let normalized_input = normalize_path_for_symlink_check(path);
+    if is_symlink_or_junction(&normalized_input) {
+        return Err("Refusing to rename a symbolic link.".into());
     }
-    let (canon_root, path) = resolve_workspace_path(root, path)?;
+    let (canon_root, path) = resolve_workspace_path(root, &normalized_input)?;
     let parent = path
         .parent()
         .ok_or("The target path has no parent directory.")?;
@@ -1391,7 +1439,8 @@ pub fn rename_workspace_entry_in_workspace(
     let target_meta = target.symlink_metadata().ok();
     let target_is_symlink = target_meta
         .as_ref()
-        .is_some_and(|meta| meta.file_type().is_symlink());
+        .is_some_and(|meta| meta.file_type().is_symlink())
+        || is_symlink_or_junction(&target);
     let same_underlying_entry = !target_is_symlink
         && target
             .canonicalize()
@@ -1434,7 +1483,11 @@ pub fn rename_workspace_entry(
 }
 pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
-    if text.len() >= 8 && text[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+    if text
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(br"\\?\UNC\"))
+    {
         return PathBuf::from(format!(r"\\{}", &text[8..]));
     }
     if let Some(stripped) = text.strip_prefix(r"\\?\") {
@@ -1447,12 +1500,11 @@ fn delete_workspace_entry_with<F>(root: &Path, path: &Path, deleter: F) -> Resul
 where
     F: FnOnce(&Path) -> Result<(), String>,
 {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err("Refusing to delete a symbolic link.".into());
-        }
+    let normalized_input = normalize_path_for_symlink_check(path);
+    if is_symlink_or_junction(&normalized_input) {
+        return Err("Refusing to delete a symbolic link.".into());
     }
-    let (_, canonical) = resolve_workspace_path(root, path)?;
+    let (_, canonical) = resolve_workspace_path(root, &normalized_input)?;
     let normalized = strip_verbatim_prefix(&canonical);
     deleter(&normalized)
 }
@@ -2672,6 +2724,199 @@ mod tests {
         }
 
         fs::remove_dir_all(outside).expect("cleanup outside");
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round14_strip_verbatim_prefix_handles_non_ascii_utf8_paths_without_panic() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\D:\文档\notes.md")),
+            PathBuf::from(r"D:\文档\notes.md")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"D:\文档\notes.md")),
+            PathBuf::from(r"D:\文档\notes.md")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("/Users/中/a.md")),
+            PathBuf::from("/Users/中/a.md")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\服务器\共享\文档.md")),
+            PathBuf::from(r"\\服务器\共享\文档.md")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\unc\服务器\共享\文档.md")),
+            PathBuf::from(r"\\服务器\共享\文档.md")
+        );
+    }
+
+    #[test]
+    fn round14_normalizes_trailing_separators_and_blocks_dir_symlink_or_junction_bypass() {
+        // Pure path normalization checks (preserving roots/prefixes while stripping trailing `/` / `\` / `/.`)
+        assert_eq!(normalize_path_for_symlink_check(Path::new("/")), PathBuf::from("/"));
+        assert_eq!(normalize_path_for_symlink_check(Path::new("/.")), PathBuf::from("/"));
+        assert_eq!(
+            normalize_path_for_symlink_check(Path::new("/tmp/ws/link/")),
+            PathBuf::from("/tmp/ws/link")
+        );
+        assert_eq!(
+            normalize_path_for_symlink_check(Path::new("/tmp/ws/link/.")),
+            PathBuf::from("/tmp/ws/link")
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                normalize_path_for_symlink_check(Path::new(r"D:\")),
+                PathBuf::from(r"D:\")
+            );
+            assert_eq!(
+                normalize_path_for_symlink_check(Path::new(r"D:\.")),
+                PathBuf::from(r"D:\")
+            );
+            assert_eq!(
+                normalize_path_for_symlink_check(Path::new(r"D:\ws\link\")),
+                PathBuf::from(r"D:\ws\link")
+            );
+            assert_eq!(
+                normalize_path_for_symlink_check(Path::new(r"D:\ws\link\.")),
+                PathBuf::from(r"D:\ws\link")
+            );
+            assert_eq!(
+                normalize_path_for_symlink_check(Path::new(r"\\?\D:\ws\link\.")),
+                PathBuf::from(r"\\?\D:\ws\link")
+            );
+            assert_eq!(
+                normalize_path_for_symlink_check(Path::new(r"\\?\D:\")),
+                PathBuf::from(r"\\?\D:\")
+            );
+            assert_eq!(
+                normalize_path_for_symlink_check(Path::new(r"\\server\share\link\.")),
+                PathBuf::from(r"\\server\share\link")
+            );
+        }
+
+        // Real intra-workspace target directory + directory symlink/junction with trailing slash or `/.`
+        let root = fixture();
+        let real_dir = root.join("real_dir");
+        fs::create_dir_all(&real_dir).expect("mkdir real_dir");
+        let sentinel = real_dir.join("important.md");
+        fs::write(&sentinel, "do not touch").expect("write sentinel");
+
+        let link_dir = root.join("link_dir");
+        #[cfg(unix)]
+        let link_ready = std::os::unix::fs::symlink(&real_dir, &link_dir).is_ok();
+        #[cfg(windows)]
+        let link_ready = std::os::windows::fs::symlink_dir(&real_dir, &link_dir).is_ok()
+            || Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link_dir.to_string_lossy(),
+                    &real_dir.to_string_lossy(),
+                ])
+                .output()
+                .is_ok_and(|out| out.status.success());
+
+        assert!(
+            !is_symlink_or_junction(&real_dir),
+            "regular directory must not be classified as symlink or junction"
+        );
+        assert!(
+            link_ready,
+            "expected directory symlink or Windows NTFS junction creation to succeed"
+        );
+        assert!(
+            is_symlink_or_junction(&link_dir),
+            "directory symlink or NTFS junction must be detected"
+        );
+        {
+            let link_str = link_dir.to_string_lossy().into_owned();
+            let mut variants = vec![
+                PathBuf::from(format!("{link_str}/")),
+                PathBuf::from(format!("{link_str}/.")),
+                PathBuf::from(format!("{link_str}/./")),
+            ];
+            #[cfg(windows)]
+            {
+                variants.push(PathBuf::from(format!(r"{link_str}\")));
+                variants.push(PathBuf::from(format!(r"{link_str}\.")));
+                variants.push(PathBuf::from(format!(r"{link_str}\.\")));
+                variants.push(PathBuf::from(format!(r"\\?\{link_str}\.")));
+            }
+            for variant in &variants {
+                assert!(
+                    rename_workspace_entry_in_workspace(&root, variant, "stolen_dir").is_err(),
+                    "rename must refuse directory symlink/junction variant: {}",
+                    variant.display()
+                );
+                assert!(
+                    delete_workspace_entry_with(&root, variant, |_| Ok(())).is_err(),
+                    "delete must refuse directory symlink/junction variant: {}",
+                    variant.display()
+                );
+            }
+            assert!(real_dir.exists(), "real intra-workspace dir must remain intact");
+            assert_eq!(
+                fs::read_to_string(&sentinel).expect("read sentinel"),
+                "do not touch"
+            );
+            assert!(
+                !root.join("stolen_dir").exists(),
+                "real dir must not have been renamed"
+            );
+            // Clean up link before remove_dir_all
+            let _ = fs::remove_dir(&link_dir).or_else(|_| fs::remove_file(&link_dir));
+        }
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round14_copy_image_rejects_ads_and_windows_reserved_dos_names() {
+        let root = fixture();
+        let assets = root.join("assets-ads-check");
+
+        // Reserved DOS names and NTFS ADS colons must be rejected before creating target dirs
+        for bad_name in ["CON.png", "NUL.png", "com1.png", "foo.png:stream", "foo.png:stream.png"] {
+            let bad_path = root.join(bad_name);
+            let err = copy_image_to_workspace_assets_in_workspace(&root, &bad_path, &assets)
+                .expect_err(&format!("{bad_name} must be rejected"));
+            assert!(
+                err.contains("Invalid source image name"),
+                "unexpected error for {bad_name}: {err}"
+            );
+        }
+        assert!(
+            !assets.exists(),
+            "rejected image names must not create orphan target asset directories"
+        );
+
+        // On filesystems that allow creating a real ADS stream (Windows NTFS) or literal colon/DOS file (Unix),
+        // confirm copy_image_to_workspace_assets_in_workspace still rejects it even when the source exists!
+        let base_png = root.join("base.png");
+        fs::write(&base_png, [137, 80, 78, 71]).expect("write base png");
+        let ads_png = root.join("base.png:alt.png");
+        if fs::write(&ads_png, [137, 80, 78, 71]).is_ok() {
+            let err = copy_image_to_workspace_assets_in_workspace(&root, &ads_png, &assets)
+                .expect_err("existing ADS source must be rejected");
+            assert!(err.contains("Invalid source image name"));
+            assert!(!assets.exists());
+            let _ = fs::remove_file(&ads_png);
+        }
+        #[cfg(unix)]
+        {
+            for reserved in ["CON.png", "NUL.png"] {
+                let p = root.join(reserved);
+                fs::write(&p, [137, 80, 78, 71]).expect("write reserved unix file");
+                let err = copy_image_to_workspace_assets_in_workspace(&root, &p, &assets)
+                    .expect_err(&format!("existing {reserved} must be rejected"));
+                assert!(err.contains("Invalid source image name"));
+                assert!(!assets.exists());
+            }
+        }
+
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { UpdateStatus } from "../types/workspace";
 import type { Translator } from "../lib/i18n";
 import { APP_VERSION, clearPendingUpdate, savePendingUpdate } from "../lib/changelog";
@@ -25,33 +25,102 @@ function formatUpdateError(detail: string, t: Translator): string {
   return t("检查更新失败：{reason}", { reason: detail });
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error(timeoutMessage)), ms);
-    promise.then(
-      (value) => {
-        window.clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        window.clearTimeout(timer);
-        reject(err);
-      },
-    );
+interface TimeoutHandle<T> {
+  promise: Promise<T>;
+  cancel: () => void;
+}
+
+function withTimeout<T>(
+  source: Promise<T>,
+  ms: number,
+  timeoutMessage: string,
+  onLateResolve?: (value: T) => void,
+): TimeoutHandle<T> {
+  let settled = false;
+  let timer: number | undefined;
+  let resolveOuter!: (value: T) => void;
+  let rejectOuter!: (reason?: unknown) => void;
+
+  const promise = new Promise<T>((resolve, reject) => {
+    resolveOuter = resolve;
+    rejectOuter = reject;
+    timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      timer = undefined;
+      reject(new Error(timeoutMessage));
+    }, ms);
   });
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  source.then(
+    (value) => {
+      clearTimer();
+      if (settled) {
+        onLateResolve?.(value);
+        return;
+      }
+      settled = true;
+      resolveOuter(value);
+    },
+    (err) => {
+      clearTimer();
+      if (settled) return;
+      settled = true;
+      rejectOuter(err);
+    },
+  );
+
+  const cancel = () => {
+    clearTimer();
+    if (settled) return;
+    settled = true;
+    rejectOuter(new DOMException("Aborted", "AbortError"));
+  };
+
+  return { promise, cancel };
 }
 
 export function useUpdater(t: Translator, onError: (message: string) => void) {
   const pendingUpdate = useRef<Awaited<ReturnType<typeof checkForDesktopUpdate>>>(null);
   const requestIdRef = useRef(0);
-  const [status, setStatus] = useState<UpdateStatus>("idle");
+  const installingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeTimeoutCancelRef = useRef<(() => void) | null>(null);
+  const [status, setStatusState] = useState<UpdateStatus>("idle");
   const statusRef = useRef<UpdateStatus>(status);
-  statusRef.current = status;
+  const updateStatus = useCallback((next: UpdateStatus) => {
+    statusRef.current = next;
+    setStatusState(next);
+  }, []);
   const [version, setVersion] = useState<string>();
   const [notes, setNotes] = useState<string>();
   const [downloadProgress, setDownloadProgress] = useState<number>();
   const [errorDetail, setErrorDetail] = useState<string>();
   const [proxy, setProxyState] = useState<string>(loadUpdateProxy);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+      activeTimeoutCancelRef.current?.();
+      activeTimeoutCancelRef.current = null;
+      if (!installingRef.current) {
+        const pending = pendingUpdate.current;
+        pendingUpdate.current = null;
+        if (pending) {
+          void pending.close().catch(() => {});
+        }
+      }
+    };
+  }, []);
 
   const setProxy = useCallback((value: string) => {
     setProxyState(value);
@@ -59,18 +128,22 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
   }, []);
 
   const cancelCheck = useCallback(() => {
+    if (installingRef.current) return;
     requestIdRef.current += 1;
-    setStatus("idle");
+    activeTimeoutCancelRef.current?.();
+    activeTimeoutCancelRef.current = null;
+    updateStatus("idle");
     setErrorDetail(undefined);
-  }, []);
+  }, [updateStatus]);
 
   const checkForUpdates = useCallback(
     async (options?: { silent?: boolean }) => {
+      if (installingRef.current) return;
       const silent = Boolean(options?.silent);
       if (!isDesktopRuntime()) {
         if (silent) return;
         const msg = t("检查更新仅在已安装的 Folio 桌面应用中可用。");
-        setStatus("error");
+        updateStatus("error");
         setErrorDetail(msg);
         onError(msg);
         return;
@@ -89,13 +162,17 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
       }
 
       const requestId = ++requestIdRef.current;
+      activeTimeoutCancelRef.current?.();
+      activeTimeoutCancelRef.current = null;
       if (!silent) {
-        setStatus("checking");
+        updateStatus("checking");
         setErrorDetail(undefined);
         setDownloadProgress(undefined);
         setNotes(undefined);
       }
 
+      let timeoutHandle: TimeoutHandle<Awaited<ReturnType<typeof checkForDesktopUpdate>>> | null =
+        null;
       try {
         const previous = pendingUpdate.current;
         pendingUpdate.current = null;
@@ -103,13 +180,20 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
           void previous.close().catch(() => {});
         }
 
-        const update = await withTimeout(
+        timeoutHandle = withTimeout(
           checkForDesktopUpdate(proxy),
           UPDATE_CHECK_TIMEOUT_MS + 3_000,
           t("请求超时，请检查网络连接或代理设置后重试。"),
+          (lateUpdate) => {
+            if (lateUpdate) {
+              void lateUpdate.close().catch(() => {});
+            }
+          },
         );
+        activeTimeoutCancelRef.current = timeoutHandle.cancel;
+        const update = await timeoutHandle.promise;
 
-        if (requestId !== requestIdRef.current) {
+        if (!mountedRef.current || requestId !== requestIdRef.current) {
           if (update) void update.close().catch(() => {});
           return;
         }
@@ -118,31 +202,33 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
         if (update) {
           setVersion(update.version);
           setNotes(update.body ?? undefined);
-          setStatus("available");
+          updateStatus("available");
         } else if (!silent) {
           setVersion(undefined);
           setNotes(undefined);
-          setStatus("current");
+          updateStatus("current");
         }
       } catch (reason) {
-        if (requestId !== requestIdRef.current || silent) return;
+        if (!mountedRef.current || requestId !== requestIdRef.current || silent) return;
         const detail = reason instanceof Error ? reason.message : String(reason);
         const message = formatUpdateError(detail, t);
-        setStatus("error");
+        updateStatus("error");
         setErrorDetail(message);
         onError(message);
+      } finally {
+        if (timeoutHandle && activeTimeoutCancelRef.current === timeoutHandle.cancel) {
+          activeTimeoutCancelRef.current = null;
+        }
       }
     },
-    [onError, proxy, t],
+    [onError, proxy, t, updateStatus],
   );
-
-  const installingRef = useRef(false);
 
   const installUpdate = useCallback(async () => {
     const update = pendingUpdate.current;
     if (!update || installingRef.current) return;
     installingRef.current = true;
-    setStatus("installing");
+    updateStatus("installing");
     setErrorDetail(undefined);
     setDownloadProgress(0);
     let totalBytes = 0;
@@ -151,6 +237,7 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
     try {
       await update.downloadAndInstall(
         (event) => {
+          if (!mountedRef.current) return;
           if (event.event === "Started") {
             totalBytes = event.data.contentLength ?? 0;
             downloadedBytes = 0;
@@ -173,16 +260,24 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
       );
     } catch (reason) {
       clearPendingUpdate();
+      if (!mountedRef.current) return;
       const detail = reason instanceof Error ? reason.message : String(reason);
       const message = t("下载更新失败：{reason}", { reason: detail });
-      setStatus("error");
+      updateStatus("error");
       setDownloadProgress(undefined);
       setErrorDetail(message);
       onError(message);
     } finally {
       installingRef.current = false;
+      if (!mountedRef.current) {
+        const pending = pendingUpdate.current;
+        pendingUpdate.current = null;
+        if (pending) {
+          void pending.close().catch(() => {});
+        }
+      }
     }
-  }, [onError, t]);
+  }, [onError, t, updateStatus]);
 
   return {
     status,

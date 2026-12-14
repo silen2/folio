@@ -12,6 +12,10 @@ export interface MarkdownHeadingItem {
   line: number;
 }
 
+export type FenceContainerStep =
+  | { kind: "quote"; count: number }
+  | { kind: "list"; minIndent: number };
+
 export interface FenceState {
   inFence: boolean;
   char: "" | "`" | "~";
@@ -20,6 +24,9 @@ export interface FenceState {
   minIndent?: number;
   innerMinIndent?: number;
   maxCloseIndent?: number;
+  containers?: FenceContainerStep[];
+  bqBaseIndent?: number;
+  bqStates?: IndentedCodeState[];
 }
 
 export interface UpdateFenceOptions {
@@ -38,6 +45,9 @@ export function createFenceState(): FenceState {
     minIndent: 0,
     innerMinIndent: 0,
     maxCloseIndent: 3,
+    containers: [],
+    bqBaseIndent: 0,
+    bqStates: [],
   };
 }
 
@@ -61,6 +71,10 @@ export interface IndentedCodeState {
   listIndents: number[];
   inParagraph?: boolean;
   wasInParagraphBeforeLine?: boolean;
+  quoteDepth?: number;
+  inQuoteParagraph?: boolean;
+  wasQuoteDepthBeforeLine?: number;
+  wasInQuoteParagraphBeforeLine?: boolean;
 }
 
 export function createIndentedCodeState(): IndentedCodeState {
@@ -73,6 +87,10 @@ export function createIndentedCodeState(): IndentedCodeState {
     listIndents: [],
     inParagraph: false,
     wasInParagraphBeforeLine: false,
+    quoteDepth: 0,
+    inQuoteParagraph: false,
+    wasQuoteDepthBeforeLine: 0,
+    wasInQuoteParagraphBeforeLine: false,
   };
 }
 
@@ -88,7 +106,7 @@ function syncListIndentSummary(state: IndentedCodeState): void {
   }
 }
 
-function deepestListIndentAtOrBelow(
+export function deepestListIndentAtOrBelow(
   listIndents: readonly number[] | undefined,
   indent: number,
   fallback: number,
@@ -110,6 +128,10 @@ export function resetIndentedCodeStateAfterBlock(
   state.inIndentedCode = false;
   state.inParagraph = false;
   state.wasInParagraphBeforeLine = false;
+  state.quoteDepth = 0;
+  state.inQuoteParagraph = false;
+  state.wasQuoteDepthBeforeLine = 0;
+  state.wasInQuoteParagraphBeforeLine = false;
   if (!preserveList) {
     state.listIndents = [];
     syncListIndentSummary(state);
@@ -128,6 +150,12 @@ export function resetIndentedCodeStateAfterBlock(
     }
     syncListIndentSummary(state);
   }
+}
+
+export function markReferenceLinkDefConsumed(state: IndentedCodeState): void {
+  state.inParagraph = false;
+  state.inQuoteParagraph = false;
+  state.canStartIndentedCode = true;
 }
 
 export interface HtmlCommentBlockState {
@@ -183,7 +211,7 @@ export function advanceHtmlCommentBlockState(
         return exitAndReevaluate(prevPreserveList, minIndent);
       }
       const quoteProbe = minIndent > 0 ? stripLeadingIndentCols(line, minIndent) : line;
-      const { depth } = stripBlockquotePrefixes(quoteProbe);
+      const { depth } = stripBlockquotePrefixes(quoteProbe, Infinity, minIndent);
       if (depth < reqQuote) {
         return exitAndReevaluate(prevPreserveList, minIndent || undefined);
       }
@@ -202,8 +230,11 @@ export function advanceHtmlCommentBlockState(
   }
 
   const indent = countLeadingIndentColumns(line);
+  const activeListIndent = indentState?.inList
+    ? deepestListIndentAtOrBelow(indentState.listIndents, indent, 0)
+    : 0;
   if (indentState) {
-    const codeThreshold = indentState.inList ? indentState.maxListContentIndent + 4 : 4;
+    const codeThreshold = activeListIndent > 0 ? activeListIndent + 4 : 4;
     if (indent >= codeThreshold && (indentState.inIndentedCode || indentState.canStartIndentedCode)) {
       return false;
     }
@@ -218,16 +249,12 @@ export function advanceHtmlCommentBlockState(
   let colBase = 0;
 
   if (
-    indentState?.inList &&
-    indent >= indentState.listContentIndent &&
-    indent <= indentState.maxListContentIndent + 3
+    activeListIndent > 0 &&
+    indent >= activeListIndent &&
+    indent <= activeListIndent + 3
   ) {
     hasList = true;
-    minIndent = deepestListIndentAtOrBelow(
-      indentState.listIndents,
-      indent,
-      indentState.listContentIndent,
-    );
+    minIndent = activeListIndent;
     let idx = 0;
     while (idx < line.length && (line[idx] === " " || line[idx] === "\t")) idx += 1;
     cur = line.slice(idx);
@@ -237,11 +264,11 @@ export function advanceHtmlCommentBlockState(
   let progress = true;
   while (progress) {
     progress = false;
-    const stripped = stripBlockquotePrefixes(cur);
+    const stripped = stripBlockquotePrefixes(cur, Infinity, colBase);
     if (stripped.depth > 0) {
       quoteDepth += stripped.depth;
       cur = stripped.rest;
-      colBase = 0;
+      colBase = stripped.endCol;
       progress = true;
     }
     const lm = LIST_MARKER_MATCH_RE.exec(cur);
@@ -284,30 +311,262 @@ export function advanceHtmlCommentBlockState(
   return true;
 }
 
+export interface InlineHtmlCommentState {
+  inInlineComment: boolean;
+  quoteDepth?: number;
+  minIndent?: number;
+  noCloseBeforeLine?: number;
+}
+
+export function createInlineHtmlCommentState(): InlineHtmlCommentState {
+  return {
+    inInlineComment: false,
+    quoteDepth: 0,
+    minIndent: 0,
+    noCloseBeforeLine: undefined,
+  };
+}
+
+export function resetInlineHtmlCommentState(state: InlineHtmlCommentState): void {
+  state.inInlineComment = false;
+  state.quoteDepth = 0;
+  state.minIndent = 0;
+  state.noCloseBeforeLine = undefined;
+}
+
 /**
- * Scans a prose line (outside inline code spans) for an unclosed CommonMark §6.6 inline HTML
- * comment opener (`<!--` not closed by `-->` on the same line). Returns the index of `<!--` or -1.
+ * Masks both inline code spans (CommonMark §6.1) and inline math spans (`$$...$$` / `$...$`,
+ * honoring backslash parity so `\\$...$` IS math while `\$...$` is literal `$`) with spaces
+ * in strictly O(n) time so downstream scanners never misparse `<!--` inside code or math.
+ */
+function maskInlineCodeAndMath(line: string): string {
+  const codeMasked = maskInlineCodeSpans(line);
+  if (!codeMasked.includes("$")) return codeMasked;
+
+  let out = "";
+  let i = 0;
+  const len = codeMasked.length;
+  let noMoreDouble = false;
+  let noMoreSingle = false;
+
+  while (i < len) {
+    if (codeMasked[i] !== "$" || isEscapedAt(codeMasked, i)) {
+      out += codeMasked[i];
+      i += 1;
+      continue;
+    }
+
+    if (codeMasked[i + 1] === "$") {
+      if (!noMoreDouble) {
+        let j = i + 2;
+        let closeIdx = -1;
+        while (j + 1 < len) {
+          if (codeMasked[j] === "$" && codeMasked[j + 1] === "$" && !isEscapedAt(codeMasked, j)) {
+            if (j > i + 2) {
+              closeIdx = j;
+              break;
+            }
+          }
+          j += 1;
+        }
+        if (closeIdx >= 0) {
+          out += " ".repeat(closeIdx + 2 - i);
+          i = closeIdx + 2;
+          continue;
+        }
+        noMoreDouble = true;
+      }
+      out += "$$";
+      i += 2;
+      continue;
+    }
+
+    if (!noMoreSingle && i + 1 < len && !/\s/.test(codeMasked[i + 1])) {
+      let j = i + 1;
+      let closeIdx = -1;
+      while (j < len) {
+        if (codeMasked[j] === "$" && !isEscapedAt(codeMasked, j)) {
+          if (j > i + 1 && !/\s/.test(codeMasked[j - 1])) {
+            closeIdx = j;
+            break;
+          }
+        }
+        j += 1;
+      }
+      if (closeIdx >= 0) {
+        out += " ".repeat(closeIdx + 1 - i);
+        i = closeIdx + 1;
+        continue;
+      }
+      noMoreSingle = true;
+    }
+
+    out += "$";
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
+ * Scans a prose line (outside inline code spans and inline math) for an unclosed CommonMark §6.6
+ * inline HTML comment opener (`<!--` not escaped by an odd number of backslashes and not closed
+ * on the same line by `<!-->`, `<!--->`, or `-->`). Returns the index of `<!--` or -1.
  */
 export function findUnclosedInlineHtmlCommentStart(line: string): number {
-  const masked = maskInlineCodeSpans(line);
+  if (!line.includes("<!--")) return -1;
+  const masked = maskInlineCodeAndMath(line);
   let pos = 0;
   while (pos < masked.length) {
     const openIdx = masked.indexOf("<!--", pos);
     if (openIdx < 0) return -1;
-    const closeIdx = masked.indexOf("-->", openIdx + 2);
+    if (isEscapedAt(masked, openIdx)) {
+      pos = openIdx + 1;
+      continue;
+    }
+    if (masked[openIdx + 4] === ">") {
+      pos = openIdx + 5;
+      continue;
+    }
+    if (masked.startsWith("->", openIdx + 4)) {
+      pos = openIdx + 6;
+      continue;
+    }
+    const closeIdx = masked.indexOf("-->", openIdx + 4);
     if (closeIdx < 0) return openIdx;
     pos = closeIdx + 3;
   }
   return -1;
 }
 
+function isInlineCommentBlockInterrupt(probe: string): boolean {
+  if (probe.trim() === "") return true;
+  if (/^ {0,3}(?:`{3,}|~{3,}|>|#{1,6}(?:[ \t]|$)|\$\$)/.test(probe)) return true;
+  if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(probe)) return true;
+  if (LIST_ITEM_LINE_RE.test(probe)) return true;
+  if (BLOCK_BOUNDARY_LINE_RE.test(probe)) return true;
+  return false;
+}
+
+function detectInlineCommentContainer(line: string): {
+  minIndent: number;
+  quoteDepth: number;
+  innerStart: string;
+} {
+  const topQuote = stripBlockquotePrefixes(line);
+  if (topQuote.depth > 0) {
+    return { minIndent: 0, quoteDepth: topQuote.depth, innerStart: topQuote.rest };
+  }
+  // Handle list-prefixed blockquote lines like `- > Hello <!--`
+  let cur = line;
+  let colBase = 0;
+  let minIndent = 0;
+  while (LIST_ITEM_LINE_RE.test(cur) && !BLOCK_BOUNDARY_LINE_RE.test(cur)) {
+    const lm = LIST_MARKER_MATCH_RE.exec(cur);
+    if (!lm || !lm[2]) break;
+    const markerEndCols = colBase + lm[1].length;
+    let wsCols = 0;
+    for (let k = 0; k < lm[2].length; k += 1) {
+      wsCols += lm[2][k] === "\t" ? 4 - ((markerEndCols + wsCols) % 4) : 1;
+    }
+    if (wsCols >= 5) break;
+    const nextContent = computeListItemContentIndent(cur, colBase);
+    colBase = nextContent;
+    minIndent = nextContent;
+    cur = cur.slice(lm[0].length);
+  }
+  if (minIndent > 0) {
+    const nestedQuote = stripBlockquotePrefixes(cur, Infinity, colBase);
+    if (nestedQuote.depth > 0) {
+      return { minIndent, quoteDepth: nestedQuote.depth, innerStart: nestedQuote.rest };
+    }
+  }
+  return { minIndent: 0, quoteDepth: 0, innerStart: cur };
+}
+
+function stripInlineCommentContainer(
+  line: string,
+  minIndent: number,
+  quoteDepth: number,
+): { probe: string; rawOffset: number } {
+  let rawOffset = 0;
+  let cur = line;
+  let startCol = 0;
+
+  if (minIndent > 0 && countLeadingIndentColumns(line) >= minIndent) {
+    let cols = 0;
+    let idx = 0;
+    while (idx < line.length && cols < minIndent) {
+      if (line[idx] === " ") cols += 1;
+      else if (line[idx] === "\t") cols += 4 - (cols % 4);
+      else break;
+      idx += 1;
+    }
+    rawOffset = idx;
+    const leftover = cols > minIndent ? " ".repeat(cols - minIndent) : "";
+    cur = leftover + line.slice(idx);
+    startCol = minIndent;
+  }
+
+  if (quoteDepth > 0) {
+    const q = stripBlockquotePrefixes(cur, quoteDepth, startCol);
+    if (q.depth > 0) {
+      // Advance rawOffset past the exact raw characters consumed by stripBlockquotePrefixes
+      if (minIndent > 0 && rawOffset > 0) {
+        // Re-measure raw offset on the original slice when leftover spaces existed
+        const rawSlice = line.slice(rawOffset);
+        const qRaw = stripBlockquotePrefixes(rawSlice, quoteDepth, startCol);
+        rawOffset += qRaw.rawOffset;
+      } else {
+        rawOffset = q.rawOffset;
+      }
+      return { probe: q.rest, rawOffset };
+    }
+  }
+
+  return { probe: cur, rawOffset };
+}
+
+function hasInlineHtmlCommentCloseBeforeParagraphEnd(
+  lines: readonly string[] | undefined,
+  lineIndex: number | undefined,
+  minIndent: number,
+  quoteDepth: number,
+  state: InlineHtmlCommentState,
+): boolean {
+  if (!lines || lineIndex === undefined) {
+    // Backwards-compatible fallback when caller did not pass document lines
+    return true;
+  }
+  if (state.noCloseBeforeLine !== undefined && lineIndex < state.noCloseBeforeLine) {
+    return false;
+  }
+  for (let j = lineIndex + 1; j < lines.length; j += 1) {
+    const { probe } = stripInlineCommentContainer(lines[j], minIndent, quoteDepth);
+    if (isInlineCommentBlockInterrupt(probe)) {
+      state.noCloseBeforeLine = j;
+      return false;
+    }
+    if (probe.includes("-->")) {
+      return true;
+    }
+  }
+  state.noCloseBeforeLine = lines.length;
+  return false;
+}
+
 /**
  * Splits a single line against an active CommonMark §6.6 mid-line inline HTML comment state.
- * Blank lines and block-level interrupting starters end the paragraph and abort any unclosed inline comment.
+ * Supports blockquote-prefixed multiline inline comments (`> Hello <!--\n> ...\n> -->`),
+ * ignores escaped `\<!--` and inline math `$a <!-- b$`, and (when `lines` + `lineIndex` are
+ * provided) verifies in O(n) amortized time that a matching `-->` exists before the paragraph
+ * ends so unclosed `<!--` remains literal prose per CommonMark §6.6.
  */
 export function partitionLineForInlineHtmlComment(
   line: string,
-  state: { inInlineComment: boolean },
+  state: InlineHtmlCommentState,
+  lines?: readonly string[],
+  lineIndex?: number,
 ): {
   skipEntireLine: boolean;
   prefixVerbatim: string;
@@ -315,25 +574,32 @@ export function partitionLineForInlineHtmlComment(
   suffixVerbatim: string;
 } {
   if (state.inInlineComment) {
-    const trimmed = line.trim();
-    const isBlockInterrupt =
-      trimmed === "" ||
-      /^ {0,3}(?:`{3,}|~{3,}|>|#{1,6}(?:\s|$)|\$\$)/.test(line) ||
-      LIST_ITEM_LINE_RE.test(line) ||
-      BLOCK_BOUNDARY_LINE_RE.test(line);
-    if (isBlockInterrupt) {
+    const reqMinIndent = state.minIndent ?? 0;
+    const reqQuote = state.quoteDepth ?? 0;
+    const { probe, rawOffset } = stripInlineCommentContainer(line, reqMinIndent, reqQuote);
+
+    if (isInlineCommentBlockInterrupt(probe)) {
       state.inInlineComment = false;
+      state.quoteDepth = 0;
+      state.minIndent = 0;
     } else {
-      const closeIdx = line.indexOf("-->");
+      const closeIdx = line.indexOf("-->", rawOffset);
       if (closeIdx < 0) {
         return { skipEntireLine: true, prefixVerbatim: line, prose: "", suffixVerbatim: "" };
       }
       state.inInlineComment = false;
+      state.quoteDepth = 0;
+      state.minIndent = 0;
       const prefixVerbatim = line.slice(0, closeIdx + 3);
       const afterClose = line.slice(closeIdx + 3);
       const nextOpen = findUnclosedInlineHtmlCommentStart(afterClose);
-      if (nextOpen >= 0) {
+      if (
+        nextOpen >= 0 &&
+        hasInlineHtmlCommentCloseBeforeParagraphEnd(lines, lineIndex, reqMinIndent, reqQuote, state)
+      ) {
         state.inInlineComment = true;
+        state.minIndent = reqMinIndent;
+        state.quoteDepth = reqQuote;
         return {
           skipEntireLine: false,
           prefixVerbatim,
@@ -347,13 +613,29 @@ export function partitionLineForInlineHtmlComment(
 
   const openIdx = findUnclosedInlineHtmlCommentStart(line);
   if (openIdx >= 0) {
-    state.inInlineComment = true;
-    return {
-      skipEntireLine: false,
-      prefixVerbatim: "",
-      prose: line.slice(0, openIdx),
-      suffixVerbatim: line.slice(openIdx),
-    };
+    const container = detectInlineCommentContainer(line);
+    // Single-line ATX headings cannot span multiple lines for inline HTML comments
+    const isSingleLineAtxHeading = /^ {0,3}#{1,6}(?:[ \t]|$)/.test(container.innerStart);
+    if (
+      !isSingleLineAtxHeading &&
+      hasInlineHtmlCommentCloseBeforeParagraphEnd(
+        lines,
+        lineIndex,
+        container.minIndent,
+        container.quoteDepth,
+        state,
+      )
+    ) {
+      state.inInlineComment = true;
+      state.minIndent = container.minIndent;
+      state.quoteDepth = container.quoteDepth;
+      return {
+        skipEntireLine: false,
+        prefixVerbatim: "",
+        prose: line.slice(0, openIdx),
+        suffixVerbatim: line.slice(openIdx),
+      };
+    }
   }
   return { skipEntireLine: false, prefixVerbatim: "", prose: line, suffixVerbatim: "" };
 }
@@ -377,7 +659,7 @@ function computeListItemContentIndent(line: string, baseCols = 0): number {
   return cols - markerEnd >= 5 ? markerEnd + 1 : cols;
 }
 
-function stripLeadingIndentCols(line: string, targetCols: number): string {
+export function stripLeadingIndentCols(line: string, targetCols: number): string {
   let cols = 0;
   let idx = 0;
   while (idx < line.length && cols < targetCols) {
@@ -390,17 +672,71 @@ function stripLeadingIndentCols(line: string, targetCols: number): string {
   return leftover + line.slice(idx);
 }
 
+function doesBlockquoteLineLeaveOpenParagraph(
+  bqRest: string,
+  bqDepth: number,
+  prevQuoteDepth: number,
+  wasInQuoteParagraph: boolean,
+): boolean {
+  if (bqRest.trim() === "") return false;
+  const innerIndent = countLeadingIndentColumns(bqRest);
+  if (innerIndent >= 4) {
+    return wasInQuoteParagraph && bqDepth === prevQuoteDepth;
+  }
+  if (
+    wasInQuoteParagraph &&
+    bqDepth === prevQuoteDepth &&
+    /^ {0,3}(?:=+|-+)[ \t]*$/.test(bqRest)
+  ) {
+    return false;
+  }
+  if (BLOCK_BOUNDARY_LINE_RE.test(bqRest)) return false;
+  if (/^ {0,3}(?:`{3,}|~{3,})/.test(bqRest)) return false;
+  if (LIST_ITEM_LINE_RE.test(bqRest)) {
+    let cur = bqRest;
+    let curBase = 0;
+    while (LIST_ITEM_LINE_RE.test(cur) && !BLOCK_BOUNDARY_LINE_RE.test(cur)) {
+      const lm = LIST_MARKER_MATCH_RE.exec(cur);
+      if (!lm) break;
+      const rest = cur.slice(lm[0].length);
+      if (!rest.trim()) return false;
+      if (lm[2]) {
+        const markerEnd = curBase + lm[1].length;
+        let wsCols = 0;
+        for (let k = 0; k < lm[2].length; k += 1) {
+          wsCols += lm[2][k] === "\t" ? 4 - ((markerEnd + wsCols) % 4) : 1;
+        }
+        if (wsCols >= 5) return false;
+        curBase = markerEnd + wsCols;
+      } else {
+        curBase += lm[1].length + 1;
+      }
+      cur = rest;
+    }
+    if (BLOCK_BOUNDARY_LINE_RE.test(cur)) return false;
+    if (/^ {0,3}(?:`{3,}|~{3,})/.test(cur)) return false;
+    return true;
+  }
+  return true;
+}
+
 /**
  * Advances CommonMark §4.4 indented-code-block tracking for a non-fenced line,
  * including indented code blocks inside list items (`indent >= maxListContentIndent + 4`).
  */
 export function advanceIndentedCodeState(line: string, state: IndentedCodeState): boolean {
   const wasInParagraph = Boolean(state.inParagraph);
+  const prevQuoteDepth = state.quoteDepth ?? 0;
+  const wasInQuoteParagraph = Boolean(state.inQuoteParagraph);
   state.wasInParagraphBeforeLine = wasInParagraph;
+  state.wasQuoteDepthBeforeLine = prevQuoteDepth;
+  state.wasInQuoteParagraphBeforeLine = wasInQuoteParagraph;
 
   if (line.trim() === "") {
     state.canStartIndentedCode = true;
     state.inParagraph = false;
+    state.quoteDepth = 0;
+    state.inQuoteParagraph = false;
     return false;
   }
 
@@ -427,18 +763,26 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
       state.inIndentedCode = true;
       state.canStartIndentedCode = false;
       state.inParagraph = false;
+      state.quoteDepth = 0;
+      state.inQuoteParagraph = false;
       return true;
     }
     state.canStartIndentedCode = false;
     state.inParagraph = true;
+    state.quoteDepth = 0;
+    state.inQuoteParagraph = false;
     return false;
   }
   state.inIndentedCode = false;
 
   // Check list item / block starter at top-level or nested inside an active list item
+  // (guarding against wide nested list gaps via `indent <= activeListIndent + 3`).
   let listBaseCols = 0;
   let listProbe = line;
-  if (state.inList && indent >= state.listContentIndent) {
+  const activeListIndent = state.inList
+    ? deepestListIndentAtOrBelow(state.listIndents, indent, 0)
+    : 0;
+  if (activeListIndent > 0 && indent <= activeListIndent + 3) {
     let idx = 0;
     while (idx < line.length && (line[idx] === " " || line[idx] === "\t")) idx += 1;
     listBaseCols = indent;
@@ -447,22 +791,22 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
 
   // Setext heading underline (`===` or `---`/`--`/`-`) immediately after a paragraph ends the heading
   // and allows a following 4-space indented code block (CommonMark §4.3 + §4.4).
+  // Per CommonMark §4.3, a Setext underline cannot lazily continue a list item (must be >= innermost list indent),
+  // so `- item 1\n-` starts a new empty list item rather than acting as a Setext underline!
   if (
     wasInParagraph &&
     /^ {0,3}(?:=+|-+)[ \t]*$/.test(listProbe) &&
-    (listBaseCols === 0 || indent <= state.maxListContentIndent + 3)
+    (!state.inList
+      ? indent <= 3
+      : indent >= state.maxListContentIndent && indent <= state.maxListContentIndent + 3)
   ) {
-    if (state.inList) {
-      while (state.listIndents.length > 0 && state.listIndents[state.listIndents.length - 1] > indent) {
-        state.listIndents.pop();
-      }
-      syncListIndentSummary(state);
-    }
     state.canStartIndentedCode = true;
     state.inParagraph = false;
+    state.quoteDepth = 0;
+    state.inQuoteParagraph = false;
   } else if (
     BLOCK_BOUNDARY_LINE_RE.test(listProbe) &&
-    (listBaseCols === 0 || indent <= state.maxListContentIndent + 3)
+    (listBaseCols === 0 || indent <= activeListIndent + 3)
   ) {
     if (state.inList) {
       while (state.listIndents.length > 0 && state.listIndents[state.listIndents.length - 1] > indent) {
@@ -472,38 +816,80 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
     }
     state.canStartIndentedCode = true;
     state.inParagraph = false;
+    state.quoteDepth = 0;
+    state.inQuoteParagraph = false;
   } else if (LIST_ITEM_LINE_RE.test(listProbe)) {
-    const nextContentIndent = computeListItemContentIndent(listProbe, listBaseCols);
     while (state.listIndents.length > 0 && state.listIndents[state.listIndents.length - 1] > indent) {
       state.listIndents.pop();
     }
-    state.listIndents.push(nextContentIndent);
-    syncListIndentSummary(state);
+    // Peel nested same-line list markers (e.g. `- - item` pushes `[2, 4]`) per CommonMark §5.2
+    let curProbe = listProbe;
+    let curBaseCols = listBaseCols;
+    while (LIST_ITEM_LINE_RE.test(curProbe) && !BLOCK_BOUNDARY_LINE_RE.test(curProbe)) {
+      const lm = LIST_MARKER_MATCH_RE.exec(curProbe);
+      if (!lm) break;
+      const nextContentIndent = computeListItemContentIndent(curProbe, curBaseCols);
+      state.listIndents.push(nextContentIndent);
+      syncListIndentSummary(state);
 
-    const lm = LIST_MARKER_MATCH_RE.exec(listProbe);
-    const markerRest = lm ? listProbe.slice(lm[0].length) : "";
-    if (!markerRest.trim()) {
-      // Empty list marker (`-` or `1.`) -> next line can start an indented code block inside the item
+      const markerRest = curProbe.slice(lm[0].length);
+      if (!markerRest.trim()) {
+        // Empty list marker (`-` or `1.`) -> next line can start an indented code block inside the item
+        state.canStartIndentedCode = true;
+        state.inParagraph = false;
+        state.quoteDepth = 0;
+        state.inQuoteParagraph = false;
+        return false;
+      }
+      if (lm[2]) {
+        const markerEnd = curBaseCols + lm[1].length;
+        let wsCols = 0;
+        for (let k = 0; k < lm[2].length; k += 1) {
+          wsCols += lm[2][k] === "\t" ? 4 - ((markerEnd + wsCols) % 4) : 1;
+        }
+        if (wsCols >= 5) {
+          // CommonMark §5.2: 5+ columns of spaces after list marker starts an indented code block inside the item
+          state.inIndentedCode = true;
+          state.canStartIndentedCode = false;
+          state.inParagraph = false;
+          state.quoteDepth = 0;
+          state.inQuoteParagraph = false;
+          return true;
+        }
+      }
+      curBaseCols = nextContentIndent;
+      curProbe = markerRest;
+    }
+
+    if (BLOCK_BOUNDARY_LINE_RE.test(curProbe)) {
+      // ATX heading or thematic break directly inside list item (`- # Heading`, `- ***`)
       state.canStartIndentedCode = true;
       state.inParagraph = false;
-      return false;
+      state.quoteDepth = 0;
+      state.inQuoteParagraph = false;
+    } else if (/^ {0,3}>/.test(curProbe)) {
+      const bq = stripBlockquotePrefixes(curProbe, Infinity, curBaseCols);
+      const inQuotePara = doesBlockquoteLineLeaveOpenParagraph(
+        bq.rest,
+        bq.depth,
+        prevQuoteDepth,
+        wasInQuoteParagraph,
+      );
+      state.quoteDepth = bq.depth;
+      state.inQuoteParagraph = inQuotePara;
+      state.canStartIndentedCode = !inQuotePara;
+      state.inParagraph = false;
+    } else if (/^ {0,3}(?:`{3,}|~{3,})/.test(curProbe)) {
+      state.canStartIndentedCode = false;
+      state.inParagraph = false;
+      state.quoteDepth = 0;
+      state.inQuoteParagraph = false;
+    } else {
+      state.canStartIndentedCode = false;
+      state.inParagraph = true;
+      state.quoteDepth = 0;
+      state.inQuoteParagraph = false;
     }
-    if (lm && lm[2]) {
-      const markerEnd = listBaseCols + lm[1].length;
-      let wsCols = 0;
-      for (let k = 0; k < lm[2].length; k += 1) {
-        wsCols += lm[2][k] === "\t" ? 4 - ((markerEnd + wsCols) % 4) : 1;
-      }
-      if (wsCols >= 5) {
-        // CommonMark §5.2: 5+ columns of spaces after list marker starts an indented code block inside the item
-        state.inIndentedCode = true;
-        state.canStartIndentedCode = false;
-        state.inParagraph = false;
-        return true;
-      }
-    }
-    state.canStartIndentedCode = false;
-    state.inParagraph = !/^(?: {0,3}>| {0,3}#{1,6}(?:\s|$)| {0,3}(?:`{3,}|~{3,}))/.test(markerRest);
   } else if (/^ {0,3}>/.test(listProbe)) {
     if (state.inList) {
       while (state.listIndents.length > 0 && state.listIndents[state.listIndents.length - 1] > indent) {
@@ -511,7 +897,16 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
       }
       syncListIndentSummary(state);
     }
-    state.canStartIndentedCode = false;
+    const bq = stripBlockquotePrefixes(listProbe, Infinity, listBaseCols);
+    const inQuotePara = doesBlockquoteLineLeaveOpenParagraph(
+      bq.rest,
+      bq.depth,
+      prevQuoteDepth,
+      wasInQuoteParagraph,
+    );
+    state.quoteDepth = bq.depth;
+    state.inQuoteParagraph = inQuotePara;
+    state.canStartIndentedCode = !inQuotePara;
     state.inParagraph = false;
   } else {
     if ((state.canStartIndentedCode || wasInIndentedCode) && state.inList) {
@@ -522,56 +917,145 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
     }
     state.canStartIndentedCode = false;
     state.inParagraph = true;
+    state.quoteDepth = 0;
+    state.inQuoteParagraph = false;
   }
   return false;
 }
 
-function stripBlockquotePrefixes(line: string): { depth: number; rest: string } {
-  let rest = line;
+/**
+ * Strips up to `maxDepth` CommonMark §5.1 blockquote markers (`>`), accurately applying
+ * CommonMark §2.2 virtual tab expansion from `startCol` so `>\t  ` yields 4 leading spaces
+ * (indented code). Runs in strictly O(n) linear time with zero regex backtracking.
+ */
+export function stripBlockquotePrefixes(
+  line: string,
+  maxDepth = Infinity,
+  startCol = 0,
+): { depth: number; rest: string; endCol: number; rawOffset: number } {
+  let pos = 0;
+  let col = startCol;
   let depth = 0;
-  while (true) {
-    const m = /^ {0,3}>[ \t]?/.exec(rest);
-    if (!m) break;
-    depth += 1;
-    rest = rest.slice(m[0].length);
+  let virtualSpaces = 0;
+  const len = line.length;
+
+  while (depth < maxDepth) {
+    const savedPos = pos;
+    const savedCol = col;
+    const savedVirtual = virtualSpaces;
+
+    let leadSpaces = virtualSpaces;
+    virtualSpaces = 0;
+    while (pos < len && (line[pos] === " " || line[pos] === "\t")) {
+      const step = line[pos] === "\t" ? 4 - (col % 4) : 1;
+      leadSpaces += step;
+      col += step;
+      pos += 1;
+      if (leadSpaces > 3) break;
+    }
+
+    if (leadSpaces <= 3 && pos < len && line[pos] === ">") {
+      depth += 1;
+      pos += 1;
+      col += 1;
+      if (pos < len && line[pos] === " ") {
+        pos += 1;
+        col += 1;
+      } else if (pos < len && line[pos] === "\t") {
+        const tabWidth = 4 - (col % 4);
+        virtualSpaces = tabWidth - 1;
+        col += tabWidth;
+        pos += 1;
+      }
+      continue;
+    }
+
+    pos = savedPos;
+    col = savedCol;
+    virtualSpaces = savedVirtual;
+    break;
   }
-  return { depth, rest };
+
+  if (depth === 0) {
+    return { depth: 0, rest: line, endCol: startCol, rawOffset: 0 };
+  }
+
+  let expandedLead = virtualSpaces;
+  let scanPos = pos;
+  let scanCol = col;
+  let sawLeadingTab = false;
+  while (scanPos < len && (line[scanPos] === " " || line[scanPos] === "\t")) {
+    if (line[scanPos] === "\t") {
+      sawLeadingTab = true;
+      const step = 4 - (scanCol % 4);
+      expandedLead += step;
+      scanCol += step;
+    } else {
+      expandedLead += 1;
+      scanCol += 1;
+    }
+    scanPos += 1;
+  }
+
+  const rest =
+    virtualSpaces > 0 || sawLeadingTab
+      ? " ".repeat(expandedLead) + line.slice(scanPos)
+      : line.slice(pos);
+
+  return { depth, rest, endCol: col, rawOffset: pos };
+}
+
+function pushContainerStep(containers: FenceContainerStep[], step: FenceContainerStep): void {
+  const prev = containers[containers.length - 1];
+  if (step.kind === "quote" && prev?.kind === "quote") {
+    prev.count += step.count;
+  } else {
+    containers.push(step);
+  }
 }
 
 function matchListPrefixedFenceOpener(
   rest: string,
-  baseListIndent: number,
-  maxListIndent: number,
+  startCol: number,
   outerQuoteDepth: number,
-  listIndents?: readonly number[],
+  enclosingListIndents?: readonly number[],
+  outerListPrefixIndent = 0,
 ): {
   char: "`" | "~";
   length: number;
+  containers: FenceContainerStep[];
   indentBeforeQuote: number;
   indentAfterQuote: number;
   extraQuoteDepth: number;
 } | null {
   let cur = rest;
-  let colOffset = 0;
-  let indentBeforeQuote = 0;
-  let indentAfterQuote = 0;
+  let curStartCol = startCol;
+  let localColBase = 0;
+  let pendingListMinIndent = 0;
   let strippedEnclosingList = false;
+  const containers: FenceContainerStep[] = [];
+  if (outerListPrefixIndent > 0) {
+    containers.push({ kind: "list", minIndent: outerListPrefixIndent });
+  }
+  if (outerQuoteDepth > 0) {
+    containers.push({ kind: "quote", count: outerQuoteDepth });
+  }
 
   const restIndent = countLeadingIndentColumns(cur);
+  const activeEnclosing = enclosingListIndents?.length
+    ? deepestListIndentAtOrBelow(enclosingListIndents, restIndent, 0)
+    : 0;
   if (
-    outerQuoteDepth === 0 &&
-    baseListIndent > 0 &&
-    restIndent >= baseListIndent &&
-    restIndent <= maxListIndent + 3
+    activeEnclosing > 0 &&
+    restIndent >= activeEnclosing &&
+    restIndent <= activeEnclosing + 3
   ) {
-    let cols = 0;
     let idx = 0;
     while (idx < cur.length && (cur[idx] === " " || cur[idx] === "\t")) {
-      cols += cur[idx] === "\t" ? 4 - (cols % 4) : 1;
       idx += 1;
     }
-    colOffset += cols;
-    indentBeforeQuote = deepestListIndentAtOrBelow(listIndents, restIndent, baseListIndent);
+    localColBase = restIndent;
+    pendingListMinIndent = activeEnclosing;
     cur = cur.slice(idx);
     strippedEnclosingList = true;
   }
@@ -581,7 +1065,7 @@ function matchListPrefixedFenceOpener(
   while (true) {
     const m = LIST_MARKER_MATCH_RE.exec(cur);
     if (m && m[2]) {
-      const markerEnd = colOffset + m[1].length;
+      const markerEnd = curStartCol + localColBase + m[1].length;
       let colsAfterMarker = 0;
       for (let i = 0; i < m[2].length; i += 1) {
         colsAfterMarker += m[2][i] === "\t" ? 4 - ((markerEnd + colsAfterMarker) % 4) : 1;
@@ -589,27 +1073,25 @@ function matchListPrefixedFenceOpener(
       // CommonMark §5.2: 5+ columns of spaces after list marker starts an indented code block, not a fence
       if (colsAfterMarker >= 5) return null;
       const stepCols = m[1].length + colsAfterMarker;
-      colOffset += stepCols;
-      if (extraQuoteDepth === 0 && outerQuoteDepth === 0) {
-        indentBeforeQuote += stepCols;
-      } else {
-        indentAfterQuote += stepCols;
-      }
+      localColBase += stepCols;
+      // Exact content column of this nested list item (e.g. `- item\n    - ```js` -> 4 + 2 = 6, not 4)
+      pendingListMinIndent = localColBase;
       cur = cur.slice(m[0].length);
       matchedMarker = true;
       continue;
     }
     if (matchedMarker || strippedEnclosingList) {
-      const q = /^ {0,3}>[ \t]?/.exec(cur);
-      if (q) {
-        extraQuoteDepth += 1;
-        indentAfterQuote = 0;
-        let qCols = 0;
-        for (let i = 0; i < q[0].length; i += 1) {
-          qCols += q[0][i] === "\t" ? 4 - ((colOffset + qCols) % 4) : 1;
+      const q = stripBlockquotePrefixes(cur, 1, curStartCol + localColBase);
+      if (q.depth > 0) {
+        if (pendingListMinIndent > 0) {
+          pushContainerStep(containers, { kind: "list", minIndent: pendingListMinIndent });
         }
-        colOffset += qCols;
-        cur = cur.slice(q[0].length);
+        pushContainerStep(containers, { kind: "quote", count: q.depth });
+        extraQuoteDepth += q.depth;
+        curStartCol = q.endCol;
+        localColBase = 0;
+        pendingListMinIndent = 0;
+        cur = q.rest;
         continue;
       }
     }
@@ -625,9 +1107,22 @@ function matchListPrefixedFenceOpener(
   if (ch === "`" && trimmed.slice(open[1].length).includes("`")) {
     return null;
   }
+
+  if (pendingListMinIndent > 0) {
+    pushContainerStep(containers, { kind: "list", minIndent: pendingListMinIndent });
+  }
+
+  const indentBeforeQuote = containers[0]?.kind === "list" ? containers[0].minIndent : 0;
+  const lastStep = containers[containers.length - 1];
+  const indentAfterQuote =
+    (outerQuoteDepth > 0 || extraQuoteDepth > 0) && lastStep?.kind === "list"
+      ? lastStep.minIndent
+      : 0;
+
   return {
     char: ch,
     length: open[1].length,
+    containers,
     indentBeforeQuote,
     indentAfterQuote,
     extraQuoteDepth,
@@ -642,12 +1137,72 @@ function resetFenceFields(state: FenceState): void {
   state.minIndent = 0;
   state.innerMinIndent = 0;
   state.maxCloseIndent = 3;
+  state.containers = [];
+}
+
+function buildEffectiveFenceContainers(state: FenceState): FenceContainerStep[] {
+  if (state.containers && state.containers.length > 0) {
+    return state.containers;
+  }
+  const synthesized: FenceContainerStep[] = [];
+  if ((state.minIndent ?? 0) > 0) {
+    synthesized.push({ kind: "list", minIndent: state.minIndent! });
+  }
+  if ((state.quoteDepth ?? 0) > 0) {
+    synthesized.push({ kind: "quote", count: state.quoteDepth! });
+  }
+  if ((state.innerMinIndent ?? 0) > 0) {
+    synthesized.push({ kind: "list", minIndent: state.innerMinIndent! });
+  }
+  return synthesized;
+}
+
+function getEffectiveOptionListIndents(options?: UpdateFenceOptions): readonly number[] | undefined {
+  if (!options?.allowListIndent) return undefined;
+  if (options.listIndents && options.listIndents.length > 0) {
+    return options.listIndents;
+  }
+  const base = Math.max(2, options.listContentIndent ?? 2);
+  const max = Math.max(base, options.maxListContentIndent ?? base);
+  return max > base ? [base, max] : [base];
+}
+
+function ensureBqStateAt(
+  state: FenceState,
+  baseIndent: number,
+  depth: number,
+): IndentedCodeState {
+  let states = state.bqStates ?? [];
+  if ((state.bqBaseIndent ?? 0) !== baseIndent) {
+    states = [];
+    state.bqBaseIndent = baseIndent;
+  } else if (states.length > depth) {
+    states = states.slice(0, depth);
+  } else {
+    states = [...states];
+  }
+  while (states.length < depth) {
+    states.push(createIndentedCodeState());
+  }
+  state.bqStates = states;
+  return states[depth - 1];
+}
+
+function advanceBqListTrackerLine(rest: string, bqState: IndentedCodeState): void {
+  if (/^ {0,3}<!--/.test(rest)) {
+    const indent = countLeadingIndentColumns(rest);
+    const active = bqState.inList ? deepestListIndentAtOrBelow(bqState.listIndents, indent, 0) : 0;
+    resetIndentedCodeStateAfterBlock(bqState, active > 0, active || undefined);
+    return;
+  }
+  advanceIndentedCodeState(rest, bqState);
 }
 
 /**
  * Updates fenced code block state per CommonMark §4.5 rules, including fences nested
- * inside blockquotes (`> ``` `), indented inside list items (`allowListIndent`),
- * and opened directly on a list-item line (`- ```lang`, `1. ```lang`, `- > ```lang`, `- > - ```lang`).
+ * inside blockquotes (`> ``` `), blockquote-nested lists (`> - l1\n>   - l2\n>     ```js`),
+ * indented inside list items (`allowListIndent`), and opened directly on list/quote lines
+ * (`- ```lang`, `1. ```lang`, `- > ```lang`, `- > - ```lang`, `> 100. > ```lang`).
  * Returns true if this line opened or closed a fence.
  */
 export function updateFenceState(
@@ -655,18 +1210,157 @@ export function updateFenceState(
   state: FenceState,
   options?: UpdateFenceOptions,
 ): boolean {
-  const { depth, rest } = stripBlockquotePrefixes(line);
+  const { depth, rest, endCol } = stripBlockquotePrefixes(line);
 
   if (!state.inFence) {
+    const optionListIndents = depth === 0 ? getEffectiveOptionListIndents(options) : undefined;
     const indent = countLeadingIndentColumns(rest);
-    const baseListIndent =
-      depth === 0 && options?.allowListIndent ? Math.max(2, options.listContentIndent ?? 2) : 0;
-    const maxListIndent =
-      depth === 0 && options?.allowListIndent
-        ? Math.max(baseListIndent, options.maxListContentIndent ?? baseListIndent)
+
+    // Track blockquote-nested lists for both top-level quotes (`> - l1\n>   - l2\n>     ```js`)
+    // and list-nested quotes (`100. item\n     > - l1\n     >   - l2\n     >     ```js`).
+    if (depth > 0) {
+      const bqState = ensureBqStateAt(state, 0, depth);
+      const activeBqListIndent = bqState.inList
+        ? deepestListIndentAtOrBelow(bqState.listIndents, indent, 0)
         : 0;
+      const isBqListNested =
+        activeBqListIndent > 0 && indent >= activeBqListIndent && indent <= activeBqListIndent + 3;
+
+      if (isBqListNested || indent <= 3) {
+        const trimmed = rest.trim();
+        const open = trimmed.match(/^(`{3,}|~{3,})/);
+        if (open) {
+          const ch = open[1][0] as "`" | "~";
+          if (ch === "`" && trimmed.slice(open[1].length).includes("`")) {
+            return false;
+          }
+          const containers: FenceContainerStep[] = [{ kind: "quote", count: depth }];
+          if (isBqListNested) {
+            containers.push({ kind: "list", minIndent: activeBqListIndent });
+          }
+          state.inFence = true;
+          state.char = ch;
+          state.length = open[1].length;
+          state.quoteDepth = depth;
+          state.minIndent = 0;
+          state.innerMinIndent = isBqListNested ? activeBqListIndent : 0;
+          state.maxCloseIndent = isBqListNested ? activeBqListIndent + 3 : 3;
+          state.containers = containers;
+          resetIndentedCodeStateAfterBlock(
+            bqState,
+            isBqListNested,
+            isBqListNested ? activeBqListIndent : undefined,
+          );
+          return true;
+        }
+      }
+
+      const listInlineFence = matchListPrefixedFenceOpener(
+        rest,
+        endCol,
+        depth,
+        bqState.inList ? bqState.listIndents : undefined,
+      );
+      if (listInlineFence) {
+        state.inFence = true;
+        state.char = listInlineFence.char;
+        state.length = listInlineFence.length;
+        state.quoteDepth = depth + listInlineFence.extraQuoteDepth;
+        state.minIndent = 0;
+        state.innerMinIndent = listInlineFence.indentAfterQuote;
+        state.maxCloseIndent = Math.max(listInlineFence.indentAfterQuote + 3, 3);
+        state.containers = listInlineFence.containers;
+        return true;
+      }
+
+      advanceBqListTrackerLine(rest, bqState);
+      return false;
+    }
+
+    // depth === 0
+    const activeListIndent = optionListIndents
+      ? deepestListIndentAtOrBelow(optionListIndents, indent, 0)
+      : 0;
     const isListNested =
-      baseListIndent > 0 && indent >= baseListIndent && indent <= maxListIndent + 3;
+      activeListIndent > 0 && indent >= activeListIndent && indent <= activeListIndent + 3;
+
+    // Check list-nested blockquote (e.g. `100. item\n     > - l1\n     >   - l2\n     >     ```js`)
+    if (isListNested) {
+      const afterList = stripLeadingIndentCols(line, activeListIndent);
+      const innerQ = stripBlockquotePrefixes(afterList, Infinity, activeListIndent);
+      if (innerQ.depth > 0) {
+        const bqState = ensureBqStateAt(state, activeListIndent, innerQ.depth);
+        const innerIndent = countLeadingIndentColumns(innerQ.rest);
+        const activeBqListIndent = bqState.inList
+          ? deepestListIndentAtOrBelow(bqState.listIndents, innerIndent, 0)
+          : 0;
+        const isBqListNested =
+          activeBqListIndent > 0 &&
+          innerIndent >= activeBqListIndent &&
+          innerIndent <= activeBqListIndent + 3;
+
+        if (isBqListNested || innerIndent <= 3) {
+          const trimmed = innerQ.rest.trim();
+          const open = trimmed.match(/^(`{3,}|~{3,})/);
+          if (open) {
+            const ch = open[1][0] as "`" | "~";
+            if (ch === "`" && trimmed.slice(open[1].length).includes("`")) {
+              return false;
+            }
+            const containers: FenceContainerStep[] = [
+              { kind: "list", minIndent: activeListIndent },
+              { kind: "quote", count: innerQ.depth },
+            ];
+            if (isBqListNested) {
+              containers.push({ kind: "list", minIndent: activeBqListIndent });
+            }
+            state.inFence = true;
+            state.char = ch;
+            state.length = open[1].length;
+            state.quoteDepth = innerQ.depth;
+            state.minIndent = activeListIndent;
+            state.innerMinIndent = isBqListNested ? activeBqListIndent : 0;
+            state.maxCloseIndent = isBqListNested ? activeBqListIndent + 3 : 3;
+            state.containers = containers;
+            resetIndentedCodeStateAfterBlock(
+              bqState,
+              isBqListNested,
+              isBqListNested ? activeBqListIndent : undefined,
+            );
+            return true;
+          }
+        }
+
+        const listQuoteInline = matchListPrefixedFenceOpener(
+          innerQ.rest,
+          innerQ.endCol,
+          innerQ.depth,
+          bqState.inList ? bqState.listIndents : undefined,
+          activeListIndent,
+        );
+        if (listQuoteInline) {
+          state.inFence = true;
+          state.char = listQuoteInline.char;
+          state.length = listQuoteInline.length;
+          state.quoteDepth = innerQ.depth + listQuoteInline.extraQuoteDepth;
+          state.minIndent = activeListIndent;
+          state.innerMinIndent = listQuoteInline.indentAfterQuote;
+          state.maxCloseIndent = Math.max(listQuoteInline.indentAfterQuote + 3, 3);
+          state.containers = listQuoteInline.containers;
+          return true;
+        }
+
+        advanceBqListTrackerLine(innerQ.rest, bqState);
+        return false;
+      }
+    }
+
+    // No blockquote on this line -> clear blockquote list tracking
+    if (state.bqStates && state.bqStates.length > 0) {
+      state.bqStates = [];
+      state.bqBaseIndent = 0;
+    }
+
     if (isListNested || indent <= 3) {
       const trimmed = rest.trim();
       const open = trimmed.match(/^(`{3,}|~{3,})/);
@@ -676,47 +1370,43 @@ export function updateFenceState(
         if (ch === "`" && trimmed.slice(open[1].length).includes("`")) {
           return false;
         }
-        const activeListIndent = isListNested
-          ? deepestListIndentAtOrBelow(options?.listIndents, indent, Math.min(indent, maxListIndent))
-          : 0;
+        const containers: FenceContainerStep[] = isListNested
+          ? [{ kind: "list", minIndent: activeListIndent }]
+          : [];
         state.inFence = true;
         state.char = ch;
         state.length = open[1].length;
-        state.quoteDepth = depth;
-        state.minIndent = activeListIndent;
+        state.quoteDepth = 0;
+        state.minIndent = isListNested ? activeListIndent : 0;
         state.innerMinIndent = 0;
-        state.maxCloseIndent = isListNested ? Math.max(activeListIndent + 3, indent) : 3;
+        state.maxCloseIndent = isListNested ? activeListIndent + 3 : 3;
+        state.containers = containers;
         return true;
       }
     }
 
     const listInlineFence = matchListPrefixedFenceOpener(
       rest,
-      baseListIndent,
-      maxListIndent,
-      depth,
-      options?.listIndents,
+      0,
+      0,
+      optionListIndents,
     );
     if (listInlineFence) {
       state.inFence = true;
       state.char = listInlineFence.char;
       state.length = listInlineFence.length;
-      state.quoteDepth = depth + listInlineFence.extraQuoteDepth;
-      state.minIndent = depth === 0 ? listInlineFence.indentBeforeQuote : 0;
+      state.quoteDepth = listInlineFence.extraQuoteDepth;
+      state.minIndent = listInlineFence.indentBeforeQuote;
       state.innerMinIndent = listInlineFence.indentAfterQuote;
       state.maxCloseIndent =
         state.quoteDepth > 0
           ? Math.max(listInlineFence.indentAfterQuote + 3, 3)
           : Math.max(listInlineFence.indentBeforeQuote + 3, 3);
+      state.containers = listInlineFence.containers;
       return true;
     }
     return false;
   }
-
-  const targetQuoteDepth = state.quoteDepth ?? 0;
-  const minIndent = state.minIndent ?? 0;
-  const innerMinIndent = state.innerMinIndent ?? 0;
-  const maxCloseIndent = state.maxCloseIndent ?? 3;
 
   const dedentOptions = (targetIndent: number): UpdateFenceOptions => {
     const outer = options?.listIndents?.filter((li) => li <= targetIndent) ?? [];
@@ -731,84 +1421,89 @@ export function updateFenceState(
     return { allowListIndent: false };
   };
 
-  if (targetQuoteDepth > 0) {
-    let quoteInput = line;
-    let effectiveDepth = depth;
-    if (minIndent > 0) {
-      const lineIndent = countLeadingIndentColumns(line);
-      if (line.trim() !== "" && lineIndent < minIndent) {
-        resetFenceFields(state);
-        return updateFenceState(line, state, dedentOptions(lineIndent));
-      }
-      if (line.trim() === "") {
-        resetFenceFields(state);
+  const containers = buildEffectiveFenceContainers(state);
+  let cur = line;
+  let curCol = 0;
+  let matchedOuterListIndent = 0;
+  let matchedQuoteDepth = 0;
+
+  for (let stepIdx = 0; stepIdx < containers.length; stepIdx += 1) {
+    const step = containers[stepIdx];
+    const hasFollowingQuote = containers.slice(stepIdx + 1).some((s) => s.kind === "quote");
+
+    if (step.kind === "list") {
+      if (cur.trim() === "") {
+        if (hasFollowingQuote) {
+          // Blank line broke a nested blockquote inside this list item (e.g. `100. > ```js` then blank line)
+          resetFenceFields(state);
+          state.bqStates = [];
+          state.bqBaseIndent = 0;
+          return false;
+        }
+        // Blank line inside a list-nested fence does not terminate the fence
         return false;
       }
-      quoteInput = stripLeadingIndentCols(line, minIndent);
-      effectiveDepth = stripBlockquotePrefixes(quoteInput).depth;
-    }
-
-    if (effectiveDepth < targetQuoteDepth) {
-      // Blockquote ended; close the nested fence and re-evaluate this line outside it
-      resetFenceFields(state);
-      return updateFenceState(
-        line,
-        state,
-        minIndent > 0
-          ? {
-              allowListIndent: true,
-              listContentIndent: minIndent,
-              maxListContentIndent: minIndent,
-              listIndents: [minIndent],
-            }
-          : options,
-      );
-    }
-    let inner = quoteInput;
-    for (let d = 0; d < targetQuoteDepth; d += 1) {
-      const m = /^ {0,3}>[ \t]?/.exec(inner);
-      if (!m) break;
-      inner = inner.slice(m[0].length);
-    }
-    const innerIndent = countLeadingIndentColumns(inner);
-    if (innerMinIndent > 0 && inner.trim() !== "" && innerIndent < innerMinIndent) {
-      // Dedented out of a list item nested inside the blockquote (e.g. `> - ```js` -> `> prose`, or `100. > - ```js` -> `     > ```py`)
-      resetFenceFields(state);
-      return updateFenceState(
-        line,
-        state,
-        minIndent > 0
-          ? {
-              allowListIndent: true,
-              listContentIndent: minIndent,
-              maxListContentIndent: minIndent,
-              listIndents: [minIndent],
-            }
-          : { allowListIndent: false },
-      );
-    }
-    if (innerIndent <= maxCloseIndent) {
-      const closeRe = state.char === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
-      const close = inner.trim().match(closeRe);
-      if (close && close[1].length >= state.length) {
+      const curIndent = countLeadingIndentColumns(cur);
+      if (curIndent < step.minIndent) {
+        const reevalOpts =
+          stepIdx === 0
+            ? dedentOptions(curIndent)
+            : matchedOuterListIndent > 0
+              ? {
+                  allowListIndent: true,
+                  listContentIndent: matchedOuterListIndent,
+                  maxListContentIndent: matchedOuterListIndent,
+                  listIndents: [matchedOuterListIndent],
+                }
+              : { allowListIndent: false };
+        if (matchedQuoteDepth > 0 && state.bqStates && state.bqStates[matchedQuoteDepth - 1]) {
+          const bq = state.bqStates[matchedQuoteDepth - 1];
+          while (bq.listIndents.length > 0 && bq.listIndents[bq.listIndents.length - 1] > curIndent) {
+            bq.listIndents.pop();
+          }
+          syncListIndentSummary(bq);
+        } else if (stepIdx === 0) {
+          state.bqStates = [];
+          state.bqBaseIndent = 0;
+        }
         resetFenceFields(state);
-        return true;
+        return updateFenceState(line, state, reevalOpts);
       }
+      cur = stripLeadingIndentCols(cur, step.minIndent);
+      curCol += step.minIndent;
+      if (stepIdx === 0) {
+        matchedOuterListIndent = step.minIndent;
+      }
+    } else {
+      const stripped = stripBlockquotePrefixes(cur, step.count, curCol);
+      if (stripped.depth < step.count) {
+        const nextQuoteDepth = matchedQuoteDepth + stripped.depth;
+        if (state.bqStates) {
+          state.bqStates = nextQuoteDepth > 0 ? state.bqStates.slice(0, nextQuoteDepth) : [];
+          if (nextQuoteDepth === 0) state.bqBaseIndent = 0;
+        }
+        const reevalOpts =
+          matchedOuterListIndent > 0
+            ? {
+                allowListIndent: true,
+                listContentIndent: matchedOuterListIndent,
+                maxListContentIndent: matchedOuterListIndent,
+                listIndents: [matchedOuterListIndent],
+              }
+            : options;
+        resetFenceFields(state);
+        return updateFenceState(line, state, reevalOpts);
+      }
+      cur = stripped.rest;
+      curCol = stripped.endCol;
+      matchedQuoteDepth += stripped.depth;
     }
-    return false;
   }
 
-  const indent = countLeadingIndentColumns(line);
-  if (minIndent > 0 && line.trim() !== "" && indent < minIndent) {
-    // Line dedented out of the enclosing list item; terminate its nested fence and
-    // re-evaluate this line in the outer list or at top level.
-    resetFenceFields(state);
-    return updateFenceState(line, state, dedentOptions(indent));
-  }
-
-  if (indent > maxCloseIndent) return false;
+  // All enclosing containers matched; check for a valid CommonMark §4.5 closing fence (<= 3 spaces after containers)
+  if (countLeadingIndentColumns(cur) > 3) return false;
   const closeRe = state.char === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
-  const close = line.trim().match(closeRe);
+  const close = cur.trim().match(closeRe);
   if (close && close[1].length >= state.length) {
     resetFenceFields(state);
     return true;
@@ -922,9 +1617,9 @@ export interface ParsedReferenceLinkDef {
 
 const REF_DEF_HEAD_RE = /^ {0,3}\[(?!\^)((?:\\.|[^[\]\\\r\n])+)\]:[ \t]*(.*)$/;
 const REF_DEF_DEST_RE =
-  /^(?:<([^>\r\n]+)>|([^\s<>]+))(?:[ \t]+((?:"(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|\((?:\\.|[^)\r\n])*\))))?[ \t]*$/;
+  /^(?:<([^>\r\n]+)>|([^\s<>]+))(?:[ \t]+((?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\((?:\\.|[^)\\\r\n])*\))))?[ \t]*$/;
 const REF_DEF_TITLE_ONLY_RE =
-  /^[ \t]*(?:"(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|\((?:\\.|[^)\r\n])*\))[ \t]*$/;
+  /^[ \t]*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\((?:\\.|[^)\\\r\n])*\))[ \t]*$/;
 
 /**
  * Parses a CommonMark §4.7 reference link definition starting at `lines[startIdx]`,
@@ -944,33 +1639,31 @@ export function parseReferenceLinkDefAt(
   let quoteDepth = 0;
   let listIndentBeforeQuote = 0;
   let listIndentAfterQuote = 0;
-  let openedNewContainerOnLine = false;
+  let openedNewListOnLine = false;
 
+  const activeListIndent = indentState?.inList
+    ? deepestListIndentAtOrBelow(indentState.listIndents, indent, 0)
+    : 0;
   if (
-    indentState?.inList &&
-    indent >= indentState.listContentIndent &&
-    indent <= indentState.maxListContentIndent + 3
+    activeListIndent > 0 &&
+    indent >= activeListIndent &&
+    indent <= activeListIndent + 3
   ) {
     let idx = 0;
     while (idx < raw.length && (raw[idx] === " " || raw[idx] === "\t")) idx += 1;
     rest = raw.slice(idx);
-    listIndentBeforeQuote = deepestListIndentAtOrBelow(
-      indentState.listIndents,
-      indent,
-      indentState.listContentIndent,
-    );
+    listIndentBeforeQuote = activeListIndent;
   }
 
   let progress = true;
   let colBase = listIndentBeforeQuote > 0 ? indent : 0;
   while (progress) {
     progress = false;
-    const stripped = stripBlockquotePrefixes(rest);
+    const stripped = stripBlockquotePrefixes(rest, Infinity, colBase);
     if (stripped.depth > 0) {
       quoteDepth += stripped.depth;
       rest = stripped.rest;
-      colBase = 0;
-      openedNewContainerOnLine = true;
+      colBase = stripped.endCol;
       progress = true;
     }
     const lm = LIST_MARKER_MATCH_RE.exec(rest);
@@ -987,7 +1680,7 @@ export function parseReferenceLinkDefAt(
         const contentCols = computeListItemContentIndent(rest, colBase);
         rest = rest.slice(lm[0].length);
         colBase = contentCols;
-        openedNewContainerOnLine = true;
+        openedNewListOnLine = true;
         if (quoteDepth === 0) {
           listIndentBeforeQuote = Math.max(listIndentBeforeQuote, contentCols);
         } else {
@@ -999,7 +1692,16 @@ export function parseReferenceLinkDefAt(
   }
 
   // Per CommonMark §4.7, a reference link definition CANNOT interrupt a paragraph
-  if (indentState?.wasInParagraphBeforeLine && !openedNewContainerOnLine) {
+  // (including paragraphs inside blockquotes: `> Foo\n> [bar]: ./x.md`).
+  const inContinuingParagraph =
+    !openedNewListOnLine &&
+    (quoteDepth === 0
+      ? Boolean(indentState?.wasInParagraphBeforeLine || indentState?.wasInQuoteParagraphBeforeLine)
+      : Boolean(
+          indentState?.wasInQuoteParagraphBeforeLine &&
+            quoteDepth <= (indentState.wasQuoteDepthBeforeLine ?? 0),
+        ));
+  if (inContinuingParagraph) {
     return null;
   }
 
@@ -1011,12 +1713,14 @@ export function parseReferenceLinkDefAt(
 
   const stripContinuationPrefix = (ln: string): string | null => {
     let cur = ln;
+    let curCol = 0;
     if (listIndentBeforeQuote > 0) {
       if (countLeadingIndentColumns(cur) < listIndentBeforeQuote) return null;
       cur = stripLeadingIndentCols(cur, listIndentBeforeQuote);
+      curCol = listIndentBeforeQuote;
     }
     if (quoteDepth > 0) {
-      const s = stripBlockquotePrefixes(cur);
+      const s = stripBlockquotePrefixes(cur, Infinity, curCol);
       if (s.depth < quoteDepth) return null;
       cur = s.rest;
     }
@@ -1121,7 +1825,7 @@ export function collectDefinedMarkdownRefLabels(
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
-  const inlineComment = { inInlineComment: false };
+  const inlineComment = createInlineHtmlCommentState();
   let inBlockMath = false;
 
   for (let i = startLine; i < lines.length; i += 1) {
@@ -1145,7 +1849,7 @@ export function collectDefinedMarkdownRefLabels(
           fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
           fence.inFence ? fence.minIndent : prevFenceMinIndent,
         );
-        inlineComment.inInlineComment = false;
+        resetInlineHtmlCommentState(inlineComment);
         continue;
       }
     }
@@ -1160,36 +1864,53 @@ export function collectDefinedMarkdownRefLabels(
       continue;
     }
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       continue;
     }
     if (advanceIndentedCodeState(line, indentState)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       continue;
     }
     if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
       inBlockMath = true;
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       continue;
     }
     if (isSingleLineDisplayMathLine(line, trimmed)) {
-      inlineComment.inInlineComment = false;
+      resetInlineHtmlCommentState(inlineComment);
       resetIndentedCodeStateAfterBlock(indentState);
       continue;
     }
-    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment);
+
+    // Parse reference link definitions BEFORE inline HTML comment partitioning so a ref def
+    // title containing `"<!--"` never poisons `inlineComment` for subsequent ref defs.
+    if (!inlineComment.inInlineComment) {
+      const def = parseReferenceLinkDefAt(lines, i, indentState);
+      if (def) {
+        labels.add(def.key);
+        for (let d = i; d <= def.endIdx; d += 1) {
+          defLineIndices.add(d);
+        }
+        markReferenceLinkDefConsumed(indentState);
+        i = def.endIdx;
+        continue;
+      }
+    }
+
+    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment, lines, i);
     if (inlinePart.skipEntireLine) continue;
 
-    const def = parseReferenceLinkDefAt(lines, i, indentState);
-    if (def) {
-      labels.add(def.key);
-      for (let d = i; d <= def.endIdx; d += 1) {
-        defLineIndices.add(d);
+    if (!inlinePart.prefixVerbatim && !inlinePart.suffixVerbatim && !inlineComment.inInlineComment) {
+      const def = parseReferenceLinkDefAt(lines, i, indentState);
+      if (def) {
+        labels.add(def.key);
+        for (let d = i; d <= def.endIdx; d += 1) {
+          defLineIndices.add(d);
+        }
+        markReferenceLinkDefConsumed(indentState);
+        i = def.endIdx;
       }
-      indentState.inParagraph = false;
-      indentState.canStartIndentedCode = true;
-      i = def.endIdx;
     }
   }
   return { labels, defLineIndices };
@@ -1451,12 +2172,93 @@ function stripCommonMarkEmphasis(text: string): string {
 
 const CM_ASCII_PUNCT_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 
+const CM_URI_AUTOLINK_INNER_RE = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>\x00-\x1f]*$/;
+const CM_EMAIL_AUTOLINK_INNER_RE =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+const CM_HTML_TAG_INNER_RE = /^\/?[A-Za-z][^>\n]*$/;
+
+function stripHeadingHtmlAndPreserveAutolinks(
+  input: string,
+  pushProtected: (literal: string) => string,
+): string {
+  if (!input.includes("<")) return input;
+  let out = "";
+  let cursor = 0;
+  let noMoreCommentClose = false;
+
+  while (cursor < input.length) {
+    const ltIdx = input.indexOf("<", cursor);
+    if (ltIdx < 0) {
+      out += input.slice(cursor);
+      break;
+    }
+    out += input.slice(cursor, ltIdx);
+
+    if (isEscapedAt(input, ltIdx)) {
+      out += "<";
+      cursor = ltIdx + 1;
+      continue;
+    }
+
+    if (input.startsWith("<!--", ltIdx)) {
+      if (input[ltIdx + 4] === ">") {
+        cursor = ltIdx + 5;
+        continue;
+      }
+      if (input.startsWith("->", ltIdx + 4)) {
+        cursor = ltIdx + 6;
+        continue;
+      }
+      if (!noMoreCommentClose) {
+        const closeIdx = input.indexOf("-->", ltIdx + 4);
+        if (closeIdx >= 0) {
+          cursor = closeIdx + 3;
+          continue;
+        }
+        noMoreCommentClose = true;
+      }
+      out += "<";
+      cursor = ltIdx + 1;
+      continue;
+    }
+
+    const gtIdx = input.indexOf(">", ltIdx + 1);
+    if (gtIdx < 0) {
+      out += input.slice(ltIdx);
+      break;
+    }
+    const inner = input.slice(ltIdx + 1, gtIdx);
+    if (inner.includes("<") || inner.includes("\n") || inner.includes("\r")) {
+      out += "<";
+      cursor = ltIdx + 1;
+      continue;
+    }
+
+    if (CM_URI_AUTOLINK_INNER_RE.test(inner) || CM_EMAIL_AUTOLINK_INNER_RE.test(inner)) {
+      out += pushProtected(inner);
+      cursor = gtIdx + 1;
+      continue;
+    }
+
+    if (CM_HTML_TAG_INNER_RE.test(inner)) {
+      cursor = gtIdx + 1;
+      continue;
+    }
+
+    out += "<";
+    cursor = ltIdx + 1;
+  }
+
+  return out;
+}
+
 /**
- * Strips inline Markdown syntax (links, emphasis, HTML tags, backslash escapes, code spans) to
- * produce clean heading plain text while preserving intraword underscores (`snake_case`) and
- * content inside inline code spans.
- * When `definedRefLabels` is supplied, reference-style `[label][ref]` / `![alt][ref]` are ONLY
- * stripped when the referenced label is actually defined (preserving code like `matrix[i][j]`).
+ * Strips inline Markdown syntax (links, emphasis, HTML tags/comments, backslash escapes, code spans)
+ * to produce clean heading plain text while preserving CommonMark autolinks, intraword underscores
+ * (`snake_case`), and content inside inline code spans.
+ * When `definedRefLabels` is supplied, reference-style `[label][ref]` / `![alt][ref]` and shortcut
+ * `[label]` / `![alt]` are ONLY stripped when the referenced label is actually defined (preserving
+ * code/array indexing like `Array [i][j]`).
  */
 export function stripMarkdownHeadingInline(
   text: string,
@@ -1464,13 +2266,16 @@ export function stripMarkdownHeadingInline(
 ): string {
   const spans = findInlineCodeSpans(text);
   const codeSpans: string[] = [];
+  const pushProtected = (literal: string): string => {
+    const idx = codeSpans.length;
+    codeSpans.push(literal);
+    return `\uE000${idx}\uE000`;
+  };
   let withCodePlaceholders = "";
   let cursor = 0;
   for (const span of spans) {
     withCodePlaceholders += text.slice(cursor, span.start);
-    const idx = codeSpans.length;
-    codeSpans.push(span.body);
-    withCodePlaceholders += `\uE000${idx}\uE000`;
+    withCodePlaceholders += pushProtected(span.body);
     cursor = span.end;
   }
   withCodePlaceholders += text.slice(cursor);
@@ -1497,12 +2302,14 @@ export function stripMarkdownHeadingInline(
     return label;
   };
 
-  const withoutLinks = withCodePlaceholders
-    .replace(/!\[((?:\\.|[^\]\\])*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, (m, alt: string, off: number, s: string) =>
-      isEscapedAt(s, off) ? m : alt,
+  let withoutLinks = withCodePlaceholders
+    .replace(
+      /!\[((?:\\.|\[(?:\\.|[^[\]\\\n])*\]|[^[\]\\\n])*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g,
+      (m, alt: string, off: number, s: string) => (isEscapedAt(s, off) ? m : alt),
     )
-    .replace(/\[((?:\\.|[^\]\\])+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, (m, label: string, off: number, s: string) =>
-      isEscapedAt(s, off) ? m : label,
+    .replace(
+      /\[((?:\\.|\[(?:\\.|[^[\]\\\n])*\]|[^[\]\\\n])*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g,
+      (m, label: string, off: number, s: string) => (isEscapedAt(s, off) ? m : label),
     )
     .replace(/!\[((?:\\.|[^\]\\])*)\]\[((?:\\.|[^[\]\\\n])*)\]/g, stripRefMatch)
     .replace(/\[((?:\\.|[^\]\\])+)\]\[((?:\\.|[^[\]\\\n])*)\]/g, stripRefMatch)
@@ -1511,9 +2318,29 @@ export function stripMarkdownHeadingInline(
     )
     .replace(/\[\[([^\]]+)\]\]/g, (m, target: string, off: number, s: string) =>
       isEscapedAt(s, off) ? m : target,
-    )
-    .replace(/~~(?!\s)([^\n]+?)(?<!\s)~~/g, "$1")
-    .replace(/<\/?[A-Za-z][^>\n]*>/g, "");
+    );
+
+  if (definedRefLabels && definedRefLabels.size > 0) {
+    withoutLinks = withoutLinks.replace(
+      /(!?)\[((?:\\.|[^[\]\\\n])+)\](?![(\[])/g,
+      (whole: string, bang: string, label: string, offset: number, full: string) => {
+        if (bang === "" && label.startsWith("^")) return whole;
+        const lookup = normalizeMarkdownRefLabel(restoreCode(label));
+        if (isEscapedAt(full, offset)) {
+          if (bang === "!" && definedRefLabels.has(lookup)) {
+            return `!${label}`;
+          }
+          return whole;
+        }
+        return definedRefLabels.has(lookup) ? label : whole;
+      },
+    );
+  }
+
+  withoutLinks = stripHeadingHtmlAndPreserveAutolinks(withoutLinks, pushProtected).replace(
+    /~~(?!\s)([^\n]+?)(?<!\s)~~/g,
+    "$1",
+  );
 
   const stripped = stripCommonMarkEmphasis(withoutLinks).replace(CM_ASCII_PUNCT_ESCAPE_RE, "$1");
 
@@ -1583,9 +2410,77 @@ export function createSlugAllocator(
   return alloc;
 }
 
+const HTML_BLOCK_TYPE1_START_RE = /^ {0,3}<(?:pre|script|style|textarea)(?:[\s>]|$)/i;
+const HTML_BLOCK_TYPE1_END_RE = /<\/(?:pre|script|style|textarea)>/i;
+const HTML_BLOCK_TYPE3_START_RE = /^ {0,3}<\?/;
+const HTML_BLOCK_TYPE4_START_RE = /^ {0,3}<![A-Za-z]/;
+const HTML_BLOCK_TYPE5_START_RE = /^ {0,3}<!\[CDATA\[/;
+const HTML_BLOCK_TYPE6_START_RE =
+  /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s/>]|$)/i;
+const HTML_BLOCK_TYPE7_START_RE =
+  /^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[^<>\r\n]*)?\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$/;
+
+function splitGfmTableCellsSimple(line: string): string[] {
+  let stripped = line.trim();
+  if (stripped.startsWith("|")) stripped = stripped.slice(1);
+  if (stripped.endsWith("|")) {
+    let slashes = 0;
+    for (let i = stripped.length - 2; i >= 0 && stripped[i] === "\\"; i -= 1) {
+      slashes += 1;
+    }
+    if (slashes % 2 === 0) stripped = stripped.slice(0, -1);
+  }
+  const cells: string[] = [];
+  let cur = "";
+  let escaped = false;
+  for (let i = 0; i < stripped.length; i += 1) {
+    const ch = stripped[i];
+    if (escaped) {
+      cur += `\\${ch}`;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (escaped) cur += "\\";
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isGfmTablePairForHeadings(headerLine: string, delimLine: string): boolean {
+  if (countLeadingIndentColumns(headerLine) > 3 || countLeadingIndentColumns(delimLine) > 3) {
+    return false;
+  }
+  const ht = headerLine.trim();
+  const dt = delimLine.trim();
+  if (!ht || !ht.includes("|") || !dt) return false;
+  const hasPipe = dt.includes("|");
+  if (!hasPipe && !/^:?-{1,}:?$/.test(dt)) return false;
+  const headerCells = splitGfmTableCellsSimple(ht);
+  const delimCells = splitGfmTableCellsSimple(dt);
+  if (delimCells.length === 0 || delimCells.length !== headerCells.length) return false;
+  if (!delimCells.every((c) => /^:?-{1,}:?$/.test(c))) return false;
+  // Preserve Setext H2 (`| Col |\n---`) when delimiter has no pipe and no alignment colons
+  if (!hasPipe) {
+    if (/^-+$/.test(dt)) return false;
+    if (!(ht.startsWith("|") && ht.endsWith("|"))) return false;
+  }
+  return true;
+}
+
 /**
  * Extracts ATX (`#` .. `######`) and Setext (`===` / `---`) headings outside YAML frontmatter,
- * fenced code blocks, display math (`$$`), HTML comment blocks, and CommonMark indented code blocks.
+ * fenced code blocks, display math (`$$`), HTML blocks/comments, GFM tables, and CommonMark
+ * indented code blocks.
  * Per CommonMark, optional closing `#` sequence must be preceded by whitespace so `## C#` stays `C#`.
  */
 export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingItem[] {
@@ -1598,15 +2493,42 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
   const htmlComment = createHtmlCommentBlockState();
   const allocSlug = createSlugAllocator(false, definedRefLabels);
   let inBlockMath = false;
+  let htmlBlockType: 0 | 1 | 3 | 4 | 5 | 6 | 7 = 0;
+  let inGfmTable = false;
   let paragraphLines: string[] = [];
   let paragraphStartLine = -1;
 
   for (let i = startLine; i < lines.length; i += 1) {
     const raw = lines[i];
+    const trimmed = raw.trim();
+
+    if (htmlBlockType !== 0) {
+      paragraphLines = [];
+      paragraphStartLine = -1;
+      if (htmlBlockType === 6 || htmlBlockType === 7) {
+        if (trimmed === "") {
+          htmlBlockType = 0;
+          resetIndentedCodeStateAfterBlock(indentState);
+        }
+        continue;
+      }
+      if (
+        (htmlBlockType === 1 && HTML_BLOCK_TYPE1_END_RE.test(raw)) ||
+        (htmlBlockType === 3 && raw.includes("?>")) ||
+        (htmlBlockType === 4 && raw.includes(">")) ||
+        (htmlBlockType === 5 && raw.includes("]]>"))
+      ) {
+        htmlBlockType = 0;
+        resetIndentedCodeStateAfterBlock(indentState);
+      }
+      continue;
+    }
+
     if (!fence.inFence && !inBlockMath && htmlComment.inComment) {
       if (advanceHtmlCommentBlockState(raw, htmlComment, indentState)) {
         paragraphLines = [];
         paragraphStartLine = -1;
+        inGfmTable = false;
         continue;
       }
     }
@@ -1629,10 +2551,10 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
       );
       paragraphLines = [];
       paragraphStartLine = -1;
+      inGfmTable = false;
       continue;
     }
     if (fence.inFence) continue;
-    const trimmed = raw.trim();
     if (inBlockMath) {
       if (trimmed === "$$" && countLeadingIndentColumns(raw) <= 3) {
         inBlockMath = false;
@@ -1643,12 +2565,14 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
     if (advanceHtmlCommentBlockState(raw, htmlComment, indentState)) {
       paragraphLines = [];
       paragraphStartLine = -1;
+      inGfmTable = false;
       continue;
     }
     const leadingIndent = countLeadingIndentColumns(raw);
     if (advanceIndentedCodeState(raw, indentState)) {
       paragraphLines = [];
       paragraphStartLine = -1;
+      inGfmTable = false;
       continue;
     }
     const isListNestedLine = indentState.inList && leadingIndent >= indentState.listContentIndent;
@@ -1657,12 +2581,14 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
       resetIndentedCodeStateAfterBlock(indentState);
       paragraphLines = [];
       paragraphStartLine = -1;
+      inGfmTable = false;
       continue;
     }
     if (isSingleLineDisplayMathLine(raw, trimmed)) {
       resetIndentedCodeStateAfterBlock(indentState);
       paragraphLines = [];
       paragraphStartLine = -1;
+      inGfmTable = false;
       continue;
     }
 
@@ -1689,12 +2615,16 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
     if (!trimmed || isListNestedLine) {
       paragraphLines = [];
       paragraphStartLine = -1;
+      inGfmTable = false;
       continue;
     }
 
     if (leadingIndent > 3) {
       // CommonMark lazy continuation line inside an active top-level paragraph (e.g. `Heading 1\n    Heading 2\n---`)
-      if (paragraphLines.length > 0) {
+      if (inGfmTable) {
+        paragraphLines = [];
+        paragraphStartLine = -1;
+      } else if (paragraphLines.length > 0) {
         paragraphLines.push(trimmed);
       } else {
         paragraphLines = [];
@@ -1703,11 +2633,59 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
       continue;
     }
 
+    // CommonMark §4.6 HTML blocks (types 1, 3, 4, 5, 6 can interrupt paragraphs; type 7 cannot)
+    if (HTML_BLOCK_TYPE1_START_RE.test(raw)) {
+      paragraphLines = [];
+      paragraphStartLine = -1;
+      inGfmTable = false;
+      if (!HTML_BLOCK_TYPE1_END_RE.test(raw)) htmlBlockType = 1;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (HTML_BLOCK_TYPE3_START_RE.test(raw)) {
+      paragraphLines = [];
+      paragraphStartLine = -1;
+      inGfmTable = false;
+      if (!raw.includes("?>")) htmlBlockType = 3;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (HTML_BLOCK_TYPE4_START_RE.test(raw)) {
+      paragraphLines = [];
+      paragraphStartLine = -1;
+      inGfmTable = false;
+      if (!raw.includes(">")) htmlBlockType = 4;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (HTML_BLOCK_TYPE5_START_RE.test(raw)) {
+      paragraphLines = [];
+      paragraphStartLine = -1;
+      inGfmTable = false;
+      if (!raw.includes("]]>")) htmlBlockType = 5;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (HTML_BLOCK_TYPE6_START_RE.test(raw)) {
+      paragraphLines = [];
+      paragraphStartLine = -1;
+      inGfmTable = false;
+      htmlBlockType = 6;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (paragraphLines.length === 0 && !inGfmTable && HTML_BLOCK_TYPE7_START_RE.test(raw)) {
+      htmlBlockType = 7;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+
     // CommonMark §4.2 ATX heading: up to 3 leading spaces (never a tab), 1-6 '#', optional space/content + optional closing '#'s
     const m = raw.match(/^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$/);
     if (m) {
       paragraphLines = [];
       paragraphStartLine = -1;
+      inGfmTable = false;
       const body = (m[2] ?? "")
         .replace(/[ \t]+$/, "")
         .replace(/(?:^|[ \t]+)#+$/, "")
@@ -1723,12 +2701,11 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
     }
 
     // Skip non-paragraph block starters (quotes, list items, thematic breaks, ref link definitions)
-    const refDef = parseReferenceLinkDefAt(lines, i, indentState);
+    const refDef = !inGfmTable ? parseReferenceLinkDefAt(lines, i, indentState) : null;
     if (refDef) {
       paragraphLines = [];
       paragraphStartLine = -1;
-      indentState.inParagraph = false;
-      indentState.canStartIndentedCode = true;
+      markReferenceLinkDefConsumed(indentState);
       i = refDef.endIdx;
       continue;
     }
@@ -1737,6 +2714,23 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
       LIST_ITEM_LINE_RE.test(raw) ||
       BLOCK_BOUNDARY_LINE_RE.test(raw)
     ) {
+      paragraphLines = [];
+      paragraphStartLine = -1;
+      inGfmTable = false;
+      continue;
+    }
+
+    // GFM §4.10 table block (header + delimiter row) — cannot become a Setext heading on following `---`/`===`
+    if (!inGfmTable && i + 1 < lines.length && isGfmTablePairForHeadings(raw, lines[i + 1])) {
+      paragraphLines = [];
+      paragraphStartLine = -1;
+      inGfmTable = true;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+      i += 1;
+      continue;
+    }
+    if (inGfmTable) {
       paragraphLines = [];
       paragraphStartLine = -1;
       continue;

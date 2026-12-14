@@ -545,5 +545,10 @@ describe("tab split compare helpers", () => {
     const second = formatPanguSpacing(res.text, true);
     expect(second.changed).toBe(false);
     expect(second.changes).toBe(0);
+
+    // Preserves CJK ideographs inside bare URLs and even-backslash inline math
+    expect(formatPanguSpacing("查看https://zh.wikipedia.org/wiki/中文123，以及\\\\$中文1$与<!-->中文2<!--x-->").text).toBe(
+      "查看https://zh.wikipedia.org/wiki/中文123，以及\\\\$中文1$与<!-->中文 2<!--x-->",
+    );
   });
 });
