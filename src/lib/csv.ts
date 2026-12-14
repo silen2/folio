@@ -91,8 +91,13 @@ export interface CsvColumnStats {
   max?: number;
 }
 
+const STRICT_THOUSANDS_NUMBER_RE = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
+
 function parseLooseNumber(raw: string): number | null {
-  const cleaned = raw.trim().replaceAll(",", "");
+  const trimmed = raw.trim();
+  const cleaned = STRICT_THOUSANDS_NUMBER_RE.test(trimmed)
+    ? trimmed.replaceAll(",", "")
+    : trimmed;
   if (!cleaned || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned)) {
     return null;
   }

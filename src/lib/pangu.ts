@@ -1,7 +1,9 @@
 import {
+  advanceHtmlCommentBlockState,
   advanceIndentedCodeState,
   countLeadingIndentColumns,
   createFenceState,
+  createHtmlCommentBlockState,
   createIndentedCodeState,
   findFrontmatterEndLine,
   findInlineCodeSpans,
@@ -104,12 +106,16 @@ function spaceSimpleLabel(label: string): { text: string; changes: number } {
   return { text: result, changes: totalChanges };
 }
 
-// Inline protected constructs inside link labels: nested inline/ref images (protecting URLs & refIds), math, URLs, HTML
+const normalizeRefLabel = (raw: string): string =>
+  raw.trim().replace(/\s+/g, " ").toLowerCase();
+
+// Inline protected constructs inside link labels: nested inline/ref/shortcut images, math, URLs, HTML
 const INLINE_LABEL_RE = new RegExp(
   "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
     "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
     `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\((${PANGU_URL_INNER})\\)` +
     `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\[([^\\[\\]\\n]*)\\](?!\\()` +
+    `|!\\[([^\\[\\]\\n]+)\\](?![([:])` +
     "|<https?:\\/\\/[^>\\s]+>" +
     "|https?:\\/\\/(?:\\([^()\\s]*\\)|[^\\s)>\\]])+" +
     "|mailto:[^\\s)>\\]]+" +
@@ -117,7 +123,11 @@ const INLINE_LABEL_RE = new RegExp(
   "g",
 );
 
-function spaceLabelSegment(label: string): { text: string; changes: number } {
+function spaceLabelSegment(
+  label: string,
+  definedRefLabels: ReadonlySet<string>,
+  restoreCode: (text: string) => string,
+): { text: string; changes: number } {
   let result = "";
   let totalChanges = 0;
   let cursor = 0;
@@ -125,6 +135,22 @@ function spaceLabelSegment(label: string): { text: string; changes: number } {
   INLINE_LABEL_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = INLINE_LABEL_RE.exec(label)) !== null) {
+    if (match[5] !== undefined) {
+      if (
+        definedRefLabels.size === 0 ||
+        !definedRefLabels.has(normalizeRefLabel(restoreCode(match[5])))
+      ) {
+        if (match.index > cursor) {
+          const spaced = spacePlainSegment(label.slice(cursor, match.index));
+          result += spaced.text;
+          totalChanges += spaced.changes;
+        }
+        result += "![";
+        cursor = match.index + 2;
+        INLINE_LABEL_RE.lastIndex = cursor;
+        continue;
+      }
+    }
     if (match.index > cursor) {
       const spaced = spacePlainSegment(label.slice(cursor, match.index));
       result += spaced.text;
@@ -163,8 +189,9 @@ function spaceLabelSegment(label: string): { text: string; changes: number } {
 // 3. Linked Markdown images ([![alt](imgUrl)](linkUrl)) -> format inner alt, protect both URLs
 // 4. Markdown images / links (![alt](url) or [label](url)) -> supports one level of balanced [...] in label
 // 5. Reference-style links / images ([label][refId] or ![alt][refId]) -> format non-collapsed label, protect refId
-// 6. Autolinks & bare URLs / emails
-// 7. Raw HTML tags (<tag ...>)
+// 6. Shortcut reference links / images ([refId] or ![refId]) -> keep verbatim ONLY when defined in document
+// 7. Autolinks & bare URLs / emails
+// 8. Raw HTML tags (<tag ...>)
 const INLINE_TOKEN_RE = new RegExp(
   "(?<!\\\\)\\$\\$[^\\n]+?\\$\\$" +
     "|(?<!\\\\)\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$" +
@@ -173,6 +200,7 @@ const INLINE_TOKEN_RE = new RegExp(
     `|\\[!\\[(${PANGU_LABEL_INNER})\\]\\((${PANGU_URL_INNER})\\)\\]\\((${PANGU_URL_INNER})\\)` +
     `|(!?)\\[(${PANGU_LABEL_INNER})\\]\\((${PANGU_URL_INNER})\\)` +
     `|(!?)\\[(${PANGU_LABEL_INNER})\\]\\[([^\\[\\]\\n]*)\\](?!\\()` +
+    `|(!?)\\[([^\\[\\]\\n]+)\\](?![([:])` +
     "|<https?:\\/\\/[^>\\s]+>" +
     "|https?:\\/\\/(?:\\([^()\\s]*\\)|[^\\s)>\\]])+" +
     "|mailto:[^\\s)>\\]]+" +
@@ -180,9 +208,12 @@ const INLINE_TOKEN_RE = new RegExp(
   "g",
 );
 
-const REFERENCE_LINK_DEF_RE = /^\s{0,3}\[(?!\^)[^\]]+\]:\s*\S/;
+const REFERENCE_LINK_DEF_RE = /^ {0,3}\[(?!\^)([^\]]+)\]:\s*\S/;
 
-function spaceMarkdownLine(line: string): { text: string; changes: number } {
+function spaceMarkdownLine(
+  line: string,
+  definedRefLabels: ReadonlySet<string>,
+): { text: string; changes: number } {
   const { masked, restore } = protectExactCodeSpans(line);
   let result = "";
   let totalChanges = 0;
@@ -192,6 +223,25 @@ function spaceMarkdownLine(line: string): { text: string; changes: number } {
   let match: RegExpExecArray | null;
 
   while ((match = INLINE_TOKEN_RE.exec(masked)) !== null) {
+    if (match[11] !== undefined) {
+      const bang = match[10] ?? "";
+      const rawCandidate = restore(match[11]);
+      if (
+        definedRefLabels.size === 0 ||
+        !definedRefLabels.has(normalizeRefLabel(rawCandidate))
+      ) {
+        if (match.index > cursor) {
+          const spaced = spacePlainSegment(masked.slice(cursor, match.index));
+          result += spaced.text;
+          totalChanges += spaced.changes;
+        }
+        result += `${bang}[`;
+        cursor = match.index + bang.length + 1;
+        INLINE_TOKEN_RE.lastIndex = cursor;
+        continue;
+      }
+    }
+
     if (match.index > cursor) {
       const spaced = spacePlainSegment(masked.slice(cursor, match.index));
       result += spaced.text;
@@ -200,14 +250,14 @@ function spaceMarkdownLine(line: string): { text: string; changes: number } {
 
     const full = match[0];
     if (match[1] !== undefined && match[2] !== undefined && match[3] !== undefined) {
-      const spacedAlt = spaceLabelSegment(match[1]);
+      const spacedAlt = spaceLabelSegment(match[1], definedRefLabels, restore);
       result += `[![${spacedAlt.text}](${match[2]})](${match[3]})`;
       totalChanges += spacedAlt.changes;
     } else if (match[5] !== undefined && match[6] !== undefined) {
       const bang = match[4] ?? "";
       const label = match[5];
       const href = match[6];
-      const spacedLabel = spaceLabelSegment(label);
+      const spacedLabel = spaceLabelSegment(label, definedRefLabels, restore);
       result += `${bang}[${spacedLabel.text}](${href})`;
       totalChanges += spacedLabel.changes;
     } else if (match[8] !== undefined && match[9] !== undefined) {
@@ -218,12 +268,12 @@ function spaceMarkdownLine(line: string): { text: string; changes: number } {
       if (refId.length === 0) {
         result += full;
       } else {
-        const spacedLabel = spaceLabelSegment(label);
+        const spacedLabel = spaceLabelSegment(label, definedRefLabels, restore);
         result += `${bang}[${spacedLabel.text}][${refId}]`;
         totalChanges += spacedLabel.changes;
       }
     } else {
-      // Inline math, WikiLink, footnote, URL, or HTML tag -> keep verbatim
+      // Inline math, WikiLink, footnote, defined shortcut ref link/image, URL, or HTML tag -> keep verbatim
       result += full;
     }
 
@@ -237,6 +287,71 @@ function spaceMarkdownLine(line: string): { text: string; changes: number } {
   }
 
   return { text: restore(result), changes: totalChanges };
+}
+
+function collectDefinedReferenceLabels(lines: readonly string[], startLine: number): Set<string> {
+  const labels = new Set<string>();
+  const fence = createFenceState();
+  const indentState = createIndentedCodeState();
+  const htmlComment = createHtmlCommentBlockState();
+  let inBlockMath = false;
+
+  for (let i = startLine; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!inBlockMath && !htmlComment.inComment) {
+      const wasListFence = (fence.minIndent ?? 0) > 0;
+      if (
+        updateFenceState(line, fence, {
+          allowListIndent: indentState.inList,
+          listContentIndent: indentState.listContentIndent,
+        })
+      ) {
+        resetIndentedCodeStateAfterBlock(
+          indentState,
+          fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
+          fence.minIndent,
+        );
+        continue;
+      }
+    }
+    if (fence.inFence) continue;
+
+    const trimmed = line.trim();
+    if (inBlockMath) {
+      if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
+        inBlockMath = false;
+        resetIndentedCodeStateAfterBlock(indentState);
+      }
+      continue;
+    }
+    if (htmlComment.inComment) {
+      advanceHtmlCommentBlockState(line, htmlComment);
+      continue;
+    }
+    if (advanceIndentedCodeState(line, indentState)) continue;
+    if (advanceHtmlCommentBlockState(line, htmlComment)) continue;
+    if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
+      inBlockMath = true;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (
+      countLeadingIndentColumns(line) <= 3 &&
+      trimmed.startsWith("$$") &&
+      trimmed.endsWith("$$") &&
+      trimmed.length > 4 &&
+      !trimmed.slice(2, -2).includes("$$")
+    ) {
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    const defMatch = REFERENCE_LINK_DEF_RE.exec(line);
+    if (defMatch) {
+      const normalized = normalizeRefLabel(defMatch[1]);
+      if (normalized) labels.add(normalized);
+    }
+  }
+  return labels;
 }
 
 /**
@@ -278,15 +393,17 @@ export function formatPanguSpacing(
     index = fmEnd;
   }
 
+  const definedRefLabels = collectDefinedReferenceLabels(lines, index);
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
+  const htmlComment = createHtmlCommentBlockState();
   let inBlockMath = false;
 
   for (; index < lines.length; index += 1) {
     const line = lines[index];
 
     // 2. Track fenced code blocks (``` or ~~~) including blockquote & list-indented fences
-    if (!inBlockMath) {
+    if (!inBlockMath && !htmlComment.inComment) {
       const wasListFence = (fence.minIndent ?? 0) > 0;
       if (
         updateFenceState(line, fence, {
@@ -296,7 +413,8 @@ export function formatPanguSpacing(
       ) {
         resetIndentedCodeStateAfterBlock(
           indentState,
-          wasListFence || (fence.minIndent ?? 0) > 0,
+          fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
+          fence.minIndent,
         );
         outLines.push(line);
         continue;
@@ -308,7 +426,7 @@ export function formatPanguSpacing(
       continue;
     }
 
-    // 3. Track display math blocks ($$ ... $$) and CommonMark indented code blocks
+    // 3. Track display math blocks ($$ ... $$), HTML comment blocks, and CommonMark indented code blocks
     const trimmed = line.trim();
     if (inBlockMath) {
       if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
@@ -319,7 +437,18 @@ export function formatPanguSpacing(
       continue;
     }
 
+    if (htmlComment.inComment) {
+      advanceHtmlCommentBlockState(line, htmlComment);
+      outLines.push(line);
+      continue;
+    }
+
     if (advanceIndentedCodeState(line, indentState)) {
+      outLines.push(line);
+      continue;
+    }
+
+    if (advanceHtmlCommentBlockState(line, htmlComment)) {
       outLines.push(line);
       continue;
     }
@@ -349,7 +478,7 @@ export function formatPanguSpacing(
     }
 
     // 5. Format normal Markdown prose line
-    const spaced = spaceMarkdownLine(line);
+    const spaced = spaceMarkdownLine(line, definedRefLabels);
     outLines.push(spaced.text);
     totalChanges += spaced.changes;
   }

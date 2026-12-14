@@ -165,15 +165,70 @@ export function cloneCsvRowAt(table: CsvTable, rowIndex: number): CsvTable {
   };
   const firstKey = table.keys[0];
   if (firstKey && source[firstKey]) {
-    const incremented = smartIncrementCellValue(source[firstKey]);
-    if (incremented !== source[firstKey]) {
-      // Avoid colliding with an already-existing key in the first column
+    const rawKey = source[firstKey];
+    const incremented = smartIncrementCellValue(rawKey);
+    if (incremented !== rawKey) {
+      // Avoid colliding with an already-existing key in the first column.
+      // Try the immediate next value first; if already taken, jump directly past
+      // the largest matching numeric suffix in O(N) so large tables (>100 rows)
+      // never collide.
       const existing = new Set(table.rows.map((r) => r[firstKey] ?? ""));
       let candidate = incremented;
-      let guard = 0;
-      while (existing.has(candidate) && guard < 100) {
-        candidate = smartIncrementCellValue(candidate);
-        guard += 1;
+      if (existing.has(candidate)) {
+        const trimmed = rawKey.trim();
+        if (/^\d+$/.test(trimmed)) {
+          try {
+            const width = trimmed.length;
+            const preserveZero = trimmed.startsWith("0");
+            let maxVal = BigInt(trimmed);
+            for (const val of existing) {
+              const tVal = val.trim();
+              if (/^\d+$/.test(tVal)) {
+                const n = BigInt(tVal);
+                if (n > maxVal) maxVal = n;
+              }
+            }
+            let next = maxVal + 1n;
+            const formatPure = (n: bigint) => {
+              const s = n.toString();
+              return preserveZero && s.length < width ? s.padStart(width, "0") : s;
+            };
+            candidate = formatPure(next);
+            while (existing.has(candidate)) {
+              next += 1n;
+              candidate = formatPure(next);
+            }
+          } catch {
+            // Fall back to incremented candidate if BigInt conversion unexpectedly fails
+          }
+        } else {
+          const match = /^(.*?)(\d+)$/.exec(trimmed);
+          if (match) {
+            const [, prefix, digits] = match;
+            try {
+              const baseNum = BigInt(digits);
+              const step = baseNum >= 10n && baseNum % 10n === 0n ? 10n : 1n;
+              let maxVal = baseNum;
+              for (const val of existing) {
+                const tVal = val.trim();
+                if (!tVal.startsWith(prefix)) continue;
+                const rest = tVal.slice(prefix.length);
+                if (/^\d+$/.test(rest)) {
+                  const n = BigInt(rest);
+                  if (n > maxVal) maxVal = n;
+                }
+              }
+              let next = step === 10n ? (maxVal / 10n + 1n) * 10n : maxVal + 1n;
+              candidate = `${prefix}${next.toString().padStart(digits.length, "0")}`;
+              while (existing.has(candidate)) {
+                next += step;
+                candidate = `${prefix}${next.toString().padStart(digits.length, "0")}`;
+              }
+            } catch {
+              // Fall back to incremented candidate
+            }
+          }
+        }
       }
       cloned[firstKey] = candidate;
     }
@@ -531,7 +586,9 @@ export function isMostlyNumericColumn(rows: CsvGridRow[], colKey: string): boole
     if (!trimmed || isSqlNullCell(trimmed)) continue;
     checked += 1;
     if (isSnowflakeLikeId(trimmed)) continue;
-    const cleaned = trimmed.replaceAll(",", "");
+    const cleaned = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)
+      ? trimmed.replaceAll(",", "")
+      : trimmed;
     if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned) && Number.isFinite(Number(cleaned))) {
       numeric += 1;
     }

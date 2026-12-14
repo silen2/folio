@@ -2366,6 +2366,7 @@ export function App() {
             updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
           }
           setProjectSearchOpen(false);
+          setFindBarReplaceOpen(false);
           setFindBarOpen(true);
           setFindBarOpenSignal((n) => n + 1);
         } else {
@@ -3027,6 +3028,12 @@ export function App() {
   }, [current?.path]);
 
   useEffect(() => {
+    if (!findBarOpen) {
+      setFindBarReplaceOpen(false);
+    }
+  }, [findBarOpen]);
+
+  useEffect(() => {
     if (!findBarOpen || !isMarkdownPreviewOnly) {
       setPreviewMatchCount(null);
     }
@@ -3503,6 +3510,9 @@ export function App() {
 
     if (current?.extension === "csv" && csvViewMode === "table") {
       if (!csvTable) return;
+      if (isComparingActive) {
+        setComparePair(null);
+      }
       const { rowIndex, colIndex } = mapCsvOffsetToCell(
         content,
         from,
@@ -3522,21 +3532,36 @@ export function App() {
       }
       if (row && key) {
         setCsvSearchCell({ rowId: row.__rowId, key });
-        requestAnimationFrame(() => {
-          const api = csvGridRef.current?.api;
-          const rowNode = api?.getRowNode?.(row.__rowId);
-          const displayedIdx =
-            typeof api?.getRowNode === "function"
+        const targetRowId = row.__rowId;
+        const targetKey = key;
+        const attemptCsvFocus = (remainingFrames: number) => {
+          requestAnimationFrame(() => {
+            const api = csvGridRef.current?.api;
+            if (!api) {
+              if (remainingFrames > 0) {
+                attemptCsvFocus(remainingFrames - 1);
+              }
+              return;
+            }
+            const hasGetRowNode = typeof api.getRowNode === "function";
+            const rowNode = hasGetRowNode ? api.getRowNode(targetRowId) : undefined;
+            if (hasGetRowNode && typeof rowNode?.rowIndex !== "number" && remainingFrames > 0) {
+              attemptCsvFocus(remainingFrames - 1);
+              return;
+            }
+            const displayedIdx = hasGetRowNode
               ? typeof rowNode?.rowIndex === "number"
                 ? rowNode.rowIndex
                 : -1
               : rowIndex;
-          if (displayedIdx >= 0) {
-            api?.ensureIndexVisible(displayedIdx, "middle");
-            api?.ensureColumnVisible(key, "middle");
-            api?.setFocusedCell(displayedIdx, key);
-          }
-        });
+            if (displayedIdx >= 0) {
+              api.ensureIndexVisible(displayedIdx, "middle");
+              api.ensureColumnVisible(targetKey, "middle");
+              api.setFocusedCell(displayedIdx, targetKey);
+            }
+          });
+        };
+        attemptCsvFocus(12);
       } else {
         showToolFeedback(
           t(rowIndex < 0 ? "命中表头，已保留搜索结果" : "未能定位到对应单元格"),
@@ -3545,6 +3570,9 @@ export function App() {
     } else if (current?.extension === "md" && viewMode === "preview" && pendingSearchFocus.query.trim()) {
       // Keep the user in reading mode and highlight + scroll straight to the matching occurrence!
       setCsvSearchCell(undefined);
+      if (isComparingActive) {
+        setComparePair(null);
+      }
       const { matches: allHits } = findAllMatchesInText(
         content,
         pendingSearchFocus.query,
@@ -3567,6 +3595,7 @@ export function App() {
       setFindWholeWord(false);
       setFindInSelection(false);
       setFindSelectionRange(null);
+      setFindBarReplaceOpen(false);
       setFindBarOpen(true);
       setFindActiveIndex(nextIdx);
       setFindFocusNonce((n) => n + 1);
@@ -4523,10 +4552,12 @@ export function App() {
                       setProjectCaseSensitive(findCaseSensitive);
                       setProjectRegex(findRegex);
                       setFindBarOpen(false);
+                      setFindBarReplaceOpen(false);
                       setProjectSearchOpen(true);
                     }}
                     onClose={() => {
                       setFindBarOpen(false);
+                      setFindBarReplaceOpen(false);
                       setFindInSelection(false);
                       setFindSelectionRange(null);
                       if (!isMarkdownPreviewOnly && fileFindResult.matches.length > 0) {
@@ -5449,6 +5480,7 @@ export function App() {
               setFindCaseSensitive(projectCaseSensitive);
               setFindRegex(projectRegex);
               setProjectSearchOpen(false);
+              setFindBarReplaceOpen(false);
               setFindBarOpen(true);
               setFindBarOpenSignal((n) => n + 1);
             }}

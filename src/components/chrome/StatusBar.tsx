@@ -225,13 +225,21 @@ export function StatusBar({
     };
   }, []);
 
+  const canChangeEncoding = Boolean(
+    fileKind && onChangeEncoding && !isXlsxPath(filePath ?? ""),
+  );
+
+  useEffect(() => {
+    setEncodingMenuOpen(false);
+  }, [canChangeEncoding, filePath]);
+
   useEffect(() => {
     if (!zoomPopoverOpen && !encodingMenuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
-      if (zoomWrapRef.current && !zoomWrapRef.current.contains(event.target as Node)) {
+      if (!zoomWrapRef.current || !zoomWrapRef.current.contains(event.target as Node)) {
         setZoomPopoverOpen(false);
       }
-      if (encodingWrapRef.current && !encodingWrapRef.current.contains(event.target as Node)) {
+      if (!encodingWrapRef.current || !encodingWrapRef.current.contains(event.target as Node)) {
         setEncodingMenuOpen(false);
       }
     };

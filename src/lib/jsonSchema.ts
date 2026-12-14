@@ -145,7 +145,10 @@ function offsetToLineCol(text: string, offset: number): { line: number; column: 
 /**
  * Single-pass JSON source location indexer mapping every JSON Pointer to exact offsets.
  */
-export function indexJsonSourceLocations(rawJson: string): Map<string, JsonSourceSpan> {
+export function indexJsonSourceLocations(
+  rawJson: string,
+  isJsonl = false,
+): Map<string, JsonSourceSpan> {
   const map = new Map<string, JsonSourceSpan>();
   const len = rawJson.length;
   let idx = 0;
@@ -345,6 +348,27 @@ export function indexJsonSourceLocations(rawJson: string): Map<string, JsonSourc
     return true;
   };
 
+  if (isJsonl) {
+    let recordIdx = 0;
+    let lineStart = 0;
+    const lines = rawJson.split("\n");
+    for (const rawLine of lines) {
+      if (rawLine.trim()) {
+        idx = lineStart;
+        readValue(`/${recordIdx}`);
+        recordIdx += 1;
+      }
+      lineStart += rawLine.length + 1;
+    }
+    map.set("", {
+      valueFrom: 0,
+      valueTo: rawJson.length,
+      line: 1,
+      column: 1,
+    });
+    return map;
+  }
+
   readValue("");
   return map;
 }
@@ -491,8 +515,9 @@ export function validateJsonAgainstSchema(
   rawJson: string,
   parsedData: unknown,
   rootSchema: JsonSchemaObject,
+  options?: { isJsonl?: boolean },
 ): JsonSchemaIssue[] {
-  const spans = indexJsonSourceLocations(rawJson);
+  const spans = indexJsonSourceLocations(rawJson, Boolean(options?.isJsonl));
   const issues: JsonSchemaIssue[] = [];
 
   const pushIssue = (

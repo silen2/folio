@@ -470,6 +470,7 @@ function InlineValueEditor({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter") {
               e.preventDefault();
               commit();
@@ -559,6 +560,7 @@ function InlineAddFieldRow({
           value={keyName}
           onChange={(e) => setKeyName(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter") {
               e.preventDefault();
               submit();
@@ -1074,6 +1076,7 @@ function JsonTreeNode({
                     value={keyDraft}
                     onChange={(e) => setKeyDraft(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         onCommitRenameKey(parentSegments, label, keyDraft);
@@ -2107,6 +2110,9 @@ export function JsonTreeView({
     keyOrIndex: string | number,
     parentPath: string,
   ) => {
+    setEditingValuePath(null);
+    setEditingKeyPath(null);
+    setAddingFieldPath(null);
     const { nextRoot, newKeyOrIndex } = duplicateJsonNodeAtPath(
       parsed.data,
       parentSegments,

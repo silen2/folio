@@ -1,9 +1,12 @@
 import {
+  advanceHtmlCommentBlockState,
   advanceIndentedCodeState,
   countLeadingIndentColumns,
   createFenceState,
+  createHtmlCommentBlockState,
   createIndentedCodeState,
   findFrontmatterEndLine,
+  isLineIndexInsideFence,
   resetIndentedCodeStateAfterBlock,
   updateFenceState,
 } from "./markdownCore";
@@ -122,12 +125,82 @@ export function extractFrontmatter(markdown: string): ParsedFrontmatter | null {
   return { entries: validEntries, body };
 }
 
-// Linear-time GFM task patterns (zero catastrophic backtracking on repeated `> ` prefixes).
+// Linear-time GFM task line parser supporting nested list/blockquote prefixes
+// (e.g. `- [ ]`, `> - [ ]`, `- - [ ]`, `1. - [ ]`, `- > - [ ]`) with zero ReDoS risk.
 // Index scanning requires non-whitespace task text after `]` (per GFM spec), whereas
 // line-targeted toggling also accepts `- [ ]\n  continuation` lines already confirmed by DOM AST.
-const GFM_TASK_LINE_PATTERN = /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\][ \t]+\S.*)$/;
-const GFM_TASK_LINE_AT_LINE_PATTERN =
-  /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\](?:[ \t].*|$))$/;
+function matchGfmTaskLine(
+  line: string,
+  requireText: boolean,
+): { prefix: string; mark: string; suffix: string } | null {
+  let pos = 0;
+  let col = 0;
+  const len = line.length;
+  while (pos < len && (line[pos] === " " || line[pos] === "\t")) {
+    col += line[pos] === "\t" ? 4 - (col % 4) : 1;
+    pos += 1;
+  }
+
+  let lastWasListMarker = false;
+  while (pos < len) {
+    if (line[pos] === ">") {
+      pos += 1;
+      col += 1;
+      let extraCols = 0;
+      if (pos < len && line[pos] === " ") {
+        pos += 1;
+        col += 1;
+      } else if (pos < len && line[pos] === "\t") {
+        const tabWidth = 4 - (col % 4);
+        extraCols += tabWidth - 1;
+        col += tabWidth;
+        pos += 1;
+      }
+      while (pos < len && (line[pos] === " " || line[pos] === "\t")) {
+        const step = line[pos] === "\t" ? 4 - (col % 4) : 1;
+        extraCols += step;
+        col += step;
+        pos += 1;
+      }
+      // CommonMark §5.1 + §4.4: 4+ columns after the optional space starts an indented code block inside the quote
+      if (extraCols >= 4) return null;
+      lastWasListMarker = false;
+      continue;
+    }
+    // CommonMark §5.2: ordered list markers have 1–9 digits; 5+ whitespace columns after marker starts indented code
+    const listMatch = /^((?:[-*+]|\d{1,9}[.)]))([ \t]+)/.exec(line.slice(pos));
+    if (listMatch) {
+      const marker = listMatch[1];
+      const ws = listMatch[2];
+      let wsCols = 0;
+      let curCol = col + marker.length;
+      for (let i = 0; i < ws.length; i += 1) {
+        const step = ws[i] === "\t" ? 4 - (curCol % 4) : 1;
+        wsCols += step;
+        curCol += step;
+      }
+      if (wsCols >= 5) return null;
+      pos += listMatch[0].length;
+      col = curCol;
+      lastWasListMarker = true;
+      continue;
+    }
+    break;
+  }
+
+  if (!lastWasListMarker) return null;
+  const rest = line.slice(pos);
+  const boxMatch = requireText
+    ? /^\[([ xX])(\][ \t]+\S.*)$/.exec(rest)
+    : /^\[([ xX])(\](?:[ \t].*|$))$/.exec(rest);
+  if (!boxMatch) return null;
+
+  return {
+    prefix: `${line.slice(0, pos)}[`,
+    mark: boxMatch[1],
+    suffix: boxMatch[2],
+  };
+}
 
 export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based: number): string {
   if (lineNumber1Based < 1) return markdown;
@@ -135,10 +208,10 @@ export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based:
   const lines = markdown.split(/\r?\n/);
   const idx = lineNumber1Based - 1;
   if (idx < 0 || idx >= lines.length) return markdown;
-  const match = GFM_TASK_LINE_AT_LINE_PATTERN.exec(lines[idx]);
+  const match = matchGfmTaskLine(lines[idx], false);
   if (!match) return markdown;
-  const nextMark = match[2].toLowerCase() === "x" ? " " : "x";
-  lines[idx] = `${match[1]}${nextMark}${match[3]}`;
+  const nextMark = match.mark.toLowerCase() === "x" ? " " : "x";
+  lines[idx] = `${match.prefix}${nextMark}${match.suffix}`;
   return lines.join(lineEnding);
 }
 
@@ -152,15 +225,15 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const bqIndentState = createIndentedCodeState();
+  const htmlComment = createHtmlCommentBlockState();
   let lastQuoteDepth = 0;
-  let inHtmlComment = false;
   let count = 0;
 
   for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
     const wasListFence = (fence.minIndent ?? 0) > 0;
     if (
-      !inHtmlComment &&
+      !htmlComment.inComment &&
       updateFenceState(line, fence, {
         allowListIndent: indentState.inList,
         listContentIndent: indentState.listContentIndent,
@@ -168,7 +241,8 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
     ) {
       resetIndentedCodeStateAfterBlock(
         indentState,
-        wasListFence || (fence.minIndent ?? 0) > 0,
+        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
+        fence.minIndent,
       );
       resetIndentedCodeStateAfterBlock(bqIndentState);
       lastQuoteDepth = 0;
@@ -176,24 +250,15 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
     }
     if (fence.inFence) continue;
 
-    if (inHtmlComment) {
-      if (line.includes("-->")) {
-        inHtmlComment = false;
-      }
+    if (htmlComment.inComment) {
+      advanceHtmlCommentBlockState(line, htmlComment);
       continue;
     }
 
     if (advanceIndentedCodeState(line, indentState)) continue;
     if (countLeadingIndentColumns(line) >= 4 && !indentState.inList) continue;
 
-    // CommonMark §4.6 type-2 HTML comment block starting at line head (supports short `<!-->` / `<!--->`)
-    const blockCommentMatch = /^ {0,3}<!--/.exec(line);
-    if (blockCommentMatch) {
-      if (line.indexOf("-->", blockCommentMatch[0].length - 2) < 0) {
-        inHtmlComment = true;
-      }
-      continue;
-    }
+    if (advanceHtmlCommentBlockState(line, htmlComment)) continue;
 
     // Track indented code blocks nested inside blockquotes (e.g. `>     - [ ] code`)
     let quoteDepth = 0;
@@ -216,11 +281,11 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
       lastQuoteDepth = 0;
     }
 
-    const match = GFM_TASK_LINE_PATTERN.exec(line);
+    const match = matchGfmTaskLine(line, true);
     if (match) {
       if (count === checkboxIndex) {
-        const nextMark = match[2].toLowerCase() === "x" ? " " : "x";
-        lines[i] = `${match[1]}${nextMark}${match[3]}`;
+        const nextMark = match.mark.toLowerCase() === "x" ? " " : "x";
+        lines[i] = `${match.prefix}${nextMark}${match.suffix}`;
         return lines.join(lineEnding);
       }
       count += 1;
@@ -307,7 +372,9 @@ export function indentMarkdownLines(
 ): TextEditResult {
   const indentSpaces = " ".repeat(Math.max(1, tabSize));
   const lineStart = selectionStart <= 0 ? 0 : value.lastIndexOf("\n", selectionStart - 1) + 1;
-  const lineEndRaw = value.indexOf("\n", selectionEnd);
+  const endsAtLineStart = selectionEnd > selectionStart && value[selectionEnd - 1] === "\n";
+  const effectiveEnd = endsAtLineStart ? selectionEnd - 1 : selectionEnd;
+  const lineEndRaw = value.indexOf("\n", effectiveEnd);
   const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
 
   const block = value.slice(lineStart, lineEnd);
@@ -341,14 +408,13 @@ export function indentMarkdownLines(
   const nextValue = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
   const origLastNl = block.lastIndexOf("\n");
   const origLastLineStart = origLastNl >= 0 ? lineStart + origLastNl + 1 : lineStart;
-  const endColInLastLine = Math.max(0, selectionEnd - origLastLineStart);
+  const endColInLastLine = Math.max(0, effectiveEnd - origLastLineStart);
   const nextLastNl = nextBlock.lastIndexOf("\n");
   const nextLastLineStart = nextLastNl >= 0 ? lineStart + nextLastNl + 1 : lineStart;
   const nextStart = Math.max(lineStart, selectionStart + firstLineDelta);
-  const nextEnd = Math.max(
-    nextStart,
-    nextLastLineStart + Math.max(0, endColInLastLine + lastLineDelta),
-  );
+  const nextEnd = endsAtLineStart
+    ? Math.max(nextStart, Math.min(nextValue.length, lineStart + nextBlock.length + 1))
+    : Math.max(nextStart, nextLastLineStart + Math.max(0, endColInLastLine + lastLineDelta));
   return {
     value: nextValue,
     selectionStart: nextStart,
@@ -363,14 +429,11 @@ export function continueMarkdownListOnEnter(
 ): TextEditResult | null {
   if (selectionStart !== selectionEnd) return null;
   const lineStart = selectionStart <= 0 ? 0 : value.lastIndexOf("\n", selectionStart - 1) + 1;
-  // Do not auto-continue list markers inside fenced code blocks
+  // Do not auto-continue list markers inside fenced code blocks (CommonMark-aware)
   if (lineStart > 0) {
-    const priorLines = value.slice(0, lineStart - 1).split(/\r?\n/);
-    const fence = createFenceState();
-    for (const ln of priorLines) {
-      updateFenceState(ln, fence);
-    }
-    if (fence.inFence) return null;
+    const allLines = value.split(/\r?\n/);
+    const currentLineIdx = value.slice(0, lineStart).split(/\r?\n/).length - 1;
+    if (isLineIndexInsideFence(allLines, currentLineIdx)) return null;
   }
   const lineEndRaw = value.indexOf("\n", selectionStart);
   const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
@@ -482,7 +545,9 @@ export function toggleMarkdownLinePrefix(
   prefix: string,
 ): TextEditResult {
   const lineStart = selectionStart <= 0 ? 0 : value.lastIndexOf("\n", selectionStart - 1) + 1;
-  const lineEndRaw = value.indexOf("\n", selectionEnd);
+  const endsAtLineStart = selectionEnd > selectionStart && value[selectionEnd - 1] === "\n";
+  const effectiveEnd = endsAtLineStart ? selectionEnd - 1 : selectionEnd;
+  const lineEndRaw = value.indexOf("\n", effectiveEnd);
   const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
 
   const block = value.slice(lineStart, lineEnd);
@@ -507,14 +572,13 @@ export function toggleMarkdownLinePrefix(
   const nextValue = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
   const origLastNl = block.lastIndexOf("\n");
   const origLastLineStart = origLastNl >= 0 ? lineStart + origLastNl + 1 : lineStart;
-  const endColInLastLine = Math.max(0, selectionEnd - origLastLineStart);
+  const endColInLastLine = Math.max(0, effectiveEnd - origLastLineStart);
   const nextLastNl = nextBlock.lastIndexOf("\n");
   const nextLastLineStart = nextLastNl >= 0 ? lineStart + nextLastNl + 1 : lineStart;
   const nextStart = Math.max(lineStart, selectionStart + firstDelta);
-  const nextEnd = Math.max(
-    nextStart,
-    nextLastLineStart + Math.max(0, endColInLastLine + lastDelta),
-  );
+  const nextEnd = endsAtLineStart
+    ? Math.max(nextStart, Math.min(nextValue.length, lineStart + nextBlock.length + 1))
+    : Math.max(nextStart, nextLastLineStart + Math.max(0, endColInLastLine + lastDelta));
   return {
     value: nextValue,
     selectionStart: nextStart,

@@ -109,15 +109,25 @@ function mergeObjectSamples(samples: Record<string, unknown>[]): Record<string, 
   return map;
 }
 
+const JAVA_RESERVED_TYPE_NAMES = new Set([
+  "Object", "String", "Integer", "Long", "Double", "Float", "Boolean",
+  "Byte", "Short", "Character", "Void", "Number", "Class", "Enum", "Record",
+  "Math", "System", "Throwable", "Exception", "Error", "Override",
+  "List", "Map", "Set", "Collection", "BigDecimal",
+  "Data", "JSONField", "JsonProperty",
+]);
+
 export function generateJavaFromJson(jsonText: string, options: JavaGenOptions): string {
   const parsed: unknown = parseJsonLossless(jsonText);
-  const rootName = toPascalCase(options.rootClassName || "RootDto");
+  const rawRootName = toPascalCase(options.rootClassName || "RootDto");
+  const rootName = JAVA_RESERVED_TYPE_NAMES.has(rawRootName) ? `${rawRootName}Dto` : rawRootName;
   const imports = new Set<string>();
   const nestedClasses: ClassSpec[] = [];
-  const usedClassNames = new Set<string>([rootName]);
+  const usedClassNames = new Set<string>([rootName, ...JAVA_RESERVED_TYPE_NAMES]);
 
   const allocClassName = (hint: string): string => {
-    const base = toPascalCase(hint);
+    const rawBase = toPascalCase(hint);
+    const base = JAVA_RESERVED_TYPE_NAMES.has(rawBase) ? `${rawBase}Dto` : rawBase;
     let candidate = base;
     let idx = 2;
     while (usedClassNames.has(candidate)) {

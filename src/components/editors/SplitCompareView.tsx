@@ -323,11 +323,17 @@ export function SplitCompareView({
     }, 80);
   };
 
-  const syncScrollTo = (source: "left" | "right") => {
+  const resolvePaneScroller = (container: HTMLDivElement | null): HTMLElement | null => {
+    if (!container) return null;
+    return container.querySelector<HTMLElement>(".json-tree-scroll") ?? container;
+  };
+
+  const syncScrollTo = (source: "left" | "right", eventTarget?: EventTarget | null) => {
     if (!syncScroll || (syncLockRef.current && syncLockRef.current !== source)) return;
-    const fromEl = source === "left" ? leftScrollRef.current : rightScrollRef.current;
-    const toEl = source === "left" ? rightScrollRef.current : leftScrollRef.current;
+    const fromEl = resolvePaneScroller(source === "left" ? leftScrollRef.current : rightScrollRef.current);
+    const toEl = resolvePaneScroller(source === "left" ? rightScrollRef.current : leftScrollRef.current);
     if (!fromEl || !toEl) return;
+    if (eventTarget && eventTarget !== fromEl) return;
     const maxFrom = fromEl.scrollHeight - fromEl.clientHeight;
     const maxTo = toEl.scrollHeight - toEl.clientHeight;
     if (maxFrom <= 0 || maxTo <= 0) return;
@@ -943,7 +949,7 @@ export function SplitCompareView({
         <div
           ref={leftScrollRef}
           className={`compare-pane-scroll ${leftTab.node.extension === "json" ? "is-tree-pane" : ""}`}
-          onScroll={() => syncScrollTo("left")}
+          onScrollCapture={(event) => syncScrollTo("left", event.target)}
         >
           <ComparePaneContent
             tab={leftTab}
@@ -1069,7 +1075,7 @@ export function SplitCompareView({
         <div
           ref={rightScrollRef}
           className={`compare-pane-scroll ${rightTab.node.extension === "json" ? "is-tree-pane" : ""}`}
-          onScroll={() => syncScrollTo("right")}
+          onScrollCapture={(event) => syncScrollTo("right", event.target)}
         >
           <ComparePaneContent
             tab={rightTab}

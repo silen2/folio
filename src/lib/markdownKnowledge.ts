@@ -7,9 +7,11 @@ import {
   resolveWorkspaceLink,
 } from "./paths";
 import {
+  advanceHtmlCommentBlockState,
   advanceIndentedCodeState,
   countLeadingIndentColumns,
   createFenceState,
+  createHtmlCommentBlockState,
   createIndentedCodeState,
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
@@ -117,24 +119,67 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
   });
   const block = `${TOC_START_MARKER}${eol}${tocLines.join(eol)}${eol}${TOC_END_MARKER}`;
 
-  // Scan lines skipping fenced code blocks for existing TOC markers or [[TOC]] placeholder
+  // Scan lines skipping fenced code blocks, indented code blocks, display math, and HTML comment blocks
   const lines = markdown.split(/\r?\n/);
   const fmEnd = findFrontmatterEndLine(lines);
   const fence = createFenceState();
+  const indentState = createIndentedCodeState();
+  const htmlComment = createHtmlCommentBlockState();
+  let inBlockMath = false;
   let tocStartLine = -1;
   let tocEndLine = -1;
   let placeholderLine = -1;
 
   for (let i = fmEnd; i < lines.length; i += 1) {
     const line = lines[i];
-    if (updateFenceState(line, fence)) continue;
+    const wasListFence = (fence.minIndent ?? 0) > 0;
+    if (
+      !inBlockMath &&
+      !htmlComment.inComment &&
+      updateFenceState(line, fence, {
+        allowListIndent: indentState.inList,
+        listContentIndent: indentState.listContentIndent,
+      })
+    ) {
+      resetIndentedCodeStateAfterBlock(
+        indentState,
+        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
+        fence.minIndent,
+      );
+      continue;
+    }
     if (fence.inFence) continue;
+    const trimmed = line.trim();
+    if (inBlockMath) {
+      if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
+        inBlockMath = false;
+        resetIndentedCodeStateAfterBlock(indentState);
+      }
+      continue;
+    }
+    if (htmlComment.inComment) {
+      advanceHtmlCommentBlockState(line, htmlComment);
+      continue;
+    }
+    if (advanceIndentedCodeState(line, indentState)) continue;
+    if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
+      inBlockMath = true;
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
+    if (isSingleLineDisplayMathFence(line, trimmed)) {
+      resetIndentedCodeStateAfterBlock(indentState);
+      continue;
+    }
     if (tocStartLine < 0 && line.includes(TOC_START_MARKER)) {
       tocStartLine = i;
-    } else if (tocStartLine >= 0 && tocEndLine < 0 && line.includes(TOC_END_MARKER)) {
+      continue;
+    }
+    if (tocStartLine >= 0 && tocEndLine < 0 && line.includes(TOC_END_MARKER)) {
       tocEndLine = i;
       break;
     }
+    if (advanceHtmlCommentBlockState(line, htmlComment)) continue;
     if (placeholderLine < 0 && /^[ \t]*\[\[TOC\]\][ \t]*$/i.test(line)) {
       placeholderLine = i;
     }
@@ -264,6 +309,7 @@ export function preprocessWikiLinks(markdown: string): string {
   const startLine = findFrontmatterEndLine(lines);
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
+  const htmlComment = createHtmlCommentBlockState();
   let inBlockMath = false;
 
   const rewriteSegment = (seg: string, sentinel: string) =>
@@ -290,6 +336,7 @@ export function preprocessWikiLinks(markdown: string): string {
       const wasListFence = (fence.minIndent ?? 0) > 0;
       if (
         !inBlockMath &&
+        !htmlComment.inComment &&
         updateFenceState(line, fence, {
           allowListIndent: indentState.inList,
           listContentIndent: indentState.listContentIndent,
@@ -297,7 +344,8 @@ export function preprocessWikiLinks(markdown: string): string {
       ) {
         resetIndentedCodeStateAfterBlock(
           indentState,
-          wasListFence || (fence.minIndent ?? 0) > 0,
+          fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
+          fence.minIndent,
         );
         return line;
       }
@@ -311,7 +359,12 @@ export function preprocessWikiLinks(markdown: string): string {
         }
         return line;
       }
+      if (htmlComment.inComment) {
+        advanceHtmlCommentBlockState(line, htmlComment);
+        return line;
+      }
       if (advanceIndentedCodeState(line, indentState)) return line;
+      if (advanceHtmlCommentBlockState(line, htmlComment)) return line;
       if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
         inBlockMath = true;
         resetIndentedCodeStateAfterBlock(indentState);
@@ -422,6 +475,7 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
   const startLine = findFrontmatterEndLine(lines);
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
+  const htmlComment = createHtmlCommentBlockState();
   let inBlockMath = false;
 
   // Pass 1: identify active prose lines and collect CommonMark reference-link definitions
@@ -434,6 +488,7 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
     const wasListFence = (fence.minIndent ?? 0) > 0;
     if (
       !inBlockMath &&
+      !htmlComment.inComment &&
       updateFenceState(rawLine, fence, {
         allowListIndent: indentState.inList,
         listContentIndent: indentState.listContentIndent,
@@ -441,7 +496,8 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
     ) {
       resetIndentedCodeStateAfterBlock(
         indentState,
-        wasListFence || (fence.minIndent ?? 0) > 0,
+        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
+        fence.minIndent,
       );
       continue;
     }
@@ -455,7 +511,12 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
       }
       continue;
     }
+    if (htmlComment.inComment) {
+      advanceHtmlCommentBlockState(rawLine, htmlComment);
+      continue;
+    }
     if (advanceIndentedCodeState(rawLine, indentState)) continue;
+    if (advanceHtmlCommentBlockState(rawLine, htmlComment)) continue;
     if (trimmed === "$$" && countLeadingIndentColumns(rawLine) <= 3) {
       inBlockMath = true;
       resetIndentedCodeStateAfterBlock(indentState);

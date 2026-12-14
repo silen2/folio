@@ -2,6 +2,35 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.6 (2026-12-14)
+
+### 🎨 Experience & Polish
+- **Smoother Editor Interaction & Search Navigation**:
+  - Stabilized Markdown split-preview search scrolling so viewport scroll runs only when query, active index, or explicit focus navigation changes—eliminating scroll jumps while typing—and ignored double-clicks on interactive elements (`input`, `button`, `a`, `summary`, `select`, `textarea`) in Preview mode so they never accidentally switch to Split mode.
+  - Reset Find/Replace expansion state cleanly on `Ctrl+F`, bar close, and Project Search preview jumps so stale Replace rows never leak into Find-only or Markdown Preview tabs; Project Search jumps to CSV Table or Markdown Preview now automatically exit Compare mode, with multi-frame AG Grid mount retries for reliable CSV cell focus.
+  - Enabled JSON Tree synchronized scrolling inside Split Compare via `onScrollCapture` on `.json-tree-scroll`; added an explicit, independent "Apply to filtered rows only" toggle to Tab 2 ("Clean & Transform") of the CSV Cleaning modal to eliminate hidden state leakage from Tab 1.
+
+### 🐛 Bug Fixes
+- **Rust Backend, Path Safety & Workspace Core**:
+  - Switched both Rust and frontend file-kind detection to check known document extensions first before applying an explicit 44-entry `.env.*` segment allowlist—blocking disguised executables such as `.env.bat`/`.env.exe`/`.env.ps1` while routing `.env.json`/`.env.md`/`.env.csv`/`.env.xlsx` to their proper editors.
+  - Fixed `joinEntryPath` failing to append extensions for bare extension-only filenames (`.md`, `.json`, `.csv`, `.txt`); validated Base64 decoding and the 20 MB limit before creating image directories in `save_workspace_image_in_workspace`; quoted Windows Explorer directory reveal paths safely.
+  - Fixed StatusBar encoding popover state persisting when switching to `.xlsx` or read-only-encoding tabs and swallowing `Escape`.
+- **JSON, Java Codegen, JSONL & Schema**:
+  - Disambiguated reserved Java type and annotation names (`Data`, `List`, `String`, `Object`, `BigDecimal`, `JSONField`, `JsonProperty`, etc.) to `*Dto` in Java POJO/Lombok/Record generation so fields like `"data"` or `"lists"` never shadow `@Data` or `java.util.List`.
+  - Fixed `JsonTableView` leaving uncoerced raw strings in AG Grid cells when an edit coerces back to the unchanged value (e.g. boolean `true` -> `"1"` or `100` -> `"100.0"`); cleared inline edit states on `JsonTreeView` node duplication and added IME `isComposing`/`keyCode === 229` guards to all three inline inputs.
+  - Fixed JSONL Schema validation reporting every violation on line 1 (now maps `/0`, `/1`, ... to exact record lines/offsets and skips validation while invalid JSONL lines exist); added JSONC comment and trailing-comma stripping when loading local `.schema.jsonc` files.
+  - Hardened `repairDirtyJson` to reject unterminated single-quoted strings and unterminated `/*` block comments instead of silently truncating to EOF; aligned StatusBar `isValidJson` with content-detected JSONL parsing.
+- **CSV / Excel Grid & Export**:
+  - Fixed AG Grid v36 column unpinning (`pinned: null`) and custom column width restoration (`flex: null`) in `CsvEditor`; tightened comma-number parsing to strict thousands grouping (`/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/`) so comma-separated tags like `"1,2"` are not miscounted as numeric values.
+  - Fixed `CsvExportModal`'s "Excel CSV" format preserving tab/semicolon/pipe delimiters on non-comma tables instead of forcing comma `,`; upgraded `cloneCsvRowAt` collision avoidance to O(N) jump-past-max so cloning rows in >100-row sequential tables never produces duplicate IDs.
+- **Markdown CommonMark Parsing, Pangu & Editing Helpers**:
+  - Fixed dedented fences after unclosed list-nested fences (now properly exits the list item and opens a new root-level fence instead of swallowing the opener), propagated list state out of list-prefixed fences (`- ````js`), and added support for 3+ level nested list fences, list-nested blockquotes (`  > quote`), and list-then-blockquote fences (`- > ````js`).
+  - Unified CommonMark §4.6 HTML comment block (`<!-- ... -->`) skipping across heading extraction, `[[WikiLink]]` preprocessing, link/image extraction, Markdown tables, task toggling, and Pangu; unified `isLineIndexInsideFence` across list Enter continuation, autocomplete, and TOC scanning (respecting frontmatter, indented code, and list fences).
+  - Fixed Pangu spacing mutating defined CommonMark shortcut reference links/images (`[文档v2]`, `![图标v2]`) while still formatting regular prose brackets like `[第1章]`.
+  - Fixed `createSlugAllocator` generating duplicate IDs when repeated headings collide with explicit numbered headings (`Setup`, `Setup`, `Setup 1`); tightened `matchGfmTaskLine` for blockquote-indented code, 5+ space list code blocks, and 1–9 digit ordered list markers; fixed `indentMarkdownLines` and `toggleMarkdownLinePrefix` mutating the trailing col-0 line on `Shift+Down` selections ending with `\n`.
+
+---
+
 ## v0.13.5 (2026-12-13)
 
 ### 🎨 Experience & Polish

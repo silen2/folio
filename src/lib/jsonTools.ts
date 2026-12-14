@@ -197,6 +197,7 @@ export function repairDirtyJson(text: string): string {
     if (ch === "'") {
       pass1 += '"';
       i += 1;
+      let closed = false;
       while (i < len) {
         const sCh = trimmed[i];
         i += 1;
@@ -213,10 +214,14 @@ export function repairDirtyJson(text: string): string {
         } else if (sCh === '"') {
           pass1 += '\\"';
         } else if (sCh === "'") {
+          closed = true;
           break;
         } else {
           pass1 += sCh;
         }
+      }
+      if (!closed) {
+        throw new Error("未闭合的单引号字符串。");
       }
       pass1 += '"';
       continue;
@@ -235,11 +240,19 @@ export function repairDirtyJson(text: string): string {
     if (ch === "/" && next === "*") {
       i += 2;
       let sawNewline = false;
-      while (i < len && !(trimmed[i] === "*" && trimmed[i + 1] === "/")) {
+      let closed = false;
+      while (i < len) {
+        if (trimmed[i] === "*" && trimmed[i + 1] === "/") {
+          closed = true;
+          i += 2;
+          break;
+        }
         if (trimmed[i] === "\n") sawNewline = true;
         i += 1;
       }
-      i += 2;
+      if (!closed) {
+        throw new Error("未闭合的块级注释。");
+      }
       pass1 += sawNewline ? "\n" : " ";
       continue;
     }

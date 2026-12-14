@@ -42,10 +42,12 @@ import { formatJsonPath, JsonTreeView } from "./editors/JsonTreeView";
 import { JsonEditor } from "./editors/JsonEditor";
 import { SplitCompareView } from "./editors/SplitCompareView";
 import { CsvEditor } from "./editors/CsvEditor";
-import { CsvColumnsModal } from "./editors/CsvWorkbenchOverlays";
+import { CsvCleaningModal, CsvColumnsModal, CsvExportModal } from "./editors/CsvWorkbenchOverlays";
+import { JsonTableView } from "./editors/JsonTableView";
 import { GodotBbcodeView } from "./editors/GodotDialogueOverlays";
 import { PlainTextEditor } from "./editors/PlainTextEditor";
 import { MainMenu } from "./chrome/MainMenu";
+import { StatusBar } from "./chrome/StatusBar";
 import { parseCsvTable } from "../lib/csv";
 import type { AgGridReact } from "ag-grid-react";
 import type { CsvGridRow } from "../types/workspace";
@@ -1527,5 +1529,334 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     );
     expect(preview.container.querySelectorAll("mark.md-search-mark.is-active").length).toBe(1);
     preview.unmount();
+  });
+
+  it("verifies Round-10 UI fixes: Markdown search scroll stability, preview dblclick guard, JSON compare sync scroll, Tree clone & IME, and StatusBar encoding reset", () => {
+    // 1. MarkdownPreviewArticle does NOT call scrollIntoView again when only `value` changes (typing in Split mode)
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+    try {
+      const preview = render(
+        <MarkdownPreviewArticle
+          value={"intro line\n\nbody line"}
+          onOpenLink={vi.fn()}
+          searchHighlight={{ query: "intro", caseSensitive: false, regex: false, activeIndex: 0, focusNonce: 1 }}
+          t={t}
+        />,
+      );
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+      // Typing in the editor changes `value` while searchHighlight stays the same -> must NOT jump scroll
+      preview.rerender(
+        <MarkdownPreviewArticle
+          value={"intro line\n\nbody line edited"}
+          onOpenLink={vi.fn()}
+          searchHighlight={{ query: "intro", caseSensitive: false, regex: false, activeIndex: 0, focusNonce: 1 }}
+          t={t}
+        />,
+      );
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+      // Pressing Next Match increments focusNonce -> SHOULD scroll
+      preview.rerender(
+        <MarkdownPreviewArticle
+          value={"intro line\n\nbody line edited"}
+          onOpenLink={vi.fn()}
+          searchHighlight={{ query: "intro", caseSensitive: false, regex: false, activeIndex: 0, focusNonce: 2 }}
+          t={t}
+        />,
+      );
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(2);
+      preview.unmount();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+
+    // 2. Double-clicking a task checkbox in Preview mode does NOT switch into Split mode
+    const onRequestSplitMode = vi.fn();
+    const mdEditor = render(
+      <MarkdownEditor
+        value={"- [ ] Task item"}
+        viewMode="preview"
+        filePath="D:\\ws\\todo.md"
+        resolvedTheme="light"
+        syncScroll={true}
+        outlineOpen={false}
+        onCloseOutline={vi.fn()}
+        onChange={vi.fn()}
+        onOpenLink={vi.fn()}
+        onRequestSplitMode={onRequestSplitMode}
+        t={t}
+      />,
+    );
+    const checkbox = mdEditor.container.querySelector<HTMLInputElement>("input.md-task-checkbox");
+    expect(checkbox).toBeTruthy();
+    fireEvent.doubleClick(checkbox!);
+    expect(onRequestSplitMode).not.toHaveBeenCalled();
+    mdEditor.unmount();
+
+    // 3. SplitCompareView sync scroll works on JSON panes by capturing scroll from `.json-tree-scroll`
+    const jsonLeft = JSON.stringify({ a: 1, b: 2, c: 3 }, null, 2);
+    const jsonRight = JSON.stringify({ a: 1, b: 9, c: 3 }, null, 2);
+    const compareView = render(
+      <SplitCompareView
+        leftTab={{
+          node: { name: "a.json", path: "D:\\ws\\a.json", is_dir: false, extension: "json" },
+          content: jsonLeft,
+          savedContent: jsonLeft,
+          viewMode: "preview",
+          jsonViewMode: "tree",
+          csvViewMode: "table",
+          csvHasHeader: true,
+        }}
+        rightTab={{
+          node: { name: "b.json", path: "D:\\ws\\b.json", is_dir: false, extension: "json" },
+          content: jsonRight,
+          savedContent: jsonRight,
+          viewMode: "preview",
+          jsonViewMode: "tree",
+          csvViewMode: "table",
+          csvHasHeader: true,
+        }}
+        activePath="D:\\ws\\a.json"
+        workspaceRoot="D:\\ws"
+        locale="zh-CN"
+        resolvedTheme="light"
+        onFocusPane={vi.fn()}
+        onOpenLink={vi.fn()}
+        onSwapPanes={vi.fn()}
+        onExitCompare={vi.fn()}
+        onNotify={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.click(compareView.getByRole("button", { name: "同步滚动" }));
+    const scrollers = compareView.container.querySelectorAll<HTMLElement>(".json-tree-scroll");
+    expect(scrollers.length).toBe(2);
+    Object.defineProperty(scrollers[0], "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(scrollers[0], "clientHeight", { value: 200, configurable: true });
+    Object.defineProperty(scrollers[1], "scrollHeight", { value: 600, configurable: true });
+    Object.defineProperty(scrollers[1], "clientHeight", { value: 200, configurable: true });
+    scrollers[0].scrollTop = 400; // 50% of 800
+    fireEvent.scroll(scrollers[0]);
+    expect(scrollers[1].scrollTop).toBe(200); // 50% of 400
+    compareView.unmount();
+
+    // 4. JsonTreeView clears inline edit on duplicate AND ignores IME Enter (keyCode 229)
+    const onTreeChange = vi.fn();
+    const treeView = render(
+      <JsonTreeView
+        value={JSON.stringify(["Alpha", "Beta"])}
+        filePath="D:\\ws\\arr.json"
+        onChange={onTreeChange}
+        onSwitchToCode={vi.fn()}
+        onNotify={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.doubleClick(treeView.getByText('"Beta"'));
+    const input = treeView.container.querySelector<HTMLInputElement>(".json-inline-input");
+    expect(input).toBeTruthy();
+    // IME Enter (keyCode 229) must NOT prematurely commit and close the inline editor
+    fireEvent.keyDown(input!, { key: "Enter", keyCode: 229 });
+    expect(treeView.container.querySelector(".json-inline-input")).toBeTruthy();
+    expect(onTreeChange).not.toHaveBeenCalled();
+    // Cloning $[0] must close the inline editor so shifted index $[1] cannot be overwritten
+    const cloneBtns = treeView.container.querySelectorAll<HTMLButtonElement>('button[title*="克隆节点"]');
+    expect(cloneBtns.length).toBeGreaterThan(0);
+    fireEvent.click(cloneBtns[0]);
+    expect(treeView.container.querySelector(".json-inline-input")).toBeNull();
+    treeView.unmount();
+
+    // 5. StatusBar closes encoding menu when switching to an .xlsx tab so Escape is not swallowed
+    const statusView = render(
+      <StatusBar
+        fileKind="text"
+        filePath="D:\\ws\\notes.txt"
+        content="hello"
+        fileEncoding="utf-8"
+        isDirty={false}
+        saveState="idle"
+        showQuickControls={false}
+        themePreference="light"
+        locale="zh-CN"
+        onChangeEncoding={vi.fn()}
+        onCycleTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.click(statusView.getByRole("button", { name: "文件编码" }));
+    expect(statusView.getByRole("menu", { name: "文件编码" })).toBeTruthy();
+    statusView.rerender(
+      <StatusBar
+        fileKind="csv"
+        filePath="D:\\ws\\book.xlsx"
+        content="a,b\n1,2"
+        fileEncoding="utf-8"
+        isDirty={false}
+        saveState="idle"
+        showQuickControls={false}
+        themePreference="light"
+        locale="zh-CN"
+        onChangeEncoding={vi.fn()}
+        onCycleTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        t={t}
+      />,
+    );
+    // Switch back to notes.txt -> encoding menu must stay closed (not spontaneously reopen)
+    statusView.rerender(
+      <StatusBar
+        fileKind="text"
+        filePath="D:\\ws\\notes.txt"
+        content="hello"
+        fileEncoding="utf-8"
+        isDirty={false}
+        saveState="idle"
+        showQuickControls={false}
+        themePreference="light"
+        locale="zh-CN"
+        onChangeEncoding={vi.fn()}
+        onCycleTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(statusView.queryByRole("menu", { name: "文件编码" })).toBeNull();
+    statusView.unmount();
+  });
+
+  it("verifies Round-11 UI fixes: Excel CSV comma export on TSV, CleaningModal Tab 2 scope, JSONC Schema loading, and JsonTableView rollback", async () => {
+    // Item 3: CsvExportModal forces comma delimiter for Excel CSV even when source is TSV
+    const tsvTable = parseCsvTable("id\tname\n1\tAlice\n2\tBob", true, "zh-CN", "\t");
+    const exportView = render(
+      <CsvExportModal
+        table={tsvTable}
+        displayedRows={tsvTable.rows}
+        visibleColKeys={tsvTable.keys}
+        hasHeader={true}
+        fileName="users.tsv"
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.click(exportView.getByRole("tab", { name: "Excel CSV" }));
+    const previewPre = exportView.container.querySelector("pre");
+    expect(previewPre?.textContent).toContain("id,name");
+    expect(previewPre?.textContent).toContain("1,Alice");
+    expect(previewPre?.textContent).not.toContain("\t");
+    exportView.unmount();
+
+    // Item 16: CsvCleaningModal Tab 1 "仅作用于当前筛选行" does NOT silently leak into Tab 2 transforms
+    const fullTable = parseCsvTable("id,name\n1,alice\n2,bob", true, "zh-CN");
+    const filteredOnlyRow0 = [fullTable.rows[0]];
+    const onApplyTable = vi.fn();
+    const cleanView = render(
+      <CsvCleaningModal
+        table={fullTable}
+        displayedRows={filteredOnlyRow0}
+        initialColKey="column_1"
+        onApplyTable={onApplyTable}
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+    // Check "仅作用于当前筛选行" on Tab 1
+    fireEvent.click(cleanView.getByLabelText("仅作用于当前筛选行"));
+    // Switch to Tab 2 ("清洗与列变换") -> its own scope checkbox starts unchecked -> transforms ALL rows
+    fireEvent.click(cleanView.getByRole("tab", { name: "清洗与列变换" }));
+    const tab2ScopeCheckbox = cleanView.getByLabelText("仅作用于当前筛选行") as HTMLInputElement;
+    expect(tab2ScopeCheckbox.checked).toBe(false);
+    fireEvent.click(cleanView.getByRole("button", { name: "转大写" }));
+    expect(onApplyTable).toHaveBeenCalledTimes(1);
+    expect(onApplyTable.mock.calls[0][0].rows.map((r: CsvGridRow) => r.column_1)).toEqual([
+      "ALICE",
+      "BOB",
+    ]);
+    // Explicitly enabling Tab 2's scope checkbox restricts transform to displayedRows only
+    fireEvent.click(tab2ScopeCheckbox);
+    expect(tab2ScopeCheckbox.checked).toBe(true);
+    fireEvent.click(cleanView.getByRole("button", { name: "转大写" }));
+    expect(onApplyTable).toHaveBeenCalledTimes(2);
+    expect(onApplyTable.mock.calls[1][0].rows.map((r: CsvGridRow) => r.column_1)).toEqual([
+      "ALICE",
+      "bob",
+    ]);
+    cleanView.unmount();
+
+    // Item 13: JsonEditor loads local .schema.jsonc containing comments and trailing commas
+    const jsoncSchema = [
+      "{",
+      "  // JSONC schema comment",
+      '  "type": "object",',
+      '  "required": ["id",],',
+      "  /* block comment */",
+      '  "properties": {',
+      '    "id": { "type": "integer", },',
+      "  },",
+      "}",
+    ].join("\n");
+    readTextFileMock.mockResolvedValueOnce(jsoncSchema);
+    const jsonEditorView = render(
+      <JsonEditor
+        value={JSON.stringify({ $schema: "./cfg.schema.jsonc", id: "not-int" }, null, 2)}
+        fileName="cfg.json"
+        filePath="D:/ws/cfg.json"
+        workspaceRoot="D:/ws"
+        workspaceTree={[
+          {
+            name: "cfg.schema.jsonc",
+            path: "D:/ws/cfg.schema.jsonc",
+            is_dir: false,
+            extension: "json",
+          },
+        ]}
+        resolvedTheme="light"
+        onChange={vi.fn()}
+        onAction={vi.fn()}
+        editorRef={createRef<ReactCodeMirrorRef>()}
+        t={t}
+      />,
+    );
+    await waitFor(() => {
+      expect(jsonEditorView.getByTestId("json-schema-banner")).toHaveTextContent("1 / 1");
+      expect(jsonEditorView.getByRole("button", { name: /Schema：1 项问题/ })).toBeInTheDocument();
+    });
+    jsonEditorView.unmount();
+
+    // Item 2: JsonTableView rolls back grid cell when coerced edit is unchanged (e.g. boolean true -> "1")
+    const onJsonTableChange = vi.fn();
+    const jsonTableView = render(
+      <JsonTableView
+        value={JSON.stringify([{ id: 1, active: true }])}
+        filePath="D:/ws/items.json"
+        resolvedTheme="light"
+        fontFamily="JetBrains Mono"
+        fontSize={13}
+        onChange={onJsonTableChange}
+        onSwitchToCode={vi.fn()}
+        onNotify={vi.fn()}
+        t={t}
+      />,
+    );
+    await waitFor(() => {
+      expect(jsonTableView.container.querySelector('.ag-cell[col-id="active"]')).toBeTruthy();
+    });
+    const activeCell = jsonTableView.container.querySelector<HTMLElement>('.ag-cell[col-id="active"]')!;
+    fireEvent.doubleClick(activeCell);
+    const cellInput = await waitFor(() => {
+      const inp = jsonTableView.container.querySelector<HTMLInputElement>("input.ag-input-field-input");
+      expect(inp).toBeTruthy();
+      return inp!;
+    });
+    fireEvent.change(cellInput, { target: { value: "1" } });
+    fireEvent.keyDown(cellInput, { key: "Enter", code: "Enter" });
+    await waitFor(() => {
+      expect(
+        jsonTableView.container.querySelector('.ag-cell[col-id="active"]')?.textContent,
+      ).toBe("true");
+    });
+    expect(onJsonTableChange).not.toHaveBeenCalled();
+    jsonTableView.unmount();
   });
 });

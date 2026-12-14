@@ -132,8 +132,8 @@ function extractRustMatchLiterals(rsSource: string, fnName: string): Set<string>
 function extractSupportedRustExtensions(rsSource: string): Set<string> {
   const fnIdx = rsSource.indexOf("pub fn supported(");
   expect(fnIdx).toBeGreaterThan(-1);
-  const body = rsSource.slice(fnIdx, fnIdx + 1000);
-  const matchBlock = body.match(/match path\.extension\(\)\?[\s\S]*?\{([\s\S]*?)_\s*=>\s*return None/);
+  const body = rsSource.slice(fnIdx, fnIdx + 1200);
+  const matchBlock = body.match(/match path\s*\.extension\(\)[\s\S]*?\{([\s\S]*?)_\s*=>\s*return None/);
   expect(matchBlock).toBeTruthy();
   const allowed = new Set<string>();
   for (const line of matchBlock![1].split("\n")) {

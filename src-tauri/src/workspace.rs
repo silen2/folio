@@ -230,21 +230,82 @@ pub fn encode_text_bytes(content: &str, encoding: Option<&str>) -> Result<Vec<u8
     }
 }
 
+const SAFE_DOTENV_SEGMENTS: &[&str] = &[
+    "local",
+    "example",
+    "sample",
+    "template",
+    "default",
+    "defaults",
+    "dist",
+    "dev",
+    "development",
+    "prod",
+    "production",
+    "stage",
+    "staging",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "preview",
+    "ci",
+    "docker",
+    "override",
+    "common",
+    "shared",
+    "base",
+    "alpha",
+    "beta",
+    "rc",
+    "sandbox",
+    "debug",
+    "release",
+    "build",
+    "serve",
+    "server",
+    "client",
+    "web",
+    "desktop",
+    "mobile",
+    "ios",
+    "android",
+    "win",
+    "windows",
+    "mac",
+    "macos",
+    "linux",
+];
+
+fn is_safe_dotenv_name(file_name_lower: &str) -> bool {
+    if file_name_lower == ".env" {
+        return true;
+    }
+    let Some(suffix) = file_name_lower.strip_prefix(".env.") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix
+            .split('.')
+            .all(|seg| SAFE_DOTENV_SEGMENTS.contains(&seg))
+}
+
 pub fn supported(path: &Path, extensions: &[String]) -> Option<String> {
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let kind = if file_name == ".env" || file_name.starts_with(".env.") {
-        "text"
-    } else {
-        match path.extension()?.to_string_lossy().to_lowercase().as_str() {
-            "md" | "markdown" => "md",
-            "json" | "jsonl" | "ndjson" | "jsonc" => "json",
-            "txt" | "log" | "ini" | "cfg" | "conf" | "properties" | "env" | "sql" => "text",
-            "csv" | "tsv" | "xlsx" => "csv",
-            _ => return None,
-        }
+    let kind = match path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .as_deref()
+    {
+        Some("md" | "markdown") => "md",
+        Some("json" | "jsonl" | "ndjson" | "jsonc") => "json",
+        Some("txt" | "log" | "ini" | "cfg" | "conf" | "properties" | "env" | "sql") => "text",
+        Some("csv" | "tsv" | "xlsx") => "csv",
+        _ if is_safe_dotenv_name(&file_name) => "text",
+        _ => return None,
     };
     extensions
         .iter()
@@ -411,13 +472,12 @@ pub fn save_workspace_image_in_workspace(
     if image_mime_type(Path::new(file_name)).is_none() {
         return Err("Unsupported image file extension.".into());
     }
-    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
-    let canonical_dir = ensure_workspace_image_dir(root, dir)?;
-
     let bytes = decode_base64(base64_data)?;
     if bytes.len() as u64 > MAX_IMAGE_FILE_BYTES {
         return Err("Pasted image exceeds the 20 MB limit.".into());
     }
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    let canonical_dir = ensure_workspace_image_dir(root, dir)?;
 
     let target = canonical_dir.join(file_name);
     if let Ok(meta) = target.symlink_metadata() {
@@ -892,15 +952,15 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        let escaped = clean.to_string_lossy().replace('"', "");
         if clean.is_file() {
-            let escaped = clean.to_string_lossy().replace('"', "");
             Command::new("explorer.exe")
                 .raw_arg(format!("/select,\"{escaped}\""))
                 .spawn()
                 .map_err(|error| error.to_string())?;
         } else {
             Command::new("explorer.exe")
-                .arg(&clean)
+                .raw_arg(format!("\"{escaped}\""))
                 .spawn()
                 .map_err(|error| error.to_string())?;
         }
@@ -2459,6 +2519,66 @@ mod tests {
         assert!(
             !orphan_dir.exists(),
             "failed base64 decode must not create missing parent directories"
+        );
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round10_dotenv_allowlist_and_image_save_validation_order() {
+        let root = fixture();
+        let all = vec![
+            "md".to_string(),
+            "json".to_string(),
+            "text".to_string(),
+            "csv".to_string(),
+        ];
+
+        // 1. Safe dotenv files are classified as text; known extensions take precedence over .env.*
+        assert_eq!(supported(Path::new(".env"), &all), Some("text".to_string()));
+        assert_eq!(supported(Path::new(".env.local"), &all), Some("text".to_string()));
+        assert_eq!(
+            supported(Path::new(".env.development.local"), &all),
+            Some("text".to_string())
+        );
+        assert_eq!(supported(Path::new(".env.example"), &all), Some("text".to_string()));
+        assert_eq!(supported(Path::new(".env.json"), &all), Some("json".to_string()));
+        assert_eq!(supported(Path::new(".env.md"), &all), Some("md".to_string()));
+        assert_eq!(supported(Path::new(".env.csv"), &all), Some("csv".to_string()));
+        assert_eq!(supported(Path::new(".env.xlsx"), &all), Some("csv".to_string()));
+
+        // 2. Dangerous/executable/binary .env.* suffixes must be rejected across create/write/rename/read
+        for dangerous in [".env.bat", ".env.cmd", ".env.ps1", ".env.exe", ".env.vbs", ".env.pem"] {
+            assert_eq!(
+                supported(Path::new(dangerous), &all),
+                None,
+                "{dangerous} must not bypass extension allowlist"
+            );
+            assert!(create_workspace_entry_in_workspace(&root, &root.join(dangerous), false).is_err());
+            assert!(write_text_file_in_workspace_with_encoding(
+                &root,
+                &root.join(dangerous),
+                "@echo off",
+                Some("utf-8"),
+            )
+            .is_err());
+        }
+        let doc = root.join("readme.md");
+        fs::write(&doc, "# hi").expect("write readme");
+        assert!(rename_workspace_entry_in_workspace(&root, &doc, ".env.bat").is_err());
+
+        // 3. save_workspace_image_in_workspace validates base64 BEFORE creating missing image directories
+        let missing_assets = root.join("nested-assets").join("shots");
+        assert!(save_workspace_image_in_workspace(
+            &root,
+            &missing_assets,
+            "bad.png",
+            "!!!invalid-base64!!!",
+        )
+        .is_err());
+        assert!(
+            !root.join("nested-assets").exists(),
+            "failed image base64 validation must not leave empty orphan directories"
         );
 
         fs::remove_dir_all(root).expect("cleanup");

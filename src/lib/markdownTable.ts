@@ -1,7 +1,9 @@
 import {
+  advanceHtmlCommentBlockState,
   advanceIndentedCodeState,
   countLeadingIndentColumns,
   createFenceState,
+  createHtmlCommentBlockState,
   createIndentedCodeState,
   findFrontmatterEndLine,
   resetIndentedCodeStateAfterBlock,
@@ -310,10 +312,11 @@ function isDisplayMathLine(line: string): boolean {
 
 function isBlockInterruptingLine(line: string): boolean {
   if (/^\s{0,3}(?:`{3,}|~{3,})/.test(line)) return true;
+  if (/^ {0,3}<!--/.test(line)) return true;
   if (isDisplayMathLine(line)) return true;
   if (/^\s{0,3}#{1,6}(?:\s|$)/.test(line)) return true;
   if (/^\s{0,3}>/.test(line)) return true;
-  if (/^\s{0,3}(?:[-*+]|\d+[.)])\s+/.test(line)) return true;
+  if (/^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/.test(line)) return true;
   if (/^\s{0,3}(?:-\s*){3,}$|^\s{0,3}(?:\*\s*){3,}$|^\s{0,3}(?:_\s*){3,}$/.test(line)) return true;
   return false;
 }
@@ -325,6 +328,7 @@ function findAllTableBlocks(
   const startLine = findFrontmatterEndLine(spans.map((s) => s.text));
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
+  const htmlComment = createHtmlCommentBlockState();
   let inBlockMath = false;
 
   for (let i = startLine; i < spans.length; i += 1) {
@@ -332,6 +336,7 @@ function findAllTableBlocks(
     const wasListFence = (fence.minIndent ?? 0) > 0;
     if (
       !inBlockMath &&
+      !htmlComment.inComment &&
       updateFenceState(raw, fence, {
         allowListIndent: indentState.inList,
         listContentIndent: indentState.listContentIndent,
@@ -339,7 +344,8 @@ function findAllTableBlocks(
     ) {
       resetIndentedCodeStateAfterBlock(
         indentState,
-        wasListFence || (fence.minIndent ?? 0) > 0,
+        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
+        fence.minIndent,
       );
       continue;
     }
@@ -352,7 +358,12 @@ function findAllTableBlocks(
       }
       continue;
     }
+    if (htmlComment.inComment) {
+      advanceHtmlCommentBlockState(raw, htmlComment);
+      continue;
+    }
     if (advanceIndentedCodeState(raw, indentState)) continue;
+    if (advanceHtmlCommentBlockState(raw, htmlComment)) continue;
     if (trimmed === "$$" && countLeadingIndentColumns(raw) <= 3) {
       inBlockMath = true;
       resetIndentedCodeStateAfterBlock(indentState);

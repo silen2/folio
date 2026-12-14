@@ -54,7 +54,13 @@ import type { Translator } from "../../lib/i18n";
 import { chooseDocumentFile, isDesktopRuntime, readTextFile, saveExportedTextFile } from "../../lib/desktop";
 import { evaluateJsonPath, isMultiMatchJsonPath, jsonToCsv } from "../../lib/json";
 import { parseJsonFlexible } from "../../lib/jsonFormats";
-import { parseJsonLossless, stringifyJsonLossless } from "../../lib/jsonShared";
+import {
+  hasJsoncCommentOutsideString,
+  isKnownJsoncFilePath,
+  parseJsonLossless,
+  stringifyJsonLossless,
+  stripJsoncCommentsAndTrailingCommas,
+} from "../../lib/jsonShared";
 import { baseName, relativePath } from "../../lib/paths";
 import {
   diagnoseJsonSyntax,
@@ -572,7 +578,11 @@ export function JsonEditor({
     void readTextFile(targetPath)
       .then((rawSchema) => {
         if (cancelled) return;
-        const parsed: unknown = parseJsonLossless(rawSchema);
+        const cleanedSchema =
+          isKnownJsoncFilePath(targetPath) || hasJsoncCommentOutsideString(rawSchema)
+            ? stripJsoncCommentsAndTrailingCommas(rawSchema)
+            : rawSchema;
+        const parsed: unknown = parseJsonLossless(cleanedSchema);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
           throw new Error("Root schema must be a JSON object");
         }
@@ -609,9 +619,17 @@ export function JsonEditor({
       const syntaxDiag =
         flexibleParsed.dialect !== "jsonl" ? diagnoseJsonSyntax(lfValue, filePath) : null;
       setDiagnostic(syntaxDiag);
-      if (!fastMode && !syntaxDiag && loadedSchema?.schema && flexibleParsed.ok) {
+      if (
+        !fastMode &&
+        !syntaxDiag &&
+        loadedSchema?.schema &&
+        flexibleParsed.ok &&
+        !(flexibleParsed.invalidLines && flexibleParsed.invalidLines.length > 0)
+      ) {
         try {
-          const issues = validateJsonAgainstSchema(lfValue, flexibleParsed.data, loadedSchema.schema);
+          const issues = validateJsonAgainstSchema(lfValue, flexibleParsed.data, loadedSchema.schema, {
+            isJsonl: flexibleParsed.dialect === "jsonl",
+          });
           setSchemaIssues(issues);
           setActiveIssueIdx((prev) => (issues.length === 0 ? 0 : Math.min(prev, issues.length - 1)));
         } catch {

@@ -15,9 +15,59 @@ export const TEXT_FILE_EXTENSIONS = [
 
 export type TextSyntaxFlavor = "auto" | "plain" | "log" | "ini" | "sql";
 
+const SAFE_DOTENV_SEGMENTS = new Set([
+  "local",
+  "example",
+  "sample",
+  "template",
+  "default",
+  "defaults",
+  "dist",
+  "dev",
+  "development",
+  "prod",
+  "production",
+  "stage",
+  "staging",
+  "test",
+  "testing",
+  "qa",
+  "uat",
+  "preview",
+  "ci",
+  "docker",
+  "override",
+  "common",
+  "shared",
+  "base",
+  "alpha",
+  "beta",
+  "rc",
+  "sandbox",
+  "debug",
+  "release",
+  "build",
+  "serve",
+  "server",
+  "client",
+  "web",
+  "desktop",
+  "mobile",
+  "ios",
+  "android",
+  "win",
+  "windows",
+  "mac",
+  "macos",
+  "linux",
+]);
+
 export function isEnvFileName(name: string): boolean {
   const lower = name.toLowerCase();
-  return lower === ".env" || lower.startsWith(".env.");
+  if (lower === ".env") return true;
+  if (!lower.startsWith(".env.")) return false;
+  const suffix = lower.slice(5);
+  return suffix.length > 0 && suffix.split(".").every((seg) => SAFE_DOTENV_SEGMENTS.has(seg));
 }
 
 export function fileExtension(path: string): string {
@@ -28,13 +78,13 @@ export function fileExtension(path: string): string {
 }
 
 export function supportedFileKind(path: string): FileKind | undefined {
-  const name = baseName(path);
-  if (isEnvFileName(name)) return "text";
   const ext = fileExtension(path);
   if (ext === "md" || ext === "markdown") return "md";
   if (ext === "json" || ext === "jsonl" || ext === "ndjson" || ext === "jsonc") return "json";
   if ((TEXT_FILE_EXTENSIONS as readonly string[]).includes(ext)) return "text";
   if (ext === "csv" || ext === "tsv" || ext === "xlsx") return "csv";
+  const name = baseName(path);
+  if (isEnvFileName(name)) return "text";
   return undefined;
 }
 
@@ -153,7 +203,9 @@ export function joinEntryPath(parentPath: string, name: string, kind: EntryKind)
   const hasValidExt =
     kind === "folder" ||
     (kind === "text" && isEnvFileName(lowerName)) ||
-    VALID_ENTRY_EXTENSIONS[kind].some((suffix) => lowerName.endsWith(suffix));
+    VALID_ENTRY_EXTENSIONS[kind].some(
+      (suffix) => lowerName.length > suffix.length && lowerName.endsWith(suffix),
+    );
   const fileName = hasValidExt ? name : `${name}.${ext}`;
   const separator = parentPath.includes("\\") || /^[A-Za-z]:/.test(parentPath) ? "\\" : "/";
   return `${parentPath.replace(/[\\/]+$/, "")}${separator}${fileName}`;

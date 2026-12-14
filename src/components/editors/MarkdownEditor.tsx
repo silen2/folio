@@ -109,16 +109,15 @@ import {
   resolveWorkspaceAssetPath,
 } from "../../lib/paths";
 import {
-  createFenceState,
   createSlugAllocator,
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
   interpolateReverseScrollLine,
   interpolateScrollAnchor,
+  isLineIndexInsideFence,
   slugifyHeading,
   slugifyPlainText,
   stripMarkdownHeadingInline,
-  updateFenceState,
   type ScrollLineAnchor,
 } from "../../lib/markdownCore";
 import { splitHighlightSegments } from "../../lib/search";
@@ -898,6 +897,8 @@ export function MarkdownPreviewArticle({
     return plugins;
   }, [activeCase, activeQuery, activeRegex, activeWholeWord, fastMode, frontmatterLineOffset]);
 
+  const lastScrollNavKeyRef = useRef<string>("");
+
   useEffect(() => {
     const root = articleRef.current;
     if (!root) return;
@@ -913,7 +914,13 @@ export function MarkdownPreviewArticle({
       mark.classList.toggle("is-active", idx === targetIndex);
     });
 
-    if (targetIndex >= 0) {
+    const navKey = activeQuery
+      ? `${activeQuery}\0${activeCase ? 1 : 0}\0${activeRegex ? 1 : 0}\0${activeWholeWord ? 1 : 0}\0${searchHighlight?.activeIndex ?? 0}\0${searchHighlight?.focusNonce ?? 0}`
+      : "";
+    const shouldScroll = Boolean(navKey) && navKey !== lastScrollNavKeyRef.current;
+    lastScrollNavKeyRef.current = navKey;
+
+    if (shouldScroll && targetIndex >= 0) {
       const target = marks[targetIndex];
       if (target && typeof target.scrollIntoView === "function") {
         target.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1285,7 +1292,7 @@ export function MarkdownEditor({
     if (viewMode === "text") return;
     updateActiveHeading();
     updateReadingProgress();
-  }, [outlineOpen, updateActiveHeading, updateReadingProgress, value, viewMode]);
+  }, [effectivePreviewValue, outlineOpen, updateActiveHeading, updateReadingProgress, value, viewMode]);
 
   useEffect(() => {
     if (!outlineOpen || activeHeadingIndex < 0) return;
@@ -1869,14 +1876,9 @@ export function MarkdownEditor({
           const textAfter = line.text.slice(col);
 
           // CommonMark fence check across prior lines so WikiLinks, Markdown links, and
-          // Slash commands never trigger inside fenced code blocks.
-          const isInsideFence = (): boolean => {
-            const fence = createFenceState();
-            for (let ln = 1; ln < line.number; ln += 1) {
-              updateFenceState(context.state.doc.line(ln).text, fence);
-            }
-            return fence.inFence;
-          };
+          // Slash commands never trigger inside fenced code blocks (frontmatter & list-fence aware).
+          const isInsideFence = (): boolean =>
+            isLineIndexInsideFence(context.state.doc.toString().split(/\r?\n/), line.number - 1);
 
           const wikiMatch = textBefore.match(/\[\[([^[\]]*)$/);
           if (wikiMatch) {
@@ -2620,7 +2622,11 @@ export function MarkdownEditor({
             className="markdown-preview-scroll"
             onScroll={handlePreviewScroll}
             onDoubleClick={(event) => {
-              const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+              const rawTarget = event.target as HTMLElement | null;
+              if (rawTarget?.closest("input, button, a, summary, select, textarea")) {
+                return;
+              }
+              const target = rawTarget?.closest<HTMLElement>(
                 "[data-source-line]",
               );
               if (!target) return;

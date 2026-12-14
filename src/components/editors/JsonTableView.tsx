@@ -462,7 +462,7 @@ export function JsonTableView({
         rollbackCell(event.node, field, event.oldValue);
         return;
       }
-      if (commitNextRoot(res.nextRoot) === "blocked") {
+      if (commitNextRoot(res.nextRoot) !== "changed") {
         rollbackCell(event.node, field, event.oldValue);
       }
       return;
@@ -488,7 +488,7 @@ export function JsonTableView({
       field,
       coerced.value,
     );
-    if (commitNextRoot(res.nextRoot) === "blocked") {
+    if (commitNextRoot(res.nextRoot) !== "changed") {
       rollbackCell(event.node, field, rawOriginal);
     }
   };

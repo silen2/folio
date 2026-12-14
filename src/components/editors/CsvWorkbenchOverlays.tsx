@@ -430,6 +430,7 @@ export function CsvCleaningModal({
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [fillEmptyOnly, setFillEmptyOnly] = useState(false);
   const [visibleOnly, setVisibleOnly] = useState(false);
+  const [cleanVisibleOnly, setCleanVisibleOnly] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Clean & Transform state
@@ -443,6 +444,10 @@ export function CsvCleaningModal({
   const visibleRowIdSet = useMemo(
     () => (visibleOnly ? new Set(displayedRows.map((r) => r.__rowId)) : undefined),
     [displayedRows, visibleOnly],
+  );
+  const cleanVisibleRowIdSet = useMemo(
+    () => (cleanVisibleOnly ? new Set(displayedRows.map((r) => r.__rowId)) : undefined),
+    [cleanVisibleOnly, displayedRows],
   );
 
   const dupInfo = useMemo(
@@ -671,12 +676,22 @@ export function CsvCleaningModal({
 
               <div className="csv-modal-section">
                 <div className="csv-modal-label">{t("列值变换")}</div>
+                <div className="csv-checkbox-grid">
+                  <label className="csv-check-item">
+                    <input
+                      type="checkbox"
+                      checked={cleanVisibleOnly}
+                      onChange={(e) => setCleanVisibleOnly(e.target.checked)}
+                    />
+                    <span>{t("仅作用于当前筛选行")}</span>
+                  </label>
+                </div>
                 <div className="csv-inline-form">
                   <button
                     type="button"
                     className="btn btn-sm"
                     onClick={() => {
-                      const res = transformCsvColumnValues(table, cleanCol, "upper", "", visibleRowIdSet);
+                      const res = transformCsvColumnValues(table, cleanCol, "upper", "", cleanVisibleRowIdSet);
                       if (res.changedCells === 0) {
                         onNotify?.(t("已更新 {count} 个单元格", { count: 0 }), "info");
                       } else {
@@ -690,7 +705,7 @@ export function CsvCleaningModal({
                     type="button"
                     className="btn btn-sm"
                     onClick={() => {
-                      const res = transformCsvColumnValues(table, cleanCol, "lower", "", visibleRowIdSet);
+                      const res = transformCsvColumnValues(table, cleanCol, "lower", "", cleanVisibleRowIdSet);
                       if (res.changedCells === 0) {
                         onNotify?.(t("已更新 {count} 个单元格", { count: 0 }), "info");
                       } else {
@@ -712,7 +727,7 @@ export function CsvCleaningModal({
                     className="btn btn-sm"
                     disabled={!affixText}
                     onClick={() => {
-                      const res = transformCsvColumnValues(table, cleanCol, "prefix", affixText, visibleRowIdSet);
+                      const res = transformCsvColumnValues(table, cleanCol, "prefix", affixText, cleanVisibleRowIdSet);
                       if (res.changedCells === 0) {
                         onNotify?.(t("已更新 {count} 个单元格", { count: 0 }), "info");
                       } else {
@@ -727,7 +742,7 @@ export function CsvCleaningModal({
                     className="btn btn-sm"
                     disabled={!affixText}
                     onClick={() => {
-                      const res = transformCsvColumnValues(table, cleanCol, "suffix", affixText, visibleRowIdSet);
+                      const res = transformCsvColumnValues(table, cleanCol, "suffix", affixText, cleanVisibleRowIdSet);
                       if (res.changedCells === 0) {
                         onNotify?.(t("已更新 {count} 个单元格", { count: 0 }), "info");
                       } else {
@@ -903,7 +918,7 @@ export function CsvExportModal({
         return idx >= 0 ? table.headers[idx] : k;
       }),
     };
-    return serializeCsv(visibleTable, sourceRows, hasHeader);
+    return serializeCsv(visibleTable, sourceRows, hasHeader, ",");
   }, [batchSize, format, hasHeader, inferJsonTypes, jsonMode, primaryKeyCol, sourceRows, t, table, tableName, visibleColKeys]);
 
   const previewSlice = useMemo(() => {

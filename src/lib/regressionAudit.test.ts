@@ -4,6 +4,7 @@ import type { FileNode, OpenTab } from "../types/workspace";
 import {
   expandedPathsForFile,
   filterFileTreeByKinds,
+  isEnvFileName,
   isPathInsideWorkspace,
   joinEntryPath,
   normalizePathKey,
@@ -12,6 +13,7 @@ import {
   resolveWorkspaceAssetPath,
   resolveWorkspaceLink,
   rewriteMovedPath,
+  supportedFileKind,
 } from "./paths";
 import { isTabDirty } from "./tabs";
 import { parseGodotBbcode, validateGodotBbcodeTags } from "./bbcode";
@@ -38,6 +40,7 @@ import {
   incrementSmartToken,
   jsonPathAtOffset,
   renameJsonKeyAtPath,
+  repairDirtyJson,
   setJsonValueAtPath,
   smartUnescapeJson,
   summarizeJsonContainer,
@@ -96,6 +99,7 @@ import {
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
   findInlineCodeSpans,
+  isLineIndexInsideFence,
   slugifyPlainText,
   stripMarkdownHeadingInline,
   updateFenceState,
@@ -163,6 +167,7 @@ import {
 import {
   analyzeLocalizationCsv,
   batchReplaceCsvCells,
+  cloneCsvRowAt,
   computeCsvGroupBy,
   computeCsvTableDiff,
   deleteCsvColumn,
@@ -171,6 +176,7 @@ import {
   exportCsvToSqlInsert,
   exportCsvToSqlUpdate,
   extractPlaceholders,
+  isMostlyNumericColumn,
   moveCsvColumn,
   normalizePositionalCsvTable,
   remapHiddenColumnKeys,
@@ -2567,5 +2573,323 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(() => demoCreateEntry(`${DEMO_WORKSPACE_ROOT}\\ROUND9_APP.LOG`, false)).toThrow();
     expect(() => demoRenameEntry(logPath, "readme.md")).toThrow();
     demoDeleteEntry(logPath);
+  });
+
+  it("hardens Round-10 fixes: .env allowlist, strict CSV thousands numbers, list inline fences, nested tasks, and list heading slugs", () => {
+    // 1. .env.* allowlist rejects executables/binaries and respects known document extensions first
+    expect(supportedFileKind("D:\\ws\\.env")).toBe("text");
+    expect(supportedFileKind("D:\\ws\\.env.local")).toBe("text");
+    expect(supportedFileKind("D:\\ws\\.env.development.local")).toBe("text");
+    expect(supportedFileKind("D:\\ws\\.env.json")).toBe("json");
+    expect(supportedFileKind("D:\\ws\\.env.md")).toBe("md");
+    expect(supportedFileKind("D:\\ws\\.env.csv")).toBe("csv");
+    expect(supportedFileKind("D:\\ws\\.env.xlsx")).toBe("csv");
+    expect(supportedFileKind("D:\\ws\\.env.bat")).toBeUndefined();
+    expect(supportedFileKind("D:\\ws\\.env.exe")).toBeUndefined();
+    expect(supportedFileKind("D:\\ws\\.env.ps1")).toBeUndefined();
+    expect(isEnvFileName(".env.bat")).toBe(false);
+    expect(joinEntryPath("D:\\ws", ".env.bat", "text")).toBe("D:\\ws\\.env.bat.txt");
+
+    // 2. CSV column stats & numeric column detection enforce strict thousands-grouped commas
+    const commaTbl = parseCsvTable(
+      'id,tags,revenue\n1,"1,2","1,200.50"\n2,"3,4","2,500"\n3,"10,20,30","3,000"',
+      true,
+      "zh-CN",
+    );
+    const tagStats = computeCsvColumnStats(commaTbl.rows, "column_1", "tags");
+    expect(tagStats.numericCount).toBe(0);
+    expect(isMostlyNumericColumn(commaTbl.rows, "column_1")).toBe(false);
+    const revStats = computeCsvColumnStats(commaTbl.rows, "column_2", "revenue");
+    expect(revStats.numericCount).toBe(3);
+    expect(revStats.sum).toBe(6700.5);
+    expect(isMostlyNumericColumn(commaTbl.rows, "column_2")).toBe(true);
+
+    // 3. List-item inline opening fence (`- ```js`) protects WikiLinks & headings without inverting fence state
+    const listInlineFenceDoc = [
+      "- ```js",
+      "  # Fake Heading",
+      "  const x = [[NotALink]];",
+      "  ```",
+      "  See [[RealLink]]",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(listInlineFenceDoc)).toEqual([]);
+    const rewritten = preprocessWikiLinks(listInlineFenceDoc);
+    expect(rewritten).toContain("const x = [[NotALink]];");
+    expect(rewritten).toContain("[RealLink](folio-wikilink://RealLink)");
+    expect(extractMarkdownLinksAndImages(listInlineFenceDoc).map((r) => r.target)).toEqual([
+      "RealLink",
+    ]);
+
+    // 4. Nested same-line GFM task items toggle reliably while non-task `- > [ ]` stays ignored
+    const nestedTasks = [
+      "- - [ ] nested bullet",
+      "1. - [ ] ordered nested",
+      "- > - [ ] quote inside list",
+      "- > [ ] not a task",
+    ].join("\n");
+    expect(toggleTaskListCheckboxAtLine(nestedTasks, 1)).toContain("- - [x] nested bullet");
+    expect(toggleTaskListCheckboxAtLine(nestedTasks, 2)).toContain("1. - [x] ordered nested");
+    expect(toggleTaskListCheckboxAtLine(nestedTasks, 3)).toContain("- > - [x] quote inside list");
+    expect(toggleTaskListCheckboxAtLine(nestedTasks, 4)).toBe(nestedTasks);
+    expect(toggleTaskListCheckbox(nestedTasks, 2)).toContain("- > - [x] quote inside list");
+    expect(toggleTaskListCheckbox(nestedTasks, 3)).toBe(nestedTasks);
+
+    // 5. 2-space indented heading nested inside a list item does not steal the top-level heading slug
+    const dupListHeadingDoc = "- item\n  # Setup\n\n# Setup";
+    const extracted = extractMarkdownHeadingsCore(dupListHeadingDoc);
+    expect(extracted).toEqual([{ level: 1, text: "Setup", slug: "setup", line: 4 }]);
+  });
+
+  it("hardens Round-11 fixes: Java reserved types, JSONL Schema lines, dirty JSON, CSV clone, paths, and Markdown/Pangu edge cases", () => {
+    // Item 1: Java POJO generator disambiguates reserved type/annotation names (`Data`, `List`, `String`)
+    const javaCode = generateJavaFromJson(
+      JSON.stringify({
+        data: { lists: [{ id: 1 }], string: { code: "A" } },
+      }),
+      {
+        rootClassName: "Data",
+        style: "lombok",
+        annotation: "jackson",
+        camelCase: true,
+        useBigDecimalForDecimals: true,
+      },
+    );
+    expect(javaCode).toContain("public class DataDto");
+    expect(javaCode).not.toContain("public static class Data ");
+    expect(javaCode).not.toContain("public static class List ");
+    expect(javaCode).not.toContain("public static class String ");
+    expect(javaCode).toContain("public static class DataDto2");
+    expect(javaCode).toContain("public static class ListDto");
+    expect(javaCode).toContain("private List<ListDto> lists;");
+    expect(javaCode).toContain("public static class StringDto");
+    expect(javaCode).toContain("@Data");
+
+    // Item 5: JSONL Schema validation locates violations on their exact record line (not line 1)
+    const jsonlRaw = '{"id": 1}\n{"id": "bad"}\n{"id": 3}';
+    const jsonlSchema: JsonSchemaObject = {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { id: { type: "integer" } },
+        required: ["id"],
+      },
+    };
+    const jsonlDiags = validateJsonAgainstSchema(
+      jsonlRaw,
+      [{ id: 1 }, { id: "bad" }, { id: 3 }],
+      jsonlSchema,
+      { isJsonl: true },
+    );
+    expect(jsonlDiags.length).toBe(1);
+    expect(jsonlDiags[0].line).toBe(2);
+    expect(jsonlDiags[0].pointer).toBe("/1/id");
+    expect(jsonlRaw.slice(jsonlDiags[0].from, jsonlDiags[0].to)).toBe('"bad"');
+
+    // Item 14: repairDirtyJson rejects unterminated single-quoted strings and block comments
+    expect(() => repairDirtyJson("{'a': 'unterminated")).toThrow();
+    expect(() => repairDirtyJson('{"a": 1 /* unterminated comment')).toThrow();
+    expect(diagnoseJsonSyntax("{'a': 'unterminated")?.repairHint).toBeUndefined();
+    expect(diagnoseJsonSyntax('{"a": 1 /* unterminated')?.repairHint).toBeUndefined();
+
+    // Item 15: isValidJson agrees with JsonEditor on content-detected JSONL without .jsonl extension
+    expect(isValidJson('{"a": 1}\n{"a": 2}\n')).toBe(true);
+    expect(isValidJson('{"a": 1}\n{bad}\n')).toBe(false);
+    expect(isValidJson('{\n"a": 1\n')).toBe(false);
+
+    // Item 12: joinEntryPath appends extension for bare extension-only filenames (`.md`, `.json`, `.csv`, `.txt`)
+    expect(joinEntryPath("D:\\ws", ".md", "md")).toBe("D:\\ws\\.md.md");
+    expect(joinEntryPath("D:\\ws", ".json", "json")).toBe("D:\\ws\\.json.json");
+    expect(joinEntryPath("D:\\ws", ".csv", "csv")).toBe("D:\\ws\\.csv.csv");
+    expect(joinEntryPath("D:\\ws", ".txt", "text")).toBe("D:\\ws\\.txt.txt");
+    expect(joinEntryPath("D:\\ws", ".env", "text")).toBe("D:\\ws\\.env");
+    expect(joinEntryPath("D:\\ws", "notes.md", "md")).toBe("D:\\ws\\notes.md");
+
+    // Item 17: cloneCsvRowAt avoids ID collisions on >100-row sequential & step-10 tables
+    const bigCsv = ["id,name", ...Array.from({ length: 150 }, (_, i) => `${i + 1},Row ${i + 1}`)].join("\n");
+    const clonedBig = cloneCsvRowAt(parseCsvTable(bigCsv, true, "zh-CN"), 0);
+    expect(clonedBig.rows[1].column_0).toBe("151");
+    const step10Csv = [
+      "code,text",
+      ...Array.from({ length: 120 }, (_, i) => `DLG_${String((i + 1) * 10).padStart(3, "0")},Line ${i}`),
+    ].join("\n");
+    const clonedStep10 = cloneCsvRowAt(parseCsvTable(step10Csv, true, "zh-CN"), 0);
+    expect(clonedStep10.rows[1].column_0).toBe("DLG_1210");
+
+    // Item 6: Dedented ``` after unclosed list-nested fence starts a new top-level fence
+    const dedentFenceDoc = [
+      "- item",
+      "  ```js",
+      "  code()",
+      "```js",
+      "# Inside New Root Fence",
+      "```",
+      "# Real Heading",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(dedentFenceDoc).map((h) => h.text)).toEqual(["Real Heading"]);
+
+    // Item 7 & Item 18: List-prefixed fence propagates list state; deep nested list & `- > ```js` & blockquote inside list
+    const listFenceFollowup = [
+      "- ```js",
+      "  a()",
+      "  ```",
+      "    ```js",
+      "    # Still Inside List Fence",
+      "    ```",
+      "# Top Heading",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(listFenceFollowup).map((h) => h.text)).toEqual([
+      "Top Heading",
+    ]);
+
+    const deepNestedListFence = [
+      "- l1",
+      "  - l2",
+      "    - l3",
+      "      - ```js",
+      "        # Deep Hidden",
+      "        ```",
+      "# After Deep",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(deepNestedListFence).map((h) => h.text)).toEqual([
+      "After Deep",
+    ]);
+
+    const listQuoteFence = [
+      "- item",
+      "  > quote inside list",
+      "  ```js",
+      "  # Hidden After List Quote",
+      "  ```",
+      "- > ```js",
+      "  > # Hidden In List Quote Fence",
+      "  > ```",
+      "# Visible Heading",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(listQuoteFence).map((h) => h.text)).toEqual([
+      "Visible Heading",
+    ]);
+
+    // Item 8: Pangu preserves defined shortcut reference links/images while still spacing prose brackets
+    const shortcutRefDoc = [
+      "请参考 [文档v2] 与 ![图标v2] 以及 [看![图标v2]](https://example.com) 和 [第1章]。",
+      "",
+      "[文档v2]: https://example.com/v2",
+      "[图标v2]: https://example.com/icon.png",
+    ].join("\n");
+    const panguShortcut = formatPanguSpacing(shortcutRefDoc);
+    expect(panguShortcut.text).toContain("[文档v2]");
+    expect(panguShortcut.text).toContain("![图标v2]");
+    expect(panguShortcut.text).toContain("[看![图标v2]](https://example.com)");
+    expect(panguShortcut.text).toContain("[第 1 章]");
+
+    // Item 9: Unified CommonMark fence detection across isLineIndexInsideFence, continueMarkdownListOnEnter, and TOC
+    const fmFenceDoc = ["---", "note: |", "  ```js", "---", "- item"].join("\n");
+    expect(isLineIndexInsideFence(fmFenceDoc.split("\n"), 4)).toBe(false);
+    expect(continueMarkdownListOnEnter(fmFenceDoc, fmFenceDoc.length, fmFenceDoc.length)?.value).toBe(
+      `${fmFenceDoc}\n- `,
+    );
+    const listNestedEnter = "- parent\n  ```js\n  - code item";
+    expect(isLineIndexInsideFence(listNestedEnter.split("\n"), 2)).toBe(true);
+    expect(
+      continueMarkdownListOnEnter(listNestedEnter, listNestedEnter.length, listNestedEnter.length),
+    ).toBeNull();
+    const dedentAfterListFence = "- parent\n  ```js\n  code\n- sibling";
+    expect(isLineIndexInsideFence(dedentAfterListFence.split("\n"), 3)).toBe(false);
+
+    const tocGuardDoc = [
+      "# Title",
+      "",
+      "    [[TOC]]",
+      "",
+      "- item",
+      "  ```md",
+      "  [[TOC]]",
+      "  ```",
+      "",
+      "<!--",
+      "[[TOC]]",
+      "-->",
+      "",
+      "[[TOC]]",
+      "",
+      "## Section A",
+    ].join("\n");
+    const tocOut = insertOrUpdateMarkdownToc(tocGuardDoc);
+    expect(tocOut.text).toContain("    [[TOC]]");
+    expect(tocOut.text).toContain("  [[TOC]]");
+    expect(tocOut.text).toContain("<!--\n[[TOC]]\n-->");
+    expect(tocOut.text).toContain("<!-- FOLIO-TOC-START -->\n- [Section A](#section-a)");
+
+    // Item 10: HTML comment blocks skipped across headings, WikiLinks, links/images, tables, and Pangu
+    const htmlCommentDoc = [
+      "<!--",
+      "# Fake Comment Heading",
+      "See [[FakeWiki]] and [fake](a.md) and ![img](b.png)",
+      "| A | B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "中文123保持原样",
+      "-->",
+      "# Real Comment Heading",
+      "See [[RealWiki]] and 中文456",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(htmlCommentDoc).map((h) => h.text)).toEqual([
+      "Real Comment Heading",
+    ]);
+    expect(preprocessWikiLinks(htmlCommentDoc)).toContain("[[FakeWiki]]");
+    expect(preprocessWikiLinks(htmlCommentDoc)).toContain("[RealWiki](folio-wikilink://RealWiki)");
+    expect(extractMarkdownLinksAndImages(htmlCommentDoc).map((r) => r.target)).toEqual(["RealWiki"]);
+    expect(formatAllMarkdownTables(htmlCommentDoc).formattedCount).toBe(0);
+    const panguHtml = formatPanguSpacing(htmlCommentDoc);
+    expect(panguHtml.text).toContain("中文123保持原样");
+    expect(panguHtml.text).toContain("中文 456");
+
+    // Item 19: createSlugAllocator avoids duplicate slugs when explicit numbered headings collide
+    const allocA = createSlugAllocator();
+    expect([allocA("Setup"), allocA("Setup"), allocA("Setup 1")]).toEqual([
+      "setup",
+      "setup-1",
+      "setup-1-1",
+    ]);
+    const allocB = createSlugAllocator();
+    expect([allocB("Setup 1"), allocB("Setup"), allocB("Setup")]).toEqual([
+      "setup-1",
+      "setup",
+      "setup-2",
+    ]);
+
+    // Item 20: matchGfmTaskLine enforces blockquote indent, 5-space list code indent, and 1-9 digit ordered markers
+    const taskEdgeDoc = [
+      ">     - [ ] code in quote",
+      "- >     - [ ] code in list quote",
+      "-     [ ] code in list",
+      "-\t\t[ ] tab code in list",
+      "1234567890. [ ] ten digits not a list",
+      "123456789. [ ] nine digits valid",
+      ">    - [ ] quote 3 spaces valid",
+      "-    [ ] list 4 spaces valid",
+    ].join("\n");
+    expect(toggleTaskListCheckbox(taskEdgeDoc, 0)).toContain("123456789. [x] nine digits valid");
+    expect(toggleTaskListCheckbox(taskEdgeDoc, 0)).toContain(">     - [ ] code in quote");
+    expect(toggleTaskListCheckbox(taskEdgeDoc, 1)).toContain(">    - [x] quote 3 spaces valid");
+    expect(toggleTaskListCheckbox(taskEdgeDoc, 2)).toContain("-    [x] list 4 spaces valid");
+
+    // Item 21: Shift+Down selection ending at col 0 of next line (`...\n`) only mutates selected lines
+    const multiLine = "line1\nline2\nline3";
+    const indOnce = indentMarkdownLines(multiLine, 0, 6, false, 2);
+    expect(indOnce.value).toBe("  line1\nline2\nline3");
+    expect(indOnce.selectionEnd).toBe(8);
+    const indTwice = indentMarkdownLines(indOnce.value, indOnce.selectionStart, indOnce.selectionEnd, false, 2);
+    expect(indTwice.value).toBe("    line1\nline2\nline3");
+    const outdented = indentMarkdownLines(indOnce.value, indOnce.selectionStart, indOnce.selectionEnd, true, 2);
+    expect(outdented.value).toBe("line1\nline2\nline3");
+    expect(outdented.selectionEnd).toBe(6);
+
+    const prefixed = toggleMarkdownLinePrefix(multiLine, 0, 6, "> ");
+    expect(prefixed.value).toBe("> line1\nline2\nline3");
+    expect(prefixed.selectionEnd).toBe(8);
+    const unprefixed = toggleMarkdownLinePrefix(prefixed.value, prefixed.selectionStart, prefixed.selectionEnd, "> ");
+    expect(unprefixed.value).toBe("line1\nline2\nline3");
+    expect(unprefixed.selectionEnd).toBe(6);
   });
 });

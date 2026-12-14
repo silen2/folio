@@ -100,6 +100,29 @@ export function isValidJson(content: string, filePath?: string): boolean {
     JSON.parse(content);
     return true;
   } catch {
+    // Match detectJsonDialect's content-detected JSONL fallback so StatusBar agrees with JsonEditor
+    const nonEmpty = content
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (nonEmpty.length >= 2) {
+      const first = nonEmpty[0];
+      const last = nonEmpty[nonEmpty.length - 1];
+      const looksLikeWrappedContainer =
+        (first === "[" && last === "]") || (first === "{" && last === "}");
+      if (!looksLikeWrappedContainer) {
+        let allValid = true;
+        for (const line of nonEmpty) {
+          try {
+            JSON.parse(line);
+          } catch {
+            allValid = false;
+            break;
+          }
+        }
+        if (allValid) return true;
+      }
+    }
     return false;
   }
 }

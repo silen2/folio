@@ -1002,4 +1002,78 @@ describe("App end-to-end workspace flows", () => {
       expect(within(findRegion).getByText(/\d+ \/ \d+/)).toBeInTheDocument();
     });
   });
+
+  it("resets FindReplaceBar Replace state on Ctrl+F and exits Compare mode when jumping from Project Search to MD Preview", async () => {
+    const dirSpy = vi.spyOn(desktop, "directoryExists").mockResolvedValue(true);
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockResolvedValue([
+      { name: "alpha.md", path: "D:\\ws\\alpha.md", is_dir: false, extension: "md" },
+      { name: "beta.md", path: "D:\\ws\\beta.md", is_dir: false, extension: "md" },
+    ]);
+    const readSpy = vi.spyOn(desktop, "readTextFile").mockImplementation(async (p) =>
+      p.endsWith("alpha.md")
+        ? "# Alpha\n\nTarget alpha line"
+        : "# Beta\n\nUnique beta needle here",
+    );
+    const searchSpy = vi.spyOn(desktop, "searchWorkspace").mockResolvedValue([
+      { path: "D:\\ws\\beta.md", line: 3, text: "Unique beta needle here" },
+    ]);
+    window.localStorage.setItem(
+      preferenceKeys.lastSession,
+      JSON.stringify({
+        root: "D:\\ws",
+        tabPaths: ["D:\\ws\\alpha.md", "D:\\ws\\beta.md"],
+        activeTabPath: "D:\\ws\\alpha.md",
+      }),
+    );
+    window.history.pushState({}, "", "/");
+
+    try {
+      render(<App />);
+      await screen.findByRole("tab", { name: "alpha.md" });
+
+      // Item 11: Open Ctrl+H Replace bar, close it, then press Ctrl+F -> Replace row must stay collapsed
+      fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+      const replaceRegion = await screen.findByRole("search", { name: "文件内搜索" });
+      expect(within(replaceRegion).getByPlaceholderText("替换为…")).toBeInTheDocument();
+      fireEvent.click(within(replaceRegion).getByRole("button", { name: "关闭" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("search", { name: "文件内搜索" })).toBeNull();
+      });
+
+      fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+      const findRegion = await screen.findByRole("search", { name: "文件内搜索" });
+      expect(within(findRegion).queryByPlaceholderText("替换为…")).toBeNull();
+      fireEvent.click(within(findRegion).getByRole("button", { name: "关闭" }));
+
+      // Item 4: Switch beta.md and alpha.md to Preview mode, enter Compare mode, then jump via Project Search to beta.md
+      fireEvent.click(screen.getByRole("tab", { name: "beta.md" }));
+      fireEvent.click(screen.getByRole("button", { name: "阅读" }));
+      fireEvent.click(screen.getByRole("tab", { name: "alpha.md" }));
+      fireEvent.click(screen.getByRole("button", { name: "阅读" }));
+      fireEvent.contextMenu(screen.getByRole("tab", { name: "alpha.md" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "分页对比" }));
+      expect(await screen.findByTestId("split-compare-view")).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "F", ctrlKey: true, shiftKey: true });
+      const searchDialog = await screen.findByRole("dialog", { name: "全项目搜索" });
+      const projInput = within(searchDialog).getByRole("textbox");
+      fireEvent.change(projInput, { target: { value: "needle" } });
+      fireEvent.keyDown(projInput, { key: "Enter" });
+      const jumpBtn = await within(searchDialog).findByRole("button", { name: "跳转" });
+      fireEvent.click(jumpBtn);
+
+      // Must exit Compare mode so Preview search highlight mounts cleanly (not 0 / 0 under SplitCompareView)
+      await waitFor(() => {
+        expect(screen.queryByTestId("split-compare-view")).not.toBeInTheDocument();
+        const bar = screen.getByRole("search", { name: "文件内搜索" });
+        expect(within(bar).getByText("1 / 1")).toBeInTheDocument();
+        expect(within(bar).queryByPlaceholderText("替换为…")).toBeNull();
+      });
+    } finally {
+      dirSpy.mockRestore();
+      scanSpy.mockRestore();
+      readSpy.mockRestore();
+      searchSpy.mockRestore();
+    }
+  });
 });

@@ -871,9 +871,9 @@ export function CsvEditor({
         resizable: true,
         wrapText: wrapCells,
         autoHeight: wrapCells,
-        pinned: isPinned ? "left" : undefined,
+        pinned: isPinned ? "left" : null,
         minWidth,
-        flex: isPinned || hasSavedW ? undefined : weight,
+        flex: isPinned || hasSavedW ? null : weight,
         width: hasSavedW
           ? savedW
           : isPinned
