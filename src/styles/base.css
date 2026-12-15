@@ -748,7 +748,6 @@ kbd.keycap {
 
   .sidebar,
   .sidebar-drawer,
-  .sidebar-resizer,
   .canvas-topbar,
   .tab-bar,
   .canvas-footer,
@@ -758,7 +757,6 @@ kbd.keycap {
   .source-pane,
   .resize-handle,
   .find-bar,
-  .find-replace-bar,
   .external-change-banner,
   .large-file-banner,
   .sandbox-banner,
@@ -775,7 +773,6 @@ kbd.keycap {
   .modal-backdrop,
   .lightbox-backdrop,
   .mermaid-lightbox-backdrop,
-  .code-block-copy,
   .md-code-copy,
   .md-mermaid-toggle,
   .frontmatter-toggle-btn {
@@ -801,11 +798,16 @@ kbd.keycap {
   .markdown-article table,
   .markdown-article blockquote,
   .markdown-article img,
-  .code-block-card,
-  .mermaid-card,
+  .md-code-card,
+  .md-mermaid-card,
   .frontmatter-card {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  /* Ensure dark-theme Mermaid SVGs (rendered with light ink on transparent bg) stay legible on white paper */
+  [data-theme="dark"] .md-mermaid-canvas svg {
+    filter: invert(0.92) hue-rotate(180deg);
   }
 }
 

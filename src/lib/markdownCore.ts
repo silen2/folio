@@ -88,6 +88,7 @@ export interface IndentedCodeState {
   wasInParagraphBeforeLine?: boolean;
   quoteDepth?: number;
   inQuoteParagraph?: boolean;
+  inLazyQuoteParagraph?: boolean;
   wasQuoteDepthBeforeLine?: number;
   wasInQuoteParagraphBeforeLine?: boolean;
   bqBaseIndent?: number;
@@ -108,6 +109,7 @@ export function createIndentedCodeState(): IndentedCodeState {
     wasInParagraphBeforeLine: false,
     quoteDepth: 0,
     inQuoteParagraph: false,
+    inLazyQuoteParagraph: false,
     wasQuoteDepthBeforeLine: 0,
     wasInQuoteParagraphBeforeLine: false,
     bqBaseIndent: 0,
@@ -187,6 +189,7 @@ export function resetIndentedCodeStateAfterBlock(
   state.wasInParagraphBeforeLine = false;
   state.quoteDepth = 0;
   state.inQuoteParagraph = false;
+  state.inLazyQuoteParagraph = false;
   state.wasQuoteDepthBeforeLine = 0;
   state.wasInQuoteParagraphBeforeLine = false;
   state.bqBaseIndent = 0;
@@ -1351,15 +1354,18 @@ export function findUnclosedInlineHtmlCommentStart(line: string): number {
   return -1;
 }
 
-export function isInlineCommentBlockInterrupt(probe: string): boolean {
+export function isInlineCommentBlockInterrupt(probe: string, nextLine?: string): boolean {
   if (probe.trim() === "") return true;
   if (/^ {0,3}(?:`{3,}|~{3,}|>|#{1,6}(?:[ \t]|$))/.test(probe)) return true;
   if (/^ {0,3}\${2,}[^$]*$/.test(probe)) return true;
   if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(probe)) return true;
+  if (/^ {0,3}<!--/.test(probe) || isCommonMarkHtmlBlockInterrupt(probe)) return true;
+  if (/^ {0,3}\[\^[^\]\s]+\]:/.test(probe)) return true;
   // CommonMark §5.2: a list item can interrupt a paragraph ONLY if non-empty and (if ordered) start number is 1
   if (/^ {0,3}(?:[-*+]|1[.)])[ \t]+\S/.test(probe)) return true;
   const tbInfo = computeLineBoundaryInfo(probe);
   if (isBlockBoundaryAt(probe, 0, tbInfo)) return true;
+  if (nextLine !== undefined && isGfmTablePairForHeadings(probe, nextLine)) return true;
   return false;
 }
 
@@ -1560,6 +1566,7 @@ export function partitionLineForInlineHtmlComment(
 
 export interface MultilineContainerInfo {
   minIndent: number;
+  listIndent?: number;
   quoteDepth: number;
   innerStart: string;
 }
@@ -1598,7 +1605,12 @@ export function detectMultilineContainer(line: string): MultilineContainerInfo {
       };
     }
   }
-  return { minIndent: 0, quoteDepth: 0, innerStart: pos === 0 ? line : line.slice(pos) };
+  return {
+    minIndent: 0,
+    listIndent: minIndent > 0 ? minIndent : leadIndent >= 4 ? leadIndent : 0,
+    quoteDepth: 0,
+    innerStart: pos === 0 ? line : line.slice(pos),
+  };
 }
 
 export function stripMultilineContainer(
@@ -1606,6 +1618,7 @@ export function stripMultilineContainer(
   minIndent: number,
   quoteDepth: number,
   requireQuoteMatch = false,
+  listIndent = 0,
 ): {
   ok: boolean;
   probe: string;
@@ -1633,6 +1646,21 @@ export function stripMultilineContainer(
     const leftover = cols > minIndent ? " ".repeat(cols - minIndent) : "";
     cur = leftover + line.slice(idx);
     startCol = minIndent;
+  } else if (listIndent > 0 && countLeadingIndentColumns(line) >= listIndent) {
+    // Strip active list item indent when present so nested fences/lists/headings inside a list item
+    // are recognized as paragraph interrupts, while preserving lazy continuations at lower indents.
+    let cols = 0;
+    let idx = 0;
+    while (idx < line.length && cols < listIndent) {
+      if (line[idx] === " ") cols += 1;
+      else if (line[idx] === "\t") cols += 4 - (cols % 4);
+      else break;
+      idx += 1;
+    }
+    rawOffset = idx;
+    const leftover = cols > listIndent ? " ".repeat(cols - listIndent) : "";
+    cur = leftover + line.slice(idx);
+    startCol = listIndent;
   }
 
   let probe = cur;
@@ -1669,7 +1697,7 @@ export function stripMultilineContainer(
 }
 
 export interface MultilineInlineState {
-  activeKind: "none" | "comment" | "tag" | "math";
+  activeKind: "none" | "comment" | "tag" | "math" | "code";
   endLineIndex: number;
   endRawOffset: number;
   noCommentCloseBeforeLine?: number;
@@ -1679,6 +1707,11 @@ export interface MultilineInlineState {
   indexedMathContainerKey?: string;
   paraMathRunsByLen?: Map<number, Array<{ lineIdx: number; rawStart: number; rawEnd: number }>>;
   paraMathCursorByLen?: Map<number, number>;
+  indexedCodeParaStart?: number;
+  indexedCodeParaEnd?: number;
+  indexedCodeContainerKey?: string;
+  paraCodeRunsByLen?: Map<number, Array<{ lineIdx: number; rawStart: number; rawEnd: number }>>;
+  paraCodeCursorByLen?: Map<number, number>;
 }
 
 export function createMultilineInlineState(): MultilineInlineState {
@@ -1699,6 +1732,83 @@ export interface MultilineInlineOptions {
   comments?: boolean;
   tags?: boolean;
   math?: boolean;
+  code?: boolean;
+}
+
+function getStrippedNextProbe(
+  lines: readonly string[],
+  nextLineIdx: number,
+  container: MultilineContainerInfo,
+): string | undefined {
+  if (nextLineIdx >= lines.length) return undefined;
+  const s = stripMultilineContainer(
+    lines[nextLineIdx],
+    container.minIndent,
+    container.quoteDepth,
+    false,
+    container.listIndent ?? 0,
+  );
+  return s.ok ? s.probe : undefined;
+}
+
+function ensureParagraphBackticksIndexed(
+  lines: readonly string[],
+  startLineIdx: number,
+  container: MultilineContainerInfo,
+  state: MultilineInlineState,
+): void {
+  const containerKey = `${container.minIndent}:${container.listIndent ?? 0}:${container.quoteDepth}`;
+  if (
+    state.indexedCodeParaStart !== undefined &&
+    state.indexedCodeParaEnd !== undefined &&
+    state.indexedCodeContainerKey === containerKey &&
+    startLineIdx >= state.indexedCodeParaStart &&
+    startLineIdx < state.indexedCodeParaEnd
+  ) {
+    return;
+  }
+
+  const runsByLen = new Map<number, Array<{ lineIdx: number; rawStart: number; rawEnd: number }>>();
+  let paraEnd = lines.length;
+  for (let j = startLineIdx + 1; j < lines.length; j += 1) {
+    const stripped = stripMultilineContainer(
+      lines[j],
+      container.minIndent,
+      container.quoteDepth,
+      false,
+      container.listIndent ?? 0,
+    );
+    if (
+      !stripped.ok ||
+      isInlineCommentBlockInterrupt(stripped.probe, getStrippedNextProbe(lines, j + 1, container))
+    ) {
+      paraEnd = j;
+      break;
+    }
+    const rawLine = lines[j];
+    let k = stripped.rawOffset;
+    while (k < rawLine.length) {
+      if (rawLine[k] !== "`") {
+        k += 1;
+        continue;
+      }
+      const runStart = k;
+      while (k < rawLine.length && rawLine[k] === "`") k += 1;
+      const runLen = k - runStart;
+      let arr = runsByLen.get(runLen);
+      if (!arr) {
+        arr = [];
+        runsByLen.set(runLen, arr);
+      }
+      arr.push({ lineIdx: j, rawStart: runStart, rawEnd: k });
+    }
+  }
+
+  state.indexedCodeParaStart = startLineIdx;
+  state.indexedCodeParaEnd = paraEnd;
+  state.indexedCodeContainerKey = containerKey;
+  state.paraCodeRunsByLen = runsByLen;
+  state.paraCodeCursorByLen = new Map();
 }
 
 function ensureParagraphMathIndexed(
@@ -1707,7 +1817,7 @@ function ensureParagraphMathIndexed(
   container: MultilineContainerInfo,
   state: MultilineInlineState,
 ): void {
-  const containerKey = `${container.minIndent}:${container.quoteDepth}`;
+  const containerKey = `${container.minIndent}:${container.listIndent ?? 0}:${container.quoteDepth}`;
   if (
     state.indexedMathParaStart !== undefined &&
     state.indexedMathParaEnd !== undefined &&
@@ -1721,8 +1831,17 @@ function ensureParagraphMathIndexed(
   const runsByLen = new Map<number, Array<{ lineIdx: number; rawStart: number; rawEnd: number }>>();
   let paraEnd = lines.length;
   for (let j = startLineIdx + 1; j < lines.length; j += 1) {
-    const stripped = stripMultilineContainer(lines[j], container.minIndent, container.quoteDepth);
-    if (!stripped.ok || isInlineCommentBlockInterrupt(stripped.probe)) {
+    const stripped = stripMultilineContainer(
+      lines[j],
+      container.minIndent,
+      container.quoteDepth,
+      false,
+      container.listIndent ?? 0,
+    );
+    if (
+      !stripped.ok ||
+      isInlineCommentBlockInterrupt(stripped.probe, getStrippedNextProbe(lines, j + 1, container))
+    ) {
       paraEnd = j;
       break;
     }
@@ -1805,14 +1924,19 @@ function findEarliestMultilineInlineOpener(
   state: MultilineInlineState,
   opts: Required<MultilineInlineOptions>,
 ): {
-  kind: "comment" | "tag" | "math";
+  kind: "comment" | "tag" | "math" | "code";
   openOffset: number;
   endLineIndex: number;
   endRawOffset: number;
 } | null {
   const hasLt = segment.includes("<");
   const hasDollar = segment.includes("$");
-  if ((!hasLt || (!opts.comments && !opts.tags)) && (!hasDollar || !opts.math)) {
+  const hasTick = segment.includes("`");
+  if (
+    (!hasLt || (!opts.comments && !opts.tags)) &&
+    (!hasDollar || !opts.math) &&
+    (!hasTick || !opts.code)
+  ) {
     return null;
   }
   if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(container.innerStart)) {
@@ -1877,6 +2001,24 @@ function findEarliestMultilineInlineOpener(
           continue;
         }
         tickCursorByLen.set(tickLen, c);
+      }
+      if (opts.code) {
+        ensureParagraphBackticksIndexed(lines, lineIndex, container, state);
+        const paraRuns = state.paraCodeRunsByLen?.get(tickLen);
+        if (paraRuns && paraRuns.length > 0) {
+          let c = state.paraCodeCursorByLen?.get(tickLen) ?? 0;
+          while (c < paraRuns.length && paraRuns[c].lineIdx <= lineIndex) c += 1;
+          if (c < paraRuns.length) {
+            state.paraCodeCursorByLen?.set(tickLen, c + 1);
+            return {
+              kind: "code",
+              openOffset: openStart,
+              endLineIndex: paraRuns[c].lineIdx,
+              endRawOffset: paraRuns[c].rawEnd,
+            };
+          }
+          state.paraCodeCursorByLen?.set(tickLen, c);
+        }
       }
       continue;
     }
@@ -1952,8 +2094,16 @@ function findEarliestMultilineInlineOpener(
                 lines[j],
                 container.minIndent,
                 container.quoteDepth,
+                false,
+                container.listIndent ?? 0,
               );
-              if (!stripped.ok || isInlineCommentBlockInterrupt(stripped.probe)) {
+              if (
+                !stripped.ok ||
+                isInlineCommentBlockInterrupt(
+                  stripped.probe,
+                  getStrippedNextProbe(lines, j + 1, container),
+                )
+              ) {
                 endBlock = j;
                 break;
               }
@@ -2034,8 +2184,15 @@ function findEarliestMultilineInlineOpener(
               container.minIndent,
               container.quoteDepth,
               container.minIndent > 0 && container.quoteDepth > 0,
+              container.listIndent ?? 0,
             );
-            if (!stripped.ok || isInlineCommentBlockInterrupt(stripped.probe)) {
+            if (
+              !stripped.ok ||
+              isInlineCommentBlockInterrupt(
+                stripped.probe,
+                getStrippedNextProbe(lines, j + 1, container),
+              )
+            ) {
               break;
             }
             const lineScan = scanTagQuoteFragment(stripped.probe, 0, quote);
@@ -2119,6 +2276,7 @@ export function partitionLineForMultilineInline(
     comments: options?.comments ?? true,
     tags: options?.tags ?? true,
     math: options?.math ?? true,
+    code: options?.code ?? true,
   };
 
   if (state.activeKind !== "none") {
@@ -2157,7 +2315,7 @@ export function partitionLineForMultilineInline(
     state.activeKind = "none";
   }
 
-  if (!line.includes("<") && !line.includes("$")) {
+  if (!line.includes("<") && !line.includes("$") && !line.includes("`")) {
     return { skipEntireLine: false, prefixVerbatim: "", prose: line, suffixVerbatim: "" };
   }
 
@@ -2228,6 +2386,7 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
   const wasInParagraph = Boolean(state.inParagraph);
   const prevQuoteDepth = state.quoteDepth ?? 0;
   const wasInQuoteParagraph = Boolean(state.inQuoteParagraph);
+  const wasInLazyQuoteParagraph = Boolean(state.inLazyQuoteParagraph);
   const wasEmptyListMarker = Boolean(state.lastLineWasEmptyListMarker);
   state.wasInParagraphBeforeLine = wasInParagraph;
   state.wasQuoteDepthBeforeLine = prevQuoteDepth;
@@ -2245,6 +2404,7 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
     state.inParagraph = false;
     state.quoteDepth = 0;
     state.inQuoteParagraph = false;
+    state.inLazyQuoteParagraph = false;
     state.bqBaseIndent = 0;
     state.bqStates = [];
     return false;
@@ -2277,12 +2437,14 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
       state.inParagraph = false;
       state.quoteDepth = 0;
       state.inQuoteParagraph = false;
+      state.inLazyQuoteParagraph = false;
       return true;
     }
     state.canStartIndentedCode = false;
     state.inParagraph = true;
     state.quoteDepth = 0;
     state.inQuoteParagraph = false;
+    state.inLazyQuoteParagraph = wasInQuoteParagraph || wasInLazyQuoteParagraph;
     return false;
   }
   state.inIndentedCode = false;
@@ -2313,12 +2475,19 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
     firstListMarker !== null &&
     (!mustInterruptParagraph || canListMarkerInterruptParagraph(firstListMarker));
 
+  // GFM footnote definition (`[^id]: ...`) opens a 4-column container whose continuation blocks
+  // are indented 4 spaces after blank lines (so they are NOT CommonMark indented code blocks).
+  const isGfmFootnoteDef =
+    indent <= (activeListIndent > 0 ? activeListIndent + 3 : 3) &&
+    /^ {0,3}\[\^[^\]\s]+\]:/.test(line.slice(listStartPos));
+
   // Setext heading underline (`===` or `---`/`--`/`-`) immediately after a paragraph ends the heading
   // and allows a following 4-space indented code block (CommonMark §4.3 + §4.4).
-  // Per CommonMark §4.3, a Setext underline cannot lazily continue a list item (must be >= innermost list indent),
-  // so `- item 1\n-` starts a new empty list item rather than acting as a Setext underline!
+  // Per CommonMark §4.3, a Setext underline cannot lazily continue a list item (must be >= innermost list indent)
+  // or a blockquote lazy continuation paragraph.
   if (
     wasInParagraph &&
+    !wasInLazyQuoteParagraph &&
     isSetextUnderlineAt(line, listStartPos) &&
     (!state.inList
       ? indent <= 3
@@ -2328,8 +2497,24 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
     state.inParagraph = false;
     state.quoteDepth = 0;
     state.inQuoteParagraph = false;
+    state.inLazyQuoteParagraph = false;
     state.bqBaseIndent = 0;
     state.bqStates = [];
+  } else if (isGfmFootnoteDef) {
+    while (state.listIndents.length > 0 && state.listIndents[state.listIndents.length - 1] > indent) {
+      state.listIndents.pop();
+    }
+    state.listIndents.push(indent + 4);
+    syncListIndentSummary(state);
+    const afterColon = line.slice(listStartPos).replace(/^ {0,3}\[\^[^\]\s]+\]:[ \t]*/, "");
+    state.inParagraph = afterColon.trim().length > 0;
+    state.canStartIndentedCode = !state.inParagraph;
+    state.quoteDepth = 0;
+    state.inQuoteParagraph = false;
+    state.inLazyQuoteParagraph = false;
+    state.bqBaseIndent = 0;
+    state.bqStates = [];
+    state.lastLineStartedList = true;
   } else if (
     isBlockBoundaryAt(line, listStartPos, tbInfo) &&
     (listBaseCols === 0 || indent <= activeListIndent + 3)
@@ -2459,6 +2644,7 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
       }
       state.quoteDepth = bq.depth;
       state.inQuoteParagraph = inQuotePara;
+      state.inLazyQuoteParagraph = false;
       state.canStartIndentedCode = !inQuotePara;
       state.inParagraph = false;
       state.lastLineStartedList = Boolean(bqState.lastLineStartedList);
@@ -2474,6 +2660,7 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
     state.inParagraph = true;
     state.quoteDepth = 0;
     state.inQuoteParagraph = false;
+    state.inLazyQuoteParagraph = wasInQuoteParagraph || wasInLazyQuoteParagraph;
     state.bqBaseIndent = 0;
     state.bqStates = [];
   }
@@ -5102,11 +5289,15 @@ function isGfmTablePairForHeadings(headerLine: string, delimLine: string): boole
  * indented code blocks.
  * Per CommonMark, optional closing `#` sequence must be preceded by whitespace so `## C#` stays `C#`.
  */
-export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingItem[] {
+export function extractMarkdownHeadingsCore(
+  markdown: string,
+  precomputedDefinedRefLabels?: ReadonlySet<string>,
+): MarkdownHeadingItem[] {
   const lines = markdown.split(/\r?\n/);
   const headings: MarkdownHeadingItem[] = [];
   const startLine = findFrontmatterEndLine(lines);
-  const { labels: definedRefLabels } = collectDefinedMarkdownRefLabels(lines, startLine);
+  const definedRefLabels =
+    precomputedDefinedRefLabels ?? collectDefinedMarkdownRefLabels(lines, startLine).labels;
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
@@ -5172,7 +5363,11 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
     }
     if (
       advanceCommonMarkHtmlBlockState(raw, htmlBlock, indentState, {
-        canStartType7: paragraphLines.length === 0 && !inGfmTable && !indentState.inQuoteParagraph,
+        canStartType7:
+          paragraphLines.length === 0 &&
+          !inGfmTable &&
+          !indentState.inQuoteParagraph &&
+          !indentState.inParagraph,
       }) !== 0
     ) {
       paragraphLines = [];
@@ -5196,7 +5391,12 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
     const isListNestedLine = indentState.inList && leadingIndent >= indentState.listContentIndent;
 
     // Setext heading underline immediately after a top-level paragraph (`===` -> H1, `---` -> H2)
-    if (paragraphLines.length > 0 && leadingIndent <= 3 && !isListNestedLine) {
+    if (
+      paragraphLines.length > 0 &&
+      leadingIndent <= 3 &&
+      !isListNestedLine &&
+      !indentState.inLazyQuoteParagraph
+    ) {
       const setextMatch = /^ {0,3}(=+|-+)[ \t]*$/.exec(raw);
       if (setextMatch) {
         const text = paragraphLines.join(" ").trim();
@@ -5287,6 +5487,17 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
       continue;
     }
     if (inGfmTable) {
+      paragraphLines = [];
+      paragraphStartLine = -1;
+      continue;
+    }
+
+    // Do not buffer list or blockquote lazy continuations as top-level Setext paragraphs
+    const isLazyListContinuation =
+      indentState.inList &&
+      Boolean(indentState.wasInParagraphBeforeLine) &&
+      leadingIndent < indentState.maxListContentIndent;
+    if (isLazyListContinuation || indentState.inLazyQuoteParagraph) {
       paragraphLines = [];
       paragraphStartLine = -1;
       continue;

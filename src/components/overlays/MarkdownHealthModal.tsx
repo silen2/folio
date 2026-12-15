@@ -112,8 +112,13 @@ export function MarkdownHealthModal({
           const bSame = normalizePathKey(parentDir(b.path)) === docDirKey ? 0 : 1;
           return aSame - bSame;
         });
+      const MAX_SIBLING_SCAN = 300;
+      if (otherMdNodes.length > MAX_SIBLING_SCAN) {
+        // Cannot prove an asset is unused when workspace contains more sibling docs than scanned
+        siblingDocsVerified = false;
+      }
       const siblingDocs: { path: string; content: string }[] = [];
-      for (const sib of otherMdNodes.slice(0, 300)) {
+      for (const sib of otherMdNodes.slice(0, MAX_SIBLING_SCAN)) {
         if (cancelled()) return;
         const draft = openMap.get(normalizePathKey(sib.path));
         if (draft !== undefined) {
@@ -122,7 +127,8 @@ export function MarkdownHealthModal({
           try {
             siblingDocs.push({ path: sib.path, content: await readTextFile(sib.path) });
           } catch {
-            // Skip unreadable doc
+            // If any sibling doc could not be read, suppress orphan-asset deletion to avoid false positives
+            siblingDocsVerified = false;
           }
         }
       }

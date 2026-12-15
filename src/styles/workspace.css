@@ -1431,13 +1431,6 @@
   transform: translateX(15px);
 }
 
-.statusbar-button.is-zoom {
-  font-family: var(--font-mono);
-  font-weight: 600;
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-
 /* ============================================================================
    Floating In-File Find & Replace Bar (Ctrl+F / Ctrl+H)
    ============================================================================ */

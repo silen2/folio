@@ -358,9 +358,19 @@ export async function onWorkspaceChanged(
   handler: (event: WorkspaceChangeEvent) => void,
 ): Promise<() => void> {
   if (!isDesktopRuntime()) return () => {};
-  return listen<WorkspaceChangeEvent>("workspace-changed", (event) => {
-    handler(event.payload);
-  });
+  try {
+    const win = currentDesktopWindow();
+    if (typeof win.listen === "function") {
+      return await win.listen<WorkspaceChangeEvent>("workspace-changed", (event) => {
+        handler(event.payload);
+      });
+    }
+    return await listen<WorkspaceChangeEvent>("workspace-changed", (event) => {
+      handler(event.payload);
+    });
+  } catch {
+    return () => {};
+  }
 }
 
 export async function onSingleInstanceOpen(

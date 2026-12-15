@@ -505,7 +505,8 @@ export function yamlToJson(yamlText: string): unknown {
   const withoutFinalNewline = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
   const rawLines = withoutFinalNewline.length === 0 ? [] : withoutFinalNewline.split("\n");
   const lines: YamlRawLine[] = rawLines.map((raw) => {
-    const indentMatch = /^[ \t]*/.exec(raw);
+    // Per YAML 1.2 §6.1, indentation consists strictly of ASCII spaces (never leading tabs)
+    const indentMatch = /^ */.exec(raw);
     const indent = indentMatch ? indentMatch[0].length : 0;
     const content = raw.slice(indent);
     const trimmed = content.trim();
@@ -654,12 +655,134 @@ export function yamlToJson(yamlText: string): unknown {
     return `${result}\n`;
   };
 
-  const parseValueAfterKey = (ownerIndent: number, valRaw: string): unknown => {
-    const blockHeader = parseBlockScalarHeader(valRaw);
-    if (blockHeader) {
-      return readBlockScalar(ownerIndent, blockHeader);
+  const anchors = new Map<string, unknown>();
+
+  const cloneYamlValue = (val: unknown): unknown => {
+    if (Array.isArray(val)) return val.map(cloneYamlValue);
+    if (isPlainObject(val)) {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val)) {
+        setOwnProp(out, k, cloneYamlValue(v));
+      }
+      return out;
     }
-    const cleanedVal = stripYamlInlineComment(valRaw).trim();
+    return val;
+  };
+
+  const countFlowBalance = (text: string): { bracket: number; brace: number } => {
+    let bracket = 0;
+    let brace = 0;
+    let inDouble = false;
+    let inSingle = false;
+    let escaped = false;
+    let atTokenStart = true;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (inDouble) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') {
+          inDouble = false;
+          atTokenStart = false;
+        }
+        continue;
+      }
+      if (inSingle) {
+        if (ch === "'" && text[i + 1] === "'") i += 1;
+        else if (ch === "'") {
+          inSingle = false;
+          atTokenStart = false;
+        }
+        continue;
+      }
+      if (atTokenStart && ch === '"') {
+        inDouble = true;
+        atTokenStart = false;
+      } else if (atTokenStart && ch === "'") {
+        inSingle = true;
+        atTokenStart = false;
+      } else if (ch === " " || ch === "\t") {
+        // whitespace preserves atTokenStart
+      } else if (ch === "[") {
+        bracket += 1;
+        atTokenStart = true;
+      } else if (ch === "]") {
+        bracket -= 1;
+        atTokenStart = false;
+      } else if (ch === "{") {
+        brace += 1;
+        atTokenStart = true;
+      } else if (ch === "}") {
+        brace -= 1;
+        atTokenStart = false;
+      } else if (ch === "," || ch === ":") {
+        atTokenStart = true;
+      } else {
+        atTokenStart = false;
+      }
+    }
+    return { bracket, brace };
+  };
+
+  const readMultilineFlowCollection = (initial: string): string => {
+    let acc = initial;
+    let bal = countFlowBalance(acc);
+    while ((bal.bracket > 0 || bal.brace > 0) && idx < lines.length && !isDocBoundary(lines[idx])) {
+      const nextRaw = stripYamlInlineComment(lines[idx].content).trim();
+      idx += 1;
+      if (!nextRaw) continue;
+      acc += ` ${nextRaw}`;
+      bal = countFlowBalance(acc);
+    }
+    if (bal.bracket !== 0 || bal.brace !== 0) {
+      throw new Error(`YAML 流式集合括号未闭合（第 ${Math.min(idx + 1, lines.length)} 行）`);
+    }
+    return acc;
+  };
+
+  const applyMergeKey = (target: Record<string, unknown>, mergeVal: unknown): void => {
+    const sources = Array.isArray(mergeVal) ? mergeVal : [mergeVal];
+    for (const src of sources) {
+      if (!isPlainObject(src)) continue;
+      for (const [mk, mv] of Object.entries(src)) {
+        if (!Object.prototype.hasOwnProperty.call(target, mk)) {
+          setOwnProp(target, mk, cloneYamlValue(mv));
+        }
+      }
+    }
+  };
+
+  const resolveYamlAlias = (rawToken: string): { matched: boolean; value: unknown } => {
+    const aliasMatch = /^\*([^\s,[\]{}]+)$/.exec(rawToken);
+    if (!aliasMatch) return { matched: false, value: undefined };
+    const name = aliasMatch[1];
+    if (!anchors.has(name)) {
+      throw new Error(`YAML 引用了未定义的锚点 *${name}`);
+    }
+    return { matched: true, value: cloneYamlValue(anchors.get(name)) };
+  };
+
+  const parseValueAfterKey = (ownerIndent: number, valRaw: string): unknown => {
+    let workingRaw = valRaw;
+    let anchorName: string | null = null;
+    const anchorMatch = /^&([^\s,[\]{}]+)(?:[ \t]+([\s\S]*)|[ \t]*)$/.exec(workingRaw);
+    if (anchorMatch) {
+      anchorName = anchorMatch[1];
+      workingRaw = (anchorMatch[2] ?? "").trim();
+    }
+
+    const finalize = (val: unknown): unknown => {
+      if (anchorName) {
+        anchors.set(anchorName, cloneYamlValue(val));
+      }
+      return val;
+    };
+
+    const blockHeader = parseBlockScalarHeader(workingRaw);
+    if (blockHeader) {
+      return finalize(readBlockScalar(ownerIndent, blockHeader));
+    }
+    const cleanedVal = stripYamlInlineComment(workingRaw).trim();
     if (!cleanedVal) {
       skipIgnored();
       const nextLine = idx < lines.length && !isDocBoundary(lines[idx]) ? lines[idx] : undefined;
@@ -667,11 +790,74 @@ export function yamlToJson(yamlText: string): unknown {
         nextLine &&
         nextLine.indent === ownerIndent &&
         (nextLine.content === "-" || nextLine.content.startsWith("- "));
-      return nextLine && (nextLine.indent > ownerIndent || isZeroIndentedSeq)
-        ? parseBlock(nextLine.indent)
-        : null;
+      return finalize(
+        nextLine && (nextLine.indent > ownerIndent || isZeroIndentedSeq)
+          ? parseBlock(nextLine.indent)
+          : null,
+      );
     }
-    return parseYamlScalar(cleanedVal);
+
+    const aliasRes = resolveYamlAlias(cleanedVal);
+    if (aliasRes.matched) {
+      return finalize(aliasRes.value);
+    }
+
+    if (cleanedVal.startsWith("[") || cleanedVal.startsWith("{")) {
+      const bal = countFlowBalance(cleanedVal);
+      if (bal.bracket > 0 || bal.brace > 0) {
+        const joined = readMultilineFlowCollection(cleanedVal);
+        // Resolve *alias tokens inside flow arrays (e.g. `<<: [*a, *b]`)
+        if (joined.startsWith("[") && joined.endsWith("]")) {
+          const inner = joined.slice(1, -1).trim();
+          const items = inner ? splitYamlFlowItems(inner) : [];
+          if (items.length > 0 && items[items.length - 1].trim() === "") items.pop();
+          return finalize(
+            items.map((item) => {
+              const t = item.trim();
+              const al = resolveYamlAlias(t);
+              return al.matched ? al.value : parseYamlScalar(t);
+            }),
+          );
+        }
+        return finalize(parseYamlScalar(joined));
+      }
+      if (cleanedVal.startsWith("[") && cleanedVal.endsWith("]") && cleanedVal.includes("*")) {
+        const inner = cleanedVal.slice(1, -1).trim();
+        const items = inner ? splitYamlFlowItems(inner) : [];
+        if (items.length > 0 && items[items.length - 1].trim() === "") items.pop();
+        return finalize(
+          items.map((item) => {
+            const t = item.trim();
+            const al = resolveYamlAlias(t);
+            return al.matched ? al.value : parseYamlScalar(t);
+          }),
+        );
+      }
+    }
+
+    // Multiline plain scalar continuation (indented lines that are neither seq items nor mappings)
+    const isQuoted =
+      (cleanedVal.startsWith('"') && cleanedVal.endsWith('"')) ||
+      (cleanedVal.startsWith("'") && cleanedVal.endsWith("'"));
+    if (!isQuoted && !cleanedVal.startsWith("[") && !cleanedVal.startsWith("{")) {
+      const parts = [cleanedVal];
+      while (idx < lines.length && !isDocBoundary(lines[idx])) {
+        const peek = lines[idx];
+        if (peek.isIgnored) break;
+        if (peek.indent <= ownerIndent) break;
+        if (peek.content === "-" || peek.content.startsWith("- ")) break;
+        if (findYamlKeyColon(peek.content) > 0) break;
+        const cont = stripYamlInlineComment(peek.content).trim();
+        if (!cont) break;
+        parts.push(cont);
+        idx += 1;
+      }
+      if (parts.length > 1) {
+        return finalize(parseYamlScalar(parts.join(" ")));
+      }
+    }
+
+    return finalize(parseYamlScalar(cleanedVal));
   };
 
   const parseBlock = (minIndent: number): unknown => {
@@ -727,7 +913,12 @@ export function yamlToJson(yamlText: string): unknown {
           const k = unquoteYamlKey(cleanedRest.slice(0, colonIdx));
           const valRaw = cleanedRest.slice(colonIdx + 1).trim();
           const itemIndent = seqIndent + 1 + Math.max(1, leadingAfterDash);
-          setOwnProp(obj, k, parseValueAfterKey(itemIndent, valRaw));
+          const firstVal = parseValueAfterKey(itemIndent, valRaw);
+          if (k === "<<") {
+            applyMergeKey(obj, firstVal);
+          } else {
+            setOwnProp(obj, k, firstVal);
+          }
           while (idx < lines.length) {
             skipIgnored();
             if (idx >= lines.length || isDocBoundary(lines[idx]) || lines[idx].indent !== itemIndent) break;
@@ -738,11 +929,17 @@ export function yamlToJson(yamlText: string): unknown {
             const sk = unquoteYamlKey(sub.content.slice(0, subColon));
             const sv = sub.content.slice(subColon + 1).trim();
             idx += 1;
-            setOwnProp(obj, sk, parseValueAfterKey(itemIndent, sv));
+            const subVal = parseValueAfterKey(itemIndent, sv);
+            if (sk === "<<") {
+              applyMergeKey(obj, subVal);
+            } else {
+              setOwnProp(obj, sk, subVal);
+            }
           }
           arr.push(obj);
         } else {
-          arr.push(parseYamlScalar(rest));
+          const aliasRes = resolveYamlAlias(cleanedRest);
+          arr.push(aliasRes.matched ? aliasRes.value : parseYamlScalar(rest));
         }
       }
       return arr;
@@ -770,12 +967,24 @@ export function yamlToJson(yamlText: string): unknown {
       const key = unquoteYamlKey(cur.content.slice(0, colonIdx));
       const valRaw = cur.content.slice(colonIdx + 1).trim();
       idx += 1;
-      setOwnProp(obj, key, parseValueAfterKey(mapIndent, valRaw));
+      const parsedVal = parseValueAfterKey(mapIndent, valRaw);
+      if (key === "<<") {
+        applyMergeKey(obj, parsedVal);
+      } else {
+        setOwnProp(obj, key, parsedVal);
+      }
     }
     return obj;
   };
 
-  return parseBlock(lines[idx].indent);
+  const parsedResult = parseBlock(lines[idx].indent);
+  skipIgnored();
+  if (idx < lines.length && !isDocBoundary(lines[idx])) {
+    throw new Error(
+      `YAML 语法或缩进错误（第 ${idx + 1} 行）：${lines[idx].content.slice(0, 48)}`,
+    );
+  }
+  return parsedResult;
 }
 
 export function jsonToQueryString(value: unknown): string {
@@ -819,10 +1028,11 @@ export function queryStringToJson(raw: string): Record<string, unknown> {
   if (!trimmed) return {};
   const queryStart = trimmed.indexOf("?");
   const eqIdx = trimmed.indexOf("=");
-  const isBareUrlWithoutQuery = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && queryStart < 0;
+  const hasUrlScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
+  const isBareUrlWithoutQuery = hasUrlScheme && queryStart < 0;
   if (isBareUrlWithoutQuery) return {};
   const shouldStripPrefix =
-    queryStart >= 0 && (trimmed.startsWith("?") || eqIdx < 0 || queryStart < eqIdx);
+    queryStart >= 0 && (trimmed.startsWith("?") || hasUrlScheme || eqIdx < 0 || queryStart < eqIdx);
   const queryPart = shouldStripPrefix ? trimmed.slice(queryStart + 1) : trimmed;
   const hashIdx = queryPart.indexOf("#");
   const cleanQuery = hashIdx >= 0 ? queryPart.slice(0, hashIdx) : queryPart;

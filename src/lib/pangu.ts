@@ -563,6 +563,22 @@ export function formatPanguSpacing(
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
   const multilineInline = createMultilineInlineState();
+  let inMultilineLinkDest = false;
+
+  const findUnclosedLinkDestOpen = (prose: string, fromLineIdx: number): number => {
+    const markerIdx = prose.lastIndexOf("](");
+    if (markerIdx < 0) return -1;
+    const tail = prose.slice(markerIdx + 2);
+    // Single-line destination already closed
+    if (tail.includes(")")) return -1;
+    // Verify a closing `)` appears on a subsequent non-blank line before a paragraph break
+    for (let j = fromLineIdx + 1; j < lines.length; j += 1) {
+      const next = lines[j];
+      if (!next.trim()) return -1;
+      if (next.includes(")")) return markerIdx;
+    }
+    return -1;
+  };
 
   for (; index < lines.length; index += 1) {
     const line = lines[index];
@@ -570,6 +586,7 @@ export function formatPanguSpacing(
     if (htmlBlock.type !== 0) {
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
         resetMultilineInlineState(multilineInline);
+        inMultilineLinkDest = false;
         outLines.push(line);
         continue;
       }
@@ -577,6 +594,7 @@ export function formatPanguSpacing(
 
     if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
       if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        inMultilineLinkDest = false;
         outLines.push(line);
         continue;
       }
@@ -584,6 +602,7 @@ export function formatPanguSpacing(
 
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
       if (advanceDisplayMathState(line, displayMath, indentState)) {
+        inMultilineLinkDest = false;
         outLines.push(line);
         continue;
       }
@@ -602,6 +621,7 @@ export function formatPanguSpacing(
       ) {
         syncIndentedCodeStateAfterFence(indentState, fence);
         resetMultilineInlineState(multilineInline);
+        inMultilineLinkDest = false;
         outLines.push(line);
         continue;
       }
@@ -615,24 +635,28 @@ export function formatPanguSpacing(
     // 3. Track HTML comment blocks, CommonMark §4.6 HTML blocks, display math blocks, and indented code blocks
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
       resetMultilineInlineState(multilineInline);
+      inMultilineLinkDest = false;
       outLines.push(line);
       continue;
     }
 
     if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
       resetMultilineInlineState(multilineInline);
+      inMultilineLinkDest = false;
       outLines.push(line);
       continue;
     }
 
     if (advanceDisplayMathState(line, displayMath, indentState)) {
       resetMultilineInlineState(multilineInline);
+      inMultilineLinkDest = false;
       outLines.push(line);
       continue;
     }
 
     if (advanceIndentedCodeState(line, indentState)) {
       resetMultilineInlineState(multilineInline);
+      inMultilineLinkDest = false;
       outLines.push(line);
       continue;
     }
@@ -641,7 +665,30 @@ export function formatPanguSpacing(
     if (defLineIndices.has(index)) {
       markReferenceLinkDefConsumed(indentState);
       resetMultilineInlineState(multilineInline);
+      inMultilineLinkDest = false;
       outLines.push(line);
+      continue;
+    }
+
+    if (inMultilineLinkDest) {
+      if (!line.trim()) {
+        inMultilineLinkDest = false;
+        outLines.push(line);
+        continue;
+      }
+      const closeParenIdx = line.indexOf(")");
+      if (closeParenIdx < 0) {
+        outLines.push(line);
+        continue;
+      }
+      inMultilineLinkDest = false;
+      const prefixDest = line.slice(0, closeParenIdx + 1);
+      const restAfter = line.slice(closeParenIdx + 1);
+      const spacedRest = restAfter
+        ? spaceMarkdownLine(restAfter, definedRefLabels)
+        : { text: "", changes: 0 };
+      outLines.push(prefixDest + spacedRest.text);
+      totalChanges += spacedRest.changes;
       continue;
     }
 
@@ -656,7 +703,22 @@ export function formatPanguSpacing(
       continue;
     }
 
-    // 6. Format normal Markdown prose segment
+    // 6. Format normal Markdown prose segment (protecting unclosed multiline link destinations)
+    const openLinkIdx =
+      !inlinePart.suffixVerbatim && inlinePart.prose
+        ? findUnclosedLinkDestOpen(inlinePart.prose, index)
+        : -1;
+    if (openLinkIdx >= 0) {
+      const beforeDest = inlinePart.prose.slice(0, openLinkIdx + 2);
+      const destTail = inlinePart.prose.slice(openLinkIdx + 2);
+      const spacedBefore = beforeDest
+        ? spaceMarkdownLine(beforeDest, definedRefLabels)
+        : { text: "", changes: 0 };
+      inMultilineLinkDest = true;
+      outLines.push(inlinePart.prefixVerbatim + spacedBefore.text + destTail);
+      totalChanges += spacedBefore.changes;
+      continue;
+    }
     const spaced = inlinePart.prose
       ? spaceMarkdownLine(inlinePart.prose, definedRefLabels)
       : { text: "", changes: 0 };

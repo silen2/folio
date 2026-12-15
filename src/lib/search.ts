@@ -123,6 +123,65 @@ function advanceZeroLengthIndex(text: string, index: number): number {
   return index + 1;
 }
 
+function queryExplicitlyMentionsCr(query: string): boolean {
+  return /\r|\\r|\\x0[dD]|\\u000[dD]|\\u\{0*[dD]\}|\\cM|\\015/.test(query);
+}
+
+interface CrlfNormalizedView {
+  lfText: string;
+  lfCrPositions: number[];
+  rawCrPositions: number[];
+}
+
+function buildCrlfNormalizedView(content: string): CrlfNormalizedView {
+  const lfCrPositions: number[] = [];
+  const rawCrPositions: number[] = [];
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    if (content.charCodeAt(i) === 13 && content.charCodeAt(i + 1) === 10) {
+      chunks.push(content.slice(cursor, i));
+      const lfPos = i - rawCrPositions.length;
+      rawCrPositions.push(i);
+      lfCrPositions.push(lfPos);
+      cursor = i + 1; // skip '\r', keep '\n'
+    }
+  }
+  chunks.push(content.slice(cursor));
+  return {
+    lfText: chunks.join(""),
+    lfCrPositions,
+    rawCrPositions,
+  };
+}
+
+function countLessThan(sorted: number[], target: number): number {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (sorted[mid] < target) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+function lfOffsetToRawCrlf(view: CrlfNormalizedView, lfPos: number): number {
+  return lfPos + countLessThan(view.lfCrPositions, lfPos);
+}
+
+function rawOffsetToLfCrlf(view: CrlfNormalizedView, rawPos: number): number {
+  return rawPos - countLessThan(view.rawCrPositions, rawPos);
+}
+
+function shouldNormalizeCrlfForRegex(
+  content: string,
+  query: string,
+  options?: PartialSearchOptions,
+): boolean {
+  return Boolean(options?.regex) && content.includes("\r\n") && !queryExplicitlyMentionsCr(query);
+}
+
 export function findAllMatchesInText(
   content: string,
   query: string,
@@ -130,6 +189,30 @@ export function findAllMatchesInText(
   maxMatches = 2000,
   range?: { from: number; to: number },
 ): { matches: TextMatch[]; error?: string } {
+  if (shouldNormalizeCrlfForRegex(content, query, options)) {
+    const view = buildCrlfNormalizedView(content);
+    const lfRange = range
+      ? {
+          from: rawOffsetToLfCrlf(view, Math.max(0, Math.min(range.from, content.length))),
+          to: rawOffsetToLfCrlf(view, Math.max(0, Math.min(range.to, content.length))),
+        }
+      : undefined;
+    const lfResult = findAllMatchesInText(view.lfText, query, options, maxMatches, lfRange);
+    if (lfResult.error) return lfResult;
+    return {
+      matches: lfResult.matches.map((m) => {
+        const start = lfOffsetToRawCrlf(view, m.start);
+        const end = lfOffsetToRawCrlf(view, m.end);
+        return {
+          ...m,
+          start,
+          end,
+          text: content.slice(start, end),
+        };
+      }),
+    };
+  }
+
   const { regex, error } = compileSearchRegex(query, options);
   if (error) return { matches: [], error };
   if (!regex) return { matches: [] };
@@ -286,6 +369,33 @@ export function replaceSingleOccurrence(
   if (!options?.regex) {
     return content.slice(0, match.start) + replacement + content.slice(match.end);
   }
+  if (shouldNormalizeCrlfForRegex(content, query, options)) {
+    const view = buildCrlfNormalizedView(content);
+    const lfStart = rawOffsetToLfCrlf(view, match.start);
+    const lfEnd = rawOffsetToLfCrlf(view, match.end);
+    const lfMatch: TextMatch = {
+      ...match,
+      start: lfStart,
+      end: lfEnd,
+      text: view.lfText.slice(lfStart, lfEnd),
+    };
+    const lfRangeTo =
+      typeof rangeTo === "number" && Number.isFinite(rangeTo)
+        ? rawOffsetToLfCrlf(view, Math.max(0, Math.min(rangeTo, content.length)))
+        : undefined;
+    const lfReplaced = replaceSingleOccurrence(
+      view.lfText,
+      query,
+      lfMatch,
+      replacement,
+      options,
+      lfRangeTo,
+    );
+    const insertedLen = lfReplaced.length - (view.lfText.length - (lfEnd - lfStart));
+    const insertedLf = lfReplaced.slice(lfStart, lfStart + Math.max(0, insertedLen));
+    const insertedRaw = insertedLf.replace(/\r?\n/g, "\r\n");
+    return content.slice(0, match.start) + insertedRaw + content.slice(match.end);
+  }
   const { regex } = compileSearchRegex(query, options);
   if (!regex) return content;
 
@@ -342,6 +452,15 @@ export function replaceAllInText(
   replacement: string,
   options?: PartialSearchOptions,
 ): { content: string; count: number; error?: string } {
+  if (shouldNormalizeCrlfForRegex(content, query, options)) {
+    const view = buildCrlfNormalizedView(content);
+    const lfRes = replaceAllInText(view.lfText, query, replacement, options);
+    if (lfRes.error || lfRes.count === 0) return { content, count: 0, error: lfRes.error };
+    return {
+      content: lfRes.content.replace(/\r?\n/g, "\r\n"),
+      count: lfRes.count,
+    };
+  }
   const { regex, error } = compileSearchRegex(query, options);
   if (error) return { content, count: 0, error };
   if (!regex) return { content, count: 0 };
@@ -392,6 +511,21 @@ export function replaceAllInRange(
   const from = Math.max(0, Math.min(rangeStart, content.length));
   const to = Math.max(from, Math.min(rangeEnd, content.length));
   if (to <= from) return { content, count: 0 };
+  if (shouldNormalizeCrlfForRegex(content, query, options)) {
+    const view = buildCrlfNormalizedView(content);
+    const lfFrom = rawOffsetToLfCrlf(view, from);
+    const lfTo = rawOffsetToLfCrlf(view, to);
+    const lfRes = replaceAllInRange(view.lfText, lfFrom, lfTo, query, replacement, options);
+    if (lfRes.error || lfRes.count === 0) return { content, count: 0, error: lfRes.error };
+    // Reconstruct raw string preserving original mixed/CRLF endings outside [from, to]
+    const lfTailLen = view.lfText.length - lfTo;
+    const replacedSegmentLf = lfRes.content.slice(lfFrom, lfRes.content.length - lfTailLen);
+    const replacedSegmentRaw = replacedSegmentLf.replace(/\r?\n/g, "\r\n");
+    return {
+      content: content.slice(0, from) + replacedSegmentRaw + content.slice(to),
+      count: lfRes.count,
+    };
+  }
   const { regex, error } = compileSearchRegex(query, options);
   if (error) return { content, count: 0, error };
   if (!regex) return { content, count: 0 };

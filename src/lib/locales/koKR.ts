@@ -667,6 +667,7 @@ export const koKR: Record<string, string> = {
   "未满足任一 Schema 联合分支（anyOf / oneOf）": "허용된 Schema 분기(anyOf / oneOf)와 일치하지 않습니다",
   "仅允许匹配一个 oneOf 分支，当前匹配了 {count} 个": "oneOf 분기는 정확히 1개만 일치해야 하지만 {count}개가 일치했습니다",
   "取值命中了被禁止的 not 规则": "금지된 not 스키마 규칙에 해당합니다",
+  "Schema 禁止在此位置设置任何值": "스키마에서 이 위치의 모든 값을 금지합니다(false)",
   "上一个问题": "이전 문제",
   "下一个问题": "다음 문제",
   "必填": "필수",

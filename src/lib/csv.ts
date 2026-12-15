@@ -12,7 +12,11 @@ export function sanitizeWorksheetTitle(name: string): string {
     }
     return cur;
   };
-  return stripEdges(stripEdges(name.replace(/[:\\/?*[\]]/g, "_")).slice(0, 31));
+  // Slice by Unicode code points so non-BMP emoji near column 31 never emit unpaired UTF-16 surrogates
+  const truncated = Array.from(stripEdges(name.replace(/[:\\/?*[\]]/g, "_")))
+    .slice(0, 31)
+    .join("");
+  return stripEdges(truncated);
 }
 
 export function parseCsvTable(
@@ -65,11 +69,14 @@ export function serializeCsv(
   rows = table.rows,
   hasHeader = true,
   delimiterOverride?: string,
+  options?: { newline?: "\r\n" | "\n"; trailingNewline?: boolean },
 ): string {
   const output = rows.map((row) => table.keys.map((key) => row[key] ?? ""));
   const matrix = hasHeader ? [table.headers, ...output] : output;
-  const raw = Papa.unparse(matrix, {
+  const newline = options?.newline;
+  let raw = Papa.unparse(matrix, {
     delimiter: delimiterOverride ?? table.delimiter,
+    ...(newline ? { newline } : {}),
   });
   // Preserve explicit trailing blank rows on 1-column CSVs across EOF newline stripping
   if (
@@ -77,8 +84,14 @@ export function serializeCsv(
     output.length > 0 &&
     (output[output.length - 1]?.[0] ?? "") === ""
   ) {
-    if (matrix.length === 1) return '""';
-    return raw.replace(/\r?\n$/, (nl) => `${nl}""`);
+    if (matrix.length === 1) {
+      raw = '""';
+    } else {
+      raw = raw.replace(/\r?\n$/, (nl) => `${nl}""`);
+    }
+  }
+  if (options?.trailingNewline && raw.length > 0 && !raw.endsWith("\n")) {
+    raw += newline ?? "\r\n";
   }
   return raw;
 }

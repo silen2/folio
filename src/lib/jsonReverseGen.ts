@@ -398,16 +398,49 @@ export function generateGdscriptFromJson(
    3. JSON -> TypeScript Interfaces Generator
    ============================================================================ */
 
+const TS_RESERVED_TYPE_NAMES = new Set([
+  "Record",
+  "Array",
+  "ReadonlyArray",
+  "Date",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Promise",
+  "Partial",
+  "Required",
+  "Readonly",
+  "Pick",
+  "Omit",
+  "Exclude",
+  "Extract",
+  "NonNullable",
+  "ReturnType",
+  "Parameters",
+  "Object",
+  "String",
+  "Number",
+  "Boolean",
+  "Symbol",
+  "BigInt",
+  "Function",
+  "Error",
+  "RegExp",
+]);
+
 export function generateTypeScriptFromJson(
   data: unknown,
   options?: { rootName?: string },
 ): string {
-  const rootName = toPascalCase(options?.rootName || "RootData") || "RootData";
+  const rawRoot = toPascalCase(options?.rootName || "RootData") || "RootData";
+  const rootName = TS_RESERVED_TYPE_NAMES.has(rawRoot) ? `${rawRoot}Data` : rawRoot;
   const interfaces: string[] = [];
   const usedNames = new Set<string>([rootName]);
 
   const allocName = (hint: string): string => {
-    const base = toPascalCase(hint) || "Item";
+    const rawBase = toPascalCase(hint) || "Item";
+    const base = TS_RESERVED_TYPE_NAMES.has(rawBase) ? `${rawBase}Data` : rawBase;
     let name = base;
     let i = 2;
     while (usedNames.has(name)) {

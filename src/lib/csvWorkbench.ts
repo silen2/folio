@@ -1,6 +1,6 @@
 import Papa from "papaparse";
 import type { CsvGridRow, CsvTable } from "../types/workspace";
-import { validateGodotBbcodeTags } from "./bbcode";
+import { stripGodotBbcodeToPlainText, validateGodotBbcodeTags } from "./bbcode";
 import { setOwnProp } from "./jsonShared";
 
 export { validateGodotBbcodeTags };
@@ -524,9 +524,7 @@ export function analyzeLocalizationCsv(
       }
 
       if (maxLen > 0) {
-        const plainLen = Array.from(
-          cellText.replace(/\[\/?[a-zA-Z_][a-zA-Z0-9_]*(?:=[^\]]*|\s+[^\]]*)?\]/g, ""),
-        ).length;
+        const plainLen = Array.from(stripGodotBbcodeToPlainText(cellText)).length;
         if (plainLen > maxLen) {
           lengthWarningCount += 1;
           pushCellIssue(row.__rowId, langKey, {

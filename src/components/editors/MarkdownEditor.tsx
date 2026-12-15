@@ -375,11 +375,14 @@ function extractReactText(node: ReactNode): string {
 }
 
 function formatMarkdownImageDestination(relSrc: string): string {
-  // Wrap in angle brackets if path has whitespace, parens, #, %, etc. so GFM renders it reliably
-  if (/[\s()#<>]/.test(relSrc)) {
-    return `<${relSrc.replace(/[<>]/g, (ch) => encodeURIComponent(ch))}>`;
+  // Percent-encode `#`, `?`, `%`, `<`, `>` so filenames like `C# Notes.md` or `fig#1.png`
+  // aren't truncated at fragment/query boundaries by Markdown link/asset resolvers.
+  const encoded = relSrc.replace(/[%#?<>]/g, (ch) => encodeURIComponent(ch));
+  // Wrap in angle brackets if path has whitespace or parentheses so GFM renders it reliably
+  if (/[\s()]/.test(encoded)) {
+    return `<${encoded}>`;
   }
-  return relSrc;
+  return encoded;
 }
 
 function escapeMarkdownAlt(alt: string): string {
@@ -460,7 +463,7 @@ export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
     lines,
     findFrontmatterEndLine(lines),
   );
-  return extractMarkdownHeadingsCore(markdown)
+  return extractMarkdownHeadingsCore(markdown, definedRefLabels)
     .filter((h) => h.level <= 3)
     .map((h, idx) => ({
       index: idx,
@@ -573,7 +576,7 @@ function LocalMarkdownImage({
 }) {
   const effectiveImageRoot = useMemo(
     () =>
-      workspaceRoot && filePath && !isPathInsideWorkspace(workspaceRoot, filePath)
+      filePath && (!workspaceRoot || !isPathInsideWorkspace(workspaceRoot, filePath))
         ? parentDir(filePath)
         : workspaceRoot,
     [filePath, workspaceRoot],
@@ -998,7 +1001,7 @@ export function MarkdownPreviewArticle({
         remarkRehypeOptions={remarkRehypeOptions}
         rehypePlugins={rehypePlugins as never}
         urlTransform={(url, key, node) => {
-          if (url.startsWith(WIKILINK_PROTOCOL)) return url;
+          if (key === "href" && url.startsWith(WIKILINK_PROTOCOL)) return url;
           const trimmed = url.trim();
           if (
             (key === "href" || key === "src") &&
@@ -1529,12 +1532,14 @@ export function MarkdownEditor({
       setDragging(false);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", cleanup);
+      window.removeEventListener("blur", cleanup);
       dragCleanupRef.current = null;
     };
 
     dragCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", cleanup);
+    window.addEventListener("blur", cleanup);
   };
 
   const jumpToHeading = (headingIndex: number) => {
@@ -1611,10 +1616,18 @@ export function MarkdownEditor({
     [activeEditorRef, applyTextEdit],
   );
 
-  const activeMdTable = useMemo(
-    () => (viewMode !== "preview" ? findMarkdownTableAtOffset(lfValue, cursorOffset) : null),
-    [cursorOffset, lfValue, viewMode],
-  );
+  const activeMdTable = useMemo(() => {
+    if (viewMode === "preview") return null;
+    // Fast-path: if the document has no table separator pipes at all, skip full-doc CommonMark scan
+    if (!lfValue.includes("|")) return null;
+    // Fast-path on non-table lines: only scan when the cursor's current or adjacent line contains `|` or `-`
+    const lineStart = lfValue.lastIndexOf("\n", Math.max(0, cursorOffset - 1)) + 1;
+    const rawEnd = lfValue.indexOf("\n", cursorOffset);
+    const lineEnd = rawEnd < 0 ? lfValue.length : rawEnd;
+    const curLine = lfValue.slice(lineStart, lineEnd);
+    if (!curLine.includes("|") && !curLine.trim()) return null;
+    return findMarkdownTableAtOffset(lfValue, cursorOffset);
+  }, [cursorOffset, lfValue, viewMode]);
 
   const replaceTableRange = useCallback(
     (
@@ -1835,9 +1848,13 @@ export function MarkdownEditor({
         const ext =
           rawExt === "jpeg"
             ? "jpg"
-            : ["png", "jpg", "gif", "webp"].includes(rawExt)
-              ? rawExt
-              : "png";
+            : rawExt.includes("svg")
+              ? "svg"
+              : rawExt === "x-icon" || rawExt === "vnd.microsoft.icon"
+                ? "ico"
+                : ["png", "jpg", "gif", "webp", "bmp", "avif"].includes(rawExt)
+                  ? rawExt
+                  : "png";
 
         const reader = new FileReader();
         reader.onload = () => {
@@ -1984,12 +2001,11 @@ export function MarkdownEditor({
                 docLines,
                 findFrontmatterEndLine(docLines),
               );
-              const headings = extractMdHeadingsWithSlug(docText);
+              const headings = extractMdHeadingsWithSlug(docText, definedRefLabels);
               for (const h of headings) {
-                const cleanHeading = stripMarkdownHeadingInline(h.text, definedRefLabels).replace(
-                  /[[\]]/g,
-                  "",
-                );
+                const cleanHeading = stripMarkdownHeadingInline(h.text, definedRefLabels)
+                  .replace(/[[\]]/g, "")
+                  .replace(/\|/g, "\\|");
                 if (!cleanHeading) continue;
                 options.push({
                   label: `#${cleanHeading}`,

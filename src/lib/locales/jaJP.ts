@@ -667,6 +667,7 @@ export const jaJP: Record<string, string> = {
   "未满足任一 Schema 联合分支（anyOf / oneOf）": "いずれの Schema 分岐（anyOf / oneOf）にも一致しません",
   "仅允许匹配一个 oneOf 分支，当前匹配了 {count} 个": "oneOf 分岐は 1 つのみ一致する必要がありますが {count} 個一致しました",
   "取值命中了被禁止的 not 规则": "禁止された not ルールに一致しています",
+  "Schema 禁止在此位置设置任何值": "この場所への値の設定はスキーマで禁止されています（false）",
   "上一个问题": "前の問題",
   "下一个问题": "次の問題",
   "必填": "必須",

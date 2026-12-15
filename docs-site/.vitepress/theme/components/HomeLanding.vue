@@ -155,7 +155,7 @@ const COPY: Record<DocLang, HomeCopy> = {
         desc: "支持打印/导出 PDF、离线独立 HTML 与多平台富文本复制；提供纯净白 / 暖纸白 / 深邃暗三套主题、多编码切换、正文独立缩放（Ctrl+滚轮）与窗口置顶。",
         href: "/guide/export-appearance",
         linkLabel: "外观与导出 →",
-        chips: ["多平台富文本", "6 种文件编码"],
+        chips: ["多平台富文本", "7 种文件编码"],
       },
       {
         span: "is-span-6",
@@ -277,7 +277,7 @@ const COPY: Record<DocLang, HomeCopy> = {
         desc: "Export clean PDFs, offline standalone HTML, or rich text. Switch seamlessly between 6 text encodings, 3 curated themes, body-only zoom (Ctrl+Wheel), and window pinning.",
         href: "/guide/export-appearance",
         linkLabel: "Export & Themes →",
-        chips: ["Rich-Text Presets", "6 File Encodings"],
+        chips: ["Rich-Text Presets", "7 File Encodings"],
       },
       {
         span: "is-span-6",
@@ -396,10 +396,10 @@ const COPY: Record<DocLang, HomeCopy> = {
         icon: "export",
         tone: "is-violet",
         title: "多彩な書き出し・文字コード・洗練テーマ",
-        desc: "PDF 印刷・単体 HTML・リッチテキストコピーに対応。UTF-8 / Shift-JIS / GB18030 など 6 種の文字コード切替、3 テーマ、Ctrl+ホイール拡大縮小を備えます。",
+        desc: "PDF 印刷・単体 HTML・リッチテキストコピーに対応。UTF-8 / Shift-JIS / GB18030 など 7 種の文字コード切替、3 テーマ、Ctrl+ホイール拡大縮小を備えます。",
         href: "/guide/export-appearance",
         linkLabel: "書き出し・外観 →",
-        chips: ["リッチテキスト出力", "6 種文字コード"],
+        chips: ["リッチテキスト出力", "7 種文字コード"],
       },
       {
         span: "is-span-6",
@@ -518,10 +518,10 @@ const COPY: Record<DocLang, HomeCopy> = {
         icon: "export",
         tone: "is-violet",
         title: "깔끔한 내보내기, 다중 인코딩 & 3가지 테마",
-        desc: "PDF 인쇄, 오프라인 단독 HTML 저장, 서식 있는 텍스트 복사를 지원합니다. UTF-8·EUC-KR 등 6종 인코딩 전환, 3가지 테마, Ctrl+휠 확대를 제공합니다.",
+        desc: "PDF 인쇄, 오프라인 단독 HTML 저장, 서식 있는 텍스트 복사를 지원합니다. UTF-8·EUC-KR 등 7종 인코딩 전환, 3가지 테마, Ctrl+휠 확대를 제공합니다.",
         href: "/guide/export-appearance",
         linkLabel: "내보내기·테마 →",
-        chips: ["서식 프리셋 복사", "6종 파일 인코딩"],
+        chips: ["서식 프리셋 복사", "7종 파일 인코딩"],
       },
       {
         span: "is-span-6",

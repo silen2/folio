@@ -64,7 +64,7 @@ Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式�
 | --- | --- | --- |
 | **Markdown (`.md`)** | 阅读 / 分栏 / **CodeMirror 6 源码三模式**（语法着色、块级 `data-source-line` 精准同步滚动与预览双击反跳、**`/` 斜杠命令、选区浮动格式条、打字机居中模式**、标题/代码块折叠、行号与自动换行、自定义图片子目录）；**`[[Wiki 双链]]` 补全与反链面板、一键目录（`[[TOC]]`）、全工作区文档健康体检、可视化 GFM 表格工具箱、技术/微信/飞书三档富文本复制**；Mermaid 图表（**独立全屏灯箱与 SVG/PNG 导出**）、KaTeX 公式、GitHub 警示块与 GFM 脚注、YAML Frontmatter 卡片、`Ctrl+V` 截图自动存图 | [Markdown 指南](https://silen2.github.io/folio/formats/markdown) |
 | **JSON (`.json / .jsonc / .jsonl`)** | **源码 / 树形 / 表格三视图工作台**：原生支持 **JSONC / JSONL**、实时语法红线诊断、**本地与可选远程 HTTPS `$schema` 校验 / 悬停文档 / 智能自动补全**、Sticky JSONPath、**JSON ⇄ YAML / URL QueryString 互转**、选中片段格式化、**≥400 KB Web Worker 异步解析**、Redis 去转义、脏串修复、**五合一逆向生成（Java Record / Lombok / JSON Schema / TypeScript / Godot GDScript）**、结构化 JSON Diff；树形数组排序、智能摘要、时间戳/色块/内嵌 JSON 芯片、原地编辑、异常检测、**Godot 对话树 ↔ 翻译 CSV 实时映射**；表格视图自动解壳 ES `_source` | [JSON 指南](https://silen2.github.io/folio/formats/json) |
-| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel 专业工作台**：**原生多 Sheet `.xlsx` 读写与工作表增删改查/复制**、**8 色 Rainbow CSV 彩虹文本视图**、Excel 风格顶部单元格公式栏、**按列分组聚合统计（Group By）**、`.tsv` 自动识别、多编码互转（UTF-8 / BOM / GB18030 / Shift-JIS / EUC-KR / UTF-16LE）、**≥200 KB Web Worker 与 >5 万行极速模式**；列管理器、Godot BBCode 实时预览、`Ctrl+D` 向下填充、列宽记忆、Excel 二维粘贴与 TSV 复制；**Godot 翻译 QA 仪表盘**；SQL `NULL` 胶囊、Snowflake ID 保真、一键 `SQL IN (...)`、数据清洗、**SQL `INSERT` / `UPDATE` / JSON / Markdown / `.xlsx` 导出**与分页对比「表格 Diff」 | [CSV 指南](https://silen2.github.io/folio/formats/csv) |
+| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel 专业工作台**：**原生多 Sheet `.xlsx` 读写与工作表增删改查/复制**、**8 色 Rainbow CSV 彩虹文本视图**、Excel 风格顶部单元格公式栏、**按列分组聚合统计（Group By）**、`.tsv` 自动识别、7 种文本编码互转（UTF-8 / BOM / GB18030 / Shift-JIS / EUC-KR / UTF-16LE / UTF-16BE）、**≥200 KB Web Worker 与 >5 万行极速模式**；列管理器、Godot BBCode 实时预览、`Ctrl+D` 向下填充、列宽记忆、Excel 二维粘贴与 TSV 复制；**Godot 翻译 QA 仪表盘**；SQL `NULL` 胶囊、Snowflake ID 保真、一键 `SQL IN (...)`、数据清洗、**SQL `INSERT` / `UPDATE` / JSON / Markdown / `.xlsx` 导出**与分页对比「表格 Diff」 | [CSV 指南](https://silen2.github.io/folio/formats/csv) |
 | **文本与日志 (`.txt / .log / .ini / .cfg / .conf / .properties / .env / .sql`)** | **CodeMirror 6 专业文本/日志/配置工作台**：日志/INI/ENV/Properties/SQL 自动语法高亮、`Ctrl+D` 多光标与 `Alt+拖拽` 列块编辑；**Notepad++ 级行操作工具箱**（去空行、清洗、去重、自然排序、批量前后缀、合并拆行、大小写）、**行号槽书签（`Ctrl+F2 / F2`）**与全局 `Ctrl+G` 跳转；**「分析阅读」第二视图**内置 **日志分析器（级别筛选 + Java 堆栈折叠 + `Tail -f`）**、长文自动章节目录阅读与 **KV 配置检查器（Java `\uXXXX` Unicode 自动解码）** | [文本与日志指南](https://silen2.github.io/folio/formats/plaintext) |
 
 ---
@@ -81,7 +81,7 @@ Folio 提供 **简体中文 / English / 日本語 / 한국어** 四语交互式�
 ## 下载与安装
 
 - **最新版本发布页（推荐）**：https://github.com/silen2/folio/releases/latest
-- **Windows x64 安装包（v0.13.6）**：[`Folio_0.13.6_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.6/Folio_0.13.6_x64-setup.exe)
+- **Windows x64 安装包（v0.13.11）**：[`Folio_0.13.11_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.11/Folio_0.13.11_x64-setup.exe)
 - 安装包采用 `currentUser` 用户级安装，无需管理员弹窗，自动注册 `.md`、`.json`、`.csv`、`.txt` 文件关联，且支持 Windows 单实例唤醒并在现有窗口的新标签页打开关联文件。
 
 > 若所在网络访问 GitHub 受限，可在客户端 **偏好设置（`Ctrl+,`）→ 通用 → 应用更新** 中填写「更新代理（可选）」（例如 `http://127.0.0.1:7890`）。

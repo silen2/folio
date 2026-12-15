@@ -23,7 +23,119 @@ type RawOp =
   | { type: "delete"; leftLine: number; text: string }
   | { type: "insert"; rightLine: number; text: string };
 
-const MAX_DP_CELLS = 1_500_000;
+const MAX_DP_CELLS = 500_000;
+const MAX_MYERS_D = 1_500;
+const MAX_TOTAL_WORK_BUDGET = 2_500_000;
+
+interface DiffBudget {
+  remaining: number;
+}
+
+/**
+ * Myers O((M + N) * D) shortest edit script over `[l0..midL1)` vs `[r0..midR1)`.
+ * Returns `true` if solved within `maxD` and `budget`, appending ops in order.
+ * Handles large repeated files (e.g. 4,000 repeated lines with D=2 edits) in <1 ms instead of
+ * degrading to index-aligned false-modified output.
+ */
+function tryMyersDiffRange(
+  leftLines: string[],
+  l0: number,
+  m: number,
+  rightLines: string[],
+  r0: number,
+  n: number,
+  ops: RawOp[],
+  budget: DiffBudget,
+): boolean {
+  const maxD = Math.min(m + n, MAX_MYERS_D);
+  const offset = maxD;
+  const vSize = 2 * maxD + 1;
+  const v = new Int32Array(vSize);
+  const trace: Int32Array[] = [];
+  let foundD = -1;
+
+  for (let d = 0; d <= maxD; d += 1) {
+    budget.remaining -= 2 * d + 1;
+    if (budget.remaining < 0) return false;
+    // Save compact snapshot of active diagonals [-d..d] for backtracking
+    const snap = new Int32Array(2 * d + 1);
+    for (let k = -d; k <= d; k += 2) {
+      let x: number;
+      if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
+        x = v[offset + k + 1];
+      } else {
+        x = v[offset + k - 1] + 1;
+      }
+      let y = x - k;
+      while (x < m && y < n && leftLines[l0 + x] === rightLines[r0 + y]) {
+        x += 1;
+        y += 1;
+      }
+      v[offset + k] = x;
+      snap[k + d] = x;
+      if (x >= m && y >= n) {
+        trace.push(snap);
+        foundD = d;
+        break;
+      }
+    }
+    if (foundD >= 0) break;
+    trace.push(snap);
+  }
+
+  if (foundD < 0) return false;
+
+  const reversed: RawOp[] = [];
+  let x = m;
+  let y = n;
+  for (let d = foundD; d > 0; d -= 1) {
+    const prevSnap = trace[d - 1];
+    const prevD = d - 1;
+    const k = x - y;
+    const prevK =
+      k === -d ||
+      (k !== d && prevSnap[k - 1 + prevD] < prevSnap[k + 1 + prevD])
+        ? k + 1
+        : k - 1;
+    const prevX = prevSnap[prevK + prevD];
+    const prevY = prevX - prevK;
+
+    while (x > prevX && y > prevY) {
+      x -= 1;
+      y -= 1;
+      reversed.push({
+        type: "equal",
+        leftLine: l0 + x + 1,
+        rightLine: r0 + y + 1,
+        text: leftLines[l0 + x],
+      });
+    }
+
+    if (prevK === k + 1) {
+      y -= 1;
+      reversed.push({ type: "insert", rightLine: r0 + y + 1, text: rightLines[r0 + y] });
+    } else {
+      x -= 1;
+      reversed.push({ type: "delete", leftLine: l0 + x + 1, text: leftLines[l0 + x] });
+    }
+  }
+
+  while (x > 0 && y > 0) {
+    x -= 1;
+    y -= 1;
+    reversed.push({
+      type: "equal",
+      leftLine: l0 + x + 1,
+      rightLine: r0 + y + 1,
+      text: leftLines[l0 + x],
+    });
+  }
+
+  for (let i = reversed.length - 1; i >= 0; i -= 1) {
+    ops.push(reversed[i]);
+  }
+  return true;
+}
 
 function findUniqueLineAnchors(
   leftLines: string[],
@@ -90,6 +202,7 @@ function diffLineRange(
   rightStart: number,
   rightEnd: number,
   ops: RawOp[],
+  budget: DiffBudget,
   depth = 0,
 ): void {
   let l0 = leftStart;
@@ -123,8 +236,26 @@ function diffLineRange(
       ops.push({ type: "delete", leftLine: i + 1, text: leftLines[i] });
     }
   } else if (m > 0 && n > 0) {
-    if (m * n <= MAX_DP_CELLS) {
-      // Exact LCS DP table (flat Int32Array for speed and tiny memory footprint)
+    // 1. Patience unique-line anchors break large slices into semantic sub-ranges first
+    const anchors =
+      depth < 8 && m * n > 200_000
+        ? findUniqueLineAnchors(leftLines, l0, midL1, rightLines, r0, midR1)
+        : [];
+    if (anchors.length > 0) {
+      let curL = l0;
+      let curR = r0;
+      for (const [al, ar] of anchors) {
+        diffLineRange(leftLines, curL, al, rightLines, curR, ar, ops, budget, depth + 1);
+        ops.push({ type: "equal", leftLine: al + 1, rightLine: ar + 1, text: leftLines[al] });
+        curL = al + 1;
+        curR = ar + 1;
+      }
+      diffLineRange(leftLines, curL, midL1, rightLines, curR, midR1, ops, budget, depth + 1);
+    } else if (tryMyersDiffRange(leftLines, l0, m, rightLines, r0, n, ops, budget)) {
+      // Solved cleanly via Myers O((M+N)D)
+    } else if (m * n <= MAX_DP_CELLS && budget.remaining >= m * n) {
+      budget.remaining -= m * n;
+      // Exact LCS DP fallback when Myers D exceeded cap on small/medium slices
       const cols = n + 1;
       const dp = new Int32Array((m + 1) * cols);
       for (let i = m - 1; i >= 0; i -= 1) {
@@ -170,41 +301,26 @@ function diffLineRange(
         j += 1;
       }
     } else {
-      // Patience-style unique-line anchors break large diffs into small exact-DP slices
-      const anchors =
-        depth < 8 ? findUniqueLineAnchors(leftLines, l0, midL1, rightLines, r0, midR1) : [];
-      if (anchors.length > 0) {
-        let curL = l0;
-        let curR = r0;
-        for (const [al, ar] of anchors) {
-          diffLineRange(leftLines, curL, al, rightLines, curR, ar, ops, depth + 1);
-          ops.push({ type: "equal", leftLine: al + 1, rightLine: ar + 1, text: leftLines[al] });
-          curL = al + 1;
-          curR = ar + 1;
-        }
-        diffLineRange(leftLines, curL, midL1, rightLines, curR, midR1, ops, depth + 1);
-      } else {
-        // Fallback for non-unique large files: preserve equal aligned lines instead of marking all modified
-        const common = Math.min(m, n);
-        for (let k = 0; k < common; k += 1) {
-          if (leftLines[l0 + k] === rightLines[r0 + k]) {
-            ops.push({
-              type: "equal",
-              leftLine: l0 + k + 1,
-              rightLine: r0 + k + 1,
-              text: leftLines[l0 + k],
-            });
-          } else {
-            ops.push({ type: "delete", leftLine: l0 + k + 1, text: leftLines[l0 + k] });
-            ops.push({ type: "insert", rightLine: r0 + k + 1, text: rightLines[r0 + k] });
-          }
-        }
-        for (let k = common; k < m; k += 1) {
+      // Global work budget exhausted on completely unrelated massive files: index-aligned fallback
+      const common = Math.min(m, n);
+      for (let k = 0; k < common; k += 1) {
+        if (leftLines[l0 + k] === rightLines[r0 + k]) {
+          ops.push({
+            type: "equal",
+            leftLine: l0 + k + 1,
+            rightLine: r0 + k + 1,
+            text: leftLines[l0 + k],
+          });
+        } else {
           ops.push({ type: "delete", leftLine: l0 + k + 1, text: leftLines[l0 + k] });
-        }
-        for (let k = common; k < n; k += 1) {
           ops.push({ type: "insert", rightLine: r0 + k + 1, text: rightLines[r0 + k] });
         }
+      }
+      for (let k = common; k < m; k += 1) {
+        ops.push({ type: "delete", leftLine: l0 + k + 1, text: leftLines[l0 + k] });
+      }
+      for (let k = common; k < n; k += 1) {
+        ops.push({ type: "insert", rightLine: r0 + k + 1, text: rightLines[r0 + k] });
       }
     }
   }
@@ -218,7 +334,8 @@ function diffLineRange(
 
 function computeRawLineOps(leftLines: string[], rightLines: string[]): RawOp[] {
   const ops: RawOp[] = [];
-  diffLineRange(leftLines, 0, leftLines.length, rightLines, 0, rightLines.length, ops, 0);
+  const budget: DiffBudget = { remaining: MAX_TOTAL_WORK_BUDGET };
+  diffLineRange(leftLines, 0, leftLines.length, rightLines, 0, rightLines.length, ops, budget, 0);
   return ops;
 }
 

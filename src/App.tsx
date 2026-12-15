@@ -73,7 +73,7 @@ import {
   serializeCsv,
 } from "./lib/csv";
 import { formatPanguSpacing } from "./lib/pangu";
-import { slugifyHeading } from "./lib/markdownCore";
+import { slugifyHeading, slugifyPlainText } from "./lib/markdownCore";
 import {
   compileSearchRegex,
   findAllMatchesInText,
@@ -1931,7 +1931,15 @@ export function App() {
       const currentRoot = rootRef.current;
       const target = tabsRef.current.find((tab) => samePath(tab.node.path, path));
       if (!currentRoot || !target) return true;
-      if (silent && target.externalChange) return false;
+      if (
+        silent &&
+        (target.externalChange ||
+          target.missingOnDisk ||
+          target.diskDivergedFromClean ||
+          target.dismissedExternalChange)
+      ) {
+        return false;
+      }
       const targetEncoding = target.encoding ?? "utf-8";
       const wasMissingOnDisk = Boolean(
         target.missingOnDisk || target.externalChange?.kind === "deleted",
@@ -1940,7 +1948,7 @@ export function App() {
 
       const runSave = async (): Promise<boolean> => {
         const snapshot = target.content;
-        savingPathsRef.current.add(target.node.path);
+        savingPathsRef.current.add(pathKey);
         recentSelfSavesRef.current.set(pathKey, Date.now());
         window.clearTimeout(saveStateTimerRef.current);
         setSaveState("saving");
@@ -2004,7 +2012,7 @@ export function App() {
           }
           return false;
         } finally {
-          savingPathsRef.current.delete(target.node.path);
+          savingPathsRef.current.delete(pathKey);
         }
       };
 
@@ -2056,7 +2064,13 @@ export function App() {
   // Optional debounced Auto-Save for active dirty tab
   useEffect(() => {
     if (!prefs.textTypes.autoSave || !root || !activeTab) return;
-    if (!isTabDirty(activeTab) || activeTab.externalChange) {
+    if (
+      !isTabDirty(activeTab) ||
+      activeTab.externalChange ||
+      activeTab.missingOnDisk ||
+      activeTab.diskDivergedFromClean ||
+      activeTab.dismissedExternalChange
+    ) {
       return;
     }
     const targetPath = activeTab.node.path;
@@ -2413,7 +2427,7 @@ export function App() {
         }
       }
 
-      if (root && prefs.shortcuts.find && key === prefs.shortcuts.find) {
+      if (!event.defaultPrevented && root && prefs.shortcuts.find && key === prefs.shortcuts.find) {
         event.preventDefault();
         dismissAllFloatingMenus();
         setQuickOpenVisible(false);
@@ -2482,6 +2496,13 @@ export function App() {
           !isComparingActive
         ) {
           updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
+        } else if (
+          current.extension === "csv" &&
+          (activeTab?.csvViewMode ?? "table") === "table" &&
+          !isComparingActive
+        ) {
+          flushActiveCsvEdit();
+          updateActiveTab((tab) => ({ ...tab, csvViewMode: "text" }));
         }
         dismissAllFloatingMenus();
         setQuickOpenVisible(false);
@@ -2660,7 +2681,19 @@ export function App() {
       nextDelimiterOverride: string | undefined = csvDelimiterOverride,
     ) => {
       const effectiveDelimiter = serializeDelimiter ?? csvDelimiterOverride ?? table.delimiter;
-      const serialized = serializeCsv(table, rows, header, effectiveDelimiter);
+      const currentTabContent =
+        tabsRef.current.find((tab) => samePath(tab.node.path, activeTabPathRef.current))?.content ??
+        "";
+      const preserveEol: "\r\n" | "\n" = currentTabContent.includes("\r\n")
+        ? "\r\n"
+        : currentTabContent.includes("\n")
+          ? "\n"
+          : "\r\n";
+      const preserveTrailingNewline = currentTabContent.endsWith("\n");
+      const serialized = serializeCsv(table, rows, header, effectiveDelimiter, {
+        newline: preserveEol,
+        trailingNewline: preserveTrailingNewline,
+      });
       registerOptimisticCsvTable(
         serialized,
         {
@@ -2802,8 +2835,9 @@ export function App() {
           .filter((tab) => isSameOrDescendantPath(oldPath, tab.node.path, isDir))
           .map((tab) => tab.node.path);
         for (const p of affectedPaths) {
-          savingPathsRef.current.add(p);
-          recentSelfSavesRef.current.set(normalizePathKey(p), Date.now());
+          const pKey = normalizePathKey(p);
+          savingPathsRef.current.add(pKey);
+          recentSelfSavesRef.current.set(pKey, Date.now());
         }
         let nextPath: string;
         try {
@@ -2816,7 +2850,7 @@ export function App() {
           }
         } finally {
           for (const p of affectedPaths) {
-            savingPathsRef.current.delete(p);
+            savingPathsRef.current.delete(normalizePathKey(p));
           }
         }
         const rewriteNode = (node: FileNode): FileNode => {
@@ -2898,6 +2932,13 @@ export function App() {
               : item,
           ),
         );
+        prefs.updateRecentFilePaths((paths) =>
+          paths.map((item) =>
+            isSameOrDescendantPath(oldPath, item, isDir)
+              ? rewriteMovedPath(item, oldPath, nextPath, isDir)
+              : item,
+          ),
+        );
         setEntryModal(undefined);
         await rescan();
       }
@@ -2952,6 +2993,9 @@ export function App() {
         setFileHistoryIndex(nextIndex);
       }
       prefs.updateFavoritePaths((paths) =>
+        paths.filter((item) => !isSameOrDescendantPath(targetPath, item, isDir)),
+      );
+      prefs.updateRecentFilePaths((paths) =>
         paths.filter((item) => !isSameOrDescendantPath(targetPath, item, isDir)),
       );
       setDeleteTarget(undefined);
@@ -3087,13 +3131,13 @@ export function App() {
               void recordLocalSnapshot(filePath, sourceText, "save");
             }
             const saveRoot = isPathInsideWorkspace(root, filePath) ? root : parentDir(filePath);
-            savingPathsRef.current.add(filePath);
+            savingPathsRef.current.add(pathKey);
             recentSelfSavesRef.current.set(pathKey, Date.now());
             try {
               await writeWorkspaceTextFile(saveRoot, filePath, replaced.content, targetEncoding);
               recentSelfSavesRef.current.set(pathKey, Date.now());
             } finally {
-              savingPathsRef.current.delete(filePath);
+              savingPathsRef.current.delete(pathKey);
             }
             if (openTab) {
               updateTabByPath(openTab.node.path, (tab) => ({
@@ -3582,6 +3626,11 @@ export function App() {
       updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
       return;
     }
+    if (current.extension === "csv" && csvViewMode === "table") {
+      flushActiveCsvEdit();
+      updateActiveTab((tab) => ({ ...tab, csvViewMode: "text" }));
+      return;
+    }
     if (fileFindResult.matches.length === 0) return;
     const idx = Math.max(0, Math.min(findActiveIndex, fileFindResult.matches.length - 1));
     const target = fileFindResult.matches[idx];
@@ -3634,6 +3683,7 @@ export function App() {
   }, [
     activeTab?.textViewMode,
     content,
+    csvViewMode,
     current,
     fileFindResult.error,
     fileFindResult.matches,
@@ -3644,6 +3694,7 @@ export function App() {
     findRegex,
     findSelectionRange,
     findWholeWord,
+    flushActiveCsvEdit,
     isComparingActive,
     isMarkdownPreviewOnly,
     jsonViewMode,
@@ -3668,6 +3719,11 @@ export function App() {
       updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
       return;
     }
+    if (current.extension === "csv" && csvViewMode === "table") {
+      flushActiveCsvEdit();
+      updateActiveTab((tab) => ({ ...tab, csvViewMode: "text" }));
+      return;
+    }
     const opts = { caseSensitive: findCaseSensitive, regex: findRegex, wholeWord: findWholeWord };
     const result =
       findInSelection && findSelectionRange
@@ -3690,6 +3746,7 @@ export function App() {
   }, [
     activeTab?.textViewMode,
     content,
+    csvViewMode,
     current,
     fileFindResult.error,
     findCaseSensitive,
@@ -3698,6 +3755,7 @@ export function App() {
     findRegex,
     findSelectionRange,
     findWholeWord,
+    flushActiveCsvEdit,
     isComparingActive,
     isMarkdownPreviewOnly,
     jsonViewMode,
@@ -3966,7 +4024,7 @@ export function App() {
         const target = headings.find(
           (el) =>
             el.id === targetSlug ||
-            slugifyHeading(el.textContent ?? "") === targetSlug ||
+            slugifyPlainText(el.textContent ?? "") === targetSlug ||
             (el.textContent ?? "").trim().toLowerCase() === lowerQuery,
         );
         target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
@@ -4163,7 +4221,7 @@ export function App() {
 
   const handlePasteMarkdownImage = useCallback(
     async ({ base64Data, ext }: { base64Data: string; ext: string }): Promise<string | null> => {
-      if (!root || !current || current.extension !== "md") return null;
+      if (!current || current.extension !== "md") return null;
       if (isVirtualSandboxPath(root) || isVirtualSandboxPath(current.path)) {
         showToolFeedback(
           t("示例沙盒仅在内存中运行，本地硬盘没有对应文件"),
@@ -4178,7 +4236,8 @@ export function App() {
       const suffix = Math.random().toString(16).slice(2, 6);
       const fileName = `image-${stamp}-${suffix}.${ext}`;
       const docDir = parentDir(current.path);
-      const targetRoot = isPathInsideWorkspace(root, current.path) ? root : docDir;
+      const targetRoot = root && isPathInsideWorkspace(root, current.path) ? root : docDir;
+      if (!targetRoot) return null;
       const separator = targetRoot.includes("\\") ? "\\" : "/";
       const imgSubdir = sanitizeImageSubdir(prefs.textTypes.markdownImageDir);
       const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}${imgSubdir.replace(/\//g, separator)}`;
@@ -4262,13 +4321,13 @@ export function App() {
         const snapshotContent = previousContent ?? nextContent;
         void recordLocalSnapshot(path, snapshotContent, "save");
       }
-      savingPathsRef.current.add(path);
+      savingPathsRef.current.add(key);
       recentSelfSavesRef.current.set(key, Date.now());
       try {
         await writeWorkspaceTextFile(saveRoot, path, nextContent, targetEncoding);
         recentSelfSavesRef.current.set(key, Date.now());
       } finally {
-        savingPathsRef.current.delete(path);
+        savingPathsRef.current.delete(key);
       }
       updateTabByPath(path, (tab) => ({
         ...tab,
@@ -4804,6 +4863,9 @@ export function App() {
                           activeTab?.textViewMode === "analyze"
                         ) {
                           updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
+                        } else if (current.extension === "csv" && csvViewMode === "table") {
+                          flushActiveCsvEdit();
+                          updateActiveTab((tab) => ({ ...tab, csvViewMode: "text" }));
                         }
                       }
                     }}
@@ -5127,10 +5189,15 @@ export function App() {
                         const src = updatedSheets.find((s) => s.name === sourceName);
                         if (!src) return;
                         const used = new Set(updatedSheets.map((s) => s.name.toLowerCase()));
+                        const srcChars = Array.from(sourceName);
                         let n = 2;
-                        let dupName = `${sourceName.slice(0, 26)}_copy`;
+                        let dupName =
+                          sanitizeWorksheetTitle(`${srcChars.slice(0, 26).join("")}_copy`) ||
+                          "Sheet_copy";
                         while (used.has(dupName.toLowerCase())) {
-                          dupName = `${sourceName.slice(0, 24)}_${n}`;
+                          dupName =
+                            sanitizeWorksheetTitle(`${srcChars.slice(0, 24).join("")}_${n}`) ||
+                            `Sheet_${n}`;
                           n += 1;
                         }
                         updateActiveTab((tab) => {
@@ -5317,6 +5384,7 @@ export function App() {
                               ",")
                           : undefined
                       }
+                      csvHasHeader={current.extension === "csv" ? csvHasHeader : true}
                       fastMode={activeLargeFileGuard.fastModeActive}
                       defaultWordWrap={prefs.textTypes.editorWordWrap !== false}
                       defaultShowWhitespace={Boolean(prefs.textTypes.editorShowWhitespace)}
@@ -5775,6 +5843,17 @@ export function App() {
               if (projectSearchQuery.trim()) setFindQuery(projectSearchQuery);
               setFindCaseSensitive(projectCaseSensitive);
               setFindRegex(projectRegex);
+              setFindWholeWord(false);
+              findSelectionExpectedContentRef.current = null;
+              setFindInSelection(false);
+              setFindSelectionRange(null);
+              if (
+                current?.extension === "text" &&
+                activeTab?.textViewMode === "analyze" &&
+                !isComparingActive
+              ) {
+                updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
+              }
               setProjectSearchOpen(false);
               setFindBarReplaceOpen(false);
               setFindBarOpen(true);

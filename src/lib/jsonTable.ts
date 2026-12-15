@@ -33,6 +33,7 @@ export interface JsonTableColumn {
   inferredType: ColumnInferredType;
   isKeyCol?: boolean;
   isEsMeta?: boolean;
+  hasBigInt?: boolean;
 }
 
 export interface JsonTableRow {
@@ -331,10 +332,12 @@ export function buildJsonTableModel(
       })),
       ...colOrder.map((rawKey) => {
         const field = encodeUserGridField(rawKey, true);
+        const colValues = rows.map((r) => readOwnProp(r, field));
         return {
           field,
           label: rawKey,
-          inferredType: inferColumnType(rows.map((r) => readOwnProp(r, field))),
+          inferredType: inferColumnType(colValues),
+          hasBigInt: colValues.some((v) => isRawBigIntSentinel(v)),
         };
       }),
     ];
@@ -366,10 +369,12 @@ export function buildJsonTableModel(
 
     const columns: JsonTableColumn[] = colOrder.map((rawKey) => {
       const field = encodeUserGridField(rawKey);
+      const colValues = rows.map((r) => readOwnProp(r, field));
       return {
         field,
         label: rawKey,
-        inferredType: inferColumnType(rows.map((r) => readOwnProp(r, field))),
+        inferredType: inferColumnType(colValues),
+        hasBigInt: colValues.some((v) => isRawBigIntSentinel(v)),
       };
     });
 
@@ -403,10 +408,12 @@ export function buildJsonTableModel(
       { field: "__key", label: "__key", inferredType: "string", isKeyCol: true },
       ...colOrder.map((rawKey) => {
         const field = encodeUserGridField(rawKey);
+        const colValues = rows.map((r) => readOwnProp(r, field));
         return {
           field,
           label: rawKey,
-          inferredType: inferColumnType(rows.map((r) => readOwnProp(r, field))),
+          inferredType: inferColumnType(colValues),
+          hasBigInt: colValues.some((v) => isRawBigIntSentinel(v)),
         };
       }),
     ];
@@ -421,6 +428,7 @@ export function coerceEditedTableValue(
   rawInput: unknown,
   originalValue: unknown,
   inferredType: ColumnInferredType,
+  preserveBigInt = false,
 ): { ok: true; value: unknown } | { ok: false; error: "number" } {
   if (typeof rawInput !== "string") {
     return { ok: true, value: rawInput };
@@ -447,7 +455,7 @@ export function coerceEditedTableValue(
       return {
         ok: true,
         value:
-          isRawBigIntSentinel(originalValue) && isUnsafeJsonIntToken(trimmed)
+          (preserveBigInt || isRawBigIntSentinel(originalValue)) && isUnsafeJsonIntToken(trimmed)
             ? wrapRawBigIntSentinel(trimmed)
             : trimmed,
       };

@@ -12,6 +12,7 @@ import {
   deepestListIndentAtOrBelow,
   findFrontmatterEndLine,
   getActiveBqIndentedCodeState,
+  isCommonMarkHtmlBlockInterrupt,
   isLineIndexInsideFence,
   matchListMarkerAt,
   parseYamlFlowArray,
@@ -52,9 +53,10 @@ export function extractFrontmatter(markdown: string): ParsedFrontmatter | null {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Multi-line YAML list item ("- item" or "  - item")
+    // Multi-line YAML list item ("- item" or "  - item") — only when the active key accepts a list
+    // (never convert an indented `- bullet` inside a `|`/`>` block scalar into a tag array).
     const listItemMatch = /^\s*-\s+(.+)$/.exec(rawLine);
-    if (listItemMatch && activeEntry && (activeAcceptsList || /^[ \t]+/.test(rawLine))) {
+    if (listItemMatch && activeEntry && activeAcceptsList) {
       const itemVal = unquoteYamlScalar(listItemMatch[1]);
       if (Array.isArray(activeEntry.value)) {
         activeEntry.value.push(itemVal);
@@ -638,7 +640,7 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
       nextRawLine: string,
       contOuterIndent: number,
       contQuoteDepth: number,
-      nextThreshold: number,
+      _nextThreshold: number,
     ): boolean => {
       let nextLine = nextRawLine;
       let nextStartCol = 0;
@@ -651,15 +653,17 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
           nextStartCol = contOuterIndent;
         }
         const nextQ = stripBlockquotePrefixes(nextLine, contQuoteDepth, nextStartCol);
-        if (nextQ.depth < contQuoteDepth) {
-          return false;
+        // Allow CommonMark blockquote lazy continuation (depth < contQuoteDepth) when the line
+        // is plain text that does not start a new block container or interrupt the paragraph.
+        if (nextQ.depth > 0) {
+          nextLine = nextQ.rest;
         }
-        nextLine = nextQ.rest;
       }
       const nextTrim = nextLine.trim();
       return (
         nextTrim.length > 0 &&
-        countLeadingIndentColumns(nextLine) < nextThreshold &&
+        !isCommonMarkHtmlBlockInterrupt(nextLine) &&
+        !/^ {0,3}\[\^[^\]\s]+\]:/.test(nextLine) &&
         !/^\s*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/.test(nextLine) &&
         !/^\s*(?:>|\$\$|#{1,6}(?:\s|$)|`{3,}|~{3,}|<!--|(?:\*\s*){3,}$|(?:-\s*){3,}$|(?:_\s*){3,}$)/.test(
           nextLine,

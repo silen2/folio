@@ -414,13 +414,28 @@ export function JsonTableView({
 
   if (!parsed.ok || !activeSource || !model) {
     return (
-      <div className="editor-empty">
+      <div
+        className="editor-empty"
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          const mod = event.ctrlKey || event.metaKey;
+          if (mod && !event.shiftKey && event.key.toLowerCase() === "z" && undoStack.length > 0) {
+            event.preventDefault();
+            handleUndo();
+          }
+        }}
+      >
         <div className="editor-empty-icon">
           <AlertCircle size={24} strokeWidth={1.7} />
         </div>
         <h2>{t("JSON 无法解析为表格结构")}</h2>
         <p>{!parsed.ok ? parsed.error : ""}</p>
         <div className="editor-empty-actions">
+          {undoStack.length > 0 && (
+            <button type="button" className="btn btn-sm" onClick={handleUndo}>
+              {t("撤销")}
+            </button>
+          )}
           <button type="button" className="btn btn-primary btn-sm" onClick={onSwitchToCode}>
             {t("返回源码修复")}
           </button>
@@ -474,7 +489,12 @@ export function JsonTableView({
       event.data.__rowKey,
       field,
     );
-    const coerced = coerceEditedTableValue(event.newValue, rawOriginal, col.inferredType);
+    const coerced = coerceEditedTableValue(
+      event.newValue,
+      rawOriginal,
+      col.inferredType,
+      Boolean(col.hasBigInt),
+    );
     if (!coerced.ok) {
       onNotify(t("此字段为数字类型，请输入有效数字"));
       rollbackCell(event.node, field, rawOriginal);

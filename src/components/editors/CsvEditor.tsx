@@ -2145,6 +2145,7 @@ export function CsvEditor({
           getRowId={(params) => params.data.__rowId}
           rowSelection={{ mode: "multiRow" }}
           stopEditingWhenCellsLoseFocus={true}
+          suppressMovableColumns={true}
           defaultColDef={{ editable: true, sortable: true, resizable: true }}
           enableBrowserTooltips={true}
           onSelectionChanged={() => {

@@ -293,7 +293,7 @@ function isBlockInterruptingLine(line: string, stripCols = 0): boolean {
     }
     probe = line.slice(idx);
   }
-  if (/^\s{0,3}(?:`{3,}|~{3,})/.test(probe)) return true;
+  if (/^\s{0,3}(?:`{3,}[^`]*$|~{3,})/.test(probe)) return true;
   if (/^ {0,3}<!--/.test(probe)) return true;
   if (isCommonMarkHtmlBlockInterrupt(probe)) return true;
   if (isDisplayMathLine(probe)) return true;
@@ -373,10 +373,10 @@ function findAllTableBlocks(
       let endLine = i + 1;
       while (
         endLine + 1 < spans.length &&
+        spans[endLine + 1].text.trim().length > 0 &&
         countLeadingIndentColumns(spans[endLine + 1].text) >= activeListIndent &&
         countLeadingIndentColumns(spans[endLine + 1].text) < tableIndentLimit &&
-        !isBlockInterruptingLine(spans[endLine + 1].text, stripCols) &&
-        isLikelyTableRow(spans[endLine + 1].text)
+        !isBlockInterruptingLine(spans[endLine + 1].text, stripCols)
       ) {
         endLine += 1;
       }

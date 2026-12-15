@@ -60,4 +60,4 @@ Many first-time users treat Folio as a simple Markdown viewer, yet these 10 dail
 7. **Run live JSONPath queries in JSON Tree View**: Type `$.items[*].name` in the top filter bar to extract nodes live, and export JSON object arrays straight to CSV in one click.
 8. **Built-in CSV Column Statistics bar**: Click any column or apply filters to see real-time filtered row count, non-empty count, unique count, plus numeric Sum, Avg, Min, and Max at the bottom.
 9. **Closed a tab by mistake? Hit <kbd>Ctrl+Shift+T</kbd>**: Also use <kbd>Ctrl+1</kbd>–<kbd>Ctrl+9</kbd> to jump straight to tabs and middle-click any tab to close it.
-10. **Press <kbd>Ctrl+/</kbd> anytime for the shortcut cheat sheet**: Or explore all 32 shortcuts in the [Interactive Shortcuts](/en/reference/shortcuts) reference.
+10. **Press <kbd>Ctrl+/</kbd> anytime for the shortcut cheat sheet**: Or explore all 43 shortcuts in the [Interactive Shortcuts](/en/reference/shortcuts) reference.

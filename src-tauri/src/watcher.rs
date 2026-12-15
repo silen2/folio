@@ -29,6 +29,7 @@ pub struct WorkspaceChangeEvent {
 
 enum WatchSignal {
     Paths(Vec<PathBuf>),
+    Rescan,
     Stop,
 }
 
@@ -296,6 +297,29 @@ where
 
             match signal {
                 Some(WatchSignal::Stop) => break,
+                Some(WatchSignal::Rescan) => {
+                    let now = Instant::now();
+                    if burst_started.is_none() {
+                        burst_started = Some(now);
+                    }
+                    last_relevant = Some(now);
+                    overflowed = true;
+                    pending.clear();
+                    if let Some(started) = burst_started {
+                        let burst_expired = started.elapsed() >= max_burst_delay;
+                        let debounce_expired =
+                            last_relevant.is_some_and(|last| last.elapsed() >= debounce_delay);
+                        if burst_expired || debounce_expired {
+                            flush(
+                                &mut pending,
+                                &mut overflowed,
+                                &mut burst_started,
+                                &mut last_relevant,
+                                &mut on_emit,
+                            );
+                        }
+                    }
+                }
                 Some(WatchSignal::Paths(paths)) => {
                     let filtered = filter_watch_paths_rebased(&root, Path::new(&root_label), &paths);
                     if !filtered.is_empty() {
@@ -408,15 +432,22 @@ pub fn watch_workspace(
     let tx_for_cb = signal_tx.clone();
     let stop_for_cb = stop_flag.clone();
     let mut watcher =
-        notify::recommended_watcher(move |result: notify::Result<Event>| match result {
-            Ok(event)
-                if !stop_for_cb.load(Ordering::SeqCst)
-                    && is_relevant_event_kind(&event.kind)
-                    && !event.paths.is_empty() =>
-            {
-                let _ = tx_for_cb.send(WatchSignal::Paths(event.paths));
+        notify::recommended_watcher(move |result: notify::Result<Event>| {
+            if stop_for_cb.load(Ordering::SeqCst) {
+                return;
             }
-            _ => {}
+            match result {
+                Ok(event) if event.need_rescan() => {
+                    let _ = tx_for_cb.send(WatchSignal::Rescan);
+                }
+                Ok(event) if is_relevant_event_kind(&event.kind) && !event.paths.is_empty() => {
+                    let _ = tx_for_cb.send(WatchSignal::Paths(event.paths));
+                }
+                Err(_) => {
+                    let _ = tx_for_cb.send(WatchSignal::Rescan);
+                }
+                _ => {}
+            }
         })
         .map_err(|error| error.to_string())?;
 
@@ -425,13 +456,14 @@ pub fn watch_workspace(
         .map_err(|error| error.to_string())?;
 
     let emit_window = window.clone();
+    let emit_label = label.clone();
     let worker = spawn_debounce_worker(
         canonical.clone(),
         root.clone(),
         stop_flag.clone(),
         signal_rx,
         move |payload| {
-            let _ = emit_window.emit("workspace-changed", payload);
+            let _ = emit_window.emit_to(&emit_label, "workspace-changed", payload);
         },
     );
 
@@ -813,5 +845,40 @@ mod tests {
 
         let _ = tx2.send(WatchSignal::Stop);
         worker2.join().expect("join worker2");
+    }
+
+    #[test]
+    fn round18_rescan_signal_flushes_empty_paths_for_full_workspace_refresh() {
+        let root = env::temp_dir().join("folio-watcher-rescan-test");
+        let (tx, rx) = mpsc::channel::<WatchSignal>();
+        let (emit_tx, emit_rx) = mpsc::channel::<WorkspaceChangeEvent>();
+        let worker = spawn_debounce_worker_with_delays(
+            root.clone(),
+            "D:\\workspace".into(),
+            Arc::new(AtomicBool::new(false)),
+            rx,
+            Duration::from_millis(30),
+            Duration::from_millis(100),
+            move |ev| {
+                let _ = emit_tx.send(ev);
+            },
+        );
+
+        tx.send(WatchSignal::Paths(vec![root.join("a.md")]))
+            .expect("send path");
+        tx.send(WatchSignal::Rescan).expect("send rescan");
+
+        let emitted = emit_rx
+            .recv_timeout(Duration::from_millis(300))
+            .expect("rescan signal must trigger workspace-changed emission");
+        assert_eq!(emitted.root, "D:\\workspace");
+        assert!(
+            emitted.paths.is_empty(),
+            "rescan signal should clear pending paths to trigger full refresh, got {:?}",
+            emitted.paths
+        );
+
+        let _ = tx.send(WatchSignal::Stop);
+        worker.join().expect("join worker");
     }
 }

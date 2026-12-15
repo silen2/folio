@@ -42,6 +42,28 @@ function escapeXml(value: string): string {
     .replace(/'/g, "&apos;");
 }
 
+/**
+ * ECMA-376 Part 1 §22.9.2.19 (ST_Xstring): decode `_xHHHH_` escapes in a single pass
+ * so `_x005F_x000D_` -> `_x000D_` and Windows Excel multiline `_x000D_\n` -> `\r\n`.
+ */
+function decodeOoxmlXstring(value: string): string {
+  if (!value.includes("_x")) return value;
+  return value.replace(/_x([0-9a-fA-F]{4})_/g, (_full, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    if (code === 0) return "";
+    return String.fromCharCode(code);
+  });
+}
+
+/**
+ * ECMA-376 Part 1 §22.9.2.19 (ST_Xstring): escape literal `_xHHHH_` sequences so Excel
+ * never misinterprets user text like `_x000D_` as a control character upon open.
+ */
+function encodeOoxmlXstring(value: string): string {
+  if (!value.includes("_x")) return value;
+  return value.replace(/_x([0-9a-fA-F]{4})_/g, "_x005F_x$1_");
+}
+
 function unescapeXml(value: string): string {
   return value.replace(
     /&(?:#x([0-9a-fA-F]+)|#(\d+)|(apos|quot|gt|lt|amp));/g,
@@ -125,7 +147,7 @@ function extractTextRunsXml(fragment: string): string {
   let tMatch: RegExpExecArray | null;
   while ((tMatch = tPattern.exec(withoutPhonetic)) !== null) {
     if (tMatch[1] !== undefined) {
-      combined += unescapeXml(tMatch[1]);
+      combined += decodeOoxmlXstring(unescapeXml(tMatch[1]));
     }
   }
   return combined;
@@ -432,7 +454,7 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalRul
   const styleMap = new Map<number, ExcelTemporalRule>();
   if (!stylesXml) return styleMap;
 
-  const customFormats = new Map<number, ExcelTemporalRule>();
+  const customFormats = new Map<number, ExcelTemporalRule | null>();
   const numFmtPattern = new RegExp(`<${XML_NS}numFmt\\b(${XML_ATTRS})\\/?>`, "g");
   let m: RegExpExecArray | null;
   while ((m = numFmtPattern.exec(stylesXml)) !== null) {
@@ -440,8 +462,7 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalRul
     const code = parseXmlAttr(m[1], "formatCode") ?? "";
     const id = idStr ? Number.parseInt(idStr, 10) : NaN;
     if (Number.isFinite(id)) {
-      const rule = parseExcelTemporalRule(code);
-      if (rule) customFormats.set(id, rule);
+      customFormats.set(id, parseExcelTemporalRule(code));
     }
   }
 
@@ -453,27 +474,27 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalRul
   let idx = 0;
   while ((m = xfPattern.exec(cellXfsMatch[1])) !== null) {
     const numFmtId = Number.parseInt(parseXmlAttr(m[1], "numFmtId") ?? "0", 10);
-    let rule: ExcelTemporalRule | undefined = customFormats.get(numFmtId);
-    if (!rule) {
-      if (
-        (numFmtId >= 14 && numFmtId <= 17) ||
-        numFmtId === 22 ||
-        (numFmtId >= 27 && numFmtId <= 31) ||
-        (numFmtId >= 34 && numFmtId <= 36) ||
-        (numFmtId >= 50 && numFmtId <= 58)
-      ) {
-        rule = { kind: "date" };
-      } else if (
-        (numFmtId >= 18 && numFmtId <= 21) ||
-        numFmtId === 32 ||
-        numFmtId === 33 ||
-        numFmtId === 45 ||
-        numFmtId === 47
-      ) {
-        rule = { kind: "time" };
-      } else if (numFmtId === 46) {
-        rule = { kind: "duration" };
-      }
+    let rule: ExcelTemporalRule | undefined;
+    if (customFormats.has(numFmtId)) {
+      rule = customFormats.get(numFmtId) ?? undefined;
+    } else if (
+      (numFmtId >= 14 && numFmtId <= 17) ||
+      numFmtId === 22 ||
+      (numFmtId >= 27 && numFmtId <= 31) ||
+      (numFmtId >= 34 && numFmtId <= 36) ||
+      (numFmtId >= 50 && numFmtId <= 58)
+    ) {
+      rule = { kind: "date" };
+    } else if (
+      (numFmtId >= 18 && numFmtId <= 21) ||
+      numFmtId === 32 ||
+      numFmtId === 33 ||
+      numFmtId === 45 ||
+      numFmtId === 47
+    ) {
+      rule = { kind: "time" };
+    } else if (numFmtId === 46) {
+      rule = { kind: "duration" };
     }
     if (rule) {
       styleMap.set(idx, rule);
@@ -614,8 +635,11 @@ function parseWorksheetMatrix(
           const sIdx = Number.parseInt(rawV, 10);
           val = Number.isFinite(sIdx) ? (sharedStrings[sIdx] ?? "") : "";
         } else if (cellType === "b") {
-          val = rawV === "" ? "" : rawV === "1" ? "TRUE" : "FALSE";
-        } else if (cellType === "str" || cellType === "e") {
+          const lower = rawV.trim().toLowerCase();
+          val = lower === "" ? "" : lower === "1" || lower === "true" ? "TRUE" : "FALSE";
+        } else if (cellType === "str") {
+          val = decodeOoxmlXstring(rawV);
+        } else if (cellType === "e") {
           val = rawV;
         } else if (rawV !== "" && temporalStyleMap.has(styleIdx)) {
           const num = Number(rawV);
@@ -799,7 +823,7 @@ function buildWorksheetXml(
         .map((cellVal, colIdx) => {
           const ref = `${colIndexToLetter(colIdx)}${rowNum}`;
           if (isHeader) {
-            return `<c r="${ref}" t="inlineStr" s="1"><is><t xml:space="preserve">${escapeXml(cellVal)}</t></is></c>`;
+            return `<c r="${ref}" t="inlineStr" s="1"><is><t xml:space="preserve">${escapeXml(encodeOoxmlXstring(cellVal))}</t></is></c>`;
           }
           if (cellVal === "") return "";
           if (isSafeExcelNumeric(cellVal)) {
@@ -813,7 +837,7 @@ function buildWorksheetXml(
             /^-?0\d+$/.test(trimmedCell)
               ? ' s="2"'
               : "";
-          return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escapeXml(cellVal)}</t></is></c>`;
+          return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escapeXml(encodeOoxmlXstring(cellVal))}</t></is></c>`;
         })
         .filter(Boolean)
         .join("");

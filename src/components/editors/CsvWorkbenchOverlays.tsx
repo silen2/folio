@@ -20,6 +20,7 @@ import {
 import type { CsvGridRow, CsvTable, FileEncoding } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { sanitizeWorksheetTitle, serializeCsv } from "../../lib/csv";
+import { stripGodotBbcodeToPlainText } from "../../lib/bbcode";
 import { saveExportedBinaryFile, saveExportedTextFile } from "../../lib/desktop";
 import { baseName } from "../../lib/paths";
 import {
@@ -309,7 +310,7 @@ export function CsvCellEditorModal({
   const placeholders = useMemo(() => extractPlaceholders(draft), [draft]);
   const badBbcode = useMemo(() => validateGodotBbcodeTags(draft), [draft]);
   const plainCharCount = useMemo(
-    () => Array.from(draft.replace(/\[\/?[a-zA-Z_][a-zA-Z0-9_]*(?:=[^\]]*|\s+[^\]]*)?\]/g, "")).length,
+    () => Array.from(stripGodotBbcodeToPlainText(draft)).length,
     [draft],
   );
 

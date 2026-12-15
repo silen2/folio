@@ -3,6 +3,7 @@ import {
   getOwnProp,
   hasJsoncCommentOutsideString,
   incrementSmartTokenBigInt,
+  isContentDetectedJsonl,
   isKnownJsoncFilePath,
   isPlainObject,
   isRawBigIntSentinel,
@@ -59,6 +60,153 @@ function lineColumnToOffset(text: string, targetLine: number, targetCol: number)
   return Math.min(text.length, index + Math.max(0, targetCol - 1));
 }
 
+function findFirstJsonErrorOffset(text: string): number {
+  const len = text.length;
+  let i = 0;
+
+  const skipWs = () => {
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c === 32 || c === 9 || c === 10 || c === 13) i += 1;
+      else break;
+    }
+  };
+
+  const readString = (): number => {
+    const start = i;
+    i += 1; // skip opening '"'
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c === 34) {
+        i += 1;
+        return -1;
+      }
+      if (c === 92) {
+        if (i + 1 >= len) return i;
+        const next = text[i + 1];
+        if (!'"\\/bfnrtu'.includes(next)) return i;
+        if (next === "u") {
+          if (i + 5 >= len || !/^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) return i;
+          i += 6;
+        } else {
+          i += 2;
+        }
+        continue;
+      }
+      if (c < 0x20) return i;
+      i += 1;
+    }
+    return start;
+  };
+
+  const readNumber = (): number => {
+    const start = i;
+    if (text[i] === "-") i += 1;
+    if (i >= len) return start;
+    if (text[i] === "0") {
+      i += 1;
+      if (i < len && text[i] >= "0" && text[i] <= "9") return i;
+    } else if (text[i] >= "1" && text[i] <= "9") {
+      while (i < len && text[i] >= "0" && text[i] <= "9") i += 1;
+    } else {
+      return start;
+    }
+    if (i < len && text[i] === ".") {
+      i += 1;
+      if (i >= len || text[i] < "0" || text[i] > "9") return i;
+      while (i < len && text[i] >= "0" && text[i] <= "9") i += 1;
+    }
+    if (i < len && (text[i] === "e" || text[i] === "E")) {
+      i += 1;
+      if (i < len && (text[i] === "+" || text[i] === "-")) i += 1;
+      if (i >= len || text[i] < "0" || text[i] > "9") return i;
+      while (i < len && text[i] >= "0" && text[i] <= "9") i += 1;
+    }
+    return -1;
+  };
+
+  const readValue = (depth: number): number => {
+    if (depth > 512) return i;
+    skipWs();
+    if (i >= len) return len;
+    const ch = text[i];
+    if (ch === '"') return readString();
+    if (ch === "{") {
+      i += 1;
+      skipWs();
+      if (i < len && text[i] === "}") {
+        i += 1;
+        return -1;
+      }
+      while (i < len) {
+        skipWs();
+        if (i >= len || text[i] !== '"') return i;
+        const keyErr = readString();
+        if (keyErr >= 0) return keyErr;
+        skipWs();
+        if (i >= len || text[i] !== ":") return i;
+        i += 1;
+        const valErr = readValue(depth + 1);
+        if (valErr >= 0) return valErr;
+        skipWs();
+        if (i < len && text[i] === ",") {
+          i += 1;
+          continue;
+        }
+        if (i < len && text[i] === "}") {
+          i += 1;
+          return -1;
+        }
+        return i;
+      }
+      return len;
+    }
+    if (ch === "[") {
+      i += 1;
+      skipWs();
+      if (i < len && text[i] === "]") {
+        i += 1;
+        return -1;
+      }
+      while (i < len) {
+        const valErr = readValue(depth + 1);
+        if (valErr >= 0) return valErr;
+        skipWs();
+        if (i < len && text[i] === ",") {
+          i += 1;
+          continue;
+        }
+        if (i < len && text[i] === "]") {
+          i += 1;
+          return -1;
+        }
+        return i;
+      }
+      return len;
+    }
+    if (ch === "-" || (ch >= "0" && ch <= "9")) return readNumber();
+    if (text.startsWith("true", i)) {
+      i += 4;
+      return -1;
+    }
+    if (text.startsWith("false", i)) {
+      i += 5;
+      return -1;
+    }
+    if (text.startsWith("null", i)) {
+      i += 4;
+      return -1;
+    }
+    return i;
+  };
+
+  const err = readValue(0);
+  if (err >= 0) return Math.min(len, err);
+  skipWs();
+  if (i < len) return i;
+  return -1;
+}
+
 function parseErrorOffset(text: string, errorMessage: string): number {
   const posMatch = /position\s+(\d+)/i.exec(errorMessage);
   if (posMatch) {
@@ -71,6 +219,12 @@ function parseErrorOffset(text: string, errorMessage: string): number {
       Number.parseInt(lineColMatch[1], 10),
       Number.parseInt(lineColMatch[2], 10),
     );
+  }
+  // Modern V8 (Chromium 120+/Node 22+) omits position/line/col for "Unexpected token" errors;
+  // locate the exact first invalid token in O(N) instead of jumping to the end of the file.
+  const exactErr = findFirstJsonErrorOffset(text);
+  if (exactErr >= 0 && exactErr < text.length) {
+    return exactErr;
   }
   // Fallback: point at the last non-whitespace character (e.g. Unexpected end of JSON input)
   for (let i = text.length - 1; i >= 0; i -= 1) {
@@ -367,7 +521,7 @@ export function isEscapedJsonStringPayload(text: string): boolean {
 export function diagnoseJsonSyntax(text: string, filePath?: string): JsonDiagnostic | null {
   if (!text.trim()) return null;
 
-  if (filePath && isJsonlPath(filePath)) {
+  if ((filePath && isJsonlPath(filePath)) || isContentDetectedJsonl(text)) {
     const lines = text.split(/\r?\n/);
     let runningOffset = 0;
     for (let i = 0; i < lines.length; i += 1) {
@@ -396,7 +550,7 @@ export function diagnoseJsonSyntax(text: string, filePath?: string): JsonDiagnos
 
   const isExplicitJsonc = Boolean(filePath && (isJsoncPath(filePath) || isKnownJsoncFilePath(filePath)));
   const allowJsoncFallback = isExplicitJsonc || hasJsoncCommentOutsideString(text);
-  const strippedTarget = allowJsoncFallback ? stripJsoncCommentsAndTrailingCommas(text) : text;
+  const strippedTarget = allowJsoncFallback ? stripJsoncCommentsAndTrailingCommas(text, true) : text;
   const isJsonc = allowJsoncFallback;
   const parseTarget = isJsonc ? strippedTarget : text;
 

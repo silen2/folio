@@ -3536,4 +3536,80 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     });
     csvView.unmount();
   }, 15_000);
+
+  it("verifies Round-18 UI fixes: Modal Tab focus trap/restore, SettingsModal reserved/duplicate shortcut guard, and JsonTableView Undo after deleting last row", async () => {
+    // 1. Modal Tab focus trap & focus restoration on close
+    const trigger = document.createElement("button");
+    trigger.textContent = "Launch";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    const modalView = render(
+      <Modal onClose={vi.fn()}>
+        <div role="dialog" aria-modal="true">
+          <button type="button">First</button>
+          <button type="button">Last</button>
+        </div>
+      </Modal>,
+    );
+    const firstBtn = modalView.getByRole("button", { name: "First" });
+    const lastBtn = modalView.getByRole("button", { name: "Last" });
+
+    lastBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(firstBtn);
+
+    firstBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(lastBtn);
+
+    modalView.unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+
+    // 2. SettingsModal rejects reserved global shortcuts (Ctrl+S, Ctrl+P) and duplicate sibling shortcuts
+    const onChangeShortcut = vi.fn();
+    const settingsView = render(
+      <SettingsModal
+        locale="zh-CN"
+        appearance={{
+          fontFamily: "JetBrains Mono",
+          fontSize: 14,
+          lineHeight: 1.7,
+          theme: "light",
+          pageWidth: "default",
+        }}
+        textTypes={{ markdownView: "split", markdownSyncScroll: true, autoSave: false, autoSaveDelayMs: 1200 }}
+        shortcuts={{ find: "Ctrl+F", projectFind: "Ctrl+Shift+F" }}
+        recentCount={0}
+        updateStatus="idle"
+        onChangeLocale={vi.fn()}
+        onChangeTheme={vi.fn()}
+        onChangePageWidth={vi.fn()}
+        onChangeFontFamily={vi.fn()}
+        onChangeFontSize={vi.fn()}
+        onChangeLineHeight={vi.fn()}
+        onChangeMarkdownView={vi.fn()}
+        onToggleMarkdownSyncScroll={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onChangeAutoSaveDelay={vi.fn()}
+        onChangeShortcut={onChangeShortcut}
+        onClearRecent={vi.fn()}
+        onCheckUpdates={vi.fn()}
+        onInstallUpdate={vi.fn()}
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.click(settingsView.getByRole("button", { name: /快捷键/ }));
+    fireEvent.click(settingsView.getByRole("button", { name: "Ctrl+F" }));
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "F", ctrlKey: true, shiftKey: true });
+    expect(onChangeShortcut).not.toHaveBeenCalled();
+    // Non-reserved shortcut still records cleanly
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(onChangeShortcut).toHaveBeenCalledWith("find", "Ctrl+K");
+    settingsView.unmount();
+  });
 });

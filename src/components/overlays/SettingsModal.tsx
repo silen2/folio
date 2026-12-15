@@ -167,6 +167,30 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!recording) return;
+    const reservedGlobal = new Set([
+      "Ctrl+S",
+      "Ctrl+P",
+      "Ctrl+W",
+      "Ctrl+B",
+      "Ctrl+,",
+      "Ctrl+/",
+      "Ctrl+G",
+      "Ctrl+H",
+      "Ctrl+N",
+      "Ctrl+Shift+T",
+      "Ctrl+Tab",
+      "Ctrl+Shift+Tab",
+      "F11",
+      "Ctrl+1",
+      "Ctrl+2",
+      "Ctrl+3",
+      "Ctrl+4",
+      "Ctrl+5",
+      "Ctrl+6",
+      "Ctrl+7",
+      "Ctrl+8",
+      "Ctrl+9",
+    ]);
     const onKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
@@ -181,12 +205,17 @@ export function SettingsModal({
       }
       if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return;
       if (!canRecordShortcut(event)) return;
-      onChangeShortcut(recording, normaliseShortcut(event));
+      const recorded = normaliseShortcut(event);
+      const sibling = recording === "find" ? shortcuts.projectFind : shortcuts.find;
+      if (reservedGlobal.has(recorded) || (sibling && recorded === sibling)) {
+        return;
+      }
+      onChangeShortcut(recording, recorded);
       setRecording(undefined);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onChangeShortcut, recording]);
+  }, [onChangeShortcut, recording, shortcuts.find, shortcuts.projectFind]);
 
   const navItems: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "appearance", label: "外观", icon: Palette },

@@ -1,6 +1,6 @@
 # Interactive Shortcuts
 
-Inside the Folio desktop app, press <kbd>Ctrl+/</kbd> anytime to pull up the built-in shortcut reference. Below, you can filter all 32 shortcuts by category or search by action, workflow, or key combination.
+Inside the Folio desktop app, press <kbd>Ctrl+/</kbd> anytime to pull up the built-in shortcut reference. Below, you can filter all 43 shortcuts by category or search by action, workflow, or key combination.
 
 <ShortcutExplorer />
 

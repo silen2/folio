@@ -158,9 +158,11 @@ function hasClassToken(classAttr: string | undefined, token: string): boolean {
 }
 
 interface ScannedHtmlHeading {
+  openStart: number;
   openEnd: number;
   level: number;
   existingId: string;
+  hasIdAttr: boolean;
   attrsClass: string;
   inner: string;
 }
@@ -253,9 +255,11 @@ function injectHtmlHeadingIdsAndToc(articleHtml: string): {
       }
       if (closeStart >= 0) {
         headings.push({
+          openStart: ltIdx,
           openEnd: tag.end,
           level: Number(name[1]),
           existingId: tag.attrs.get("id") ?? "",
+          hasIdAttr: tag.attrs.has("id"),
           attrsClass: tag.attrs.get("class") ?? "",
           inner: articleHtml.slice(tag.end, closeStart),
         });
@@ -289,10 +293,20 @@ function injectHtmlHeadingIdsAndToc(articleHtml: string): {
       tocItems.push({ level: h.level, id, text: plain });
     }
     if (!h.existingId) {
-      const insertAt = h.openEnd - 1;
-      htmlWithIds += articleHtml.slice(outCursor, insertAt);
-      htmlWithIds += ` id="${escapeHtml(id)}"`;
-      outCursor = insertAt;
+      if (h.hasIdAttr) {
+        const openTag = articleHtml.slice(h.openStart, h.openEnd);
+        const replacedOpen = openTag.replace(
+          /\bid\s*=\s*(?:""|''|(?=\s|>))/i,
+          `id="${escapeHtml(id)}"`,
+        );
+        htmlWithIds += articleHtml.slice(outCursor, h.openStart) + replacedOpen;
+        outCursor = h.openEnd;
+      } else {
+        const insertAt = h.openEnd - 1;
+        htmlWithIds += articleHtml.slice(outCursor, insertAt);
+        htmlWithIds += ` id="${escapeHtml(id)}"`;
+        outCursor = insertAt;
+      }
     }
   }
   htmlWithIds += articleHtml.slice(outCursor);
@@ -527,11 +541,33 @@ export function buildStandaloneHtmlDocument(
       .folio-toc { display: none; }
     }
     @media print {
+      :root { color-scheme: light; }
       body { padding: 0; background: #ffffff; color: #14171f; }
       .folio-toc { display: none; }
       article { max-width: 100%; }
+      h1, h2, h3, h4, h5, h6 { color: #14171f; break-after: avoid; }
+      h1 { border-bottom-color: rgba(15, 23, 42, 0.14); }
+      a { color: #1d4ed8; }
+      code, pre, .code-block-card, .md-code-card {
+        background: #f6f8fb;
+        color: #14171f;
+        border-color: rgba(15, 23, 42, 0.14);
+      }
+      .code-block-header, .md-code-header, th, blockquote, .frontmatter-card, .md-alert {
+        background: #f7f8fb;
+        color: #14171f;
+        border-color: rgba(15, 23, 42, 0.14);
+      }
+      .frontmatter-key { color: #4e5666; }
+      .frontmatter-tag { background: #ffffff; color: #14171f; border-color: rgba(15, 23, 42, 0.16); }
+      th, td { border-color: rgba(15, 23, 42, 0.14); }
+      hr { border-top-color: rgba(15, 23, 42, 0.16); }
+      .hljs-keyword, .hljs-selector-tag, .hljs-built_in { color: #7c3aed; }
+      .hljs-string, .hljs-attr, .hljs-addition { color: #15803d; }
+      .hljs-number, .hljs-literal, .hljs-type { color: #b45309; }
+      .hljs-comment, .hljs-quote { color: #4e5666; }
+      .hljs-title, .hljs-function, .hljs-section { color: #1d4ed8; }
       pre, table, blockquote, img, .md-code-card, .md-alert { break-inside: avoid; }
-      h1, h2, h3, h4 { break-after: avoid; }
       .md-mermaid-canvas svg { filter: ${theme === "dark" ? "invert(0.92) hue-rotate(180deg)" : "none"}; }
     }
     ${katexCss}
@@ -602,7 +638,33 @@ export function applyRichTextPresetHtml(html: string, preset: RichTextStylePrese
   });
   container.querySelectorAll("blockquote").forEach((el) => {
     if (isInsideSvgDiagram(el)) return;
+    if (el.classList.contains("md-alert")) return;
     (el as HTMLElement).style.cssText = `margin:12px 0;padding:10px 14px;border-left:3px solid ${s.accent};background:${s.quoteBg};color:#4b5563;border-radius:0 6px 6px 0;`;
+  });
+  const alertColors: Record<string, string> = {
+    "is-note": s.accent,
+    "is-tip": "#16a34a",
+    "is-important": "#7c3aed",
+    "is-warning": "#d97706",
+    "is-caution": "#dc2626",
+  };
+  container.querySelectorAll(".md-alert").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
+    const matchedCls = Object.keys(alertColors).find((cls) => el.classList.contains(cls));
+    const color = matchedCls ? alertColors[matchedCls] : s.accent;
+    (el as HTMLElement).style.cssText = `margin:12px 0;padding:10px 14px;border-left:3.5px solid ${color};background:${s.quoteBg};color:${s.text};border-radius:0 6px 6px 0;`;
+    const titleEl = el.querySelector(".md-alert-title") as HTMLElement | null;
+    if (titleEl) {
+      titleEl.style.cssText = `font-weight:700;font-size:14px;color:${color};margin-bottom:6px;`;
+    }
+  });
+  container.querySelectorAll(".frontmatter-card").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
+    (el as HTMLElement).style.cssText = `margin:0 0 16px;padding:10px 14px;border:1px solid #e5e7eb;background:${s.quoteBg};border-radius:8px;font-size:13px;color:${s.text};`;
+  });
+  container.querySelectorAll("a").forEach((el) => {
+    if (isInsideSvgDiagram(el)) return;
+    (el as HTMLElement).style.cssText = `color:${s.accent};text-decoration:none;`;
   });
   container.querySelectorAll("code").forEach((el) => {
     if (isInsideSvgDiagram(el)) return;

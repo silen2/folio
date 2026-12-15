@@ -2,6 +2,7 @@ import type { CsvTable, Locale } from "../types/workspace";
 import { parseCsvTable } from "./csv";
 
 export const CSV_WORKER_THRESHOLD_BYTES = 200 * 1024; // 200 KB
+const CSV_WORKER_TIMEOUT_MS = 15_000;
 
 let workerInstance: Worker | null = null;
 let workerFailed = false;
@@ -13,6 +14,7 @@ const pendingRequests = new Map<
     resolve: (table: CsvTable) => void;
     reject: (reason: unknown) => void;
     fallback: () => CsvTable;
+    timer: ReturnType<typeof setTimeout>;
   }
 >();
 
@@ -20,11 +22,37 @@ function settleWithFallback(entry: {
   resolve: (table: CsvTable) => void;
   reject: (reason: unknown) => void;
   fallback: () => CsvTable;
+  timer: ReturnType<typeof setTimeout>;
 }): void {
+  clearTimeout(entry.timer);
   try {
     entry.resolve(entry.fallback());
   } catch (err) {
     entry.reject(err);
+  }
+}
+
+function resetHungCsvWorker(permanentFailure: boolean, reason?: Error): void {
+  if (permanentFailure) {
+    workerFailed = true;
+  }
+  if (workerInstance) {
+    try {
+      workerInstance.terminate();
+    } catch {
+      // ignore termination error
+    }
+    workerInstance = null;
+  }
+  const queued = [...pendingRequests.values()];
+  pendingRequests.clear();
+  for (const entry of queued) {
+    clearTimeout(entry.timer);
+    if (reason) {
+      entry.reject(reason);
+    } else {
+      settleWithFallback(entry);
+    }
   }
 }
 
@@ -42,6 +70,7 @@ function getCsvWorker(): Worker | null {
       const { id, ok, table } = event.data;
       const entry = pendingRequests.get(id);
       if (!entry) return;
+      clearTimeout(entry.timer);
       pendingRequests.delete(id);
       if (ok && table) {
         entry.resolve(table);
@@ -50,20 +79,7 @@ function getCsvWorker(): Worker | null {
       }
     };
     const failAllAndDisable = () => {
-      workerFailed = true;
-      try {
-        worker.terminate();
-      } catch {
-        // ignore termination error
-      }
-      if (workerInstance === worker) {
-        workerInstance = null;
-      }
-      const queued = [...pendingRequests.values()];
-      pendingRequests.clear();
-      for (const entry of queued) {
-        settleWithFallback(entry);
-      }
+      resetHungCsvWorker(true);
     };
     worker.onerror = failAllAndDisable;
     worker.onmessageerror = failAllAndDisable;
@@ -92,7 +108,11 @@ export async function parseCsvTableAsync(
 
   const id = ++reqSeq;
   return new Promise<CsvTable>((resolve, reject) => {
-    pendingRequests.set(id, { resolve, reject, fallback });
+    const timer = setTimeout(() => {
+      if (!pendingRequests.has(id)) return;
+      resetHungCsvWorker(false, new Error("Worker CSV parse timed out"));
+    }, CSV_WORKER_TIMEOUT_MS);
+    pendingRequests.set(id, { resolve, reject, fallback, timer });
     try {
       worker.postMessage({
         id,

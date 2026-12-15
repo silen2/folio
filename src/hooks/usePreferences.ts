@@ -242,6 +242,20 @@ export function usePreferences() {
     setRecentFiles([]);
   }, []);
 
+  const updateRecentFilePaths = useCallback((mapper: (paths: string[]) => string[]) => {
+    setRecentFiles((prev) => {
+      const mapped = mapper(prev);
+      const deduped: string[] = [];
+      for (const item of mapped) {
+        if (!item) continue;
+        if (!deduped.some((existing) => samePath(existing, item))) {
+          deduped.push(item);
+        }
+      }
+      return deduped.slice(0, 12);
+    });
+  }, []);
+
   const toggleFavoriteFile = useCallback((path: string): boolean => {
     const exists = favoriteFilesRef.current.some((item) => samePath(item, path));
     const next = exists
@@ -282,6 +296,7 @@ export function usePreferences() {
     recordRecentFile,
     removeRecentFile,
     clearRecentFiles,
+    updateRecentFilePaths,
     favoriteFiles,
     toggleFavoriteFile,
     updateFavoritePaths,

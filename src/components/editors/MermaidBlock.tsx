@@ -126,29 +126,25 @@ function namespaceSvgIds(svgMarkup: string, prefix: string): string {
     ids.add(m[1]);
   }
   if (ids.size === 0) return svgMarkup;
-  let out = svgMarkup;
-  for (const oldId of ids) {
-    const nextId = `${prefix}${oldId}`;
-    const escaped = oldId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    out = out
-      .replace(new RegExp(`\\bid="${escaped}"`, "g"), () => `id="${nextId}"`)
-      .replace(new RegExp(`url\\(#${escaped}\\)`, "g"), () => `url(#${nextId})`)
-      .replace(
-        new RegExp(`(xlink:)?href="#${escaped}"`, "g"),
-        (_whole, xlinkPrefix?: string) => `${xlinkPrefix ?? ""}href="#${nextId}"`,
-      );
-  }
-  // Rewrite Mermaid v12 scoped CSS ID selectors inside <style> blocks (e.g. `#folio-mermaid-N ...`)
+
+  let out = svgMarkup
+    .replace(/\bid="([^"]+)"/g, (whole, id: string) =>
+      ids.has(id) ? `id="${prefix}${id}"` : whole,
+    )
+    .replace(/url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/g, (whole, quote: string, id: string) =>
+      ids.has(id) ? `url(${quote}#${prefix}${id}${quote})` : whole,
+    )
+    .replace(
+      /(xlink:)?href="#([^"]+)"/g,
+      (whole, xlinkPrefix: string | undefined, id: string) =>
+        ids.has(id) ? `${xlinkPrefix ?? ""}href="#${prefix}${id}"` : whole,
+    );
+
+  // Rewrite Mermaid v12 scoped CSS ID selectors inside <style> blocks in a single O(N) pass
   out = out.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_whole, attrs: string, css: string) => {
-    let rewritten = css;
-    for (const oldId of ids) {
-      const nextId = `${prefix}${oldId}`;
-      const escaped = oldId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      rewritten = rewritten.replace(
-        new RegExp(`#${escaped}(?=[\\s{:.,>+~\\[])`, "g"),
-        () => `#${nextId}`,
-      );
-    }
+    const rewritten = css.replace(/#([A-Za-z0-9_-]+)(?=[\s{:.,>+~[\)])/g, (whole, id: string) =>
+      ids.has(id) ? `#${prefix}${id}` : whole,
+    );
     return `<style${attrs}>${rewritten}</style>`;
   });
   return out;

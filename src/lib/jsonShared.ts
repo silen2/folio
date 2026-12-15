@@ -71,6 +71,31 @@ export function isKnownJsoncFilePath(filePath?: string): boolean {
   );
 }
 
+export function isContentDetectedJsonl(content: string): boolean {
+  const nonEmpty = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (nonEmpty.length < 2) return false;
+  const first = nonEmpty[0];
+  const last = nonEmpty[nonEmpty.length - 1];
+  if ((first === "[" && last === "]") || (first === "{" && last === "}")) {
+    return false;
+  }
+  const sample = nonEmpty.slice(0, 5);
+  let validContainerLines = 0;
+  for (const line of sample) {
+    if (!line.startsWith("{") && !line.startsWith("[")) continue;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (parsed && typeof parsed === "object") validContainerLines += 1;
+    } catch {
+      // Allow some malformed lines in content-detected JSONL
+    }
+  }
+  return validContainerLines >= 2;
+}
+
 export function isValidJson(content: string, filePath?: string): boolean {
   if (!content.trim()) return true;
   if (filePath) {
@@ -155,7 +180,10 @@ export function formatJsonPathSegments(segments: readonly (string | number)[]): 
  * Strips // line comments, /* block comments *\/, and trailing commas before } or ]
  * outside JSON string literals while preserving line count (for accurate line diagnostics).
  */
-export function stripJsoncCommentsAndTrailingCommas(input: string): string {
+export function stripJsoncCommentsAndTrailingCommas(
+  input: string,
+  preserveColumnWidth = false,
+): string {
   let out = "";
   let inString = false;
   let escaped = false;
@@ -194,10 +222,11 @@ export function stripJsoncCommentsAndTrailingCommas(input: string): string {
       continue;
     }
 
-    // Block comment /* ... */ (preserve newlines to keep line numbers aligned, never glue adjacent tokens, and reject unterminated comments)
+    // Block comment /* ... */
     if (ch === "/" && next === "*") {
+      const startIdx = i;
       i += 2;
-      let sawNewline = false;
+      let newlines = "";
       let closed = false;
       while (i < input.length) {
         if (input[i] === "*" && input[i + 1] === "/") {
@@ -205,18 +234,25 @@ export function stripJsoncCommentsAndTrailingCommas(input: string): string {
           i += 2;
           break;
         }
-        if (input[i] === "\n") {
-          out += "\n";
-          sawNewline = true;
-        }
+        if (input[i] === "\n") newlines += "\n";
         i += 1;
       }
       if (!closed) {
         // Leave an unclosed comment token so JSON.parse reports a real syntax error
         out += "/*";
-      } else if (!sawNewline) {
-        // Emit a space so `1/*c*/2` does not silently merge into `12`
-        out += " ";
+        if (preserveColumnWidth) {
+          for (let k = startIdx + 2; k < i; k += 1) {
+            out += input[k] === "\n" ? "\n" : input[k] === "\r" ? "\r" : " ";
+          }
+        } else {
+          out += newlines;
+        }
+      } else if (preserveColumnWidth) {
+        for (let k = startIdx; k < i; k += 1) {
+          out += input[k] === "\n" ? "\n" : input[k] === "\r" ? "\r" : " ";
+        }
+      } else {
+        out += newlines || " ";
       }
       continue;
     }

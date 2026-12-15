@@ -72,10 +72,9 @@ import {
   type CursorPosition,
 } from "../../lib/cmShared";
 import {
-  createRainbowCsvExtension,
+  createRainbowCsvSupport,
   extractCsvHeaderRecordFromDoc,
   getCsvCursorColumnInfoFromLines,
-  getCsvLineStartStateInDoc,
 } from "../../lib/rainbowCsv";
 import { computeMinimalTextDiff } from "../../lib/markdownHelpers";
 
@@ -353,6 +352,7 @@ export interface PlainTextEditorProps {
   textareaRef?: RefObject<HTMLTextAreaElement>;
   hideToolbar?: boolean;
   csvRainbowDelimiter?: string;
+  csvHasHeader?: boolean;
   fastMode?: boolean;
   defaultWordWrap?: boolean;
   defaultShowWhitespace?: boolean;
@@ -373,6 +373,7 @@ export function PlainTextEditor({
   editorRef,
   hideToolbar = false,
   csvRainbowDelimiter,
+  csvHasHeader = true,
   fastMode,
   defaultWordWrap = true,
   defaultShowWhitespace = false,
@@ -733,15 +734,18 @@ export function PlainTextEditor({
       ]),
     ];
     if (csvRainbowDelimiter) {
+      const rainbowSupport = createRainbowCsvSupport(csvRainbowDelimiter, csvHasHeader);
       list.push(
-        createRainbowCsvExtension(csvRainbowDelimiter),
+        rainbowSupport.extension,
         EditorView.updateListener.of((update) => {
           if (update.selectionSet || update.docChanged) {
             const doc = update.state.doc;
             const head = update.state.selection.main.head;
-            const headerLine = extractCsvHeaderRecordFromDoc(doc, csvRainbowDelimiter);
+            const headerLine = csvHasHeader
+              ? extractCsvHeaderRecordFromDoc(doc, csvRainbowDelimiter)
+              : "";
             const curLine = doc.lineAt(head);
-            const startState = getCsvLineStartStateInDoc(doc, curLine.number, csvRainbowDelimiter);
+            const startState = rainbowSupport.getLineStartState(update.state, curLine.number);
             const next = getCsvCursorColumnInfoFromLines(
               headerLine,
               curLine.text,
@@ -766,6 +770,7 @@ export function PlainTextEditor({
     activeFlavor,
     ariaLabel,
     bookmarkExtensions,
+    csvHasHeader,
     csvRainbowDelimiter,
     cursorExtension,
     isLargeFile,

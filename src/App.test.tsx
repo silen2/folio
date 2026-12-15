@@ -3233,4 +3233,99 @@ describe("App end-to-end workspace flows", () => {
     expect(deleteSpy).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/文件操作失败/)).not.toBeInTheDocument();
   }, 15_000);
+
+  it("R18 P1: Auto-Save never overwrites disk or resurrects externally deleted file after dismissing ExternalChangeBanner, and CSV Ctrl+H switches to text view", async () => {
+    const mockWin = {
+      isMaximized: vi.fn().mockResolvedValue(false),
+      isAlwaysOnTop: vi.fn().mockResolvedValue(false),
+      onResized: vi.fn().mockResolvedValue(() => {}),
+      onCloseRequested: vi.fn().mockResolvedValue(() => {}),
+      onDragDropEvent: vi.fn().mockResolvedValue(() => {}),
+      setTitle: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    let textDeleted = false;
+    let watcherHandler: ((ev: { root: string; paths: string[] }) => void) | undefined;
+
+    window.localStorage.setItem(
+      preferenceKeys.textTypes,
+      JSON.stringify({
+        markdownView: "split",
+        markdownSyncScroll: true,
+        autoSave: true,
+        autoSaveDelayMs: 60,
+      }),
+    );
+
+    const runtimeSpy = vi.spyOn(desktop, "isDesktopRuntime").mockReturnValue(true);
+    const nativeSpy = vi.spyOn(desktop, "hasNativeTauriInvoke").mockReturnValue(true);
+    const winSpy = vi.spyOn(desktop, "currentDesktopWindow").mockReturnValue(mockWin as never);
+    const startupSpy = vi.spyOn(desktop, "getStartupFile").mockResolvedValue(null);
+    const filterSpy = vi.spyOn(desktop, "filterExistingDirectories").mockResolvedValue([]);
+    const watchSpy = vi.spyOn(desktop, "watchWorkspace").mockResolvedValue(undefined);
+    const unwatchSpy = vi.spyOn(desktop, "unwatchWorkspace").mockResolvedValue(undefined);
+    const listenSpy = vi.spyOn(desktop, "onWorkspaceChanged").mockImplementation(async (cb) => {
+      watcherHandler = cb;
+      return () => {};
+    });
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockResolvedValue([
+      { name: "r18.txt", path: "D:\\ws\\r18.txt", is_dir: false, extension: "text" },
+      { name: "r18.csv", path: "D:\\ws\\r18.csv", is_dir: false, extension: "csv" },
+    ]);
+    const readEncSpy = vi.spyOn(desktop, "readTextFileWithEncoding").mockImplementation(async (p) => {
+      if (p.endsWith("r18.csv")) {
+        return { content: "id,name\n1,Alice\n2,Bob", encoding: "utf-8" as const, byteSize: 21 };
+      }
+      if (textDeleted) throw new Error("ENOENT: no such file");
+      return { content: "V1", encoding: "utf-8" as const, byteSize: 2 };
+    });
+    const writeTextSpy = vi.spyOn(desktop, "writeWorkspaceTextFile").mockResolvedValue(undefined);
+
+    try {
+      window.history.pushState({}, "", "/?workspace=D%3A%5Cws&file=D%3A%5Cws%5Cr18.txt");
+      render(<App />);
+      const editor = await screen.findByLabelText("文件编辑器");
+      await waitFor(() => expect(getEditorValue(editor)).toBe("V1"));
+
+      // Externally delete r18.txt and dismiss the banner with "保留内容"
+      textDeleted = true;
+      await act(async () => {
+        watcherHandler?.({ root: "D:\\ws", paths: ["D:\\ws\\r18.txt"] });
+      });
+      const keepBtn = await screen.findByRole("button", { name: "保留内容" });
+      fireEvent.click(keepBtn);
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "保留内容" })).not.toBeInTheDocument();
+      });
+
+      // Wait well past autoSaveDelayMs (60ms): Auto-Save MUST NOT resurrect the deleted file
+      writeTextSpy.mockClear();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(writeTextSpy).not.toHaveBeenCalled();
+
+      // Switch to r18.csv (Table mode) and press Ctrl+H -> auto-switches to Text mode to protect CSV structure
+      fireEvent.click(screen.getByRole("button", { name: "r18.csv" }));
+      await waitFor(() => {
+        expect(screen.getByRole("tab", { name: "r18.csv" })).toHaveAttribute("aria-selected", "true");
+      });
+      fireEvent.keyDown(window, { key: "h", ctrlKey: true });
+      await waitFor(() => {
+        expect(screen.getByRole("search", { name: "文件内搜索" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "源码" })).toHaveClass("is-selected");
+      });
+    } finally {
+      runtimeSpy.mockRestore();
+      nativeSpy.mockRestore();
+      winSpy.mockRestore();
+      startupSpy.mockRestore();
+      filterSpy.mockRestore();
+      watchSpy.mockRestore();
+      unwatchSpy.mockRestore();
+      listenSpy.mockRestore();
+      scanSpy.mockRestore();
+      readEncSpy.mockRestore();
+      writeTextSpy.mockRestore();
+    }
+  }, 15_000);
 });

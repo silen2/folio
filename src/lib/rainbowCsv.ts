@@ -1,4 +1,4 @@
-import { RangeSetBuilder, type Extension, type Text } from "@codemirror/state";
+import { RangeSetBuilder, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 
 const RAINBOW_COLUMN_COUNT = 8;
@@ -109,7 +109,11 @@ export function getCsvLineStartStateInDoc(
     if (!state.inQuotes && !lineText.includes('"')) {
       continue;
     }
-    state = scanCsvLineWithState(lineText, delimiter, state).endState;
+    if (lineText.length <= MAX_LINE_LEN_FOR_RAINBOW) {
+      state = scanCsvLineWithState(lineText, delimiter, state).endState;
+    } else {
+      state = DEFAULT_LINE_STATE;
+    }
   }
   return state;
 }
@@ -237,53 +241,63 @@ export function getCsvCursorColumnInfo(
   return getCsvCursorColumnInfoFromLines(headerLine, currentLine, colPos, delimiter, startState);
 }
 
-export function createRainbowCsvExtension(delimiter: string): Extension {
+function computeAllCsvLineStates(doc: Text, delimiter: string): CsvLineScanState[] | null {
+  if (doc.length > MAX_DOC_LEN_FOR_MULTILINE_SCAN) {
+    return null;
+  }
+  const states: CsvLineScanState[] = new Array(doc.lines + 1);
+  let cur: CsvLineScanState = DEFAULT_LINE_STATE;
+  for (let ln = 1; ln <= doc.lines; ln += 1) {
+    states[ln] = cur;
+    const text = doc.line(ln).text;
+    if (!cur.inQuotes && !text.includes('"')) {
+      continue;
+    }
+    if (text.length <= MAX_LINE_LEN_FOR_RAINBOW) {
+      cur = scanCsvLineWithState(text, delimiter, cur).endState;
+    } else {
+      cur = DEFAULT_LINE_STATE;
+    }
+  }
+  return states;
+}
+
+export function createRainbowCsvSupport(
+  delimiter: string,
+  hasHeader = true,
+): {
+  extension: Extension;
+  getLineStartState: (state: EditorState, lineNumber: number) => CsvLineScanState;
+} {
   const delim = delimiter || ",";
-  return ViewPlugin.fromClass(
+  const lineStatesField = StateField.define<CsvLineScanState[] | null>({
+    create(state) {
+      return computeAllCsvLineStates(state.doc, delim);
+    },
+    update(value, tr) {
+      if (!tr.docChanged) return value;
+      return computeAllCsvLineStates(tr.newDoc, delim);
+    },
+  });
+
+  const viewPlugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
-      private lineStartStates: CsvLineScanState[] | null = null;
 
       constructor(view: EditorView) {
-        this.recomputeLineStates(view);
         this.decorations = this.build(view);
       }
 
       update(update: ViewUpdate) {
-        if (update.docChanged) {
-          this.recomputeLineStates(update.view);
-          this.decorations = this.build(update.view);
-        } else if (update.viewportChanged) {
+        if (update.docChanged || update.viewportChanged) {
           this.decorations = this.build(update.view);
         }
-      }
-
-      private recomputeLineStates(view: EditorView): void {
-        const doc = view.state.doc;
-        if (doc.length > MAX_DOC_LEN_FOR_MULTILINE_SCAN) {
-          this.lineStartStates = null;
-          return;
-        }
-        const states: CsvLineScanState[] = new Array(doc.lines + 1);
-        let cur: CsvLineScanState = DEFAULT_LINE_STATE;
-        for (let ln = 1; ln <= doc.lines; ln += 1) {
-          states[ln] = cur;
-          const text = doc.line(ln).text;
-          if (!cur.inQuotes && !text.includes('"')) {
-            continue;
-          }
-          if (text.length <= MAX_LINE_LEN_FOR_RAINBOW) {
-            cur = scanCsvLineWithState(text, delim, cur).endState;
-          } else {
-            cur = DEFAULT_LINE_STATE;
-          }
-        }
-        this.lineStartStates = states;
       }
 
       private build(view: EditorView): DecorationSet {
         const builder = new RangeSetBuilder<Decoration>();
         const visitedLines = new Set<number>();
+        const lineStartStates = view.state.field(lineStatesField);
 
         for (const { from, to } of view.visibleRanges) {
           let pos = from;
@@ -292,7 +306,7 @@ export function createRainbowCsvExtension(delimiter: string): Extension {
             if (!visitedLines.has(line.number)) {
               visitedLines.add(line.number);
               if (line.length > 0 && line.length <= MAX_LINE_LEN_FOR_RAINBOW) {
-                const startState = this.lineStartStates?.[line.number] ?? DEFAULT_LINE_STATE;
+                const startState = lineStartStates?.[line.number] ?? DEFAULT_LINE_STATE;
                 const spans = parseCsvLineFieldSpans(line.text, delim, startState);
                 for (const span of spans) {
                   const colorIdx = span.colIndex % RAINBOW_COLUMN_COUNT;
@@ -300,7 +314,7 @@ export function createRainbowCsvExtension(delimiter: string): Extension {
                     line.from + span.from,
                     line.from + span.to,
                     Decoration.mark({
-                      class: `cm-rainbow-csv-${colorIdx}${line.number === 1 ? " is-header" : ""}`,
+                      class: `cm-rainbow-csv-${colorIdx}${hasHeader && line.number === 1 ? " is-header" : ""}`,
                     }),
                   );
                 }
@@ -315,4 +329,16 @@ export function createRainbowCsvExtension(delimiter: string): Extension {
     },
     { decorations: (plugin) => plugin.decorations },
   );
+
+  return {
+    extension: [lineStatesField, viewPlugin],
+    getLineStartState(state: EditorState, lineNumber: number): CsvLineScanState {
+      const states = state.field(lineStatesField, false);
+      return states?.[lineNumber] ?? DEFAULT_LINE_STATE;
+    },
+  };
+}
+
+export function createRainbowCsvExtension(delimiter: string, hasHeader = true): Extension {
+  return createRainbowCsvSupport(delimiter, hasHeader).extension;
 }

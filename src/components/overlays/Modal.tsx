@@ -6,6 +6,17 @@ export interface ModalProps extends PropsWithChildren {
   disableEscape?: boolean;
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.getAttribute("aria-hidden") === "true" || el.closest("[hidden]")) return false;
+    const style = window.getComputedStyle(el);
+    return style.display !== "none" && style.visibility !== "hidden";
+  });
+}
+
 export function Modal({
   onClose,
   alignTop = false,
@@ -15,9 +26,10 @@ export function Modal({
   const backdropRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const backdrop = backdropRef.current;
-    if (!backdrop) return;
-    if (!backdrop.contains(document.activeElement)) {
+    if (backdrop && !backdrop.contains(document.activeElement)) {
       const dialog = backdrop.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
       const target = dialog ?? backdrop;
       if (!target.hasAttribute("tabindex")) {
@@ -25,19 +37,55 @@ export function Modal({
       }
       target.focus({ preventScroll: true });
     }
+    return () => {
+      if (
+        previouslyFocused &&
+        previouslyFocused.isConnected &&
+        (!document.activeElement ||
+          document.activeElement === document.body ||
+          backdrop?.contains(document.activeElement))
+      ) {
+        previouslyFocused.focus({ preventScroll: true });
+      }
+    };
   }, []);
 
   useEffect(() => {
-    if (disableEscape) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      const backdrop = backdropRef.current;
+      if (!backdrop) return;
+      const backdrops = document.querySelectorAll(".modal-backdrop");
+      if (backdrops.length > 1 && backdrops[backdrops.length - 1] !== backdrop) {
+        return;
+      }
+
+      if (event.key === "Tab") {
+        const focusables = getFocusableElements(backdrop);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          backdrop.focus({ preventScroll: true });
+          return;
+        }
+        const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (!activeEl || !backdrop.contains(activeEl)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && activeEl === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && activeEl === last) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+
+      if (disableEscape || event.key !== "Escape") return;
       if (event.isComposing || event.keyCode === 229) return;
       const activeEl = event.target instanceof HTMLElement ? event.target : document.activeElement;
       if (activeEl instanceof HTMLElement && activeEl.dataset.escapeScope === "local") {
-        return;
-      }
-      const backdrops = document.querySelectorAll(".modal-backdrop");
-      if (backdrops.length > 1 && backdrops[backdrops.length - 1] !== backdropRef.current) {
         return;
       }
       event.preventDefault();

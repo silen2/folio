@@ -28,7 +28,14 @@ fn next_temp_suffix() -> String {
 fn create_unique_temp_file(parent: &Path, prefix: &str) -> Result<(PathBuf, File), String> {
     for _ in 0..8 {
         let candidate = parent.join(format!("{prefix}{}.tmp", next_temp_suffix()));
-        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&candidate) {
             Ok(file) => return Ok((candidate, file)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err.to_string()),
@@ -36,6 +43,16 @@ fn create_unique_temp_file(parent: &Path, prefix: &str) -> Result<(PathBuf, File
     }
     Err("Could not allocate a unique temporary file.".into())
 }
+
+#[cfg(unix)]
+fn copy_existing_permissions(target: &Path, temporary: &Path) {
+    if let Ok(meta) = fs::metadata(target) {
+        let _ = fs::set_permissions(temporary, meta.permissions());
+    }
+}
+
+#[cfg(not(unix))]
+fn copy_existing_permissions(_target: &Path, _temporary: &Path) {}
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct FileNode {
@@ -105,11 +122,13 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
     const COMMON_ZH: &str = "的一是不了人我在有他这中大为来上国个到说们时要就出会可也你对生能子那得于着下自之年过发后作里用道行所然家种事成方多经么去法学如都同现当没动面起看定天分还进好小部其些主样理心她本前开但因只从想实日军者意无力它与长把机十民第公此已工使情明性知全三又关点正业外将两高间由问很最重并物手应战向头文体政美相见被利什二等产或新己制身果加西斯月话合回特代内信表化老给世位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口认条平系气题活尔更别打女变四神总何电数安少报才结反受目太量再感建务做接必场件计管期市直德资命山金指克许统区保至队形社便空决治展马科司五基眼书非则听白却界达光放强即像难且权思王象完设式色路记南品住告类求据程北边死张该交规万取拉格望觉术领共确传师观清今切院让识候带导争运笑飞风步改收根干造言联持组每济车亲极林服快办议往元英士证近失转夫令准布始怎呢存未远叫台单影具罗字爱击流备兵连调深商算质团集百需价花党华城石级整府离况亚请技际约示复病息究线似官火断精满支视消越器容照须九增研写称企八功吗包片史委乎查轻易于早曾除农找装广显吧阿李标谈吃图念六引历首医局突专费号另周语编姓注订错译词句段页码值列额态";
     const COMMON_KO: &str = "이가을를은는의에하다로고지요안녕세계대사키한글어보기삭제저장번호이름내용시간상태수량메모값열행문서설정추가수정파일폴더목록선택검색변환내보내기가져오기오류경고확인취소닫기열기복사붙여넣기실행취소다시실행제목본문줄칸표데이터결과합계평균최소최대중복공백필터정렬고정숨기기번역언어한국어일본어영어중국어";
 
-    // Score CJK legacy encodings (GB18030/GBK, Shift-JIS, EUC-KR) for non-UTF-8 files.
+    // Score CJK legacy encodings (GB18030/GBK, Shift-JIS, EUC-KR) alongside lossy UTF-8 so
+    // UTF-8 files with isolated truncated/corrupt bytes aren't misdecoded into GB18030 mojibake.
     let candidates: &[(&'static encoding_rs::Encoding, &str)] = &[
         (encoding_rs::GB18030, "gb18030"),
         (encoding_rs::SHIFT_JIS, "shift-jis"),
         (encoding_rs::EUC_KR, "euc-kr"),
+        (encoding_rs::UTF_8, "utf-8"),
     ];
 
     let mut best: Option<(i64, String, String)> = None;
@@ -122,10 +141,18 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         let mut common_zh_count = 0i64;
         let mut hangul_count = 0i64;
         let mut cjk_count = 0i64;
+        let mut valid_multibyte_count = 0i64;
+        let mut valid_wide_utf8_count = 0i64;
         let mut replacement_count = 0i64;
         let mut control_count = 0i64;
 
         for ch in text.chars() {
+            if ch != '\u{FFFD}' && !ch.is_ascii() {
+                valid_multibyte_count += 1;
+                if ch as u32 >= 0x0800 {
+                    valid_wide_utf8_count += 1;
+                }
+            }
             match ch {
                 '\u{FFFD}' => replacement_count += 1,
                 '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | '\u{30FC}' => kana_count += 1,
@@ -146,12 +173,41 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
             }
         }
 
-        score -= replacement_count * 500 + control_count * 120;
         match label {
-            "shift-jis" => score += kana_count * 30 + cjk_count * 2,
-            "euc-kr" => score += common_ko_count * 30 + hangul_count * 2 + cjk_count,
-            "gb18030" => score += common_zh_count * 30 + cjk_count * 3 + 5,
-            _ => {}
+            "utf-8" => {
+                // Strong statistical evidence of a UTF-8 file with isolated corrupt/truncated bytes:
+                // valid 3/4-byte UTF-8 sequences rarely arise by chance in legacy CJK byte streams.
+                if (valid_wide_utf8_count >= 2 || valid_multibyte_count >= 3)
+                    && replacement_count * 4 <= valid_multibyte_count
+                {
+                    score = 1_000
+                        + valid_multibyte_count * 40
+                        + (common_zh_count + kana_count + common_ko_count) * 35
+                        - replacement_count * 100
+                        - control_count * 120;
+                } else {
+                    score = -10_000
+                        - replacement_count * 500
+                        - control_count * 120
+                        + (common_zh_count + kana_count + common_ko_count) * 30
+                        + 10;
+                }
+            }
+            "shift-jis" => {
+                score -= replacement_count * 500 + control_count * 120;
+                score += kana_count * 30 + cjk_count * 2;
+            }
+            "euc-kr" => {
+                score -= replacement_count * 500 + control_count * 120;
+                score += common_ko_count * 30 + hangul_count * 2 + cjk_count;
+            }
+            "gb18030" => {
+                score -= replacement_count * 500 + control_count * 120;
+                score += common_zh_count * 30 + cjk_count * 3 + 5;
+            }
+            _ => {
+                score -= replacement_count * 500 + control_count * 120;
+            }
         }
 
         let is_better = match &best {
@@ -163,19 +219,14 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         }
     }
 
-    if let Some((_, encoding, content)) = best {
-        DecodedTextFile {
-            content,
-            encoding,
-            byte_len,
-        }
-    } else {
+    let (_, encoding, content) = best.unwrap_or_else(|| {
         let (cow, _, _) = encoding_rs::UTF_8.decode(bytes);
-        DecodedTextFile {
-            content: cow.into_owned(),
-            encoding: "utf-8".into(),
-            byte_len,
-        }
+        (0, "utf-8".into(), cow.into_owned())
+    });
+    DecodedTextFile {
+        content,
+        encoding,
+        byte_len,
     }
 }
 
@@ -893,6 +944,7 @@ pub fn write_binary_file_in_workspace(
             file.write_all(&bytes).map_err(|error| error.to_string())?;
             file.sync_all().map_err(|error| error.to_string())?;
         }
+        copy_existing_permissions(&canonical_path, &temporary);
         fs::rename(&temporary, &canonical_path).map_err(|error| error.to_string())?;
         Ok(())
     })();
@@ -1289,6 +1341,7 @@ pub fn write_text_file_in_workspace_with_encoding(
                 .map_err(|error| error.to_string())?;
             file.sync_all().map_err(|error| error.to_string())?;
         }
+        copy_existing_permissions(&path, &temporary);
         fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
         Ok(())
     })();
@@ -3960,5 +4013,45 @@ mod tests {
             vec![0, 0, 0, 0, 0]
         );
         assert_eq!(decode_base64("SGVsbG8=").expect("Hello"), b"Hello");
+    }
+
+    #[test]
+    fn round18_decode_text_bytes_preserves_utf8_with_isolated_invalid_bytes() {
+        // Case 1: UTF-8 Chinese log truncated mid-codepoint (single trailing 0xE4 byte)
+        let mut truncated_utf8 = "你好世界\n这是一份UTF-8日志\n".as_bytes().to_vec();
+        truncated_utf8.push(0xE4);
+        let decoded = decode_text_bytes(&truncated_utf8);
+        assert_eq!(decoded.encoding, "utf-8");
+        assert!(decoded.content.contains("你好世界"));
+        assert!(decoded.content.contains("这是一份UTF-8日志"));
+
+        // Case 2: UTF-8 Chinese text with an even 2-byte stray sequence that happens to be valid GB18030
+        let mut stray_pair_utf8 = "你好世界，这是一段正常的UTF-8中文日志内容\n".as_bytes().to_vec();
+        stray_pair_utf8.extend_from_slice(&[0xE9, 0x61]);
+        let decoded2 = decode_text_bytes(&stray_pair_utf8);
+        assert_eq!(decoded2.encoding, "utf-8");
+        assert!(decoded2.content.contains("你好世界"));
+
+        // Case 3: Pure ASCII + single truncated invalid UTF-8 byte should default to utf-8, not gb18030
+        let ascii_bad = b"hello world\n\xE4";
+        let decoded3 = decode_text_bytes(ascii_bad);
+        assert_eq!(decoded3.encoding, "utf-8");
+        assert!(decoded3.content.starts_with("hello world\n"));
+
+        // Case 4: Real legacy GB18030 / Shift-JIS / EUC-KR still decode cleanly without regression
+        let (gb_bytes, _, _) = encoding_rs::GB18030.encode("你好，这是 GB18030 中文文档");
+        let gb_decoded = decode_text_bytes(&gb_bytes);
+        assert_eq!(gb_decoded.encoding, "gb18030");
+        assert_eq!(gb_decoded.content, "你好，这是 GB18030 中文文档");
+
+        let (sjis_bytes, _, _) = encoding_rs::SHIFT_JIS.encode("こんにちは、Shift-JIS テストです");
+        let sjis_decoded = decode_text_bytes(&sjis_bytes);
+        assert_eq!(sjis_decoded.encoding, "shift-jis");
+        assert_eq!(sjis_decoded.content, "こんにちは、Shift-JIS テストです");
+
+        let (kr_bytes, _, _) = encoding_rs::EUC_KR.encode("안녕하세요 EUC-KR 문서입니다");
+        let kr_decoded = decode_text_bytes(&kr_bytes);
+        assert_eq!(kr_decoded.encoding, "euc-kr");
+        assert_eq!(kr_decoded.content, "안녕하세요 EUC-KR 문서입니다");
     }
 }

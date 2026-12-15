@@ -64,7 +64,7 @@ Tauri v2 + React + TypeScript 기반 · 즉각 실행 · 정교한 타이포그�
 | --- | --- | --- |
 | **Markdown (`.md`)** | 읽기 / 분할 / **CodeMirror 6 원본 편집기**(구문 강조·블록 단위 동기 스크롤 및 미리보기 더블클릭 이동·**`/` 슬래시 명령·선택 버블 메뉴·타자기 중앙 스크롤**·이미지 하위 폴더 설정); **`[[위키링크]]` 자동 완성 및 백링크, 원클릭 `[[TOC]]`, 전체 워크스페이스 문서 점검, 시각적 GFM 표 도구 모음, 플랫폼별 리치 텍스트 복사**; Mermaid 다이어그램(**전용 라이트박스 및 SVG/PNG 내보내기**), KaTeX 수식, GitHub 알림 블록·각주, YAML Frontmatter 카드, `Ctrl+V` 스크린샷 자동 저장 | [Markdown 가이드](https://silen2.github.io/folio/ko/formats/markdown) |
 | **JSON (`.json / .jsonc / .jsonl`)** | **원본 / 트리 / 테이블 3-뷰 워크벤치**: **JSONC / JSONL** 네이티브 지원·실시간 구문 진단·**로컬 및 원격 HTTPS `$schema` 검증 / 자동 완성**·Sticky JSONPath·**JSON ⇄ YAML / URL QueryString 변환**·선택 영역 포맷·**400 KB 이상 Web Worker 비동기 파싱**·Redis 언이스케이프·비표준 JSON 복구·**5-in-1 역생성(Java Record / Lombok / JSON Schema / TypeScript / Godot GDScript)**·구조화 JSON Diff; 트리 배열 순서 변경·요약·칩 표시·인라인 편집·이상 감지·**Godot 대화 트리 ↔ 번역 CSV 연동**; ES `_source` 언래핑 테이블 뷰 | [JSON 가이드](https://silen2.github.io/folio/ko/formats/json) |
-| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel 프로 워크벤치**: **다중 시트 `.xlsx` 직접 읽기/쓰기 및 시트 추가/이름 변경/복제/삭제**, **8색 레인보우 CSV 텍스트 뷰**, Excel 스타일 수식/셀 편집 바, **열 기준 그룹 집계(Group By)**, `.tsv` 자동 탭 파싱, 6종 인코딩 변환, **200 KB 이상 Web Worker 및 5만 행 초과 고속 모드**; 열 관리자, Godot BBCode 미리보기, `Ctrl+D` 아래 채우기, 열 너비 기억, Excel 2D 붙여넣기 및 TSV 복사; **Godot 번역 QA 대시보드**; SQL `NULL` 배지·Snowflake ID 보호·`SQL IN (...)` 생성·일괄 정제 및 **SQL / JSON / Markdown / `.xlsx` 내보내기**·분할 비교 「테이블 Diff」 | [CSV 가이드](https://silen2.github.io/folio/ko/formats/csv) |
+| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel 프로 워크벤치**: **다중 시트 `.xlsx` 직접 읽기/쓰기 및 시트 추가/이름 변경/복제/삭제**, **8색 레인보우 CSV 텍스트 뷰**, Excel 스타일 수식/셀 편집 바, **열 기준 그룹 집계(Group By)**, `.tsv` 자동 탭 파싱, 7종 인코딩 변환, **200 KB 이상 Web Worker 및 5만 행 초과 고속 모드**; 열 관리자, Godot BBCode 미리보기, `Ctrl+D` 아래 채우기, 열 너비 기억, Excel 2D 붙여넣기 및 TSV 복사; **Godot 번역 QA 대시보드**; SQL `NULL` 배지·Snowflake ID 보호·`SQL IN (...)` 생성·일괄 정제 및 **SQL / JSON / Markdown / `.xlsx` 내보내기**·분할 비교 「테이블 Diff」 | [CSV 가이드](https://silen2.github.io/folio/ko/formats/csv) |
 | **텍스트 & 로그 (`.txt / .log / .ini / .cfg / .conf / .properties / .env / .sql`)** | **CodeMirror 6 텍스트·로그·설정 프로 워크벤치**: 로그/INI/ENV/Properties/SQL 자동 구문 강조, `Ctrl+D` 다중 커서 및 `Alt+드래그` 열 블록 편집; **Notepad++급 줄 도구**(빈 줄 제거·공백 정리·중복 제거·자연 정렬·일괄 접두/접미사·합치기/나누기·대소문자), **거터 줄 북마크(`Ctrl+F2 / F2`)** 및 `Ctrl+G` 이동; **「분석 / 읽기」 뷰**의 **로그 필터(레벨 필터 + Java 스택 접기 + `Tail -f`)**, 장문 자동 목차 리더 및 **KV 설정 검사기(Java `\uXXXX` 유니코드 자동 디코딩)** | [텍스트 & 로그 가이드](https://silen2.github.io/folio/ko/formats/plaintext) |
 
 ---
@@ -81,7 +81,7 @@ Tauri v2 + React + TypeScript 기반 · 즉각 실행 · 정교한 타이포그�
 ## 다운로드 및 설치
 
 - **최신 릴리스 페이지(권장)**: https://github.com/silen2/folio/releases/latest
-- **Windows x64 설치 파일(v0.13.6)**: [`Folio_0.13.6_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.6/Folio_0.13.6_x64-setup.exe)
+- **Windows x64 설치 파일(v0.13.11)**: [`Folio_0.13.11_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.11/Folio_0.13.11_x64-setup.exe)
 - 관리자 권한 창 없이 빠르게 설치되는 `currentUser` 모드를 사용하며 `.md`, `.json`, `.csv`, `.txt` 파일 연결 및 단일 인스턴스 새 탭 바로 열기를 지원합니다.
 
 > 네트워크 환경상 GitHub 접근에 프록시가 필요하다면 앱의 **환경설정(`Ctrl+,`) → 일반 → 앱 업데이트**에서 「업데이트 프록시(선택 사항)」(예: `http://127.0.0.1:7890`)를 입력하세요.

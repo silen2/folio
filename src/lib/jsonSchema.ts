@@ -19,8 +19,8 @@ export interface JsonSchemaObject {
   $id?: string;
   $schema?: string;
   $ref?: string;
-  $defs?: Record<string, JsonSchemaObject>;
-  definitions?: Record<string, JsonSchemaObject>;
+  $defs?: Record<string, JsonSchemaObject | boolean>;
+  definitions?: Record<string, JsonSchemaObject | boolean>;
   title?: string;
   description?: string;
   type?: string | string[];
@@ -28,13 +28,13 @@ export interface JsonSchemaObject {
   const?: unknown;
   default?: unknown;
   required?: string[];
-  properties?: Record<string, JsonSchemaObject>;
-  patternProperties?: Record<string, JsonSchemaObject>;
+  properties?: Record<string, JsonSchemaObject | boolean>;
+  patternProperties?: Record<string, JsonSchemaObject | boolean>;
   additionalProperties?: boolean | JsonSchemaObject;
   minProperties?: number;
   maxProperties?: number;
-  items?: JsonSchemaObject | JsonSchemaObject[] | boolean;
-  prefixItems?: JsonSchemaObject[];
+  items?: JsonSchemaObject | (JsonSchemaObject | boolean)[] | boolean;
+  prefixItems?: (JsonSchemaObject | boolean)[];
   additionalItems?: boolean | JsonSchemaObject;
   minItems?: number;
   maxItems?: number;
@@ -47,10 +47,10 @@ export interface JsonSchemaObject {
   minLength?: number;
   maxLength?: number;
   pattern?: string;
-  allOf?: JsonSchemaObject[];
-  anyOf?: JsonSchemaObject[];
-  oneOf?: JsonSchemaObject[];
-  not?: JsonSchemaObject;
+  allOf?: (JsonSchemaObject | boolean)[];
+  anyOf?: (JsonSchemaObject | boolean)[];
+  oneOf?: (JsonSchemaObject | boolean)[];
+  not?: JsonSchemaObject | boolean;
 }
 
 export interface JsonSourceSpan {
@@ -463,7 +463,7 @@ function matchesSchemaType(value: unknown, expected: string): boolean {
 function resolveSingleRefTarget(
   ref: string,
   rootSchema: JsonSchemaObject,
-): JsonSchemaObject | null {
+): JsonSchemaObject | boolean | null {
   const trimmed = ref.trim();
   if (!trimmed.startsWith("#")) return null;
   let target: unknown = rootSchema;
@@ -496,7 +496,11 @@ function resolveSingleRefTarget(
       }
     }
   }
-  return isPlainObject(target) ? (target as JsonSchemaObject) : null;
+  return isPlainObject(target)
+    ? (target as JsonSchemaObject)
+    : typeof target === "boolean"
+      ? target
+      : null;
 }
 
 function modPowBigInt(base: bigint, exp: bigint, mod: bigint): bigint {
@@ -551,7 +555,7 @@ export function resolveSchemaRef(
   seen.add(ref);
 
   const target = resolveSingleRefTarget(ref, rootSchema);
-  if (!target) return schema;
+  if (!target || typeof target === "boolean") return schema;
   const resolvedTarget = resolveSchemaRef(target, rootSchema, seen);
   const { $ref: _ignored, ...siblingKeywords } = schema;
   return Object.keys(siblingKeywords).length > 0
@@ -604,19 +608,26 @@ export function validateJsonAgainstSchema(
 
   const validateNode = (
     value: unknown,
-    rawSchema: JsonSchemaObject,
+    rawSchema: JsonSchemaObject | boolean,
     pointer: string,
     collect: boolean,
     activeSchemas: Set<JsonSchemaObject> = new Set(),
   ): boolean => {
     if (collect && issues.length >= MAX_SCHEMA_ISSUES) return true;
+    if (rawSchema === true) return true;
+    if (rawSchema === false) {
+      if (collect) {
+        pushIssue(pointer, "false", "Schema 禁止在此位置设置任何值", undefined);
+      }
+      return false;
+    }
     if (!isPlainObject(rawSchema) || activeSchemas.has(rawSchema)) return true;
     activeSchemas.add(rawSchema);
     try {
       let valid = true;
       if (typeof rawSchema.$ref === "string") {
         const refTarget = resolveSingleRefTarget(rawSchema.$ref, rootSchema);
-        if (refTarget && !validateNode(value, refTarget, pointer, collect, activeSchemas)) {
+        if (refTarget !== null && !validateNode(value, refTarget, pointer, collect, activeSchemas)) {
           valid = false;
         }
       }
@@ -904,11 +915,11 @@ export function validateJsonAgainstSchema(
         }
       }
 
-      const props: Record<string, JsonSchemaObject> = isPlainObject(schema.properties)
-        ? (schema.properties as Record<string, JsonSchemaObject>)
+      const props: Record<string, JsonSchemaObject | boolean> = isPlainObject(schema.properties)
+        ? (schema.properties as Record<string, JsonSchemaObject | boolean>)
         : {};
       const patternEntries = isPlainObject(schema.patternProperties)
-        ? Object.entries(schema.patternProperties as Record<string, JsonSchemaObject>)
+        ? Object.entries(schema.patternProperties as Record<string, JsonSchemaObject | boolean>)
         : [];
 
       for (const key of keys) {
@@ -997,7 +1008,10 @@ export function validateJsonAgainstSchema(
       }
     }
 
-    if (schema.not && validateNode(value, schema.not, pointer, false, activeSchemas)) {
+    if (
+      (typeof schema.not === "boolean" || isPlainObject(schema.not)) &&
+      validateNode(value, schema.not, pointer, false, activeSchemas)
+    ) {
       valid = false;
       if (collect) {
         pushIssue(pointer, "not", "取值命中了被禁止的 not 规则", undefined);
@@ -1014,11 +1028,34 @@ export function validateJsonAgainstSchema(
   return issues;
 }
 
-function scanTopLevelSchemaRef(cleaned: string): string | null {
+function scanTopLevelSchemaRef(rawText: string): string | null {
   let i = 0;
-  const len = cleaned.length;
-  while (i < len && /\s/.test(cleaned[i])) i += 1;
-  if (cleaned[i] !== "{") return null;
+  const len = rawText.length;
+
+  const skipWsAndComments = (): void => {
+    while (i < len) {
+      const ch = rawText[i];
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\uFEFF") {
+        i += 1;
+        continue;
+      }
+      if (ch === "/" && rawText[i + 1] === "/") {
+        i += 2;
+        while (i < len && rawText[i] !== "\n") i += 1;
+        continue;
+      }
+      if (ch === "/" && rawText[i + 1] === "*") {
+        i += 2;
+        while (i < len && !(rawText[i] === "*" && rawText[i + 1] === "/")) i += 1;
+        if (i < len) i += 2;
+        continue;
+      }
+      break;
+    }
+  };
+
+  skipWsAndComments();
+  if (rawText[i] !== "{") return null;
 
   let braceDepth = 0;
   let bracketDepth = 0;
@@ -1026,19 +1063,19 @@ function scanTopLevelSchemaRef(cleaned: string): string | null {
   const readJsonString = (start: number): { value: string; end: number } | null => {
     let j = start + 1;
     while (j < len) {
-      const ch = cleaned[j];
+      const ch = rawText[j];
       if (ch === "\\") {
         j += 2;
         continue;
       }
       if (ch === '"') {
-        const raw = cleaned.slice(start, j + 1);
+        const raw = rawText.slice(start, j + 1);
         try {
           const decoded: unknown = JSON.parse(raw);
           return typeof decoded === "string" ? { value: decoded, end: j + 1 } : null;
         } catch {
           // Recover past earlier closed strings with invalid escapes (e.g. unescaped Windows backslashes)
-          return { value: cleaned.slice(start + 1, j), end: j + 1 };
+          return { value: rawText.slice(start + 1, j), end: j + 1 };
         }
       }
       j += 1;
@@ -1047,19 +1084,20 @@ function scanTopLevelSchemaRef(cleaned: string): string | null {
   };
 
   while (i < len) {
-    const ch = cleaned[i];
+    skipWsAndComments();
+    if (i >= len) break;
+    const ch = rawText[i];
     if (ch === '"') {
       const str = readJsonString(i);
       if (!str) return null;
       i = str.end;
       if (braceDepth === 1 && bracketDepth === 0 && str.value === "$schema") {
-        let k = i;
-        while (k < len && /\s/.test(cleaned[k])) k += 1;
-        if (cleaned[k] === ":") {
-          k += 1;
-          while (k < len && /\s/.test(cleaned[k])) k += 1;
-          if (cleaned[k] === '"') {
-            const val = readJsonString(k);
+        skipWsAndComments();
+        if (rawText[i] === ":") {
+          i += 1;
+          skipWsAndComments();
+          if (rawText[i] === '"') {
+            const val = readJsonString(i);
             if (val && val.value.trim()) return val.value.trim();
             return null;
           }
@@ -1084,18 +1122,10 @@ function scanTopLevelSchemaRef(cleaned: string): string | null {
 
 /**
  * Extracts root `"$schema"` string property if present in raw JSON/JSONC text.
+ * Uses a single-pass comment-aware streaming scanner so large documents avoid full JSON.parse per keystroke.
  */
 export function extractDeclaredSchemaRef(rawJson: string): string | null {
-  const cleaned = stripJsoncCommentsAndTrailingCommas(rawJson);
-  try {
-    const parsed: unknown = JSON.parse(cleaned);
-    if (isPlainObject(parsed) && typeof parsed.$schema === "string" && parsed.$schema.trim()) {
-      return parsed.$schema.trim();
-    }
-    return null;
-  } catch {
-    return scanTopLevelSchemaRef(cleaned);
-  }
+  return scanTopLevelSchemaRef(rawJson);
 }
 
 export function isRemoteSchemaRef(schemaRef: string): boolean {
@@ -1197,7 +1227,7 @@ export function resolveSchemaAtPath(
   let current: JsonSchemaObject[] = [rootSchema];
 
   const expandComposite = (
-    schemas: JsonSchemaObject[],
+    schemas: readonly (JsonSchemaObject | boolean)[],
     visited = new Set<JsonSchemaObject>(),
   ): JsonSchemaObject[] => {
     const out: JsonSchemaObject[] = [];
@@ -1207,7 +1237,7 @@ export function resolveSchemaAtPath(
       out.push(item);
       if (typeof item.$ref === "string") {
         const refTarget = resolveSingleRefTarget(item.$ref, rootSchema);
-        if (refTarget) {
+        if (isPlainObject(refTarget)) {
           out.push(...expandComposite([refTarget], visited));
         }
       }
@@ -1230,12 +1260,14 @@ export function resolveSchemaAtPath(
     for (const candidate of expanded) {
       let matchedArray = false;
       if (typeof seg === "number") {
-        if (Array.isArray(candidate.prefixItems) && candidate.prefixItems[seg]) {
-          next.push(candidate.prefixItems[seg]);
+        if (Array.isArray(candidate.prefixItems) && seg < candidate.prefixItems.length) {
+          const itemSchema = candidate.prefixItems[seg];
+          if (isPlainObject(itemSchema)) next.push(itemSchema);
           matchedArray = true;
         } else if (Array.isArray(candidate.items)) {
-          if (candidate.items[seg]) {
-            next.push(candidate.items[seg]);
+          if (seg < candidate.items.length) {
+            const itemSchema = candidate.items[seg];
+            if (isPlainObject(itemSchema)) next.push(itemSchema);
             matchedArray = true;
           } else if (isPlainObject(candidate.additionalItems)) {
             next.push(candidate.additionalItems as JsonSchemaObject);
@@ -1250,7 +1282,8 @@ export function resolveSchemaAtPath(
         const keyStr = String(seg);
         let matchedProp = false;
         if (candidate.properties && Object.prototype.hasOwnProperty.call(candidate.properties, keyStr)) {
-          next.push(candidate.properties[keyStr]);
+          const propSchema = candidate.properties[keyStr];
+          if (isPlainObject(propSchema)) next.push(propSchema);
           matchedProp = true;
         }
         let matchedPattern = false;
@@ -1258,7 +1291,7 @@ export function resolveSchemaAtPath(
           for (const [pat, sub] of Object.entries(candidate.patternProperties)) {
             try {
               if (new RegExp(pat).test(keyStr)) {
-                next.push(sub);
+                if (isPlainObject(sub)) next.push(sub);
                 matchedPattern = true;
               }
             } catch {
@@ -1668,7 +1701,9 @@ export function getJsonSchemaCompletions(
         foundLine = true;
         break;
       }
-      if (rawLine.trim()) recordIdx += 1;
+      if (rawLine.trim()) {
+        recordIdx += 1;
+      }
       lineStart = lineEnd + 1;
     }
     if (!foundLine) return null;
@@ -1702,9 +1737,11 @@ export function getJsonSchemaCompletions(
     for (const s of schemas) {
       if (!s.properties) continue;
       for (const [propName, rawPropSchema] of Object.entries(s.properties)) {
+        if (rawPropSchema === false) continue;
         if (ctx.existingKeys.has(propName) || seenLabels.has(propName)) continue;
         seenLabels.add(propName);
-        const propSchema = resolveSchemaRef(rawPropSchema, rootSchema);
+        const propSchema =
+          rawPropSchema === true ? {} : resolveSchemaRef(rawPropSchema, rootSchema);
         const isReq = requiredSet.has(propName);
         const snippet = defaultSnippetForSchema(propSchema, rootSchema);
         const escapedKey = JSON.stringify(propName);

@@ -1,9 +1,16 @@
-import { parseJsonFlexible } from "./jsonFormats";
+import { detectJsonDialect, parseJsonFlexible } from "./jsonFormats";
 
 type ParsedJsonFlexible = ReturnType<typeof parseJsonFlexible>;
 
 const JSON_WORKER_THRESHOLD = 400 * 1024;
 const JSON_WORKER_TIMEOUT_MS = 10_000;
+
+class JsonWorkerTimeoutError extends Error {
+  constructor() {
+    super("Worker JSON parse timed out");
+    this.name = "JsonWorkerTimeoutError";
+  }
+}
 
 let jsonWorkerInstance: Worker | null = null;
 let jsonWorkerFailed = false;
@@ -18,8 +25,10 @@ const pendingRequests = new Map<
   }
 >();
 
-function resetHungWorker(err: unknown): void {
-  jsonWorkerFailed = true;
+function resetHungWorker(err: unknown, permanentFailure: boolean): void {
+  if (permanentFailure) {
+    jsonWorkerFailed = true;
+  }
   if (jsonWorkerInstance) {
     try {
       jsonWorkerInstance.terminate();
@@ -54,8 +63,8 @@ function getJsonWorker(): Worker | null {
       if (ok && parsed) entry.resolve(parsed);
       else entry.reject(new Error(error ?? "Worker JSON parse error"));
     };
-    worker.onerror = resetHungWorker;
-    worker.onmessageerror = resetHungWorker;
+    worker.onerror = (err) => resetHungWorker(err, true);
+    worker.onmessageerror = (err) => resetHungWorker(err, true);
     jsonWorkerInstance = worker;
     return worker;
   } catch {
@@ -79,7 +88,8 @@ export async function parseJsonFlexibleAsync(
   return new Promise<ParsedJsonFlexible>((resolve, reject) => {
     const timer = setTimeout(() => {
       if (!pendingRequests.has(id)) return;
-      resetHungWorker(new Error("Worker JSON parse timed out"));
+      // Terminate hung worker without permanently disabling future worker spawns
+      resetHungWorker(new JsonWorkerTimeoutError(), false);
     }, JSON_WORKER_TIMEOUT_MS);
     pendingRequests.set(id, { resolve, reject, timer });
     try {
@@ -89,5 +99,15 @@ export async function parseJsonFlexibleAsync(
       pendingRequests.delete(id);
       reject(err);
     }
-  }).catch(() => parseJsonFlexible(text, filePath));
+  }).catch((err) => {
+    // Never fall back to blocking the main UI thread on a worker timeout!
+    if (err instanceof JsonWorkerTimeoutError) {
+      return {
+        ok: false,
+        dialect: detectJsonDialect(text, filePath),
+        error: err.message,
+      };
+    }
+    return parseJsonFlexible(text, filePath);
+  });
 }

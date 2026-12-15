@@ -388,8 +388,13 @@ export function updateCsvLocalizationCell(
     return copy;
   });
 
+  // Preserve original CSV line endings and trailing newline so editing one translation cell
+  // does not rewrite every line in a Unix LF Godot CSV to CRLF.
+  const newline = csvContent.includes("\r\n") ? "\r\n" : "\n";
+  const hadTrailingNewline = csvContent.endsWith("\n");
+  const unparsed = Papa.unparse(normalizedRows, { delimiter, newline });
   return {
-    content: Papa.unparse(normalizedRows, { delimiter }),
+    content: hadTrailingNewline && !unparsed.endsWith("\n") ? `${unparsed}${newline}` : unparsed,
     created,
     rowIndex: targetRowIdx - 1,
   };
@@ -1071,24 +1076,44 @@ export function extractPlaythroughStep(
     const lk = k.toLowerCase();
     if (!lowerEntries.has(lk)) lowerEntries.set(lk, v);
   }
+  const extractInlineLocalizedString = (val: unknown): string | null => {
+    if (typeof val === "string" && !isRawBigIntSentinel(val) && val.trim()) {
+      return val.trim();
+    }
+    if (isPlainObject(val)) {
+      const langVal = activeLang ? getOwnPropCaseInsensitive(val, [activeLang]) : undefined;
+      if (typeof langVal === "string" && !isRawBigIntSentinel(langVal) && langVal.trim()) {
+        return langVal.trim();
+      }
+      for (const candidate of Object.values(val)) {
+        if (typeof candidate === "string" && !isRawBigIntSentinel(candidate) && candidate.trim()) {
+          return candidate.trim();
+        }
+      }
+    }
+    return null;
+  };
+
   for (const key of ["text_code", "text_key", "code", "text", "line", "lines", "message", "content", "dialogue"]) {
     const val = lowerEntries.get(key);
-    if (typeof val === "string" && !isRawBigIntSentinel(val) && val.trim()) {
-      const resolved = resolveLocalizedText(val.trim(), locIndex, activeLang);
-      lines.push({ codeOrRaw: val.trim(), text: resolved.text, missing: resolved.missing });
+    const singleStr = extractInlineLocalizedString(val);
+    if (singleStr) {
+      const resolved = resolveLocalizedText(singleStr, locIndex, activeLang);
+      lines.push({ codeOrRaw: singleStr, text: resolved.text, missing: resolved.missing });
     } else if (Array.isArray(val)) {
       for (const item of val) {
-        if (typeof item === "string" && !isRawBigIntSentinel(item) && item.trim()) {
-          const resolved = resolveLocalizedText(item.trim(), locIndex, activeLang);
-          lines.push({ codeOrRaw: item.trim(), text: resolved.text, missing: resolved.missing });
+        const itemStr = extractInlineLocalizedString(item);
+        if (itemStr) {
+          const resolved = resolveLocalizedText(itemStr, locIndex, activeLang);
+          lines.push({ codeOrRaw: itemStr, text: resolved.text, missing: resolved.missing });
         }
       }
     }
   }
 
-  // Choices / Options (case-insensitive)
+  // Choices / Options (case-insensitive, matching buildDialogueNodeGraph CHOICE_OPTION_KEYS)
   const choices: PlaythroughChoice[] = [];
-  for (const key of ["choices", "options", "branches", "branch", "answers", "responses"]) {
+  for (const key of ["choices", "options", "branches", "branch", "answers", "responses", "replies"]) {
     const arr = lowerEntries.get(key);
     if (!Array.isArray(arr)) continue;
     for (const item of arr) {
@@ -1096,8 +1121,9 @@ export function extractPlaythroughStep(
       let rawLabel = "";
       for (const lk of ["text_code", "text_key", "code", "text", "label", "title"]) {
         const lv = getOwnPropCaseInsensitive(item, [lk]);
-        if (typeof lv === "string" && !isRawBigIntSentinel(lv) && lv.trim()) {
-          rawLabel = lv.trim();
+        const extracted = extractInlineLocalizedString(lv);
+        if (extracted) {
+          rawLabel = extracted;
           break;
         }
       }

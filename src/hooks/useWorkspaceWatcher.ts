@@ -111,20 +111,29 @@ export function useWorkspaceWatcher({
       const currentRoot = rootRef.current;
       if (!currentRoot || !samePath(currentRoot, event.root)) return;
 
-      onWorkspaceTick();
-      void rescan(currentRoot);
-      clearWorkspaceImageCache();
-
       const now = Date.now();
       for (const [key, ts] of recentSelfSavesRef.current.entries()) {
         if (now - ts > 1500) recentSelfSavesRef.current.delete(key);
       }
 
+      const isSelfSavedPath = (path: string): boolean => {
+        const key = normalizePathKey(path);
+        if (savingPathsRef.current.has(key)) return true;
+        const lastSelfSave = recentSelfSavesRef.current.get(key);
+        return Boolean(lastSelfSave && Date.now() - lastSelfSave < 1200);
+      };
+
+      onWorkspaceTick();
+      const onlySelfSavedPaths =
+        event.paths.length > 0 && event.paths.every((changedPath) => isSelfSavedPath(changedPath));
+      if (!onlySelfSavedPaths) {
+        void rescan(currentRoot);
+        clearWorkspaceImageCache();
+      }
+
       const candidateTabs = tabsRef.current.filter((tab) => {
         if (!isPathAffectedByChanges(tab.node.path, event.paths)) return false;
-        if (savingPathsRef.current.has(tab.node.path)) return false;
-        const lastSelfSave = recentSelfSavesRef.current.get(normalizePathKey(tab.node.path));
-        if (lastSelfSave && now - lastSelfSave < 1200) return false;
+        if (isSelfSavedPath(tab.node.path)) return false;
         return true;
       });
 
@@ -136,11 +145,7 @@ export function useWorkspaceWatcher({
         readSeqByPathRef.current.set(pathKey, readSeq);
         const isStaleRead = () =>
           rootRef.current !== currentRoot || readSeqByPathRef.current.get(pathKey) !== readSeq;
-        const isSelfSavingNow = (path: string): boolean => {
-          if (savingPathsRef.current.has(path)) return true;
-          const ts = recentSelfSavesRef.current.get(normalizePathKey(path));
-          return Boolean(ts && Date.now() - ts < 1200);
-        };
+        const isSelfSavingNow = (path: string): boolean => isSelfSavedPath(path);
         try {
           // Binary .xlsx workbooks MUST reload via base64 + OOXML parser (never readTextFile!)
           if (isXlsxPath(tab.node.path)) {

@@ -56,16 +56,30 @@ export function classifyLogLine(line: string): {
   if (STACK_FRAME_RE.test(line)) {
     return { severity: "error", isStackFrame: true };
   }
-  if (ERROR_RE.test(line) || STRUCTURED_ERROR_RE.test(line)) {
+  // Honor explicit structured log levels (`"level":"info"`, `[INFO]`, `level=debug`) before
+  // unstructured body keywords so `{"level":"info","msg":"Cleared ERROR counter"}` stays INFO.
+  if (STRUCTURED_ERROR_RE.test(line)) {
     return { severity: "error", isStackFrame: false };
   }
-  if (WARN_RE.test(line) || STRUCTURED_WARN_RE.test(line)) {
+  if (STRUCTURED_WARN_RE.test(line)) {
     return { severity: "warn", isStackFrame: false };
   }
-  if (INFO_RE.test(line) || STRUCTURED_INFO_RE.test(line)) {
+  if (STRUCTURED_INFO_RE.test(line)) {
     return { severity: "info", isStackFrame: false };
   }
-  if (DEBUG_RE.test(line) || STRUCTURED_DEBUG_RE.test(line)) {
+  if (STRUCTURED_DEBUG_RE.test(line)) {
+    return { severity: "debug", isStackFrame: false };
+  }
+  if (ERROR_RE.test(line)) {
+    return { severity: "error", isStackFrame: false };
+  }
+  if (WARN_RE.test(line)) {
+    return { severity: "warn", isStackFrame: false };
+  }
+  if (INFO_RE.test(line)) {
+    return { severity: "info", isStackFrame: false };
+  }
+  if (DEBUG_RE.test(line)) {
     return { severity: "debug", isStackFrame: false };
   }
   return { severity: "other", isStackFrame: false };
@@ -443,37 +457,71 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
     }
   };
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";") || trimmed.startsWith("!")) continue;
+  const hasOddTrailingBackslashes = (s: string): boolean => {
+    let count = 0;
+    for (let k = s.length - 1; k >= 0 && s[k] === "\\"; k -= 1) {
+      count += 1;
+    }
+    return count % 2 === 1;
+  };
 
-    const sectionMatch = /^\[([^\]\r\n]+)\](?:\s*(?:[#;].*)?)?$/.exec(trimmed);
+  for (let i = 0; i < lines.length; i += 1) {
+    const startLineNum = i + 1;
+    let rawLogical = lines[i].trimStart();
+    if (
+      !rawLogical.trim() ||
+      rawLogical.startsWith("#") ||
+      rawLogical.startsWith(";") ||
+      rawLogical.startsWith("!")
+    ) {
+      continue;
+    }
+
+    const sectionMatch = /^\[([^\]\r\n]+)\](?:\s*(?:[#;].*)?)?$/.exec(rawLogical.trim());
     if (sectionMatch) {
       pushCurrentIfNonEmpty();
       current = { name: sectionMatch[1].trim(), entries: [] };
       continue;
     }
 
-    const eqIdx = trimmed.indexOf("=");
-    const colonIdx = trimmed.indexOf(":");
+    // Java `.properties` backslash line continuations: strip trailing odd `\` and join next line (trimming leading spaces)
+    while (hasOddTrailingBackslashes(rawLogical) && i + 1 < lines.length) {
+      rawLogical = rawLogical.slice(0, -1) + lines[i + 1].trimStart();
+      i += 1;
+    }
+
+    const trimmed = rawLogical.trim();
+    const unexported = trimmed.replace(/^export\s+(?=[A-Za-z_])/, "");
+    const eqIdx = unexported.indexOf("=");
+    const colonIdx = unexported.indexOf(":");
     let sepIdx = eqIdx;
+    const isWindowsDrivePrefix = colonIdx === 1 && /^[A-Za-z]:[\\/]/.test(unexported);
     const validColonSep =
       colonIdx > 0 &&
-      !/\s/.test(trimmed.slice(0, colonIdx)) &&
-      !trimmed.slice(colonIdx).startsWith("://");
-    if (
-      validColonSep &&
-      (eqIdx < 0 || (colonIdx < eqIdx && /\s/.test(trimmed.slice(0, eqIdx).trimEnd())))
-    ) {
+      !isWindowsDrivePrefix &&
+      !/\s/.test(unexported.slice(0, colonIdx)) &&
+      !unexported.slice(colonIdx).startsWith("://");
+    const beforeEqTrimmed = eqIdx >= 0 ? unexported.slice(0, eqIdx).trimEnd() : "";
+    const betweenColonAndEq =
+      eqIdx >= 0 && colonIdx >= 0 && colonIdx < eqIdx
+        ? unexported.slice(colonIdx + 1, eqIdx)
+        : "";
+    const preferColonOverEq =
+      eqIdx >= 0 &&
+      colonIdx < eqIdx &&
+      (/\s/.test(beforeEqTrimmed) ||
+        /:\/\/|[/?&]/.test(betweenColonAndEq) ||
+        /^=+(?:\s+[#;].*)?$/.test(unexported.slice(eqIdx).trim()));
+    if (validColonSep && (eqIdx < 0 || preferColonOverEq)) {
       sepIdx = colonIdx;
     }
     if (sepIdx <= 0) continue;
 
-    const key = trimmed.slice(0, sepIdx).trim();
-    const rawValue = parseConfigValue(trimmed.slice(sepIdx + 1));
+    const key = unexported.slice(0, sepIdx).trim();
+    const rawValue = parseConfigValue(unexported.slice(sepIdx + 1));
     const hasUnicodeEscape = hasUnescapedUnicodeEscape(rawValue);
     current.entries.push({
-      line: i + 1,
+      line: startLineNum,
       key,
       rawValue,
       decodedValue: hasUnicodeEscape ? decodeUnicodeEscapes(rawValue) : rawValue,

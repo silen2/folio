@@ -40,12 +40,12 @@ export function isVirtualSandboxPath(path?: string): boolean {
 
 function toJavaUnicodeEscapes(text: string): string {
   let out = "";
-  for (const ch of text) {
-    const code = ch.charCodeAt(0);
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
     if (code > 0x7f) {
       out += `\\u${code.toString(16).padStart(4, "0")}`;
     } else {
-      out += ch;
+      out += text[i];
     }
   }
   return out;
@@ -662,6 +662,31 @@ export function sandboxWriteFile(path: string, content: string): void {
   modifiedSandboxKeys.add(normalizePathKey(existingKey));
 }
 
+const WINDOWS_RESERVED_BASENAMES = new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]);
+
 function isValidSandboxEntryName(name: string): boolean {
   const trimmed = name.trim();
   if (
@@ -669,11 +694,16 @@ function isValidSandboxEntryName(name: string): boolean {
     trimmed !== name ||
     name === "." ||
     name === ".." ||
+    name.endsWith(".") ||
     name.includes("/") ||
     name.includes("\\") ||
     name.includes(":") ||
-    /[<>:"|?*\x00-\x1f]/.test(name)
+    /[<>:"|?*\x00-\x1f\x7f]/.test(name)
   ) {
+    return false;
+  }
+  const stem = name.split(".")[0].toUpperCase();
+  if (WINDOWS_RESERVED_BASENAMES.has(stem)) {
     return false;
   }
   return true;
@@ -712,7 +742,8 @@ export function sandboxRenameEntry(path: string, newName: string): string {
   const normalized = normalizeSandboxPath(path);
   if (
     samePath(normalized, SANDBOX_WORKSPACE_ROOT) ||
-    !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized)
+    !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized) ||
+    !validateVirtualRelativeSegments(normalized, SANDBOX_WORKSPACE_ROOT)
   ) {
     throw new Error("Cannot rename the workspace root or paths outside the sandbox workspace.");
   }
@@ -724,6 +755,9 @@ export function sandboxRenameEntry(path: string, newName: string): string {
   const isCaseOnly = oldNorm === nextNorm;
 
   if (existingFileKey) {
+    if (hasTrailingDirSyntax(path)) {
+      throw new Error("Target file path must not end with a path separator or directory segment.");
+    }
     if (isXlsxPath(nextPath) || !supportedFileKind(nextPath)) {
       throw new Error("Unsupported file format in sample sandbox.");
     }
@@ -741,37 +775,38 @@ export function sandboxRenameEntry(path: string, newName: string): string {
   // Handle both explicit and implicit directories (e.g. created via sandboxWriteFile(".../implicit/a.md"))
   const matchingDir = [...sandboxDirs].find((d) => normalizePathKey(d) === oldNorm);
   const hasNested = hasSandboxDir(normalized);
-  if (matchingDir || hasNested) {
-    if (!isCaseOnly && (findSandboxKey(nextPath) || hasSandboxDir(nextPath))) {
-      throw new Error("A file or folder with this name already exists.");
+  if (!matchingDir && !hasNested) {
+    throw new Error("The target file or folder does not exist.");
+  }
+  if (!isCaseOnly && (findSandboxKey(nextPath) || hasSandboxDir(nextPath))) {
+    throw new Error("A file or folder with this name already exists.");
+  }
+  const oldBase = (matchingDir ?? normalized).replaceAll("\\", "/");
+  const movedDirs: string[] = [];
+  for (const dir of [...sandboxDirs]) {
+    if (isSameOrDescendantPath(oldBase, dir, true)) {
+      sandboxDirs.delete(dir);
+      movedDirs.push(rewriteMovedPath(dir, oldBase, nextPath, true));
     }
-    const oldBase = (matchingDir ?? normalized).replaceAll("\\", "/");
-    const movedDirs: string[] = [];
-    for (const dir of [...sandboxDirs]) {
-      if (isSameOrDescendantPath(oldBase, dir, true)) {
-        sandboxDirs.delete(dir);
-        movedDirs.push(rewriteMovedPath(dir, oldBase, nextPath, true));
-      }
+  }
+  if (!movedDirs.some((dir) => samePath(dir, nextPath))) {
+    movedDirs.push(nextPath);
+  }
+  for (const dir of movedDirs) {
+    sandboxDirs.add(dir);
+  }
+  const movedFiles: Array<[string, string, string]> = [];
+  for (const [fileKey, content] of [...sandboxFiles.entries()]) {
+    if (isPathInsideWorkspace(oldBase, fileKey)) {
+      const moved = rewriteMovedPath(fileKey, oldBase, nextPath, true);
+      sandboxFiles.delete(fileKey);
+      movedFiles.push([fileKey, moved, content]);
     }
-    if (!movedDirs.some((dir) => samePath(dir, nextPath))) {
-      movedDirs.push(nextPath);
-    }
-    for (const dir of movedDirs) {
-      sandboxDirs.add(dir);
-    }
-    const movedFiles: Array<[string, string, string]> = [];
-    for (const [fileKey, content] of [...sandboxFiles.entries()]) {
-      if (isPathInsideWorkspace(oldBase, fileKey)) {
-        const moved = rewriteMovedPath(fileKey, oldBase, nextPath, true);
-        sandboxFiles.delete(fileKey);
-        movedFiles.push([fileKey, moved, content]);
-      }
-    }
-    for (const [oldKey, moved, content] of movedFiles) {
-      sandboxFiles.set(moved, content);
-      modifiedSandboxKeys.add(normalizePathKey(oldKey));
-      modifiedSandboxKeys.add(normalizePathKey(moved));
-    }
+  }
+  for (const [oldKey, moved, content] of movedFiles) {
+    sandboxFiles.set(moved, content);
+    modifiedSandboxKeys.add(normalizePathKey(oldKey));
+    modifiedSandboxKeys.add(normalizePathKey(moved));
   }
   return nextPath;
 }
@@ -780,14 +815,22 @@ export function sandboxDeleteEntry(path: string): void {
   const normalized = normalizeSandboxPath(path);
   if (
     samePath(normalized, SANDBOX_WORKSPACE_ROOT) ||
-    !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized)
+    !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized) ||
+    !validateVirtualRelativeSegments(normalized, SANDBOX_WORKSPACE_ROOT)
   ) {
     throw new Error("Cannot delete the workspace root or paths outside the sandbox workspace.");
   }
   const existingKey = findSandboxKey(normalized);
   if (existingKey) {
+    if (hasTrailingDirSyntax(path)) {
+      throw new Error("Target file path must not end with a path separator or directory segment.");
+    }
     sandboxFiles.delete(existingKey);
     modifiedSandboxKeys.add(normalizePathKey(existingKey));
+    return;
+  }
+  if (!hasSandboxDir(normalized)) {
+    throw new Error("The target file or folder does not exist.");
   }
   const norm = normalizePathKey(normalized);
   for (const dir of [...sandboxDirs]) {

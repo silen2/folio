@@ -19,6 +19,7 @@ type JsonPathSegment =
   | { kind: "key"; key: string }
   | { kind: "index"; index: number }
   | { kind: "wildcard" }
+  | { kind: "descendants" }
   | { kind: "recursive-key"; key: string }
   | { kind: "recursive-wildcard" }
   | { kind: "slice"; start?: number; end?: number; step: number }
@@ -324,11 +325,11 @@ function evaluateFilterExpression(node: unknown, rawExpr: string): boolean {
   }
 
   const opMatch =
-    lhs.rest.match(/^(==|!=|>=|<=|>|<)(?:\s*)(.+)$/) ??
+    lhs.rest.match(/^(===|!==|==|!=|>=|<=|>|<)(?:\s*)(.+)$/) ??
     lhs.rest.match(/^(contains)\s+(.+)$/);
   if (opMatch) {
     const left = readRelativePath(node, lhs.pathExpr);
-    const op = opMatch[1];
+    const op = opMatch[1] === "===" ? "==" : opMatch[1] === "!==" ? "!=" : opMatch[1];
     const rightRaw = opMatch[2].trim();
     const rightResolved = rightRaw.startsWith("@")
       ? readRelativePath(node, rightRaw)
@@ -517,7 +518,9 @@ function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
           cursor = closeIdx + 1;
           continue;
         }
-        return null;
+        // Support RFC 9535 descendant bracket selectors: $..[?(@.price < 10)], $..[0], $..[*], $..[0:2], $..['a','b']
+        segments.push({ kind: "descendants" });
+        continue;
       }
       const keyMatch = DOT_KEY_RE.exec(trimmed.slice(cursor));
       if (!keyMatch) return null;
@@ -661,6 +664,7 @@ export function isMultiMatchJsonPath(expression: string): boolean {
   return segments.some(
     (seg) =>
       seg.kind === "wildcard" ||
+      seg.kind === "descendants" ||
       seg.kind === "recursive-wildcard" ||
       seg.kind === "recursive-key" ||
       seg.kind === "slice" ||
@@ -697,6 +701,9 @@ export function evaluateJsonPath(data: unknown, expression: string): JsonPathRes
           const vals = Object.values(node);
           for (let i = 0; i < vals.length; i += 1) next.push(vals[i]);
         }
+      } else if (seg.kind === "descendants") {
+        isMulti = true;
+        collectDescendants(node, next);
       } else if (seg.kind === "recursive-wildcard") {
         isMulti = true;
         const all: unknown[] = [];

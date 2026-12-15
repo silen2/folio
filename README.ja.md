@@ -64,7 +64,7 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 | --- | --- | --- |
 | **Markdown (`.md`)** | 閲覧 / 分割 / **CodeMirror 6 ソース編集**（構文ハイライト・ブロック同期スクロール＆プレビューダブルクリックジャンプ・**`/` スラッシュコマンド・選択書式バー・タイプライター中央スクロール**・画像サブディレクトリ設定）。**`[[Wiki リンク]]` 補完＆バックリンク、ワンクリック `[[TOC]]`、ワークスペース健全性監査、ビジュアル GFM 表ツールバー、用途別リッチテキストコピー**；Mermaid 図（**専用ライトボックス＆SVG/PNG 書き出し**）、KaTeX 数式、GitHub アラート＆脚注、YAML Frontmatter カード、`Ctrl+V` スクショ自動保存 | [Markdown ガイド](https://silen2.github.io/folio/ja/formats/markdown) |
 | **JSON (`.json / .jsonc / .jsonl`)** | **ソース / ツリー / テーブル 3 ビューワークベンチ**：**JSONC / JSONL** ネイティブ対応・構文診断・**ローカル/リモート HTTPS `$schema` 検証＆自動補完**・Sticky JSONPath・**JSON ⇄ YAML / URL QueryString 相互変換**・選択範囲のみ整形・**400 KB 超 Web Worker 非同期解析**・Redis エスケープ解除・汚れた JSON 修復・**5 形式逆生成（Java Record / Lombok / JSON Schema / TypeScript / Godot GDScript）**・構造化 JSON Diff；ツリー配列並替・要約・チップ表示・直接編集・異常検出・**Godot 会話ツリー ↔ 翻訳 CSV 連携**；ES `_source` 自動展開テーブル | [JSON ガイド](https://silen2.github.io/folio/ja/formats/json) |
-| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel プロワークベンチ**：**複数シート `.xlsx` 直接読み書き＆シート追加/改名/複製/削除**、**8 色レインボー CSV テキスト表示**、Excel 風セル数式バー、**列別グループ集計（Group By）**、`.tsv` 自動タブ解析、6 種文字コード変換、**200 KB 超 Web Worker＆5 万行超高速モード**；列管理、Godot BBCode プレビュー、`Ctrl+D` 下方向一括入力、列幅記憶、Excel 2D 貼り付け＆TSV コピー；**Godot 翻訳 QA ダッシュボード**；SQL `NULL` ピル・Snowflake ID 保持・`SQL IN (...)`・一括クレンジング＆ **SQL / JSON / Markdown / `.xlsx` 書き出し**・分割比較「テーブル Diff」 | [CSV ガイド](https://silen2.github.io/folio/ja/formats/csv) |
+| **CSV / Excel (`.csv / .tsv / .xlsx`)** | **SQL / Godot / Excel プロワークベンチ**：**複数シート `.xlsx` 直接読み書き＆シート追加/改名/複製/削除**、**8 色レインボー CSV テキスト表示**、Excel 風セル数式バー、**列別グループ集計（Group By）**、`.tsv` 自動タブ解析、7 種文字コード変換、**200 KB 超 Web Worker＆5 万行超高速モード**；列管理、Godot BBCode プレビュー、`Ctrl+D` 下方向一括入力、列幅記憶、Excel 2D 貼り付け＆TSV コピー；**Godot 翻訳 QA ダッシュボード**；SQL `NULL` ピル・Snowflake ID 保持・`SQL IN (...)`・一括クレンジング＆ **SQL / JSON / Markdown / `.xlsx` 書き出し**・分割比較「テーブル Diff」 | [CSV ガイド](https://silen2.github.io/folio/ja/formats/csv) |
 | **テキスト＆ログ (`.txt / .log / .ini / .cfg / .conf / .properties / .env / .sql`)** | **CodeMirror 6 テキスト・ログ・設定プロワークベンチ**：ログ・INI・ENV・Properties・SQL 構文ハイライト、`Ctrl+D` マルチカーソル＆`Alt+ドラッグ` 矩形選択；**Notepad++ 級の行操作**（空行削除・重複除去・自然順ソート・前後文字列付与・結合/分割・大文字小文字）、**行ブックマーク（`Ctrl+F2 / F2`）**＆`Ctrl+G` ジャンプ；**「分析・閲覧」ビュー**に **ログ分析（レベル絞込＋Java スタック折畳＋`Tail -f`）**・長文自動目次・**KV 設定検査（Java `\uXXXX` 自動デコード）**を搭載 | [テキスト＆ログガイド](https://silen2.github.io/folio/ja/formats/plaintext) |
 
 ---
@@ -81,7 +81,7 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 ## ダウンロードとインストール
 
 - **最新リリースページ（推奨）**：https://github.com/silen2/folio/releases/latest
-- **Windows x64 インストーラー（v0.13.6）**：[`Folio_0.13.6_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.6/Folio_0.13.6_x64-setup.exe)
+- **Windows x64 インストーラー（v0.13.11）**：[`Folio_0.13.11_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.11/Folio_0.13.11_x64-setup.exe)
 - 管理者権限不要の `currentUser` インストール方式を採用し、`.md`・`.json`・`.csv`・`.txt` のファイル関連付けと単一インスタンス新タブ起動に対応します。
 
 > GitHub Releases への接続にプロキシが必要な場合は、アプリ内の **環境設定（`Ctrl+,`）→ 一般 → アプリのアップデート** で「更新プロキシ（任意）」（例：`http://127.0.0.1:7890`）を設定してください。

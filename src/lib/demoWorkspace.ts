@@ -106,6 +106,31 @@ function findDemoFileKey(path: string): string | undefined {
   return undefined;
 }
 
+const WINDOWS_RESERVED_BASENAMES = new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]);
+
 function isValidDemoEntryName(name: string): boolean {
   const trimmed = name.trim();
   if (
@@ -113,11 +138,16 @@ function isValidDemoEntryName(name: string): boolean {
     trimmed !== name ||
     name === "." ||
     name === ".." ||
+    name.endsWith(".") ||
     name.includes("/") ||
     name.includes("\\") ||
     name.includes(":") ||
-    /[<>:"|?*\x00-\x1f]/.test(name)
+    /[<>:"|?*\x00-\x1f\x7f]/.test(name)
   ) {
+    return false;
+  }
+  const stem = name.split(".")[0].toUpperCase();
+  if (WINDOWS_RESERVED_BASENAMES.has(stem)) {
     return false;
   }
   return true;
@@ -309,7 +339,8 @@ export function demoRenameEntry(path: string, newName: string): string {
   const trimmedPath = sep === "/" ? normalized.replaceAll("\\", "/") : normalized;
   if (
     samePath(trimmedPath, DEMO_WORKSPACE_ROOT) ||
-    !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, trimmedPath)
+    !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, trimmedPath) ||
+    !validateDemoRelativeSegments(normalized)
   ) {
     throw new Error("Cannot rename the workspace root or paths outside the demo workspace.");
   }
@@ -318,6 +349,9 @@ export function demoRenameEntry(path: string, newName: string): string {
   const isCaseOnly = samePath(trimmedPath, nextPath);
   const matchedFileKey = findDemoFileKey(trimmedPath);
   if (matchedFileKey !== undefined) {
+    if (hasTrailingDirSyntax(path)) {
+      throw new Error("Target file path must not end with a path separator or directory segment.");
+    }
     if (isXlsxPath(nextPath) || !supportedFileKind(nextPath)) {
       throw new Error("Unsupported file format in demo workspace.");
     }
@@ -330,6 +364,9 @@ export function demoRenameEntry(path: string, newName: string): string {
     return nextPath;
   }
 
+  if (!hasDemoDirOrImplicit(trimmedPath)) {
+    throw new Error("The target file or folder does not exist.");
+  }
   if (!isCaseOnly && (findDemoFileKey(nextPath) !== undefined || hasDemoDirOrImplicit(nextPath))) {
     throw new Error("A file or folder with this name already exists.");
   }
@@ -364,14 +401,21 @@ export function demoDeleteEntry(path: string): void {
   const normalized = normalizeDemoPath(path);
   if (
     samePath(normalized, DEMO_WORKSPACE_ROOT) ||
-    !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, normalized)
+    !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, normalized) ||
+    !validateDemoRelativeSegments(normalized)
   ) {
     throw new Error("Cannot delete the workspace root or paths outside the demo workspace.");
   }
   const matchedFileKey = findDemoFileKey(normalized);
   if (matchedFileKey !== undefined) {
+    if (hasTrailingDirSyntax(path)) {
+      throw new Error("Target file path must not end with a path separator or directory segment.");
+    }
     demoFiles.delete(matchedFileKey);
     return;
+  }
+  if (!hasDemoDirOrImplicit(normalized)) {
+    throw new Error("The target file or folder does not exist.");
   }
   for (const dir of [...demoDirs]) {
     if (isSameOrDescendantPath(normalized, dir, true)) {

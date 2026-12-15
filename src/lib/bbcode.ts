@@ -66,7 +66,32 @@ export const BBCODE_EFFECT_TAGS = new Set([
   "rainbow",
 ]);
 
-const SAFE_CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,24})$/;
+export const SAFE_CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,24})$/;
+
+/**
+ * Strips recognized Godot RichTextLabel BBCode tags while preserving literal game key prompts
+ * like `[Shift]`, `[E]`, `[1]` and mapping self-closing glyphs (`[lb]`->`[`, `[rb]`->`]`, `[br]`->`\n`, `[tab]`->`\t`).
+ */
+export function stripGodotBbcodeToPlainText(input: string): string {
+  if (!input || !input.includes("[")) return input;
+  return input.replace(
+    /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=[^\]]*|\s+[^\]]*)?\]/g,
+    (whole, slash: string, rawTag: string) => {
+      const tag = rawTag.toLowerCase();
+      if (!slash && BBCODE_SELF_CLOSING_TAGS.has(tag)) {
+        if (tag === "lb") return "[";
+        if (tag === "rb") return "]";
+        if (tag === "br") return "\n";
+        if (tag === "tab") return "\t";
+        return "";
+      }
+      if (SUPPORTED_BBCODE_TAGS.has(tag)) {
+        return "";
+      }
+      return whole;
+    },
+  );
+}
 
 export function sanitizeBbcodeColor(raw?: string): string | undefined {
   if (!raw) return undefined;

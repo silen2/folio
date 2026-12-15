@@ -707,6 +707,7 @@ const enUS: Record<string, string> = {
   "未满足任一 Schema 联合分支（anyOf / oneOf）": "Value does not match any allowed schema branch (anyOf / oneOf)",
   "仅允许匹配一个 oneOf 分支，当前匹配了 {count} 个": "Value must match exactly one oneOf branch, matched {count}",
   "取值命中了被禁止的 not 规则": "Value must not match the disallowed schema (not)",
+  "Schema 禁止在此位置设置任何值": "Schema disallows any value at this location (false)",
   "上一个问题": "Previous issue",
   "下一个问题": "Next issue",
   "必填": "required",

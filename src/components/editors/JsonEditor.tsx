@@ -616,8 +616,7 @@ export function JsonEditor({
   useEffect(() => {
     const delayMs = fastMode ? 500 : 140;
     const timer = window.setTimeout(() => {
-      const syntaxDiag =
-        flexibleParsed.dialect !== "jsonl" ? diagnoseJsonSyntax(lfValue, filePath) : null;
+      const syntaxDiag = diagnoseJsonSyntax(lfValue, filePath);
       setDiagnostic(syntaxDiag);
       if (
         !fastMode &&
@@ -1480,24 +1479,35 @@ export function JsonEditor({
         </div>
       )}
 
-      {/* JSONL Per-Line Diagnostic Warning */}
+      {/* JSONL Per-Line Diagnostic Warning (clickable jump to first invalid line) */}
       {flexibleParsed.dialect === "jsonl" &&
         flexibleParsed.invalidLines &&
         flexibleParsed.invalidLines.length > 0 && (
           <div className="json-diagnostic-bar is-error" role="alert">
-            <AlertTriangle size={13.5} strokeWidth={2} />
-            <span className="json-diagnostic-msg">
-              {t("JSONL 检测到 {count} 行格式错误（首处第 {line} 行：{msg}）", {
-                count: flexibleParsed.invalidLines.length,
-                line: flexibleParsed.invalidLines[0].line,
-                msg: flexibleParsed.invalidLines[0].message,
-              })}
-            </span>
+            <button
+              type="button"
+              className="json-diagnostic-jump"
+              title={t("点击定位到语法错误处")}
+              onClick={() => {
+                if (diagnostic) {
+                  jumpToOffset(diagnostic.offset, diagnostic.endOffset);
+                }
+              }}
+            >
+              <AlertTriangle size={13.5} strokeWidth={2} />
+              <span className="json-diagnostic-msg">
+                {t("JSONL 检测到 {count} 行格式错误（首处第 {line} 行：{msg}）", {
+                  count: flexibleParsed.invalidLines.length,
+                  line: flexibleParsed.invalidLines[0].line,
+                  msg: flexibleParsed.invalidLines[0].message,
+                })}
+              </span>
+            </button>
           </div>
         )}
 
       {/* Live Syntax Error Diagnostic Banner */}
-      {diagnostic && (
+      {diagnostic && flexibleParsed.dialect !== "jsonl" && (
         <div className="json-diagnostic-bar is-error" role="alert">
           <button
             type="button"
