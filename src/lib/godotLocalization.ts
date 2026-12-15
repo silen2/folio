@@ -499,7 +499,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
   const refsByFieldPath = new Map<string, DialogueRefInfo>();
   const deadLinks: DialogueRefInfo[] = [];
   const referencedIds = new Set<string>();
-  let explicitStartId: string | undefined;
+  const explicitStartCandidates: Array<{ id: string; depth: number; priority: number }> = [];
 
   // Pass 1: Collect candidate node IDs (both explicit id fields in objects & dictionary-keyed nodes)
   const registerNode = (
@@ -513,23 +513,6 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
     pathToNodeId.set(path, id);
   };
 
-  const NON_NODE_SUBCONTAINER_KEYS = new Set([
-    "choices",
-    "options",
-    "branch",
-    "answers",
-    "replies",
-    "responses",
-    "buttons",
-    "actions",
-    "effects",
-    "rewards",
-    "conditions",
-    "requirements",
-    "metadata",
-    "meta",
-    "tags",
-  ]);
   const AMBIGUOUS_CONTAINER_KEYS = new Set(["branches", "items"]);
 
   const hasNestedDialogueCollection = (obj: Record<string, unknown>): boolean => {
@@ -584,6 +567,11 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
     segments: (string | number)[],
     insideDialogueNode = false,
   ) => {
+    // Once inside a leaf dialogue node, nested arrays/objects (choices, branches, events,
+    // commands, codex metadata, etc.) never declare standalone dialogue nodes or the graph's
+    // root start node; Pass 2 (collectRefs) still walks them to validate outgoing jump refs.
+    if (insideDialogueNode) return;
+
     if (Array.isArray(val)) {
       // Register all sibling node objects first (breadth-first) so nested sub-objects
       // inside an earlier item (e.g. choices[].id) can never hijack a later sibling's node ID.
@@ -617,7 +605,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
         const isDialogueItem =
           !containerIndices.has(idx) &&
           (registeredIndices.has(idx) || (isPlainObject(item) && looksLikeDialogueNode(item)));
-        collectNodes(item, childPath, childSegs, insideDialogueNode || isDialogueItem);
+        collectNodes(item, childPath, childSegs, isDialogueItem);
       });
       return;
     }
@@ -633,9 +621,8 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
         looksLikeDialogueNode(child as Record<string, unknown>),
       );
       const isNodeDict =
-        !insideDialogueNode &&
         nonContainerChildren.length >= 2 &&
-        dialogueLikeChildren.length >= Math.ceil(childObjects.length * 0.5);
+        dialogueLikeChildren.length >= Math.ceil(nonContainerChildren.length * 0.5);
       if (isNodeDict) {
         for (const [k, child] of nonContainerChildren) {
           const childPath = formatSegmentPath(path, k, false);
@@ -647,17 +634,18 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
         const lower = k.toLowerCase();
         if (lower === "start_node" || lower === "startnode" || lower === "entry_node" || lower === "entry") {
           const idStr = toDialogueIdString(child);
-          if (idStr) explicitStartId = idStr;
-        }
-        if (insideDialogueNode) {
-          if (NON_NODE_SUBCONTAINER_KEYS.has(lower) || AMBIGUOUS_CONTAINER_KEYS.has(lower)) {
-            continue;
+          if (idStr) {
+            explicitStartCandidates.push({
+              id: idStr,
+              depth: segments.length,
+              priority: lower === "entry" ? 1 : 0,
+            });
           }
         }
         const childPath = formatSegmentPath(path, k, false);
         const childIsDialogue =
           isNodeDict && isPlainObject(child) && !isStructuralContainer(child);
-        collectNodes(child, childPath, [...segments, k], insideDialogueNode || childIsDialogue);
+        collectNodes(child, childPath, [...segments, k], childIsDialogue);
       }
     }
   };
@@ -765,7 +753,10 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
 
   // Identify start node and orphan nodes
   const allNodeIds = [...nodesById.keys()];
-  let startNodeId = explicitStartId && nodesById.has(explicitStartId) ? explicitStartId : undefined;
+  const bestExplicitStart = explicitStartCandidates
+    .filter((c) => nodesById.has(c.id))
+    .sort((a, b) => a.depth - b.depth || a.priority - b.priority)[0];
+  let startNodeId = bestExplicitStart?.id;
   if (!startNodeId) {
     startNodeId = allNodeIds.find((id) => ROOT_ENTRY_NAMES.has(id.toLowerCase())) ?? allNodeIds[0];
   }

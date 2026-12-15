@@ -45,13 +45,19 @@ export function ContextMenu({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (document.querySelector(".modal-backdrop")) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        onClose();
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [onClose]);
 

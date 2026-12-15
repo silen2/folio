@@ -550,5 +550,22 @@ describe("tab split compare helpers", () => {
     expect(formatPanguSpacing("查看https://zh.wikipedia.org/wiki/中文123，以及\\\\$中文1$与<!-->中文2<!--x-->").text).toBe(
       "查看https://zh.wikipedia.org/wiki/中文123，以及\\\\$中文1$与<!-->中文 2<!--x-->",
     );
+
+    // P1-13 + P2-17 + P2-18: bare URL stop delimiters, escaped \$$, and escaped parens/angle-dests in links
+    expect(formatPanguSpacing('"https://example.com"中文123').text).toBe('"https://example.com"中文 123');
+    expect(formatPanguSpacing("看https://example.com**中文123**结束").text).toBe(
+      "看https://example.com**中文 123**结束",
+    );
+    expect(formatPanguSpacing("见https://example.com`code`中文123").text).toBe(
+      "见https://example.com`code`中文 123",
+    );
+    expect(formatPanguSpacing("https://zh.wikipedia.org/wiki/中文123").text).toBe(
+      "https://zh.wikipedia.org/wiki/中文123",
+    );
+    expect(formatPanguSpacing("\\$$中文123$$").text).toBe("\\$$中文 123$$");
+    expect(formatPanguSpacing("\\\\$$中文123$$").text).toBe("\\\\$$中文123$$");
+    expect(formatPanguSpacing('[中文1](https://example.com/a\\)b "中文2 ) 结束")').text).toBe(
+      '[中文 1](https://example.com/a\\)b "中文2 ) 结束")',
+    );
   });
 });

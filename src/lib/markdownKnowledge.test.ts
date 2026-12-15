@@ -7,6 +7,7 @@ import {
 import type { FileNode } from "../types/workspace";
 import {
   auditMarkdownDocumentHealth,
+  extractMarkdownLinksAndImages,
   findWorkspaceBacklinks,
   insertOrUpdateMarkdownToc,
   parseWikiLinkHref,
@@ -148,5 +149,55 @@ describe("Markdown knowledge-base tools (WikiLinks, Backlinks, TOC, Health Audit
     const tocRes = insertOrUpdateMarkdownToc(tocDoc);
     expect(tocRes.text).toContain("Intro <!--\n[[TOC]]\n-->");
     expect(tocRes.text).toContain("- [Real Section](#real-section)");
+  });
+
+  it("handles quote-aware HTML <img> extraction, escaped \\<img, defined ref labels, and export TOC safety in linear time", () => {
+    // P0-1: quote-aware <img> with `>` in alt, escaped `\<img` (standalone & inline), and adversarial linear timing
+    const imgDoc = [
+      '<img alt="a > b" src="./real.png">',
+      "",
+      '\\<img src="./nope.png">',
+      'See \\<img src="./nope2.png"> and [<img alt="x > y" src="./inner.png">](https://example.com)',
+    ].join("\n");
+    expect(
+      extractMarkdownLinksAndImages(imgDoc)
+        .filter((r) => r.kind === "image")
+        .map((r) => r.target),
+    ).toEqual(["./real.png", "./inner.png"]);
+    expect(extractMarkdownLinksAndImages('\\<img src="./nope.png">')).toEqual([]);
+
+    const t0 = performance.now();
+    expect(extractMarkdownLinksAndImages('<img src="a" '.repeat(3000))).toEqual([]);
+    const htmlPerf = buildStandaloneHtmlDocument(
+      "Perf",
+      `<h1>${'<img alt="a" '.repeat(3000)}</h1><h2>End</h2>`,
+    );
+    expect(htmlPerf).toContain("End");
+    expect(performance.now() - t0).toBeLessThan(100);
+
+    // P2-19: defined reference link labels protect inner [[WikiLinks]]
+    const refWikiDoc = [
+      "[ [[W]] ][id]",
+      "[ [[W]] ][undef]",
+      "",
+      "[id]: https://example.com",
+    ].join("\n");
+    const pre = preprocessWikiLinks(refWikiDoc);
+    expect(pre).toContain("[ [[W]] ][id]");
+    expect(pre).toContain("[ [W](folio-wikilink://W) ][undef]");
+
+    // P2-21: exportDoc handles `>` inside <img> attributes and ignores Mermaid <foreignObject> headings
+    const exported = buildStandaloneHtmlDocument(
+      "Doc",
+      '<h1><img src="x.png" alt="Logo" title="a > b"> Title</h1>' +
+        '<div class="md-mermaid-canvas"><svg><foreignObject><h2>Mermaid Node</h2></foreignObject></svg></div>' +
+        "<h2>Section</h2>",
+    );
+    const tocSlice = exported.match(/<aside class="folio-toc"[\s\S]*?<\/aside>/)?.[0] ?? "";
+    expect(tocSlice).toContain(">Logo Title</a>");
+    expect(tocSlice).not.toContain("b&quot;&gt;");
+    expect(tocSlice).not.toContain('b">');
+    expect(tocSlice).not.toContain("Mermaid Node");
+    expect(exported).toContain("<h2>Mermaid Node</h2>");
   });
 });

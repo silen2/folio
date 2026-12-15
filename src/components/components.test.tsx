@@ -1,4 +1,5 @@
 import { createRef, useState } from "react";
+import { redo, undo } from "@codemirror/commands";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -2754,4 +2755,236 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     expect(getBookmarkedLineNumbers(view)).toEqual([]);
     ptView.unmount();
   });
+
+  it("restores and replays PlainTextEditor bookmarks on Undo/Redo after preserve & clear transforms and keeps CRLF join-with-newline as a bookmark-preserving no-op (P1-10, P2-16)", async () => {
+    const cmRef = createRef<ReactCodeMirrorRef>();
+    function PlainTextUndoHarness() {
+      const [doc, setDoc] = useState("  alpha  \r\n  beta  \r\n  gamma  ");
+      return (
+        <>
+          <pre data-testid="pt-raw-doc">{JSON.stringify(doc)}</pre>
+          <PlainTextEditor
+            value={doc}
+            filePath="D:\\ws\\undo-bookmarks.txt"
+            editorRef={cmRef}
+            onChange={setDoc}
+            t={t}
+          />
+        </>
+      );
+    }
+
+    const ptView = render(<PlainTextUndoHarness />);
+    await waitFor(() => {
+      expect(cmRef.current?.view).toBeTruthy();
+    });
+    const view = cmRef.current!.view!;
+    toggleBookmarkAtPos(view, view.state.doc.line(1).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(3).from);
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+    await waitFor(() => {
+      expect(ptView.container.querySelector(".text-menu-count")?.textContent).toBe("2");
+    });
+
+    // P2-16: Joining CRLF lines with `\n` is a true no-op that preserves CRLF and bookmarks
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    fireEvent.click(ptView.getByRole("menuitem", { name: "批量前后缀 / 合并拆分行…" }));
+    fireEvent.click(ptView.getByRole("button", { name: "合并行 / 按分隔符拆行" }));
+    const sepInput = ptView.getByLabelText(/分隔符/);
+    fireEvent.change(sepInput, { target: { value: "\\n" } });
+    fireEvent.click(ptView.getByRole("button", { name: "合并为一行" }));
+    expect(JSON.parse(ptView.getByTestId("pt-raw-doc").textContent || '""')).toBe(
+      "  alpha  \r\n  beta  \r\n  gamma  ",
+    );
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+
+    // P1-10: Trim ("preserve") -> Reverse ("clear") -> Undo x2 -> Redo x2
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    fireEvent.click(ptView.getByRole("menuitem", { name: "去除每行首尾空白" }));
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("alpha\nbeta\ngamma");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    fireEvent.click(ptView.getByRole("menuitem", { name: "整篇行倒序" }));
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("gamma\nbeta\nalpha");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([]);
+    await waitFor(() => {
+      expect(ptView.container.querySelector(".text-menu-count")).toBeNull();
+    });
+
+    // Undo #1 (Reverse -> trimmed): bookmarks [1, 3] and toolbar badge "2" MUST be restored!
+    expect(undo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("alpha\nbeta\ngamma");
+      expect(ptView.container.querySelector(".text-menu-count")?.textContent).toBe("2");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+
+    // Undo #2 (Trim -> original): Line 3 bookmark MUST survive (not wiped by whole-doc change!)
+    expect(undo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("  alpha  \n  beta  \n  gamma  ");
+      expect(ptView.container.querySelector(".text-menu-count")?.textContent).toBe("2");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+
+    // Redo #1 (original -> trimmed): bookmarks [1, 3] preserved
+    expect(redo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("alpha\nbeta\ngamma");
+      expect(ptView.container.querySelector(".text-menu-count")?.textContent).toBe("2");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+
+    // Redo #2 (trimmed -> reversed): bookmarks cleared cleanly again
+    expect(redo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("gamma\nbeta\nalpha");
+      expect(ptView.container.querySelector(".text-menu-count")).toBeNull();
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([]);
+    ptView.unmount();
+  });
+
+  it("gates CsvEditor trimming filterValueGetter strictly on GroupBy exactFilterCols so manual whitespace filters remain accurate (P2-15)", async () => {
+    const wsGridRef = createRef<AgGridReact<CsvGridRow>>();
+    const wsCsv = [
+      "id,name",
+      "1,  Alice",
+      "2, Alice ",
+      "3,Alice",
+      "4,alice",
+      "5,   ",
+      "6, NULL ",
+      "7, \\N ",
+      "8,",
+    ].join("\n");
+    const wsTable = parseCsvTable(wsCsv, true, "zh-CN");
+    const wsView = render(
+      <CsvEditor
+        table={wsTable}
+        fileName="whitespace.csv"
+        resolvedTheme="light"
+        fontFamily="JetBrains Mono"
+        fontSize={13}
+        hasHeader={true}
+        gridRef={wsGridRef}
+        onRowsChange={vi.fn()}
+        onChangeTable={vi.fn()}
+        onToggleHeader={vi.fn()}
+        onFormatCsv={vi.fn()}
+        onAddRow={vi.fn()}
+        onDeleteRows={vi.fn()}
+        t={t}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(wsGridRef.current?.api.getDisplayedRowCount()).toBe(8);
+    });
+
+    // 1. Manual column filters (GroupBy NOT active) MUST inspect raw untrimmed cell values
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "equals", filter: "  Alice" },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(1);
+    });
+    expect(wsGridRef.current!.api.getDisplayedRowAtIndex(0)?.data?.column_0).toBe("1");
+
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "equals", filter: "   " },
+    });
+    await waitFor(() => {
+      // Spaces-only row 5 ("   ") is distinguishable from empty row 8 ("") when untrimmed
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(1);
+    });
+    expect(wsGridRef.current!.api.getDisplayedRowAtIndex(0)?.data?.column_0).toBe("5");
+
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "startsWith", filter: " " },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(5);
+    });
+
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "endsWith", filter: " " },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(4);
+    });
+
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "contains", filter: " " },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(5);
+    });
+
+    // 2. GroupBy click-to-filter STILL trims & matches padded values + SQL NULL / spaces-only cells
+    wsGridRef.current!.api.setFilterModel(null);
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(8);
+    });
+    fireEvent.change(wsView.getByLabelText("统计列"), { target: { value: "column_1" } });
+    fireEvent.click(wsView.getByRole("button", { name: "分组统计" }));
+    const gbDialog1 = await wsView.findByRole("dialog", { name: "按列分组聚合统计" });
+    const aliceRow = Array.from(gbDialog1.querySelectorAll("tbody tr")).find((tr) =>
+      tr.textContent?.includes("Alice"),
+    );
+    expect(aliceRow).toBeTruthy();
+    fireEvent.click(aliceRow!);
+    await waitFor(() => {
+      // Matches "  Alice", " Alice ", "Alice" (caseSensitive excludes "alice")
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(3);
+    });
+
+    wsGridRef.current!.api.setFilterModel(null);
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(8);
+    });
+    fireEvent.click(wsView.getByRole("button", { name: "分组统计" }));
+    const gbDialog2 = await wsView.findByRole("dialog", { name: "按列分组聚合统计" });
+    const emptyRow = Array.from(gbDialog2.querySelectorAll("tbody tr")).find((tr) =>
+      tr.textContent?.includes("∅ (NULL / Empty)"),
+    );
+    expect(emptyRow).toBeTruthy();
+    fireEvent.click(emptyRow!);
+    await waitFor(() => {
+      // Matches "   ", " NULL ", " \N ", ""
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(4);
+    });
+
+    // 3. Clearing the GroupBy filter restores untrimmed manual column filtering cleanly
+    wsGridRef.current!.api.setFilterModel(null);
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(8);
+      expect(wsGridRef.current!.api.getColumn("column_1")?.getColDef().filterValueGetter).toBeUndefined();
+    });
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "equals", filter: "  Alice" },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(1);
+    });
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "equals", filter: "   " },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(1);
+    });
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "startsWith", filter: " " },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(5);
+    });
+
+    wsView.unmount();
+  }, 15_000);
 });

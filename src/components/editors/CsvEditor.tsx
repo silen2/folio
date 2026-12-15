@@ -1034,10 +1034,14 @@ export function CsvEditor({
         editable: true,
         sortable: true,
         filter: true,
-        filterValueGetter: (params) => {
-          const v = params.data?.[key];
-          return typeof v === "string" ? v.trim() : v;
-        },
+        ...(exactFilterCols.has(key)
+          ? {
+              filterValueGetter: (params) => {
+                const v = params.data?.[key];
+                return typeof v === "string" ? v.trim() : v;
+              },
+            }
+          : {}),
         filterParams: {
           maxNumConditions: 3,
           ...(exactFilterCols.has(key) ? { caseSensitive: true } : {}),

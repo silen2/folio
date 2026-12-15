@@ -40,6 +40,9 @@ export interface FindReplaceBarProps {
   t: Translator;
 }
 
+const BLOCKING_OVERLAY_SELECTOR =
+  ".modal-backdrop, .context-menu, .doc-menu-popover, .menu-popover, .filter-popover";
+
 export function FindReplaceBar({
   query,
   replaceValue,
@@ -89,11 +92,7 @@ export function FindReplaceBar({
         return;
       }
       // Do not intercept Escape if a modal dialog or floating menu/popover is open above the find bar
-      if (
-        document.querySelector(
-          ".modal-backdrop, .context-menu, .doc-menu-popover, .menu-popover, .filter-popover",
-        )
-      ) {
+      if (document.querySelector(BLOCKING_OVERLAY_SELECTOR)) {
         return;
       }
       event.preventDefault();
@@ -110,6 +109,9 @@ export function FindReplaceBar({
   const handleFindKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
+      if (event.defaultPrevented || document.querySelector(BLOCKING_OVERLAY_SELECTOR)) {
+        return;
+      }
       event.preventDefault();
       onClose();
       return;
@@ -124,6 +126,9 @@ export function FindReplaceBar({
   const handleReplaceKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
+      if (event.defaultPrevented || document.querySelector(BLOCKING_OVERLAY_SELECTOR)) {
+        return;
+      }
       event.preventDefault();
       onClose();
       return;

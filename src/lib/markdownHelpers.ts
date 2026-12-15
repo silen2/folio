@@ -1,8 +1,12 @@
 import {
+  advanceCommonMarkHtmlBlockState,
+  advanceDisplayMathState,
   advanceHtmlCommentBlockState,
   advanceIndentedCodeState,
   countLeadingIndentColumns,
+  createDisplayMathState,
   createFenceState,
+  createHtmlBlockState,
   createHtmlCommentBlockState,
   createIndentedCodeState,
   deepestListIndentAtOrBelow,
@@ -211,20 +215,40 @@ function parseEmptyListMarkerLine(
   outerListIndent = 0,
 ): EmptyListMarkerInfo | null {
   let probe = line;
-  let startCol = 0;
-  if (outerListIndent > 0) {
-    if (countLeadingIndentColumns(line) < outerListIndent) return null;
+  let colBase = 0;
+  let effectiveOuterIndent = 0;
+
+  if (outerListIndent > 0 && countLeadingIndentColumns(line) >= outerListIndent) {
     probe = stripLeadingIndentCols(line, outerListIndent);
-    startCol = outerListIndent;
+    colBase = outerListIndent;
+    effectiveOuterIndent = outerListIndent;
   }
-  const stripped = stripBlockquotePrefixes(probe, Infinity, startCol);
+
+  // Peel leading list marker(s) before a nested blockquote or inner empty list marker
+  // (e.g. `- > -`, `100. > -`, `  - > -`, `- -`)
+  while (!/^(?:[-*+]|\d{1,9}[.)])$/.test(probe.trim())) {
+    const lm = /^( {0,3}(?:[-*+]|\d{1,9}[.)]))([ \t]+)/.exec(probe);
+    if (!lm) break;
+    const markerEnd = colBase + lm[1].length;
+    let wsCols = 0;
+    for (let k = 0; k < lm[2].length; k += 1) {
+      wsCols += lm[2][k] === "\t" ? 4 - ((markerEnd + wsCols) % 4) : 1;
+    }
+    if (wsCols >= 5) break;
+    colBase = markerEnd + wsCols;
+    effectiveOuterIndent = colBase;
+    probe = probe.slice(lm[0].length);
+  }
+
+  const stripped = stripBlockquotePrefixes(probe, Infinity, colBase);
   const rest = stripped.rest;
   const trimmedMarker = rest.trim();
   if (!/^(?:[-*+]|\d{1,9}[.)])$/.test(trimmedMarker)) return null;
   const markerStartCols = countLeadingIndentColumns(rest);
+  if (markerStartCols > 3) return null;
   // CommonMark §5.2: content column of an empty list marker line is markerStart + markerLen + 1
   return {
-    outerListIndent,
+    outerListIndent: effectiveOuterIndent,
     quoteDepth: stripped.depth,
     contentIndent: markerStartCols + trimmedMarker.length + 1,
   };
@@ -315,14 +339,101 @@ export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based:
   const lines = markdown.split(/\r?\n/);
   const idx = lineNumber1Based - 1;
   if (idx < 0 || idx >= lines.length) return markdown;
+
+  const startLine = findFrontmatterEndLine(lines);
+  if (idx < startLine) return markdown;
+
+  // Scan container state up to `idx` so we skip HTML blocks / fences / comments / display math / indented code
+  // and recover the exact outer list indent for newline-split tasks inside list-nested blockquotes.
+  const fence = createFenceState();
+  const indentState = createIndentedCodeState();
+  const htmlComment = createHtmlCommentBlockState();
+  const htmlBlock = createHtmlBlockState();
+  const displayMath = createDisplayMathState();
+  let outerIndentAtIdx = 0;
+  let outerIndentAtPrev = 0;
+
+  for (let i = startLine; i <= idx; i += 1) {
+    const line = lines[i];
+    if (htmlBlock.type !== 0) {
+      if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+        if (i === idx) return markdown;
+        continue;
+      }
+    }
+    if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
+      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        if (i === idx) return markdown;
+        continue;
+      }
+    }
+    if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
+      if (advanceDisplayMathState(line, displayMath, indentState)) {
+        if (i === idx) return markdown;
+        continue;
+      }
+    }
+    const wasListFence = (fence.minIndent ?? 0) > 0;
+    const prevFenceMinIndent = fence.minIndent;
+    const prevFenceListIndents = fence.listIndents;
+    if (
+      !displayMath.inMath &&
+      !htmlComment.inComment &&
+      updateFenceState(line, fence, {
+        allowListIndent: indentState.inList,
+        listContentIndent: indentState.listContentIndent,
+        maxListContentIndent: indentState.maxListContentIndent,
+        listIndents: indentState.listIndents,
+      })
+    ) {
+      resetIndentedCodeStateAfterBlock(
+        indentState,
+        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
+        fence.inFence ? fence.minIndent : prevFenceMinIndent,
+        fence.inFence ? fence.listIndents : prevFenceListIndents,
+      );
+      if (i === idx) return markdown;
+      continue;
+    }
+    if (fence.inFence) {
+      if (i === idx) return markdown;
+      continue;
+    }
+    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+      if (i === idx) return markdown;
+      continue;
+    }
+    if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+      if (i === idx) return markdown;
+      continue;
+    }
+    if (advanceDisplayMathState(line, displayMath, indentState)) {
+      if (i === idx) return markdown;
+      continue;
+    }
+
+    const lineIndent = countLeadingIndentColumns(line);
+    const activeBeforeLine = indentState.inList
+      ? deepestListIndentAtOrBelow(indentState.listIndents, lineIndent, 0)
+      : 0;
+    if (i === idx - 1) outerIndentAtPrev = activeBeforeLine;
+    if (i === idx) outerIndentAtIdx = activeBeforeLine;
+
+    if (advanceIndentedCodeState(line, indentState)) {
+      if (i === idx) return markdown;
+      continue;
+    }
+  }
+
   const match = matchGfmTaskLine(lines[idx], false, -1);
   if (match) {
     const nextMark = match.mark.toLowerCase() === "x" ? " " : "x";
     lines[idx] = `${match.prefix}${nextMark}${match.suffix}`;
     return lines.join(lineEnding);
   }
-  // Support CommonMark/GFM newline-split task items (`-\n  [ ] task`) where AST line points to `-` or `  [ ] task`
-  const emptyCur = parseEmptyListMarkerLine(lines[idx]);
+  // Support CommonMark/GFM newline-split task items (`-\n  [ ] task`, `- > -\n  >   [ ] task`,
+  // `100. outer\n\n     > -\n     >   [ ] task`) where AST line points to marker or box line
+  const emptyCur = parseEmptyListMarkerLine(lines[idx], outerIndentAtIdx);
   if (emptyCur && idx + 1 < lines.length) {
     const nextBox = matchIndentedTaskBoxLine(
       lines[idx + 1],
@@ -338,7 +449,7 @@ export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based:
     }
   }
   if (idx > 0) {
-    const emptyPrev = parseEmptyListMarkerLine(lines[idx - 1]);
+    const emptyPrev = parseEmptyListMarkerLine(lines[idx - 1], outerIndentAtPrev);
     if (emptyPrev) {
       const curBox = matchIndentedTaskBoxLine(
         lines[idx],
@@ -368,20 +479,33 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
   const indentState = createIndentedCodeState();
   const bqIndentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
-  let inBlockMath = false;
+  const htmlBlock = createHtmlBlockState();
+  const displayMath = createDisplayMathState();
   let lastQuoteDepth = 0;
   let lastOuterListIndent = 0;
   let count = 0;
 
   for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
-    if (!fence.inFence && !inBlockMath && htmlComment.inComment) {
+    if (htmlBlock.type !== 0) {
+      if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+        resetIndentedCodeStateAfterBlock(bqIndentState);
+        lastQuoteDepth = 0;
+        lastOuterListIndent = 0;
+        continue;
+      }
+    }
+    if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
       if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
+    }
+    if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
+      if (advanceDisplayMathState(line, displayMath, indentState)) continue;
     }
     const wasListFence = (fence.minIndent ?? 0) > 0;
     const prevFenceMinIndent = fence.minIndent;
+    const prevFenceListIndents = fence.listIndents;
     if (
-      !inBlockMath &&
+      !displayMath.inMath &&
       !htmlComment.inComment &&
       updateFenceState(line, fence, {
         allowListIndent: indentState.inList,
@@ -394,6 +518,7 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
         indentState,
         fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
         fence.inFence ? fence.minIndent : prevFenceMinIndent,
+        fence.inFence ? fence.listIndents : prevFenceListIndents,
       );
       resetIndentedCodeStateAfterBlock(bqIndentState);
       lastQuoteDepth = 0;
@@ -402,16 +527,24 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
     }
     if (fence.inFence) continue;
 
-    const trimmed = line.trim();
-    if (inBlockMath) {
-      if (trimmed === "$$" && countLeadingIndentColumns(line) <= 3) {
-        inBlockMath = false;
-        resetIndentedCodeStateAfterBlock(indentState);
-      }
+    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+      resetIndentedCodeStateAfterBlock(bqIndentState);
+      lastQuoteDepth = 0;
+      lastOuterListIndent = 0;
       continue;
     }
-
-    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
+    if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+      resetIndentedCodeStateAfterBlock(bqIndentState);
+      lastQuoteDepth = 0;
+      lastOuterListIndent = 0;
+      continue;
+    }
+    if (advanceDisplayMathState(line, displayMath, indentState)) {
+      resetIndentedCodeStateAfterBlock(bqIndentState);
+      lastQuoteDepth = 0;
+      lastOuterListIndent = 0;
+      continue;
+    }
 
     if (advanceIndentedCodeState(line, indentState)) continue;
     const lineIndent = countLeadingIndentColumns(line);
@@ -420,22 +553,6 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
       : 0;
     const codeThreshold = activeOuterIndent > 0 ? activeOuterIndent + 4 : 4;
     if (lineIndent >= codeThreshold) continue;
-
-    if (trimmed === "$$" && lineIndent <= 3) {
-      inBlockMath = true;
-      resetIndentedCodeStateAfterBlock(indentState);
-      continue;
-    }
-    if (
-      lineIndent <= 3 &&
-      trimmed.startsWith("$$") &&
-      trimmed.endsWith("$$") &&
-      trimmed.length > 4 &&
-      !trimmed.slice(2, -2).includes("$$")
-    ) {
-      resetIndentedCodeStateAfterBlock(indentState);
-      continue;
-    }
 
     // Strip enclosing outer list indent BEFORE checking `>` so list-nested blockquotes
     // (e.g. `100. item\n     > - l1\n     >   - l2\n     >     - [ ] real task`) track
@@ -497,8 +614,9 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
 
     const activeBqMaxListIndent = quoteDepth > 0 ? bqIndentState.maxListContentIndent : 0;
 
-    // Support newline-split task items (`-\n  [ ] task` or `> -\n>   [ ] task`)
-    const emptyMarker = parseEmptyListMarkerLine(line, outerListIndent);
+    // Support newline-split task items (`-\n  [ ] task`, `> -\n>   [ ] task`, `- > -\n  >   [ ] task`,
+    // `100. outer\n\n     > -\n     >   [ ] task`)
+    const emptyMarker = parseEmptyListMarkerLine(line, activeOuterIndent);
     if (emptyMarker && i + 1 < lines.length) {
       const splitBox = matchIndentedTaskBoxLine(
         lines[i + 1],

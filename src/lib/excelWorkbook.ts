@@ -141,9 +141,22 @@ function parseSharedStrings(xml: string): string[] {
   return strings;
 }
 
-type ExcelTemporalKind = "date" | "time" | "duration";
+export type ExcelTemporalKind = "date" | "time" | "duration";
+export type ExcelGuardOp = "=" | "<=" | "<" | ">=" | ">" | "<>";
 
-const EXCEL_CONDITIONAL_BRACKET_RE = /\[(?:<=|>=|<>|=|<|>)[^\]]*\]/;
+export interface ExcelTemporalGuard {
+  op: ExcelGuardOp;
+  threshold: number;
+  literal: string;
+}
+
+export interface ExcelTemporalRule {
+  kind: ExcelTemporalKind;
+  guards?: ExcelTemporalGuard[];
+}
+
+const EXCEL_CONDITIONAL_BRACKET_RE =
+  /\[(<=|>=|<>|=|<|>)\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\]/i;
 
 function splitExcelFormatSections(rawCode: string): string[] {
   const sections: string[] = [];
@@ -238,49 +251,182 @@ function classifyExcelTemporalSection(withoutQuoted: string): ExcelTemporalKind 
   return null;
 }
 
-function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null {
+function extractExcelGuardLiteral(section: string): string {
+  let out = "";
+  let inQuotes = false;
+  for (let i = 0; i < section.length; i += 1) {
+    const ch = section[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        inQuotes = false;
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === "\\") {
+      if (i + 1 < section.length) {
+        out += section[i + 1];
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "[") {
+      const closeIdx = section.indexOf("]", i + 1);
+      if (closeIdx !== -1) {
+        i = closeIdx;
+        continue;
+      }
+    }
+    if (ch === "*" || ch === "_") {
+      if (i + 1 < section.length) {
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function parseExcelConditionalGuard(
+  rawSection: string,
+  withoutQuoted: string,
+): ExcelTemporalGuard | null {
+  const condMatch = EXCEL_CONDITIONAL_BRACKET_RE.exec(withoutQuoted);
+  if (!condMatch) return null;
+  const threshold = Number(condMatch[2]);
+  if (!Number.isFinite(threshold)) return null;
+  const bare = withoutQuoted.replace(/\[[^\]]*\]/g, " ").replace(/[_*]./g, " ");
+  if (/[0#?@]/.test(bare) || /\b(?:general|standard)\b/i.test(bare)) {
+    return null;
+  }
+  return {
+    op: condMatch[1] as ExcelGuardOp,
+    threshold,
+    literal: extractExcelGuardLiteral(rawSection),
+  };
+}
+
+function invertExcelGuardOp(op: ExcelGuardOp): ExcelGuardOp {
+  switch (op) {
+    case "=":
+      return "<>";
+    case "<>":
+      return "=";
+    case "<":
+      return ">=";
+    case "<=":
+      return ">";
+    case ">":
+      return "<=";
+    case ">=":
+      return "<";
+  }
+}
+
+function matchesExcelGuard(num: number, guard: ExcelTemporalGuard): boolean {
+  switch (guard.op) {
+    case "=":
+      return num === guard.threshold;
+    case "<=":
+      return num <= guard.threshold;
+    case "<":
+      return num < guard.threshold;
+    case ">=":
+      return num >= guard.threshold;
+    case ">":
+      return num > guard.threshold;
+    case "<>":
+      return num !== guard.threshold;
+  }
+}
+
+export function parseExcelTemporalRule(rawCode: string): ExcelTemporalRule | null {
   const sections = splitExcelFormatSections(rawCode);
   if (sections.length === 0) return null;
 
   const firstWithoutQuoted = stripExcelQuotedAndEscaped(sections[0]);
   const firstKind = classifyExcelTemporalSection(firstWithoutQuoted);
-  if (firstKind) return firstKind;
+  if (firstKind) {
+    // If section 1 is a conditional temporal section followed by a static literal else section
+    // (e.g. `[>0]yyyy-mm-dd;""` or `[>0]yyyy-mm-dd;"N/A"`), capture the inverted guard so
+    // non-matching numbers render the literal instead of fabricating 1899-12-30.
+    if (sections.length >= 2) {
+      const firstCond = EXCEL_CONDITIONAL_BRACKET_RE.exec(firstWithoutQuoted);
+      if (firstCond) {
+        const threshold = Number(firstCond[2]);
+        const sec2WithoutQuoted = stripExcelQuotedAndEscaped(sections[1]);
+        const sec2HasCond = EXCEL_CONDITIONAL_BRACKET_RE.test(sec2WithoutQuoted);
+        const sec2Bare = sec2WithoutQuoted.replace(/\[[^\]]*\]/g, " ").replace(/[_*]./g, " ");
+        if (
+          Number.isFinite(threshold) &&
+          !sec2HasCond &&
+          !/[0#?@]/.test(sec2Bare) &&
+          !/\b(?:general|standard)\b/i.test(sec2Bare) &&
+          classifyExcelTemporalSection(sec2WithoutQuoted) === null
+        ) {
+          return {
+            kind: firstKind,
+            guards: [
+              {
+                op: invertExcelGuardOp(firstCond[1] as ExcelGuardOp),
+                threshold,
+                literal: extractExcelGuardLiteral(sections[1]),
+              },
+            ],
+          };
+        }
+      }
+    }
+    return { kind: firstKind };
+  }
 
   // If section 1 is a conditional zero/negative suppression guard (e.g. `[=0]"";yyyy-mm-dd`,
-  // `[<=0]"N/A";yyyy/mm/dd`) containing a conditional bracket and NO numeric digit placeholders
-  // (`0`, `#`, `?`) or text `@`, fall through to inspect subsequent non-text value sections (2..3).
-  if (!EXCEL_CONDITIONAL_BRACKET_RE.test(firstWithoutQuoted)) {
-    return null;
-  }
-  const firstBare = firstWithoutQuoted.replace(/\[[^\]]*\]/g, " ").replace(/[_*]./g, " ");
-  if (/[0#?@]/.test(firstBare)) {
+  // `[<=0]"N/A";yyyy/mm/dd`, `[<0]"";[=0]"-";hh:mm:ss;@`), collect each preceding conditional
+  // guard section and inspect subsequent non-text value sections (2..3) for the temporal format.
+  const firstGuard = parseExcelConditionalGuard(sections[0], firstWithoutQuoted);
+  if (!firstGuard) {
     return null;
   }
 
+  const guards: ExcelTemporalGuard[] = [firstGuard];
   const maxSections = Math.min(sections.length, 3);
   for (let i = 1; i < maxSections; i += 1) {
     const secWithoutQuoted = stripExcelQuotedAndEscaped(sections[i]);
     // Skip text sections containing unquoted `@`
     if (secWithoutQuoted.includes("@")) continue;
     const kind = classifyExcelTemporalSection(secWithoutQuoted);
-    if (kind) return kind;
-    const secBare = secWithoutQuoted.replace(/\[[^\]]*\]/g, " ").replace(/[_*]./g, " ");
-    if (/[0#?]/.test(secBare)) {
-      return null;
+    if (kind) {
+      return { kind, guards };
     }
+    const nextGuard = parseExcelConditionalGuard(sections[i], secWithoutQuoted);
+    if (nextGuard) {
+      guards.push(nextGuard);
+      continue;
+    }
+    return null;
   }
   return null;
+}
+
+export function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null {
+  return parseExcelTemporalRule(rawCode)?.kind ?? null;
 }
 
 // Quote-aware XML attribute list matcher so legal XML 1.0 literal `>` inside quoted attribute values
 // (e.g. formatCode="[>0]yyyy-mm-dd;0" or sheet name="Sales > 100") never truncates tag matching.
 const XML_ATTRS = '(?:"[^"]*"|\'[^\']*\'|[^>"\'])*';
 
-function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalKind> {
-  const styleMap = new Map<number, ExcelTemporalKind>();
+function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalRule> {
+  const styleMap = new Map<number, ExcelTemporalRule>();
   if (!stylesXml) return styleMap;
 
-  const customFormats = new Map<number, ExcelTemporalKind>();
+  const customFormats = new Map<number, ExcelTemporalRule>();
   const numFmtPattern = new RegExp(`<${XML_NS}numFmt\\b(${XML_ATTRS})\\/?>`, "g");
   let m: RegExpExecArray | null;
   while ((m = numFmtPattern.exec(stylesXml)) !== null) {
@@ -288,8 +434,8 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalKin
     const code = parseXmlAttr(m[1], "formatCode") ?? "";
     const id = idStr ? Number.parseInt(idStr, 10) : NaN;
     if (Number.isFinite(id)) {
-      const kind = classifyExcelTemporalFormat(code);
-      if (kind) customFormats.set(id, kind);
+      const rule = parseExcelTemporalRule(code);
+      if (rule) customFormats.set(id, rule);
     }
   }
 
@@ -301,8 +447,8 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalKin
   let idx = 0;
   while ((m = xfPattern.exec(cellXfsMatch[1])) !== null) {
     const numFmtId = Number.parseInt(parseXmlAttr(m[1], "numFmtId") ?? "0", 10);
-    let kind: ExcelTemporalKind | undefined = customFormats.get(numFmtId);
-    if (!kind) {
+    let rule: ExcelTemporalRule | undefined = customFormats.get(numFmtId);
+    if (!rule) {
       if (
         (numFmtId >= 14 && numFmtId <= 17) ||
         numFmtId === 22 ||
@@ -310,7 +456,7 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalKin
         (numFmtId >= 34 && numFmtId <= 36) ||
         (numFmtId >= 50 && numFmtId <= 58)
       ) {
-        kind = "date";
+        rule = { kind: "date" };
       } else if (
         (numFmtId >= 18 && numFmtId <= 21) ||
         numFmtId === 32 ||
@@ -318,13 +464,13 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalKin
         numFmtId === 45 ||
         numFmtId === 47
       ) {
-        kind = "time";
+        rule = { kind: "time" };
       } else if (numFmtId === 46) {
-        kind = "duration";
+        rule = { kind: "duration" };
       }
     }
-    if (kind) {
-      styleMap.set(idx, kind);
+    if (rule) {
+      styleMap.set(idx, rule);
     }
     idx += 1;
   }
@@ -376,10 +522,25 @@ function formatExcelTemporalValue(
   return formatExcelSerialDate(serial, date1904);
 }
 
+function formatExcelTemporalWithRule(
+  serial: number,
+  rule: ExcelTemporalRule,
+  date1904 = false,
+): string {
+  if (rule.guards) {
+    for (const guard of rule.guards) {
+      if (matchesExcelGuard(serial, guard)) {
+        return guard.literal;
+      }
+    }
+  }
+  return formatExcelTemporalValue(serial, rule.kind, date1904);
+}
+
 function parseWorksheetMatrix(
   sheetXml: string,
   sharedStrings: string[],
-  temporalStyleMap: Map<number, ExcelTemporalKind>,
+  temporalStyleMap: Map<number, ExcelTemporalRule>,
   date1904 = false,
 ): string[][] {
   const rows: string[][] = [];
@@ -439,9 +600,9 @@ function parseWorksheetMatrix(
           val = rawV;
         } else if (rawV !== "" && temporalStyleMap.has(styleIdx)) {
           const num = Number(rawV);
-          const temporalKind = temporalStyleMap.get(styleIdx)!;
+          const temporalRule = temporalStyleMap.get(styleIdx)!;
           val = Number.isFinite(num)
-            ? formatExcelTemporalValue(num, temporalKind, date1904)
+            ? formatExcelTemporalWithRule(num, temporalRule, date1904)
             : rawV;
         } else {
           val = rawV;

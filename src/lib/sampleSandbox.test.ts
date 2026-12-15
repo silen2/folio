@@ -9,6 +9,7 @@ import {
   isSandboxFileModified,
   isVirtualSandboxPath,
   sandboxCreateEntry,
+  sandboxDeleteEntry,
   sandboxReadFile,
   sandboxRenameEntry,
   sandboxScanWorkspace,
@@ -200,6 +201,121 @@ describe("Virtual Sample Sandbox (4-language showcase)", () => {
       expect(subNode?.children?.map((n) => n.name)).toEqual(["guide.md"]);
     } finally {
       demoDeleteEntry(unicodeDir);
+    }
+  });
+
+  it("prevents ghost nested dirs, enforces implicit-parent collisions, and guards write/delete in sandbox", () => {
+    initSandboxWorkspace("en-US", { forceReset: true });
+
+    // 1. Nested explicit directory `parent/child` stays visible after sibling file in `parent/` is deleted
+    const parentDirPath = `${SANDBOX_WORKSPACE_ROOT}/parent`;
+    const childDirPath = `${parentDirPath}/child`;
+    const siblingFile = `${parentDirPath}/temp.md`;
+    sandboxCreateEntry(childDirPath, true);
+    sandboxWriteFile(siblingFile, "# temp");
+    sandboxDeleteEntry(siblingFile);
+
+    const treeAfterDelete = sandboxScanWorkspace(ALL_FILE_KINDS);
+    const parentNode = treeAfterDelete.find((n) => n.name === "parent");
+    expect(parentNode?.is_dir).toBe(true);
+    expect(parentNode?.children?.map((n) => n.name)).toEqual(["child"]);
+
+    // 2. Implicit parent directory `parent` blocks file/dir collisions & colliding renames
+    expect(() => sandboxCreateEntry(parentDirPath, false)).toThrow();
+    expect(() => sandboxCreateEntry(parentDirPath, true)).toThrow();
+    expect(() => sandboxWriteFile(parentDirPath, "overwrite dir")).toThrow();
+    const otherDir = `${SANDBOX_WORKSPACE_ROOT}/other`;
+    sandboxCreateEntry(otherDir, true);
+    expect(() => sandboxRenameEntry(otherDir, "parent")).toThrow();
+
+    // 3. Renaming implicit parent directory `parent` moves nested explicit directory `parent/child`
+    const renamedParent = sandboxRenameEntry(parentDirPath, "renamed-parent");
+    expect(renamedParent).toBe(`${SANDBOX_WORKSPACE_ROOT}/renamed-parent`);
+    const treeAfterRename = sandboxScanWorkspace(ALL_FILE_KINDS);
+    expect(treeAfterRename.some((n) => n.name === "parent")).toBe(false);
+    const renamedNode = treeAfterRename.find((n) => n.name === "renamed-parent");
+    expect(renamedNode?.is_dir).toBe(true);
+    expect(renamedNode?.children?.map((n) => n.name)).toEqual(["child"]);
+
+    // 4. sandboxWriteFile rejects root, outside paths, traversal, existing dirs, and file-as-ancestor paths
+    expect(() => sandboxWriteFile(SANDBOX_WORKSPACE_ROOT, "boom")).toThrow();
+    expect(() => sandboxWriteFile(`${SANDBOX_WORKSPACE_ROOT}/`, "boom")).toThrow();
+    expect(() => sandboxWriteFile("Other-Workspace/escape.md", "boom")).toThrow();
+    expect(() => sandboxWriteFile(`${SANDBOX_WORKSPACE_ROOT}/../escape.md`, "boom")).toThrow();
+    expect(() => sandboxWriteFile(`${renamedParent}/child`, "dir collision")).toThrow();
+    expect(() => sandboxWriteFile(`${SANDBOX_SAMPLE_PATHS.md}/inside.md`, "file parent")).toThrow();
+    expect(() =>
+      sandboxWriteFile(`${SANDBOX_SAMPLE_PATHS.md}/deep/inside.md`, "file ancestor"),
+    ).toThrow();
+
+    // 5. sandboxDeleteEntry rejects deleting workspace root or paths outside workspace without wiping files
+    expect(() => sandboxDeleteEntry(SANDBOX_WORKSPACE_ROOT)).toThrow();
+    expect(() => sandboxDeleteEntry(`${SANDBOX_WORKSPACE_ROOT}/`)).toThrow();
+    expect(() => sandboxDeleteEntry(SANDBOX_WORKSPACE_ROOT.toLowerCase())).toThrow();
+    expect(() => sandboxDeleteEntry("Other-Workspace/file.md")).toThrow();
+    expect(sandboxReadFile(SANDBOX_SAMPLE_PATHS.md)).toContain("Welcome to Folio Showcase");
+
+    initSandboxWorkspace("en-US", { forceReset: true });
+  });
+
+  it("prevents ghost nested dirs, enforces implicit-parent collisions, and guards write/delete in demo workspace", () => {
+    const parentDirPath = `${DEMO_WORKSPACE_ROOT}\\r15_parent`;
+    const childDirPath = `${parentDirPath}\\child`;
+    const siblingFile = `${parentDirPath}\\temp.md`;
+    const otherDir = `${DEMO_WORKSPACE_ROOT}\\r15_other`;
+    const renamedParent = `${DEMO_WORKSPACE_ROOT}\\r15_renamed`;
+    try {
+      // 1. Nested explicit directory `r15_parent\child` stays visible after sibling file is deleted
+      demoCreateEntry(childDirPath, true);
+      demoWriteFile(siblingFile, "# temp");
+      demoDeleteEntry(siblingFile);
+
+      const treeAfterDelete = demoScanWorkspace(ALL_FILE_KINDS);
+      const parentNode = treeAfterDelete.find((n) => n.name === "r15_parent");
+      expect(parentNode?.is_dir).toBe(true);
+      expect(parentNode?.children?.map((n) => n.name)).toEqual(["child"]);
+
+      // 2. Implicit parent directory blocks file/dir collisions & colliding renames
+      expect(() => demoCreateEntry(parentDirPath, false)).toThrow();
+      expect(() => demoCreateEntry(parentDirPath, true)).toThrow();
+      expect(() => demoWriteFile(parentDirPath, "overwrite dir")).toThrow();
+      demoCreateEntry(otherDir, true);
+      expect(() => demoRenameEntry(otherDir, "r15_parent")).toThrow();
+
+      // 3. Renaming implicit parent moves nested explicit directory
+      expect(demoRenameEntry(parentDirPath, "r15_renamed")).toBe(renamedParent);
+      const treeAfterRename = demoScanWorkspace(ALL_FILE_KINDS);
+      expect(treeAfterRename.some((n) => n.name === "r15_parent")).toBe(false);
+      const renamedNode = treeAfterRename.find((n) => n.name === "r15_renamed");
+      expect(renamedNode?.is_dir).toBe(true);
+      expect(renamedNode?.children?.map((n) => n.name)).toEqual(["child"]);
+
+      // 4. demoWriteFile rejects root, outside paths, traversal, existing dirs, and file-as-ancestor paths
+      expect(() => demoWriteFile(DEMO_WORKSPACE_ROOT, "boom")).toThrow();
+      expect(() => demoWriteFile(`${DEMO_WORKSPACE_ROOT}\\`, "boom")).toThrow();
+      expect(() => demoWriteFile("C:\\Outside\\escape.md", "boom")).toThrow();
+      expect(() => demoWriteFile(`${DEMO_WORKSPACE_ROOT}\\..\\escape.md`, "boom")).toThrow();
+      expect(() => demoWriteFile(`${renamedParent}\\child`, "dir collision")).toThrow();
+      expect(() => demoWriteFile(`${DEMO_WORKSPACE_ROOT}\\README.md\\inside.md`, "boom")).toThrow();
+      expect(() =>
+        demoWriteFile(`${DEMO_WORKSPACE_ROOT}\\README.md\\sub\\deep.md`, "boom"),
+      ).toThrow();
+
+      // 5. demoDeleteEntry rejects deleting workspace root or paths outside workspace without wiping files
+      expect(() => demoDeleteEntry(DEMO_WORKSPACE_ROOT)).toThrow();
+      expect(() => demoDeleteEntry(`${DEMO_WORKSPACE_ROOT}\\`)).toThrow();
+      expect(() => demoDeleteEntry(DEMO_WORKSPACE_ROOT.toLowerCase())).toThrow();
+      expect(() => demoDeleteEntry("D:\\Documents")).toThrow();
+      expect(() => demoDeleteEntry("C:\\Outside\\file.md")).toThrow();
+      expect(demoReadFile(`${DEMO_WORKSPACE_ROOT}\\README.md`)).toContain("Folio");
+    } finally {
+      for (const cleanupTarget of [parentDirPath, renamedParent, otherDir]) {
+        try {
+          demoDeleteEntry(cleanupTarget);
+        } catch {
+          // ignore if already removed
+        }
+      }
     }
   });
 });

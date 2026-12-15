@@ -1,12 +1,17 @@
 import {
+  advanceCommonMarkHtmlBlockState,
+  advanceDisplayMathState,
   advanceHtmlCommentBlockState,
   advanceIndentedCodeState,
   countLeadingIndentColumns,
+  createDisplayMathState,
   createFenceState,
+  createHtmlBlockState,
   createHtmlCommentBlockState,
   createIndentedCodeState,
   deepestListIndentAtOrBelow,
   findFrontmatterEndLine,
+  isCommonMarkHtmlBlockInterrupt,
   resetIndentedCodeStateAfterBlock,
   updateFenceState,
 } from "./markdownCore";
@@ -69,18 +74,6 @@ function padVisualStart(text: string, targetWidth: number): string {
   return diff > 0 ? " ".repeat(diff) + text : text;
 }
 
-function hasMatchingBackticks(text: string, from: number, count: number): boolean {
-  for (let i = from; i < text.length; i += 1) {
-    if (text[i] === "`") {
-      let runEnd = i + 1;
-      while (runEnd < text.length && text[runEnd] === "`") runEnd += 1;
-      if (runEnd - i === count) return true;
-      i = runEnd - 1;
-    }
-  }
-  return false;
-}
-
 function stripUnescapedOuterPipes(trimmed: string): string {
   let stripped = trimmed.startsWith("|") ? trimmed.slice(1) : trimmed;
   if (stripped.endsWith("|")) {
@@ -101,8 +94,8 @@ function splitMdTableRow(line: string): string[] {
   const cells: string[] = [];
   let cur = "";
   let escaped = false;
-  let codeTicks = 0;
 
+  // Per GFM §4.10, table rows split on unescaped '|' BEFORE inline code-span parsing
   for (let i = 0; i < stripped.length; i += 1) {
     const ch = stripped[i];
     if (escaped) {
@@ -111,34 +104,10 @@ function splitMdTableRow(line: string): string[] {
       continue;
     }
     if (ch === "\\") {
-      if (codeTicks > 0) {
-        if (stripped[i + 1] === "|") {
-          cur += "\\|";
-          i += 1;
-        } else {
-          cur += "\\";
-        }
-      } else {
-        escaped = true;
-      }
+      escaped = true;
       continue;
     }
-    if (ch === "`") {
-      let runEnd = i + 1;
-      while (runEnd < stripped.length && stripped[runEnd] === "`") runEnd += 1;
-      const runLen = runEnd - i;
-      if (codeTicks === 0) {
-        if (hasMatchingBackticks(stripped, runEnd, runLen)) {
-          codeTicks = runLen;
-        }
-      } else if (runLen === codeTicks) {
-        codeTicks = 0;
-      }
-      cur += stripped.slice(i, runEnd);
-      i = runEnd - 1;
-      continue;
-    }
-    if (ch === "|" && codeTicks === 0) {
+    if (ch === "|") {
       cells.push(cur.trim());
       cur = "";
       continue;
@@ -328,6 +297,7 @@ function isBlockInterruptingLine(line: string, stripCols = 0): boolean {
   }
   if (/^\s{0,3}(?:`{3,}|~{3,})/.test(probe)) return true;
   if (/^ {0,3}<!--/.test(probe)) return true;
+  if (isCommonMarkHtmlBlockInterrupt(probe)) return true;
   if (isDisplayMathLine(probe)) return true;
   if (/^\s{0,3}#{1,6}(?:\s|$)/.test(probe)) return true;
   if (/^\s{0,3}>/.test(probe)) return true;
@@ -344,17 +314,25 @@ function findAllTableBlocks(
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
-  let inBlockMath = false;
+  const htmlBlock = createHtmlBlockState();
+  const displayMath = createDisplayMathState();
 
   for (let i = startLine; i < spans.length; i += 1) {
     const raw = spans[i].text;
-    if (!fence.inFence && !inBlockMath && htmlComment.inComment) {
+    if (htmlBlock.type !== 0) {
+      if (advanceCommonMarkHtmlBlockState(raw, htmlBlock, indentState) !== 0) continue;
+    }
+    if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
       if (advanceHtmlCommentBlockState(raw, htmlComment, indentState)) continue;
+    }
+    if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
+      if (advanceDisplayMathState(raw, displayMath, indentState)) continue;
     }
     const wasListFence = (fence.minIndent ?? 0) > 0;
     const prevFenceMinIndent = fence.minIndent;
+    const prevFenceListIndents = fence.listIndents;
     if (
-      !inBlockMath &&
+      !displayMath.inMath &&
       !htmlComment.inComment &&
       updateFenceState(raw, fence, {
         allowListIndent: indentState.inList,
@@ -367,29 +345,15 @@ function findAllTableBlocks(
         indentState,
         fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
         fence.inFence ? fence.minIndent : prevFenceMinIndent,
+        fence.inFence ? fence.listIndents : prevFenceListIndents,
       );
       continue;
     }
     if (fence.inFence) continue;
-    const trimmed = raw.trim();
-    if (inBlockMath) {
-      if (trimmed === "$$" && countLeadingIndentColumns(raw) <= 3) {
-        inBlockMath = false;
-        resetIndentedCodeStateAfterBlock(indentState);
-      }
-      continue;
-    }
     if (advanceHtmlCommentBlockState(raw, htmlComment, indentState)) continue;
+    if (advanceCommonMarkHtmlBlockState(raw, htmlBlock, indentState) !== 0) continue;
+    if (advanceDisplayMathState(raw, displayMath, indentState)) continue;
     if (advanceIndentedCodeState(raw, indentState)) continue;
-    if (trimmed === "$$" && countLeadingIndentColumns(raw) <= 3) {
-      inBlockMath = true;
-      resetIndentedCodeStateAfterBlock(indentState);
-      continue;
-    }
-    if (isDisplayMathLine(raw)) {
-      resetIndentedCodeStateAfterBlock(indentState);
-      continue;
-    }
     const rawIndent = countLeadingIndentColumns(raw);
     const activeListIndent = indentState.inList
       ? deepestListIndentAtOrBelow(indentState.listIndents, rawIndent, 0)
@@ -461,9 +425,8 @@ export function findMarkdownTableAtOffset(doc: string, offset: number): MdTableM
       }
       const lineText = spans[lineIdx].text;
       const colInLine = Math.max(0, clamped - spans[lineIdx].start);
-      // Count unescaped '|' outside inline code spans before cursor (ignoring leading '|')
+      // Count unescaped '|' before cursor per GFM §4.10 (ignoring leading '|')
       let pipes = 0;
-      let codeTicks = 0;
       let escaped = false;
       const trimmedLead = lineText.indexOf("|");
       const scanStart =
@@ -476,28 +439,10 @@ export function findMarkdownTableAtOffset(doc: string, offset: number): MdTableM
           continue;
         }
         if (ch === "\\") {
-          if (codeTicks > 0) {
-            if (lineText[c + 1] === "|") c += 1;
-          } else {
-            escaped = true;
-          }
+          escaped = true;
           continue;
         }
-        if (ch === "`") {
-          let runEnd = c + 1;
-          while (runEnd < lineText.length && lineText[runEnd] === "`") runEnd += 1;
-          const runLen = runEnd - c;
-          if (codeTicks === 0) {
-            if (hasMatchingBackticks(lineText, runEnd, runLen)) {
-              codeTicks = runLen;
-            }
-          } else if (runLen === codeTicks) {
-            codeTicks = 0;
-          }
-          c = runEnd - 1;
-          continue;
-        }
-        if (ch === "|" && codeTicks === 0) pipes += 1;
+        if (ch === "|") pipes += 1;
       }
       const activeColIndex = Math.max(0, Math.min(block.table.headers.length - 1, pipes));
       const rel = lineIdx - block.startLine;

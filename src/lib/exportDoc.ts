@@ -1,5 +1,5 @@
 import type { Locale, ResolvedTheme } from "../types/workspace";
-import { createSlugAllocator } from "./markdownCore";
+import { createSlugAllocator, parseCommonMarkHtmlTagAt } from "./markdownCore";
 import { WIKILINK_PROTOCOL } from "./markdownKnowledge";
 
 export type RichTextStylePreset = "tech" | "wechat" | "feishu";
@@ -85,42 +85,214 @@ function decodeBasicHtmlEntities(value: string): string {
     .replace(/&amp;/g, "&");
 }
 
+function skipHtmlCommentAt(
+  html: string,
+  ltIdx: number,
+  noMoreCloseRef: { value: boolean },
+): number {
+  if (html[ltIdx + 4] === ">") return ltIdx + 5;
+  if (html.startsWith("->", ltIdx + 4)) return ltIdx + 6;
+  if (noMoreCloseRef.value) return ltIdx + 4;
+  const closeIdx = html.indexOf("-->", ltIdx + 4);
+  if (closeIdx < 0) {
+    noMoreCloseRef.value = true;
+    return ltIdx + 4;
+  }
+  return closeIdx + 3;
+}
+
+/**
+ * Extracts visible plain text from rendered heading inner HTML in strictly O(n) time:
+ * skips KaTeX `<math>...</math>` duplicates and HTML comments, replaces quote-aware `<img ...>`
+ * tags with their `alt` text (properly honoring `>` inside attributes like `title="a > b"`),
+ * and strips remaining HTML tags cleanly.
+ */
+function extractPlainTextFromHeadingInnerHtml(inner: string): string {
+  let out = "";
+  let cursor = 0;
+  let mathDepth = 0;
+  const noMoreCommentClose = { value: false };
+
+  while (cursor < inner.length) {
+    const ltIdx = inner.indexOf("<", cursor);
+    if (ltIdx < 0) {
+      if (mathDepth === 0) out += inner.slice(cursor);
+      break;
+    }
+    if (mathDepth === 0) {
+      out += inner.slice(cursor, ltIdx);
+    }
+    if (inner.startsWith("<!--", ltIdx)) {
+      cursor = skipHtmlCommentAt(inner, ltIdx, noMoreCommentClose);
+      continue;
+    }
+    const tag = parseCommonMarkHtmlTagAt(inner, ltIdx, { allowNewlines: true });
+    if (!tag) {
+      if (mathDepth === 0) out += "<";
+      cursor = ltIdx + 1;
+      continue;
+    }
+    const name = tag.tagName.toLowerCase();
+    if (name === "math") {
+      if (tag.kind === "open" && !tag.selfClosing) {
+        mathDepth += 1;
+      } else if (tag.kind === "close" && mathDepth > 0) {
+        mathDepth -= 1;
+      }
+      cursor = tag.end;
+      continue;
+    }
+    if (mathDepth === 0 && tag.kind === "open" && name === "img") {
+      const alt = tag.attrs.get("alt");
+      if (alt) out += alt;
+    }
+    cursor = tag.end;
+  }
+
+  return decodeBasicHtmlEntities(out).trim();
+}
+
+function hasClassToken(classAttr: string | undefined, token: string): boolean {
+  if (!classAttr) return false;
+  return classAttr.split(/\s+/).includes(token);
+}
+
+interface ScannedHtmlHeading {
+  openEnd: number;
+  level: number;
+  existingId: string;
+  attrsClass: string;
+  inner: string;
+}
+
 function injectHtmlHeadingIdsAndToc(articleHtml: string): {
   htmlWithIds: string;
   tocNavHtml: string;
 } {
+  const headings: ScannedHtmlHeading[] = [];
+  let cursor = 0;
+  let svgDepth = 0;
+  let mermaidTagName = "";
+  let mermaidDepth = 0;
+  const noMoreCommentClose = { value: false };
+
+  while (cursor < articleHtml.length) {
+    const ltIdx = articleHtml.indexOf("<", cursor);
+    if (ltIdx < 0) break;
+    if (articleHtml.startsWith("<!--", ltIdx)) {
+      cursor = skipHtmlCommentAt(articleHtml, ltIdx, noMoreCommentClose);
+      continue;
+    }
+    const tag = parseCommonMarkHtmlTagAt(articleHtml, ltIdx, { allowNewlines: true });
+    if (!tag) {
+      cursor = ltIdx + 1;
+      continue;
+    }
+    const name = tag.tagName.toLowerCase();
+
+    if (name === "svg") {
+      if (tag.kind === "open" && !tag.selfClosing) svgDepth += 1;
+      else if (tag.kind === "close" && svgDepth > 0) svgDepth -= 1;
+      cursor = tag.end;
+      continue;
+    }
+
+    if (mermaidDepth > 0) {
+      if (name === mermaidTagName) {
+        if (tag.kind === "open" && !tag.selfClosing) mermaidDepth += 1;
+        else if (tag.kind === "close") mermaidDepth -= 1;
+      }
+      cursor = tag.end;
+      continue;
+    }
+
+    if (
+      svgDepth === 0 &&
+      tag.kind === "open" &&
+      !tag.selfClosing &&
+      hasClassToken(tag.attrs.get("class"), "md-mermaid-canvas")
+    ) {
+      mermaidTagName = name;
+      mermaidDepth = 1;
+      cursor = tag.end;
+      continue;
+    }
+
+    if (
+      svgDepth === 0 &&
+      tag.kind === "open" &&
+      !tag.selfClosing &&
+      name.length === 2 &&
+      name[0] === "h" &&
+      name[1] >= "1" &&
+      name[1] <= "6"
+    ) {
+      let scan = tag.end;
+      let closeStart = -1;
+      let closeEnd = -1;
+      while (scan < articleHtml.length) {
+        const innerLt = articleHtml.indexOf("<", scan);
+        if (innerLt < 0) break;
+        if (articleHtml.startsWith("<!--", innerLt)) {
+          scan = skipHtmlCommentAt(articleHtml, innerLt, noMoreCommentClose);
+          continue;
+        }
+        const innerTag = parseCommonMarkHtmlTagAt(articleHtml, innerLt, { allowNewlines: true });
+        if (!innerTag) {
+          scan = innerLt + 1;
+          continue;
+        }
+        if (innerTag.kind === "close" && innerTag.tagName.toLowerCase() === name) {
+          closeStart = innerLt;
+          closeEnd = innerTag.end;
+          break;
+        }
+        scan = innerTag.end;
+      }
+      if (closeStart >= 0) {
+        headings.push({
+          openEnd: tag.end,
+          level: Number(name[1]),
+          existingId: tag.attrs.get("id") ?? "",
+          attrsClass: tag.attrs.get("class") ?? "",
+          inner: articleHtml.slice(tag.end, closeStart),
+        });
+        cursor = closeEnd;
+        continue;
+      }
+    }
+
+    cursor = tag.end;
+  }
+
   const tocItems: { level: number; id: string; text: string }[] = [];
   const allocSlug = createSlugAllocator(true);
 
   // Pass 1: Reserve all pre-existing heading IDs so newly allocated slugs never collide.
-  const headingTagRe = /<h([1-6])([^>]*)>([\s\S]*?)<\/h\1>/gi;
-  let preMatch: RegExpExecArray | null;
-  while ((preMatch = headingTagRe.exec(articleHtml)) !== null) {
-    const existingId = preMatch[2].match(/\sid\s*=\s*["']([^"']+)["']/i)?.[1];
-    if (existingId) allocSlug.reserve(existingId);
+  for (const h of headings) {
+    if (h.existingId) allocSlug.reserve(h.existingId);
   }
 
-  const htmlWithIds = articleHtml.replace(
-    /<h([1-6])([^>]*)>([\s\S]*?)<\/h\1>/gi,
-    (match, levelStr: string, attrs: string, inner: string) => {
-      // Strip KaTeX MathML duplicate (<math>...</math>), extract <img alt>, then strip remaining tags
-      const cleanedInner = inner
-        .replace(/<math\b[^>]*>[\s\S]*?<\/math>/gi, "")
-        .replace(/<img\b[^>]*?\balt\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi, "$1$2");
-      const plain = decodeBasicHtmlEntities(cleanedInner.replace(/<[^>]+>/g, "").trim());
-      if (!plain) return match;
-      const existingId = attrs.match(/\sid\s*=\s*["']([^"']+)["']/i)?.[1];
-      const id = existingId || allocSlug(plain);
-      const level = Number(levelStr);
-      const isHiddenFootnoteHeading =
-        /\bsr-only\b/i.test(attrs) || existingId === "footnote-label";
-      if (level <= 3 && !isHiddenFootnoteHeading) {
-        tocItems.push({ level, id, text: plain });
-      }
-      if (existingId) return match;
-      return `<h${levelStr}${attrs} id="${escapeHtml(id)}">${inner}</h${levelStr}>`;
-    },
-  );
+  // Pass 2: Inject missing IDs and collect TOC items in document order.
+  let htmlWithIds = "";
+  let outCursor = 0;
+  for (const h of headings) {
+    const plain = extractPlainTextFromHeadingInnerHtml(h.inner);
+    if (!plain) continue;
+    const id = h.existingId || allocSlug(plain);
+    const isHiddenFootnoteHeading =
+      /\bsr-only\b/i.test(h.attrsClass) || h.existingId === "footnote-label";
+    if (h.level <= 3 && !isHiddenFootnoteHeading) {
+      tocItems.push({ level: h.level, id, text: plain });
+    }
+    if (!h.existingId) {
+      const insertAt = h.openEnd - 1;
+      htmlWithIds += articleHtml.slice(outCursor, insertAt);
+      htmlWithIds += ` id="${escapeHtml(id)}"`;
+      outCursor = insertAt;
+    }
+  }
+  htmlWithIds += articleHtml.slice(outCursor);
 
   if (tocItems.length < 2) {
     return { htmlWithIds, tocNavHtml: "" };

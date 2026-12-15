@@ -163,4 +163,55 @@ describe("JSON Schema validation, AST indexing, autocomplete & hover", () => {
     expect(compCrlf).not.toBeNull();
     expect(compCrlf!.to).toBe(crOffset);
   });
+
+  it("terminates unclosed strings at newlines in the main cursor loop so subsequent lines still receive completions", () => {
+    // docA: unclosed string with a trailing backslash before newline
+    const docA = [
+      "{",
+      '  "id": "DLG_001",',
+      '  "nodes": [{',
+      '    "speaker": "Hero\\',
+      '    "mood": "ha"',
+      "  }]",
+      "}",
+    ].join("\n");
+    const cursorA = docA.indexOf('"ha"') + 3;
+    const compA = getJsonSchemaCompletions(docA, cursorA, SAMPLE_SCHEMA);
+    expect(compA).not.toBeNull();
+    expect(compA!.items.map((i) => i.label)).toEqual(["happy", "angry", "sad"]);
+
+    // docA with CRLF
+    const docACrlf = docA.replace(/\n/g, "\r\n");
+    const compACrlf = getJsonSchemaCompletions(docACrlf, docACrlf.indexOf('"ha"') + 3, SAMPLE_SCHEMA);
+    expect(compACrlf).not.toBeNull();
+    expect(compACrlf!.items.map((i) => i.label)).toEqual(["happy", "angry", "sad"]);
+
+    // docB: unclosed string without backslash before newline (both bare and with trailing comma)
+    const docB = [
+      "{",
+      '  "id": "DLG_001",',
+      '  "nodes": [{',
+      '    "speaker": "Hero',
+      '    "mood": "ha"',
+      "  }]",
+      "}",
+    ].join("\n");
+    const cursorB = docB.indexOf('"ha"') + 3;
+    const compB = getJsonSchemaCompletions(docB, cursorB, SAMPLE_SCHEMA);
+    expect(compB).not.toBeNull();
+    expect(compB!.items.map((i) => i.label)).toEqual(["happy", "angry", "sad"]);
+
+    // Property key completion on the line after an unclosed string (with and without trailing \)
+    const docAKey = '{\n  "id": "DLG_001\\\n  "pr"\n}';
+    const compAKey = getJsonSchemaCompletions(docAKey, docAKey.indexOf('"pr"') + 3, SAMPLE_SCHEMA);
+    expect(compAKey).not.toBeNull();
+    expect(compAKey!.items.map((i) => i.label)).toContain("priority");
+    expect(compAKey!.items.map((i) => i.label)).not.toContain("id");
+
+    const docBKey = '{\n  "id": "DLG_001,\n  "pr"\n}';
+    const compBKey = getJsonSchemaCompletions(docBKey, docBKey.indexOf('"pr"') + 3, SAMPLE_SCHEMA);
+    expect(compBKey).not.toBeNull();
+    expect(compBKey!.items.map((i) => i.label)).toContain("priority");
+    expect(compBKey!.items.map((i) => i.label)).not.toContain("id");
+  });
 });

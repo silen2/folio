@@ -312,6 +312,8 @@ export function breadcrumbSegments(root: string | undefined, target: string): st
 }
 
 function resolvePathFromBase(base: string, rel: string, separator: string): string {
+  const isVerbatim = base.startsWith("\\\\?\\");
+  const effectiveSep = isVerbatim ? "\\" : separator;
   const isUnc = base.startsWith("\\\\") || base.startsWith("//");
   const isPosixAbs = !isUnc && base.startsWith("/");
   const cleanBase = base.replace(/[\\/]+$/, "");
@@ -335,10 +337,16 @@ function resolvePathFromBase(base: string, rel: string, separator: string): stri
       parts.push(part);
     }
   }
-  if (isUnc) return `${separator}${separator}${parts.join(separator)}`;
+  if (isUnc) {
+    const joined = `${effectiveSep}${effectiveSep}${parts.join(effectiveSep)}`;
+    if (isVerbatim && parts.length === 2 && parts[0] === "?" && /^[A-Za-z]:$/.test(parts[1])) {
+      return `${joined}\\`;
+    }
+    return joined;
+  }
   if (isPosixAbs) return `/${parts.join("/")}`;
-  const joined = parts.join(separator);
-  if (/^[A-Za-z]:$/.test(joined)) return `${joined}${separator}`;
+  const joined = parts.join(effectiveSep);
+  if (/^[A-Za-z]:$/.test(joined)) return `${joined}${effectiveSep}`;
   return joined;
 }
 
@@ -348,19 +356,25 @@ function normalizeAbsoluteRawPath(absRaw: string, separator: string): string {
     return resolvePathFromBase(driveMatch[1], driveMatch[2] ?? "", separator);
   }
   if (absRaw.startsWith("\\\\") || absRaw.startsWith("//")) {
+    const isVerbatim = absRaw.startsWith("\\\\?\\");
+    const effectiveSep = isVerbatim ? "\\" : separator;
     const rest = absRaw.slice(2);
     const segs = rest.split(/[\\/]+/).filter(Boolean);
     if (segs.length >= 4 && segs[0] === "?" && segs[1].toUpperCase() === "UNC") {
       return resolvePathFromBase(
-        `//${segs.slice(0, 4).join("/")}`,
+        `${effectiveSep}${effectiveSep}${segs.slice(0, 4).join(effectiveSep)}`,
         segs.slice(4).join("/"),
-        separator,
+        effectiveSep,
       );
     }
     if (segs.length >= 2) {
-      return resolvePathFromBase(`//${segs[0]}/${segs[1]}`, segs.slice(2).join("/"), separator);
+      return resolvePathFromBase(
+        `${effectiveSep}${effectiveSep}${segs[0]}${effectiveSep}${segs[1]}`,
+        segs.slice(2).join("/"),
+        effectiveSep,
+      );
     }
-    return `${separator}${separator}${segs.join(separator)}`;
+    return `${effectiveSep}${effectiveSep}${segs.join(effectiveSep)}`;
   }
   if (absRaw.startsWith("/")) {
     return resolvePathFromBase("/", absRaw, "/");

@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { render } from "@testing-library/react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import type { FileNode, OpenTab } from "../types/workspace";
 import {
@@ -386,8 +390,8 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
 
     // Setext H2 with pipe is NOT parsed as table
     expect(parseMarkdownTableLines(["Option A | B", "---"])).toBeNull();
-    // Inline code pipe does not miscount column
-    const tblDoc = "| Col1 | Col2 |\n| --- | --- |\n| `a | b` | target |";
+    // GFM §4.10 escaped pipe inside inline code does not miscount column
+    const tblDoc = "| Col1 | Col2 |\n| --- | --- |\n| `a \\| b` | target |";
     const match = findMarkdownTableAtOffset(tblDoc, tblDoc.indexOf("target"));
     expect(match?.activeColIndex).toBe(1);
     // Unescaped pipe in table cell gets escaped on format
@@ -1120,7 +1124,7 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
       "| x | ends with \\|",
     ]);
     expect(parsedTrailingEsc?.rows[0]).toEqual(["x", "ends with \\|"]);
-    const doubleTickDoc = "| Col1 | Col2 |\n| --- | --- |\n| ``a ` | b`` | hit |";
+    const doubleTickDoc = "| Col1 | Col2 |\n| --- | --- |\n| ``a ` \\| b`` | hit |";
     expect(findMarkdownTableAtOffset(doubleTickDoc, doubleTickDoc.indexOf("hit"))?.activeColIndex).toBe(1);
     const backslashCodeDoc = "| Col1 | Col2 |\n| --- | --- |\n| `C:\\` | hit |";
     expect(findMarkdownTableAtOffset(backslashCodeDoc, backslashCodeDoc.indexOf("hit"))?.activeColIndex).toBe(1);
@@ -4162,5 +4166,356 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(continueMarkdownListOnEnter("1. [ ] task", 6, 6)).toBeNull();
     expect(continueMarkdownListOnEnter("- [ ] task", 6, 6)?.value).toBe("- [ ] \n- [ ] task");
     expect(continueMarkdownListOnEnter("- [ ]", 5, 5)?.value).toBe("");
+  });
+
+  it("verifies Round-15 Worker 5: all 19 Markdown, CommonMark, Pangu, Table, Export & Alert fixes", () => {
+    // 1. [P0-1] Linear O(n) quote-aware HTML <img> extraction, `alt="a > b"`, escaped `\<img`, zero cubic ReDoS
+    const tImg0 = performance.now();
+    expect(extractMarkdownLinksAndImages('<img src="a" '.repeat(3000))).toEqual([]);
+    expect(
+      buildStandaloneHtmlDocument("ReDoS", `<h1>${'<img alt="a" '.repeat(3000)}</h1><h2>Ok</h2>`),
+    ).toContain("Ok");
+    expect(performance.now() - tImg0).toBeLessThan(100);
+
+    const imgCases = [
+      '<img alt="a > b" src="./real.png">',
+      "",
+      '\\<img src="./nope.png">',
+      'See \\<img src="./nope2.png"> and <img title="1 > 0" src="./inline.png" /> and [<img alt="a > b" src="./in-link.png">](https://example.com)',
+    ].join("\n");
+    expect(
+      extractMarkdownLinksAndImages(imgCases)
+        .filter((r) => r.kind === "image")
+        .map((r) => r.target),
+    ).toEqual(["./real.png", "./inline.png", "./in-link.png"]);
+    expect(extractMarkdownLinksAndImages('\\<img src="./nope.png">')).toEqual([]);
+
+    // 2. [P0-2] splitMdTableRow follows GFM §4.10 (splits on unescaped `|` BEFORE inline code spans)
+    const crossCellTicks = parseMarkdownTableLines([
+      "| A | B |",
+      "| --- | --- |",
+      "| left ` | right ` |",
+    ]);
+    expect(crossCellTicks?.rows[0]).toEqual(["left `", "right `"]);
+    const splitHeaderTable = parseMarkdownTableLines([
+      "| `a | b` |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+    ]);
+    expect(splitHeaderTable?.headers).toEqual(["`a", "b`"]);
+    expect(splitHeaderTable?.rows).toEqual([["1", "2"]]);
+
+    // 3. [P1-11] stripBlockquotePrefixes does not double-count virtualSpaces in endCol (`>\t-\t  ```js`)
+    const bqTabRes = stripBlockquotePrefixes(">\t-\t  ```js");
+    expect(bqTabRes.endCol).toBe(2);
+    const bqTabDoc = ">\t-\t  ```js\n[[LiveAfterTabQuote]]\n中文123";
+    expect(isLineIndexInsideFence(bqTabDoc.split("\n"), 1)).toBe(false);
+    expect(extractMarkdownLinksAndImages(bqTabDoc).map((r) => r.target)).toEqual([
+      "LiveAfterTabQuote",
+    ]);
+    expect(formatPanguSpacing(bqTabDoc).text).toContain("中文 123");
+
+    // 4. [P1-12] Strict CommonMark §6.6 Type-7 HTML block check preserves headings after `<a + b>`, `<foo 123>`, `<x = 1>`
+    expect(extractMarkdownHeadingsCore("<a + b>\n# Heading").map((h) => [h.level, h.text])).toEqual([
+      [1, "Heading"],
+    ]);
+    expect(extractMarkdownHeadingsCore("<a + b>\n---").map((h) => [h.level, h.text])).toEqual([
+      [2, "<a + b>"],
+    ]);
+    expect(extractMarkdownHeadingsCore("<foo 123>\n# Heading").map((h) => h.text)).toEqual([
+      "Heading",
+    ]);
+    expect(extractMarkdownHeadingsCore("<x = 1>\n# Heading").map((h) => h.text)).toEqual([
+      "Heading",
+    ]);
+
+    // 5. [P1-13] PANGU_BARE_URL_STOP excludes quotes, emphasis, inline code sentinels, while keeping CJK IRIs
+    expect(formatPanguSpacing('"https://example.com"中文123').text).toBe(
+      '"https://example.com"中文 123',
+    );
+    expect(formatPanguSpacing("看https://example.com**中文123**结束").text).toBe(
+      "看https://example.com**中文 123**结束",
+    );
+    expect(formatPanguSpacing("见https://example.com`code`中文123").text).toBe(
+      "见https://example.com`code`中文 123",
+    );
+    expect(formatPanguSpacing("https://zh.wikipedia.org/wiki/中文123").text).toBe(
+      "https://zh.wikipedia.org/wiki/中文123",
+    );
+
+    // 6. [P1-14] Non-interrupting list lines (`2. ...`, empty `*`, `+`, `1.`) do NOT abort multiline inline HTML comments
+    const nonInterruptComment = [
+      "Hello <!--",
+      "2. [[Skip2]] 中文123",
+      "*",
+      "+",
+      "1.",
+      "--> [[AfterComment]]",
+    ].join("\n");
+    expect(extractMarkdownLinksAndImages(nonInterruptComment).map((r) => r.target)).toEqual([
+      "AfterComment",
+    ]);
+    expect(formatPanguSpacing(nonInterruptComment).text).toContain("2. [[Skip2]] 中文123");
+    // Meanwhile `1. non-empty` and `- non-empty` DO interrupt paragraphs per CommonMark §5.2
+    const interruptingListComment = "Hello <!--\n1. [[Live1]]\n-->";
+    expect(extractMarkdownLinksAndImages(interruptingListComment).map((r) => r.target)).toEqual([
+      "Live1",
+    ]);
+
+    // 7. [P1-15] maskInlineCodeAndMath single-`$` scanner never closes on the 2nd `$` of `$$`
+    const dollarDoubleMath = "$5 $$a <!-- b$$\n[[Visible]]\n-->";
+    expect(extractMarkdownLinksAndImages(dollarDoubleMath).map((r) => r.target)).toEqual([
+      "Visible",
+    ]);
+    expect(preprocessWikiLinks(dollarDoubleMath)).toContain("[Visible](folio-wikilink://Visible)");
+
+    // 8. [P1-16] Same-line nested list fences (`- - ```js`, `100. - ```js`) preserve outer list indents on dedent
+    const nestedSameLine1 = ["- - ```js", "    code", "  ```py", "  code2", "  ```", "outer"].join(
+      "\n",
+    );
+    expect(isLineIndexInsideFence(nestedSameLine1.split("\n"), 1)).toBe(true);
+    expect(isLineIndexInsideFence(nestedSameLine1.split("\n"), 3)).toBe(true);
+    expect(isLineIndexInsideFence(nestedSameLine1.split("\n"), 5)).toBe(false);
+    // Dedenting all the way out of `  ```py` closes the py fence too
+    const nestedSameLine1Dedent = ["- - ```js", "    code", "  ```py", "  code2", "[[LiveOuter]]"].join(
+      "\n",
+    );
+    expect(isLineIndexInsideFence(nestedSameLine1Dedent.split("\n"), 4)).toBe(false);
+    expect(extractMarkdownLinksAndImages(nestedSameLine1Dedent).map((r) => r.target)).toEqual([
+      "LiveOuter",
+    ]);
+
+    const nestedSameLine2 = ["100. - ```js", "       code", "     ```py", "     [[InsidePy]]"].join(
+      "\n",
+    );
+    expect(isLineIndexInsideFence(nestedSameLine2.split("\n"), 3)).toBe(true);
+    expect(extractMarkdownLinksAndImages(nestedSameLine2)).toEqual([]);
+
+    // 9. [P1-17] Same-line list+blockquote+list (`- > - l1`) seeds `state.bqStates`
+    const listBqListFence = [
+      "- > - l1",
+      "  >     - l2",
+      "  >       ```js",
+      "  >       [[InsideFence]] 中文123",
+      "  >       ```",
+      "  > - [[OutsideFence]]",
+    ].join("\n");
+    expect(isLineIndexInsideFence(listBqListFence.split("\n"), 3)).toBe(true);
+    expect(isLineIndexInsideFence(listBqListFence.split("\n"), 5)).toBe(false);
+    expect(extractMarkdownLinksAndImages(listBqListFence).map((r) => r.target)).toEqual([
+      "OutsideFence",
+    ]);
+    expect(formatPanguSpacing(listBqListFence).text).toContain("  >       [[InsideFence]] 中文123");
+
+    // 10. [P1-18] Display math (`$$...$$`) inside blockquotes and deeply nested lists (`indent >= 4`) is skipped everywhere
+    const quoteMath = "> $$\n> [[NotWiki]]\n> 中文123\n> - [ ] NotTask\n> $$\n[[LiveAfterQuoteMath]]";
+    expect(extractMarkdownLinksAndImages(quoteMath).map((r) => r.target)).toEqual([
+      "LiveAfterQuoteMath",
+    ]);
+    expect(preprocessWikiLinks(quoteMath)).toContain("> [[NotWiki]]");
+    expect(preprocessWikiLinks(quoteMath)).toContain(
+      "[LiveAfterQuoteMath](folio-wikilink://LiveAfterQuoteMath)",
+    );
+    expect(formatPanguSpacing(quoteMath).text).toContain("> 中文123");
+    expect(toggleTaskListCheckbox(quoteMath, 0)).toBe(quoteMath);
+
+    const deepListMath = [
+      "- a",
+      "  - b",
+      "    $$",
+      "    [[NotWiki]]",
+      "    中文123",
+      "    - [ ] NotTask",
+      "    $$",
+      "    [[LiveInList]]",
+    ].join("\n");
+    expect(extractMarkdownLinksAndImages(deepListMath).map((r) => r.target)).toEqual([
+      "LiveInList",
+    ]);
+    expect(preprocessWikiLinks(deepListMath)).toContain("    [[NotWiki]]");
+    expect(preprocessWikiLinks(deepListMath)).toContain("[LiveInList](folio-wikilink://LiveInList)");
+    expect(formatPanguSpacing(deepListMath).text).toContain("    中文123");
+    expect(toggleTaskListCheckbox(deepListMath, 0)).toBe(deepListMath);
+
+    // 11. [P1-19] Newline-split task items inside list-nested blockquotes toggle reliably (both index & line APIs)
+    const splitListBqTask1 = "- > -\n  >   [ ] task";
+    expect(toggleTaskListCheckbox(splitListBqTask1, 0)).toBe("- > -\n  >   [x] task");
+    expect(toggleTaskListCheckboxAtLine(splitListBqTask1, 1)).toBe("- > -\n  >   [x] task");
+    expect(toggleTaskListCheckboxAtLine(splitListBqTask1, 2)).toBe("- > -\n  >   [x] task");
+
+    const splitListBqTask2 = "100. outer\n\n     > -\n     >   [ ] task";
+    expect(toggleTaskListCheckbox(splitListBqTask2, 0)).toBe(
+      "100. outer\n\n     > -\n     >   [x] task",
+    );
+    expect(toggleTaskListCheckboxAtLine(splitListBqTask2, 3)).toBe(
+      "100. outer\n\n     > -\n     >   [x] task",
+    );
+    expect(toggleTaskListCheckboxAtLine(splitListBqTask2, 4)).toBe(
+      "100. outer\n\n     > -\n     >   [x] task",
+    );
+
+    // 12. [P1-20] CommonMark §4.6 HTML blocks (`<pre>`, `<script>`, `<style>`, `<div>`) skipped across all scanners
+    const htmlBlocksDoc = [
+      "# Top",
+      "",
+      "<pre>",
+      "[[NoWiki1]] [a](a.md) <img src=\"./no.png\"> 中文123",
+      "- [ ] NoTask1",
+      "[[TOC]]",
+      "| A | B |",
+      "|---|---|",
+      "</pre>",
+      "",
+      "<script>",
+      "const x = '[[NoWiki2]] 中文123';",
+      "</script>",
+      "",
+      "<style>",
+      "/* [[NoWiki3]] 中文123 */",
+      "</style>",
+      "",
+      "<div>",
+      "[[NoWiki4]] [b](b.md) 中文123",
+      "- [ ] NoTask2",
+      "| C | D |",
+      "|---|---|",
+      "</div>",
+      "",
+      "## Real Section",
+      "[[RealWiki]] 中文456",
+      "- [ ] RealTask",
+    ].join("\n");
+    expect(extractMarkdownLinksAndImages(htmlBlocksDoc).map((r) => r.target)).toEqual(["RealWiki"]);
+    const htmlPreWiki = preprocessWikiLinks(htmlBlocksDoc);
+    expect(htmlPreWiki).toContain("[[NoWiki1]]");
+    expect(htmlPreWiki).toContain("[[NoWiki2]]");
+    expect(htmlPreWiki).toContain("[[NoWiki3]]");
+    expect(htmlPreWiki).toContain("[[NoWiki4]]");
+    expect(htmlPreWiki).toContain("[RealWiki](folio-wikilink://RealWiki)");
+    const htmlPangu = formatPanguSpacing(htmlBlocksDoc).text;
+    expect(htmlPangu).toContain("[[NoWiki1]] [a](a.md) <img src=\"./no.png\"> 中文123");
+    expect(htmlPangu).toContain("const x = '[[NoWiki2]] 中文123';");
+    expect(htmlPangu).toContain("/* [[NoWiki3]] 中文123 */");
+    expect(htmlPangu).toContain("[[NoWiki4]] [b](b.md) 中文123");
+    expect(htmlPangu).toContain("[[RealWiki]] 中文 456");
+    expect(formatAllMarkdownTables(htmlBlocksDoc).formattedCount).toBe(0);
+    expect(toggleTaskListCheckbox(htmlBlocksDoc, 0)).toContain("- [x] RealTask");
+    expect(toggleTaskListCheckbox(htmlBlocksDoc, 0)).toContain("- [ ] NoTask1");
+    expect(toggleTaskListCheckbox(htmlBlocksDoc, 0)).toContain("- [ ] NoTask2");
+    expect(toggleTaskListCheckboxAtLine(htmlBlocksDoc, 5)).toBe(htmlBlocksDoc);
+    const htmlToc = insertOrUpdateMarkdownToc(htmlBlocksDoc).text;
+    expect(htmlToc).toContain("<pre>\n[[NoWiki1]] [a](a.md) <img src=\"./no.png\"> 中文123\n- [ ] NoTask1\n[[TOC]]");
+    // Type-7 cannot interrupt a paragraph: `Para\n<span>\n[[Live]]` keeps `[[Live]]` active!
+    expect(
+      extractMarkdownLinksAndImages("Paragraph\n<span>\n[[LiveAfterType7Para]]").map((r) => r.target),
+    ).toEqual(["LiveAfterType7Para"]);
+
+    // 13. [P1-21] stripMarkdownHeadingInline preserves generics, inequalities, quoted `>` attrs, inline math `<...>`, and code-span ref labels
+    expect(stripMarkdownHeadingInline("Map<K, V>")).toBe("Map<K, V>");
+    expect(stripMarkdownHeadingInline("a <b + 1> c")).toBe("a <b + 1> c");
+    expect(stripMarkdownHeadingInline('</div class="x">')).toBe('</div class="x">');
+    expect(stripMarkdownHeadingInline('<span title="a > b">Clean</span>')).toBe("Clean");
+    expect(stripMarkdownHeadingInline("Bounds $a <foo> b$ and $$x <bar> y$$")).toBe(
+      "Bounds $a <foo> b$ and $$x <bar> y$$",
+    );
+    const codeRefDoc = "[`foo`]: https://example.com\n[`ref`]: https://example.com\n\n## [`foo`]\n## [Label][`ref`]\n## [`undef`]";
+    expect(extractOutlineHeadings(codeRefDoc).map((h) => h.text)).toEqual([
+      "foo",
+      "Label",
+      "[undef]",
+    ]);
+
+    // 14. [P2-17] Escaped `\$$...$$` does not mis-match inner `$...$` as inline math
+    expect(formatPanguSpacing("\\$$中文123$$").text).toBe("\\$$中文 123$$");
+    expect(preprocessWikiLinks("\\$$[[RealWiki]]$$")).toBe(
+      "\\$$[RealWiki](folio-wikilink://RealWiki)$$",
+    );
+    expect(extractMarkdownLinksAndImages("\\$$[[RealWiki]]$$").map((r) => r.target)).toEqual([
+      "RealWiki",
+    ]);
+    expect(extractMarkdownLinksAndImages("\\\\$$[[MathWiki]]$$")).toEqual([]);
+
+    // 15. [P2-18] Backslash-escaped parens `\)` and angle-bracket `)` / quoted `)` titles in link destinations
+    expect(extractMarkdownLinksAndImages("[doc](a\\)b.md) and [doc2](<c)d.md>)").map((r) => r.target)).toEqual([
+      "a)b.md",
+      "c)d.md",
+    ]);
+    expect(preprocessWikiLinks("[ [[NoWiki]] ](a\\)b.md)")).toBe("[ [[NoWiki]] ](a\\)b.md)");
+    expect(formatPanguSpacing('[中文1](https://a.com/x\\)y "中文2 ) end")').text).toBe(
+      '[中文 1](https://a.com/x\\)y "中文2 ) end")',
+    );
+    expect(stripMarkdownHeadingInline('[Docs](a\\)b.md) and [Link](<x)y.md> "a ) b")')).toBe(
+      "Docs and Link",
+    );
+
+    // 16. [P2-19] preprocessWikiLinks protects `[[...]]` inside defined reference link labels
+    const defRefWiki = "[ [[W]] ][id] and [ [[W2]] ][missing]\n\n[id]: https://example.com";
+    const defRefOut = preprocessWikiLinks(defRefWiki);
+    expect(defRefOut).toContain("[ [[W]] ][id]");
+    expect(defRefOut).toContain("[ [W2](folio-wikilink://W2) ][missing]");
+
+    // 17. [P2-20] Linear O(n) handling of repeated unclosed `<!--` and `~~`, plus escaped `\~~` in headings
+    const tComment0 = performance.now();
+    const evilComments = `x ${"<!--".repeat(8000)} [[X]] 中文123`;
+    expect(extractMarkdownLinksAndImages(evilComments).map((r) => r.target)).toEqual(["X"]);
+    expect(preprocessWikiLinks(evilComments)).toContain("[X](folio-wikilink://X)");
+    expect(formatPanguSpacing(evilComments).text).toContain("中文 123");
+    expect(performance.now() - tComment0).toBeLessThan(100);
+
+    const tTilde0 = performance.now();
+    expect(stripMarkdownHeadingInline("\\~~not~~ and ~~yes~~")).toBe("~~not~~ and yes");
+    expect(stripMarkdownHeadingInline("~~a ".repeat(4000)).length).toBeGreaterThan(10000);
+    expect(performance.now() - tTilde0).toBeLessThan(50);
+
+    // 18. [P2-21] exportDoc quote-aware <img> alt in TOC & skips Mermaid <foreignObject> headings
+    const expHtml = buildStandaloneHtmlDocument(
+      "ExportTest",
+      '<h1><img src="x.png" alt="Logo" title="a > b"> Title</h1>' +
+        '<div class="md-mermaid-canvas"><svg><foreignObject><h2>Mermaid Leak</h2></foreignObject></svg></div>' +
+        "<svg><foreignObject><h3>Raw SVG Leak</h3></foreignObject></svg>" +
+        "<h2>Real Part</h2>",
+    );
+    const expToc = expHtml.match(/<aside class="folio-toc"[\s\S]*?<\/aside>/)?.[0] ?? "";
+    expect(expToc).toContain(">Logo Title</a>");
+    expect(expToc).toContain(">Real Part</a>");
+    expect(expToc).not.toContain("Mermaid Leak");
+    expect(expToc).not.toContain("Raw SVG Leak");
+    expect(expToc).not.toContain("b&quot;&gt;");
+    expect(expToc).not.toContain('b">');
+    expect(expHtml).toContain("<h2>Mermaid Leak</h2>");
+
+    // 19. [P2-22] rehypeGithubAlerts does NOT convert backslash-escaped `> \[!NOTE]` or `> [!NOTE\]` into an alert box
+    const renderAlertMd = (md: string) =>
+      render(
+        createElement(
+          ReactMarkdown,
+          { remarkPlugins: [remarkGfm], rehypePlugins: [rehypeGithubAlerts as never] },
+          md,
+        ),
+      );
+    const escLeft = renderAlertMd("> \\[!NOTE]\n> escaped left bracket");
+    expect(escLeft.container.querySelector("blockquote[data-alert]")).toBeNull();
+    expect(escLeft.container.querySelector("blockquote")?.textContent).toContain("[!NOTE]");
+    escLeft.unmount();
+
+    const escRight = renderAlertMd("> [!NOTE\\]\n> escaped right bracket");
+    expect(escRight.container.querySelector("blockquote[data-alert]")).toBeNull();
+    escRight.unmount();
+
+    const escBang = renderAlertMd("> [\\!NOTE]\n> escaped bang");
+    expect(escBang.container.querySelector("blockquote[data-alert]")).toBeNull();
+    escBang.unmount();
+
+    const realAlert = renderAlertMd("> [!NOTE]\n> body with \\*escaped\\* text");
+    expect(realAlert.container.querySelector("blockquote")?.getAttribute("data-alert")).toBe(
+      "note",
+    );
+    realAlert.unmount();
+
+    const hardbreakAlert = renderAlertMd("> [!WARNING]  \n> hardbreak body");
+    expect(hardbreakAlert.container.querySelector("blockquote")?.getAttribute("data-alert")).toBe(
+      "warning",
+    );
+    hardbreakAlert.unmount();
   });
 });

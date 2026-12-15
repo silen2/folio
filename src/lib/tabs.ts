@@ -1,5 +1,12 @@
 import type { ComparePair, OpenTab, XlsxWorkbookSheet } from "../types/workspace";
 
+declare module "../types/workspace" {
+  interface OpenTab {
+    /** True when a previously clean, missing-on-disk tab reappeared on disk with divergent content. */
+    diskDivergedFromClean?: boolean;
+  }
+}
+
 export function mergeActiveXlsxSheets(tab: OpenTab): XlsxWorkbookSheet[] {
   if (!tab.xlsxWorkbook) return [];
   const activeName = tab.xlsxWorkbook.activeSheet;
@@ -39,11 +46,13 @@ export function isTabContentDirty(tab: OpenTab): boolean {
 /**
  * Single authoritative dirty-state check across all document formats:
  * - Missing-on-disk tabs whose content the user chose to keep remain dirty
+ * - Previously clean tabs whose disk file reappeared with divergent content remain dirty
+ *   until saved, reloaded, or restored back to the original baseline
  * - Multi-sheet `.xlsx` compares EVERY sheet against `savedXlsxWorkbook`
  * - Text formats compare `content` AND `encoding`
  */
 export function isTabDirty(tab: OpenTab): boolean {
-  return Boolean(tab.missingOnDisk) || isTabContentDirty(tab);
+  return Boolean(tab.missingOnDisk || tab.diskDivergedFromClean) || isTabContentDirty(tab);
 }
 
 export function isPathInComparePair(

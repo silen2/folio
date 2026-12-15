@@ -509,10 +509,11 @@ function findSandboxKey(targetPath: string): string | undefined {
 const MAX_SANDBOX_SEARCH_RESULTS = 500;
 
 function hasSandboxDir(dirPath: string): boolean {
-  const norm = normalizePathKey(dirPath);
-  if ([...sandboxDirs].some((d) => normalizePathKey(d) === norm)) return true;
+  for (const d of sandboxDirs) {
+    if (isSameOrDescendantPath(dirPath, d, true)) return true;
+  }
   for (const filePath of sandboxFiles.keys()) {
-    if (normalizePathKey(filePath).startsWith(`${norm}/`)) return true;
+    if (isPathInsideWorkspace(dirPath, filePath)) return true;
   }
   return false;
 }
@@ -549,13 +550,13 @@ export function sandboxScanWorkspace(extensions: FileKind[]): FileNode[] {
 
     for (const d of sandboxDirs) {
       const normD = d.replace(/[\\/]+$/, "").replaceAll("\\", "/");
-      if (isPathInsideWorkspace(normDir, normD)) {
-        const rest = relativePath(normDir, normD);
-        if (rest && !rest.includes("/")) {
-          const key = normalizePathKey(normD);
-          if (!childDirsByKey.has(key)) childDirsByKey.set(key, normD);
-        }
-      }
+      if (!isPathInsideWorkspace(normDir, normD)) continue;
+      const rest = relativePath(normDir, normD);
+      if (!rest) continue;
+      const firstSeg = rest.split("/")[0];
+      const candidate = `${normDir}/${firstSeg}`;
+      const key = normalizePathKey(candidate);
+      if (!childDirsByKey.has(key)) childDirsByKey.set(key, candidate);
     }
 
     for (const filePath of sandboxFiles.keys()) {
@@ -621,7 +622,23 @@ export function sandboxReadFile(path: string): string {
 }
 
 export function sandboxWriteFile(path: string, content: string): void {
-  const existingKey = findSandboxKey(path) ?? path.replaceAll("\\", "/");
+  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (
+    samePath(normalized, SANDBOX_WORKSPACE_ROOT) ||
+    !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized)
+  ) {
+    throw new Error("Cannot write outside the sandbox workspace.");
+  }
+  if (!validateVirtualRelativeSegments(normalized, SANDBOX_WORKSPACE_ROOT)) {
+    throw new Error("The path contains invalid characters or segments.");
+  }
+  if (hasSandboxDir(normalized)) {
+    throw new Error("Cannot write to a path that is an existing folder.");
+  }
+  if (hasSandboxFileAncestor(normalized)) {
+    throw new Error("Cannot write a file inside an existing file.");
+  }
+  const existingKey = findSandboxKey(normalized) ?? normalized;
   sandboxFiles.set(existingKey, content);
   modifiedSandboxKeys.add(normalizePathKey(existingKey));
 }
@@ -738,12 +755,19 @@ export function sandboxRenameEntry(path: string, newName: string): string {
 }
 
 export function sandboxDeleteEntry(path: string): void {
-  const existingKey = findSandboxKey(path);
+  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (
+    samePath(normalized, SANDBOX_WORKSPACE_ROOT) ||
+    !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized)
+  ) {
+    throw new Error("Cannot delete the workspace root or paths outside the sandbox workspace.");
+  }
+  const existingKey = findSandboxKey(normalized);
   if (existingKey) {
     sandboxFiles.delete(existingKey);
     modifiedSandboxKeys.add(normalizePathKey(existingKey));
   }
-  const norm = normalizePathKey(path);
+  const norm = normalizePathKey(normalized);
   for (const dir of [...sandboxDirs]) {
     if (normalizePathKey(dir) === norm || normalizePathKey(dir).startsWith(`${norm}/`)) {
       sandboxDirs.delete(dir);

@@ -224,11 +224,13 @@ pub fn filter_watch_paths(root: &Path, paths: &[PathBuf]) -> Vec<String> {
     filter_watch_paths_rebased(root, root, paths)
 }
 
-fn spawn_debounce_worker<F>(
+fn spawn_debounce_worker_with_delays<F>(
     root: PathBuf,
     root_label: String,
     stop_flag: Arc<AtomicBool>,
     rx: mpsc::Receiver<WatchSignal>,
+    debounce_delay: Duration,
+    max_burst_delay: Duration,
     mut on_emit: F,
 ) -> JoinHandle<()>
 where
@@ -238,17 +240,42 @@ where
         let mut pending = HashSet::<String>::new();
         let mut overflowed = false;
         let mut burst_started: Option<Instant> = None;
+        let mut last_relevant: Option<Instant> = None;
+
+        let flush = |pending: &mut HashSet<String>,
+                     overflowed: &mut bool,
+                     burst_started: &mut Option<Instant>,
+                     last_relevant: &mut Option<Instant>,
+                     on_emit: &mut F| {
+            let payload = WorkspaceChangeEvent {
+                root: root_label.clone(),
+                paths: if *overflowed {
+                    Vec::new()
+                } else {
+                    pending.drain().collect()
+                },
+            };
+            *overflowed = false;
+            *burst_started = None;
+            *last_relevant = None;
+            on_emit(payload);
+        };
 
         loop {
             if stop_flag.load(Ordering::SeqCst) {
                 break;
             }
-            let timeout = match burst_started {
-                Some(started) => {
-                    let remaining_burst = MAX_BURST_DELAY.saturating_sub(started.elapsed());
-                    Some(DEBOUNCE_DELAY.min(remaining_burst))
+            let timeout = match (burst_started, last_relevant) {
+                (Some(started), Some(last)) => {
+                    let remaining_burst = max_burst_delay.saturating_sub(started.elapsed());
+                    let remaining_debounce = debounce_delay.saturating_sub(last.elapsed());
+                    Some(remaining_debounce.min(remaining_burst))
                 }
-                None => None,
+                (Some(started), None) => {
+                    let remaining_burst = max_burst_delay.saturating_sub(started.elapsed());
+                    Some(debounce_delay.min(remaining_burst))
+                }
+                _ => None,
             };
 
             let signal = match timeout {
@@ -271,56 +298,73 @@ where
                 Some(WatchSignal::Stop) => break,
                 Some(WatchSignal::Paths(paths)) => {
                     let filtered = filter_watch_paths_rebased(&root, Path::new(&root_label), &paths);
-                    if filtered.is_empty() {
-                        continue;
-                    }
-                    if burst_started.is_none() {
-                        burst_started = Some(Instant::now());
-                    }
-                    if !overflowed {
-                        for item in filtered {
-                            if pending.len() >= MAX_REPORTED_PATHS {
-                                overflowed = true;
-                                pending.clear();
-                                break;
+                    if !filtered.is_empty() {
+                        let now = Instant::now();
+                        if burst_started.is_none() {
+                            burst_started = Some(now);
+                        }
+                        last_relevant = Some(now);
+                        if !overflowed {
+                            for item in filtered {
+                                if pending.len() >= MAX_REPORTED_PATHS {
+                                    overflowed = true;
+                                    pending.clear();
+                                    break;
+                                }
+                                pending.insert(item);
                             }
-                            pending.insert(item);
                         }
                     }
                     if let Some(started) = burst_started {
-                        if started.elapsed() >= MAX_BURST_DELAY {
-                            let payload = WorkspaceChangeEvent {
-                                root: root_label.clone(),
-                                paths: if overflowed {
-                                    Vec::new()
-                                } else {
-                                    pending.drain().collect()
-                                },
-                            };
-                            overflowed = false;
-                            burst_started = None;
-                            on_emit(payload);
+                        let burst_expired = started.elapsed() >= max_burst_delay;
+                        let debounce_expired =
+                            last_relevant.is_some_and(|last| last.elapsed() >= debounce_delay);
+                        if burst_expired || debounce_expired {
+                            flush(
+                                &mut pending,
+                                &mut overflowed,
+                                &mut burst_started,
+                                &mut last_relevant,
+                                &mut on_emit,
+                            );
                         }
                     }
                 }
                 None => {
                     if burst_started.is_some() {
-                        let payload = WorkspaceChangeEvent {
-                            root: root_label.clone(),
-                            paths: if overflowed {
-                                Vec::new()
-                            } else {
-                                pending.drain().collect()
-                            },
-                        };
-                        overflowed = false;
-                        burst_started = None;
-                        on_emit(payload);
+                        flush(
+                            &mut pending,
+                            &mut overflowed,
+                            &mut burst_started,
+                            &mut last_relevant,
+                            &mut on_emit,
+                        );
                     }
                 }
             }
         }
     })
+}
+
+fn spawn_debounce_worker<F>(
+    root: PathBuf,
+    root_label: String,
+    stop_flag: Arc<AtomicBool>,
+    rx: mpsc::Receiver<WatchSignal>,
+    on_emit: F,
+) -> JoinHandle<()>
+where
+    F: FnMut(WorkspaceChangeEvent) + Send + 'static,
+{
+    spawn_debounce_worker_with_delays(
+        root,
+        root_label,
+        stop_flag,
+        rx,
+        DEBOUNCE_DELAY,
+        MAX_BURST_DELAY,
+        on_emit,
+    )
 }
 
 #[tauri::command]
@@ -655,5 +699,119 @@ mod tests {
         watcher.unwatch_label("main");
         let state = watcher.0.lock().expect("lock");
         assert_eq!(state.generations.get("main").copied(), Some(2));
+    }
+
+    #[test]
+    fn continuous_ignored_events_do_not_starve_pending_workspace_changes() {
+        let root = PathBuf::from("D:\\workspace");
+        let (tx, rx) = mpsc::channel::<WatchSignal>();
+        let (emit_tx, emit_rx) = mpsc::channel::<WorkspaceChangeEvent>();
+
+        let worker = spawn_debounce_worker(
+            root.clone(),
+            "D:\\workspace".into(),
+            Arc::new(AtomicBool::new(false)),
+            rx,
+            move |ev| {
+                let _ = emit_tx.send(ev);
+            },
+        );
+
+        let started = Instant::now();
+        tx.send(WatchSignal::Paths(vec![root.join("changed.md")]))
+            .expect("send real change");
+
+        // Continuously flood ignored events faster than DEBOUNCE_DELAY; pending change must still flush
+        let feeder_tx = tx.clone();
+        let feeder_root = root.clone();
+        let stop_feeder = Arc::new(AtomicBool::new(false));
+        let stop_feeder_clone = stop_feeder.clone();
+        let feeder = thread::spawn(move || {
+            while !stop_feeder_clone.load(Ordering::SeqCst) {
+                if feeder_tx
+                    .send(WatchSignal::Paths(vec![
+                        feeder_root.join(".git\\index.lock"),
+                        feeder_root.join(".folio-123.tmp"),
+                    ]))
+                    .is_err()
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        });
+
+        let emitted = emit_rx
+            .recv_timeout(MAX_BURST_DELAY + Duration::from_millis(300))
+            .expect("pending real change must not be starved by continuous ignored events");
+        let elapsed = started.elapsed();
+        stop_feeder.store(true, Ordering::SeqCst);
+        let _ = feeder.join();
+
+        assert!(
+            emitted
+                .paths
+                .iter()
+                .any(|p| p.to_lowercase().ends_with("changed.md")),
+            "expected changed.md in emitted paths, got: {:?}",
+            emitted.paths
+        );
+        assert!(
+            elapsed <= MAX_BURST_DELAY + Duration::from_millis(250),
+            "pending change flushed too late ({elapsed:?}) under continuous ignored events"
+        );
+
+        let _ = tx.send(WatchSignal::Stop);
+        worker.join().expect("join");
+
+        // Also verify MAX_BURST_DELAY cap triggers even when the event crossing max_burst_delay is ignored
+        let (tx2, rx2) = mpsc::channel::<WatchSignal>();
+        let (emit_tx2, emit_rx2) = mpsc::channel::<WorkspaceChangeEvent>();
+        let worker2 = spawn_debounce_worker_with_delays(
+            root.clone(),
+            "D:\\workspace".into(),
+            Arc::new(AtomicBool::new(false)),
+            rx2,
+            Duration::from_millis(80),
+            Duration::from_millis(120),
+            move |ev| {
+                let _ = emit_tx2.send(ev);
+            },
+        );
+
+        tx2.send(WatchSignal::Paths(vec![root.join("burst-1.md")]))
+            .expect("send burst-1");
+        thread::sleep(Duration::from_millis(50));
+        tx2.send(WatchSignal::Paths(vec![root.join("burst-2.md")]))
+            .expect("send burst-2");
+        thread::sleep(Duration::from_millis(50));
+        tx2.send(WatchSignal::Paths(vec![root.join("burst-3.md")]))
+            .expect("send burst-3");
+        // Now send only ignored events past max_burst_delay (120ms), faster than debounce (80ms)
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let stop2_clone = stop2.clone();
+        let tx2_clone = tx2.clone();
+        let root2 = root.clone();
+        let feeder2 = thread::spawn(move || {
+            while !stop2_clone.load(Ordering::SeqCst) {
+                if tx2_clone
+                    .send(WatchSignal::Paths(vec![root2.join(".git\\HEAD")]))
+                    .is_err()
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        let burst_ev = emit_rx2
+            .recv_timeout(Duration::from_millis(300))
+            .expect("burst must flush at max_burst_delay even when followed by ignored events");
+        stop2.store(true, Ordering::SeqCst);
+        let _ = feeder2.join();
+        assert_eq!(burst_ev.paths.len(), 3);
+
+        let _ = tx2.send(WatchSignal::Stop);
+        worker2.join().expect("join worker2");
     }
 }

@@ -307,32 +307,32 @@ export function Sidebar({
             <LocateFixed size={13} strokeWidth={2} />
           </button>
         </div>
-      </div>
 
-      {filtersOpen && (
-        <div
-          ref={filterRef}
-          className="filter-popover"
-          role="region"
-          aria-label={t("显示文件类型")}
-        >
-          <div className="filter-popover-title">{t("显示文件类型")}</div>
-          {ALL_FILE_KINDS.map((kind) => (
-            <label key={kind} className="filter-option">
-              <input
-                type="checkbox"
-                checked={kinds.has(kind)}
-                onChange={() => onToggleKind(kind)}
-              />
-              <span className={`format-dot kind-${kind}`} />
-              <span>{t(KIND_LABELS[kind])}</span>
-            </label>
-          ))}
-          <div className="filter-summary">
-            {t("已选 {count}/4", { count: kinds.size })}
+        {filtersOpen && (
+          <div
+            ref={filterRef}
+            className="filter-popover"
+            role="region"
+            aria-label={t("显示文件类型")}
+          >
+            <div className="filter-popover-title">{t("显示文件类型")}</div>
+            {ALL_FILE_KINDS.map((kind) => (
+              <label key={kind} className="filter-option">
+                <input
+                  type="checkbox"
+                  checked={kinds.has(kind)}
+                  onChange={() => onToggleKind(kind)}
+                />
+                <span className={`format-dot kind-${kind}`} />
+                <span>{t(KIND_LABELS[kind])}</span>
+              </label>
+            ))}
+            <div className="filter-summary">
+              {t("已选 {count}/4", { count: kinds.size })}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       <div className="sidebar-tree-scroll">
         {nodes.length > 0 ? (

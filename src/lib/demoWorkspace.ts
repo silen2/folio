@@ -106,14 +106,6 @@ function findDemoFileKey(path: string): string | undefined {
   return undefined;
 }
 
-function hasDemoDir(path: string): boolean {
-  const norm = normalizePathKey(path);
-  for (const dir of demoDirs) {
-    if (normalizePathKey(dir) === norm) return true;
-  }
-  return false;
-}
-
 function isValidDemoEntryName(name: string): boolean {
   const trimmed = name.trim();
   if (
@@ -139,11 +131,11 @@ export function isDemoMode(): boolean {
 const MAX_DEMO_SEARCH_RESULTS = 500;
 
 function hasDemoDirOrImplicit(dirPath: string): boolean {
-  if (hasDemoDir(dirPath)) return true;
+  for (const dir of demoDirs) {
+    if (isSameOrDescendantPath(dirPath, dir, true)) return true;
+  }
   for (const filePath of demoFiles.keys()) {
-    if (isSameOrDescendantPath(dirPath, filePath, true) && !samePath(dirPath, filePath)) {
-      return true;
-    }
+    if (isPathInsideWorkspace(dirPath, filePath)) return true;
   }
   return false;
 }
@@ -180,13 +172,13 @@ export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
 
     for (const d of demoDirs) {
       const normD = d.replace(/[\\/]+$/, "").replaceAll("/", "\\");
-      if (isPathInsideWorkspace(normDir, normD)) {
-        const rest = relativePath(normDir, normD);
-        if (rest && !rest.includes("/")) {
-          const key = normalizePathKey(normD);
-          if (!childDirsByKey.has(key)) childDirsByKey.set(key, normD);
-        }
-      }
+      if (!isPathInsideWorkspace(normDir, normD)) continue;
+      const rest = relativePath(normDir, normD);
+      if (!rest) continue;
+      const firstSeg = rest.split("/")[0];
+      const candidate = `${normDir}\\${firstSeg}`;
+      const key = normalizePathKey(candidate);
+      if (!childDirsByKey.has(key)) childDirsByKey.set(key, candidate);
     }
 
     for (const filePath of demoFiles.keys()) {
@@ -237,8 +229,24 @@ export function demoReadFile(path: string): string {
 }
 
 export function demoWriteFile(path: string, content: string): void {
-  const existingKey = findDemoFileKey(path);
-  demoFiles.set(existingKey ?? path, content);
+  const normalized = path.replaceAll("/", "\\").replace(/\\+$/, "");
+  if (
+    samePath(normalized, DEMO_WORKSPACE_ROOT) ||
+    !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, normalized)
+  ) {
+    throw new Error("Cannot write outside the demo workspace.");
+  }
+  if (!validateDemoRelativeSegments(normalized)) {
+    throw new Error("The path contains invalid characters or segments.");
+  }
+  if (hasDemoDirOrImplicit(normalized)) {
+    throw new Error("Cannot write to a path that is an existing folder.");
+  }
+  if (hasDemoFileAncestor(normalized)) {
+    throw new Error("Cannot write a file inside an existing file.");
+  }
+  const existingKey = findDemoFileKey(normalized);
+  demoFiles.set(existingKey ?? normalized, content);
 }
 
 export function demoCreateEntry(path: string, isDir: boolean): void {
@@ -313,7 +321,7 @@ export function demoRenameEntry(path: string, newName: string): string {
       movedDirs.push(rewriteMovedPath(dir, trimmedPath, nextPath, true));
     }
   }
-  if (movedDirs.length === 0 && movedFiles.length > 0) {
+  if ((movedDirs.length > 0 || movedFiles.length > 0) && !movedDirs.some((dir) => samePath(dir, nextPath))) {
     movedDirs.push(nextPath);
   }
   for (const dir of movedDirs) demoDirs.add(dir);
@@ -322,20 +330,25 @@ export function demoRenameEntry(path: string, newName: string): string {
 }
 
 export function demoDeleteEntry(path: string): void {
-  const matchedFileKey = demoFiles.has(path)
-    ? path
-    : [...demoFiles.keys()].find((key) => samePath(key, path));
+  const normalized = path.replace(/[\\/]+$/, "");
+  if (
+    samePath(normalized, DEMO_WORKSPACE_ROOT) ||
+    !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, normalized)
+  ) {
+    throw new Error("Cannot delete the workspace root or paths outside the demo workspace.");
+  }
+  const matchedFileKey = findDemoFileKey(normalized);
   if (matchedFileKey !== undefined) {
     demoFiles.delete(matchedFileKey);
     return;
   }
   for (const dir of [...demoDirs]) {
-    if (isSameOrDescendantPath(path, dir, true)) {
+    if (isSameOrDescendantPath(normalized, dir, true)) {
       demoDirs.delete(dir);
     }
   }
   for (const filePath of [...demoFiles.keys()]) {
-    if (isSameOrDescendantPath(path, filePath, true)) {
+    if (isSameOrDescendantPath(normalized, filePath, true)) {
       demoFiles.delete(filePath);
     }
   }

@@ -105,8 +105,15 @@ function isInsideCrlf(content: string, idx: number): boolean {
   return idx > 0 && content.charCodeAt(idx - 1) === 13 && content.charCodeAt(idx) === 10;
 }
 
-function advanceZeroLengthIndex(text: string, index: number, unicode: boolean): number {
-  if (unicode && index + 1 < text.length) {
+function isInsideSurrogatePair(content: string, idx: number): boolean {
+  if (idx <= 0 || idx >= content.length) return false;
+  const hi = content.charCodeAt(idx - 1);
+  const lo = content.charCodeAt(idx);
+  return hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff;
+}
+
+function advanceZeroLengthIndex(text: string, index: number): number {
+  if (index + 1 < text.length) {
     const hi = text.charCodeAt(index);
     const lo = text.charCodeAt(index + 1);
     if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) {
@@ -164,10 +171,11 @@ export function findAllMatchesInText(
     if (match[0].length === 0) {
       const rawIdx = match.index;
       if (range && rawIdx > rangeTo) break;
-      // Avoid emitting a synthetic empty match glued to a non-empty match or split inside a CRLF (\r|\n) pair
+      // Avoid emitting a synthetic empty match glued to a non-empty match or split inside a CRLF (\r|\n) or UTF-16 surrogate pair
       if (
         rawIdx !== lastNonEmptyEnd &&
         !isInsideCrlf(content, rawIdx) &&
+        !isInsideSurrogatePair(content, rawIdx) &&
         (!range ||
           (rawIdx >= rangeFrom &&
             rawIdx <= rangeTo &&
@@ -185,7 +193,7 @@ export function findAllMatchesInText(
         if (matches.length >= maxMatches) break;
       }
       if (rawIdx >= rangeTo || rawIdx >= scanTarget.length) break;
-      regex.lastIndex = advanceZeroLengthIndex(scanTarget, rawIdx, regex.unicode);
+      regex.lastIndex = advanceZeroLengthIndex(scanTarget, rawIdx);
       continue;
     }
     const start = match.index;
@@ -291,6 +299,7 @@ export function replaceSingleOccurrence(
         if (
           rawIdx !== lastNonEmptyEnd &&
           !isInsideCrlf(content, rawIdx) &&
+          !isInsideSurrogatePair(content, rawIdx) &&
           rawIdx === match.start &&
           rawIdx === match.end
         ) {
@@ -298,7 +307,7 @@ export function replaceSingleOccurrence(
           return content.slice(0, match.start) + expanded + content.slice(match.end);
         }
         if (rawIdx > match.start || rawIdx >= target.length) break;
-        regex.lastIndex = advanceZeroLengthIndex(target, rawIdx, regex.unicode);
+        regex.lastIndex = advanceZeroLengthIndex(target, rawIdx);
         continue;
       }
       lastNonEmptyEnd = hit.index + hit[0].length;
@@ -346,14 +355,18 @@ export function replaceAllInText(
   while ((hit = regex.exec(content)) !== null) {
     if (hit[0].length === 0) {
       const rawIdx = hit.index;
-      if (rawIdx !== lastNonEmptyEnd && !isInsideCrlf(content, rawIdx)) {
+      if (
+        rawIdx !== lastNonEmptyEnd &&
+        !isInsideCrlf(content, rawIdx) &&
+        !isInsideSurrogatePair(content, rawIdx)
+      ) {
         out += content.slice(cursor, rawIdx);
         out += options?.regex ? expandRegexReplacement(hit, replacement) : replacement;
         cursor = rawIdx;
         count += 1;
       }
       if (rawIdx >= content.length) break;
-      regex.lastIndex = advanceZeroLengthIndex(content, rawIdx, regex.unicode);
+      regex.lastIndex = advanceZeroLengthIndex(content, rawIdx);
       continue;
     }
     out += content.slice(cursor, hit.index);
@@ -399,6 +412,7 @@ export function replaceAllInRange(
       if (
         rawIdx !== lastNonEmptyEnd &&
         !isInsideCrlf(content, rawIdx) &&
+        !isInsideSurrogatePair(content, rawIdx) &&
         rawIdx >= from &&
         rawIdx <= to &&
         rawIdx >= cursor &&
@@ -410,7 +424,7 @@ export function replaceAllInRange(
         count += 1;
       }
       if (rawIdx >= to || rawIdx >= scanTarget.length) break;
-      regex.lastIndex = advanceZeroLengthIndex(scanTarget, rawIdx, regex.unicode);
+      regex.lastIndex = advanceZeroLengthIndex(scanTarget, rawIdx);
       continue;
     }
     const start = hit.index;
@@ -460,7 +474,7 @@ export function splitHighlightSegments(
   while ((match = regex.exec(text)) !== null) {
     if (match[0].length === 0) {
       if (match.index >= text.length) break;
-      regex.lastIndex = advanceZeroLengthIndex(text, match.index, regex.unicode);
+      regex.lastIndex = advanceZeroLengthIndex(text, match.index);
       continue;
     }
     if (match.index > cursor) {
@@ -500,7 +514,7 @@ export function buildCenteredSnippet(
         break;
       }
       if (hit.index >= trimmed.length) break;
-      regex.lastIndex = advanceZeroLengthIndex(trimmed, hit.index, regex.unicode);
+      regex.lastIndex = advanceZeroLengthIndex(trimmed, hit.index);
     }
   }
 

@@ -147,4 +147,58 @@ describe("JSONL / NDJSON / JSONC formats & full JSONPath query engine", () => {
       '{"max_i64":9223372036854775807,"beyond_safe":9007199254740992}',
     );
   });
+
+  it("strips leading UTF-8 BOM in yamlToJson without dropping subsequent mapping or sequence lines", () => {
+    expect(yamlToJson("\uFEFFa: 1\nb: 2\nc: 3")).toEqual({ a: 1, b: 2, c: 3 });
+    expect(yamlToJson("\uFEFFa: 1\r\nb: 2\r\nc: 3")).toEqual({ a: 1, b: 2, c: 3 });
+    expect(yamlToJson("\uFEFF- first\n- second\n- third")).toEqual(["first", "second", "third"]);
+    expect(yamlToJson("\uFEFF---\na: 1\nb: 2")).toEqual({ a: 1, b: 2 });
+    expect(yamlToJson("\uFEFF  a: 1\n  b: 2")).toEqual({ a: 1, b: 2 });
+  });
+
+  it("handles mid-scalar quotes in unquoted YAML scalars while preserving real quoted scalars", () => {
+    // Unquoted plain keys, values, inline comments, and flow collections with mid-word ' / "
+    const plainYaml = [
+      "don't_delete: true",
+      '10"screen: true',
+      "note: Don't stop # trailing comment",
+      "msg: Don't 'panic # trailing comment",
+      "items: [don't, stop]",
+      "cfg: {note: don't, ok: true}",
+      "seq:",
+      "  - don't_delete: true # inline comment",
+      '    10"screen: false',
+    ].join("\n");
+
+    expect(yamlToJson(plainYaml)).toEqual({
+      "don't_delete": true,
+      '10"screen': true,
+      note: "Don't stop",
+      msg: "Don't 'panic",
+      items: ["don't", "stop"],
+      cfg: { note: "don't", ok: true },
+      seq: [{ "don't_delete": true, '10"screen': false }],
+    });
+
+    // Properly quoted scalars containing #, commas, colons, '' and \" escapes remain intact
+    const quotedYaml = [
+      'quoted_hash: "a # b" # trailing comment',
+      "single_hash: 'it''s # fine' # trailing comment",
+      'escaped_double: "10\\" screen # keep" # real comment',
+      '"key: with: colons": "val, with, commas"',
+      "'don''t: split': 'a''b # c' # comment",
+      'flow_quoted: ["a, b", \'c\'\'d, e\', "10\\" screen", don\'t] # comment',
+      'flow_map_quoted: {"a:b":"c, d", \'e\'\'f\':\'g, h\', note: don\'t, ok: true} # comment',
+    ].join("\n");
+
+    expect(yamlToJson(quotedYaml)).toEqual({
+      quoted_hash: "a # b",
+      single_hash: "it's # fine",
+      escaped_double: '10" screen # keep',
+      "key: with: colons": "val, with, commas",
+      "don't: split": "a'b # c",
+      flow_quoted: ["a, b", "c'd, e", '10" screen', "don't"],
+      flow_map_quoted: { "a:b": "c, d", "e'f": "g, h", note: "don't", ok: true },
+    });
+  });
 });

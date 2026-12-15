@@ -623,6 +623,9 @@ fn collect_images_recursive(
             continue;
         }
         let path = entry.path();
+        if is_entry_symlink_or_junction(&path, &file_type) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let is_dir = file_type.is_dir();
         if ignore.should_ignore(dir, &path, &name, is_dir) {
@@ -1098,6 +1101,9 @@ fn scan_with_ignore(
                 return None;
             }
             let item = entry.path();
+            if is_entry_symlink_or_junction(&item, &file_type) {
+                return None;
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
             let is_dir = file_type.is_dir();
             if ignore.should_ignore(path, &item, &name, is_dir) {
@@ -1301,6 +1307,118 @@ fn is_symlink_or_junction(path: &Path) -> bool {
     false
 }
 
+fn is_entry_symlink_or_junction(path: &Path, file_type: &fs::FileType) -> bool {
+    if file_type.is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if file_type.is_dir() && fs::read_link(path).is_ok() {
+            return true;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+    false
+}
+
+fn is_parent_dir_component(comp: &Component<'_>) -> bool {
+    matches!(comp, Component::ParentDir)
+        || matches!(comp, Component::Normal(part) if *part == "..")
+}
+
+fn path_components_equal(left: &Component<'_>, right: &Component<'_>) -> bool {
+    if left == right {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        left.as_os_str().to_string_lossy().to_lowercase()
+            == right.as_os_str().to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn match_normalized_root_prefix(
+    base: &Path,
+    normalized_target: &Path,
+    target_comp_count: usize,
+) -> Option<usize> {
+    let base_clean = strip_verbatim_prefix(&normalize_path_for_symlink_check(base));
+    let target_clean = strip_verbatim_prefix(normalized_target);
+    let base_comps: Vec<Component<'_>> = base_clean.components().collect();
+    let target_comps: Vec<Component<'_>> = target_clean.components().collect();
+    if base_comps.is_empty()
+        || target_comps.len() != target_comp_count
+        || target_comps.len() < base_comps.len()
+    {
+        return None;
+    }
+    if base_comps
+        .iter()
+        .zip(target_comps.iter())
+        .all(|(b, t)| path_components_equal(b, t))
+    {
+        Some(base_comps.len())
+    } else {
+        None
+    }
+}
+
+fn reject_symlink_or_parent_traversal(
+    root: &Path,
+    path: &Path,
+    symlink_err: &str,
+) -> Result<PathBuf, String> {
+    let normalized_input = normalize_path_for_symlink_check(path);
+    let canon_root = root.canonicalize().map_err(|error| error.to_string())?;
+    let input_comps: Vec<Component<'_>> = normalized_input.components().collect();
+
+    if let Some(root_len) =
+        match_normalized_root_prefix(root, &normalized_input, input_comps.len()).or_else(|| {
+            match_normalized_root_prefix(&canon_root, &normalized_input, input_comps.len())
+        })
+    {
+        let mut cursor = PathBuf::new();
+        for comp in &input_comps[..root_len] {
+            cursor.push(comp.as_os_str());
+        }
+        for comp in &input_comps[root_len..] {
+            if is_parent_dir_component(comp) {
+                return Err("Refusing path containing parent directory traversal ('..').".into());
+            }
+            cursor.push(comp.as_os_str());
+            if is_symlink_or_junction(&cursor) {
+                return Err(symlink_err.into());
+            }
+        }
+        return Ok(normalized_input);
+    }
+
+    if input_comps.iter().any(is_parent_dir_component) {
+        return Err("Refusing path containing parent directory traversal ('..').".into());
+    }
+    let mut cursor = PathBuf::new();
+    for comp in &input_comps {
+        cursor.push(comp.as_os_str());
+        if matches!(comp, Component::Normal(_)) && is_symlink_or_junction(&cursor) {
+            let is_strict_root_ancestor = cursor
+                .canonicalize()
+                .ok()
+                .is_some_and(|canon_p| canon_root != canon_p && canon_root.starts_with(&canon_p));
+            if !is_strict_root_ancestor {
+                return Err(symlink_err.into());
+            }
+        }
+    }
+    Ok(normalized_input)
+}
+
 fn resolve_workspace_path(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf), String> {
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let normalized_path = normalize_path_for_symlink_check(path);
@@ -1419,10 +1537,8 @@ pub fn rename_workspace_entry_in_workspace(
     if !valid_entry_name(new_name) {
         return Err("The new name must not contain a path or invalid characters.".into());
     }
-    let normalized_input = normalize_path_for_symlink_check(path);
-    if is_symlink_or_junction(&normalized_input) {
-        return Err("Refusing to rename a symbolic link.".into());
-    }
+    let normalized_input =
+        reject_symlink_or_parent_traversal(root, path, "Refusing to rename a symbolic link.")?;
     let (canon_root, path) = resolve_workspace_path(root, &normalized_input)?;
     let parent = path
         .parent()
@@ -1500,10 +1616,8 @@ fn delete_workspace_entry_with<F>(root: &Path, path: &Path, deleter: F) -> Resul
 where
     F: FnOnce(&Path) -> Result<(), String>,
 {
-    let normalized_input = normalize_path_for_symlink_check(path);
-    if is_symlink_or_junction(&normalized_input) {
-        return Err("Refusing to delete a symbolic link.".into());
-    }
+    let normalized_input =
+        reject_symlink_or_parent_traversal(root, path, "Refusing to delete a symbolic link.")?;
     let (_, canonical) = resolve_workspace_path(root, &normalized_input)?;
     let normalized = strip_verbatim_prefix(&canonical);
     deleter(&normalized)
@@ -1631,6 +1745,9 @@ fn collect_files_with_matcher(
             continue;
         }
         let item = entry.path();
+        if is_entry_symlink_or_junction(&item, &file_type) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let is_dir = file_type.is_dir();
         if ignore.should_ignore(path, &item, &name, is_dir) {
@@ -2917,6 +3034,197 @@ mod tests {
             }
         }
 
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round15_skips_directory_symlinks_and_ntfs_junctions_in_scan_search_and_assets() {
+        let root = fixture();
+        let real_dir = root.join("real_dir");
+        fs::create_dir_all(&real_dir).expect("mkdir real_dir");
+        fs::write(real_dir.join("target.md"), "UNIQUE_R15_JUNCTION_TOKEN\n").expect("write md");
+        fs::write(real_dir.join("hero.png"), [137, 80, 78, 71]).expect("write png");
+
+        // Name the link `aa_link` so lexicographical directory order visits it BEFORE `real_dir`.
+        let aa_link = root.join("aa_link");
+        #[cfg(unix)]
+        let link_ready = std::os::unix::fs::symlink(&real_dir, &aa_link).is_ok();
+        #[cfg(windows)]
+        let link_ready = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &aa_link.to_string_lossy(),
+                &real_dir.to_string_lossy(),
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success());
+
+        assert!(
+            link_ready,
+            "expected NTFS junction (Windows) or directory symlink (Unix) creation to succeed"
+        );
+
+        let all = allowed_extensions();
+
+        // 1. Workspace scan must skip `aa_link` and keep `real_dir` (with `target.md`) visible
+        let nodes = scan(&root, &all);
+        assert!(
+            nodes.iter().all(|n| n.name != "aa_link"),
+            "scan must skip symlink/NTFS junction `aa_link`, got: {nodes:?}"
+        );
+        let real_node = nodes
+            .iter()
+            .find(|n| n.name == "real_dir")
+            .expect("scan must preserve `real_dir`");
+        assert!(
+            real_node
+                .children
+                .as_ref()
+                .is_some_and(|kids| kids.iter().any(|k| k.name == "target.md")),
+            "real_dir children must be preserved"
+        );
+
+        // 2. Workspace search must skip `aa_link` and return hit under `real_dir`
+        let mut hits = Vec::new();
+        collect_files(&root, &all, "UNIQUE_R15_JUNCTION_TOKEN", &mut hits);
+        assert_eq!(hits.len(), 1, "expected exactly 1 search hit, got: {hits:?}");
+        assert!(
+            hits[0].path.contains("real_dir") && !hits[0].path.contains("aa_link"),
+            "search hit must come from `real_dir`, not `aa_link`: {}",
+            hits[0].path
+        );
+
+        // 3. Asset listing must skip `aa_link` and list `real_dir/hero.png`
+        let assets = list_workspace_assets_in_workspace(&root, &root).expect("list assets");
+        assert!(
+            assets.iter().all(|a| !a.contains("aa_link")),
+            "asset listing must skip `aa_link`, got: {assets:?}"
+        );
+        assert!(
+            assets.iter().any(|a| a.contains("real_dir") && a.ends_with("hero.png")),
+            "asset listing must keep `real_dir/hero.png`, got: {assets:?}"
+        );
+
+        let _ = fs::remove_dir(&aa_link).or_else(|_| fs::remove_file(&aa_link));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round15_blocks_ancestor_symlink_and_parent_traversal_in_rename_and_delete() {
+        let root = fixture();
+        let real_dir = root.join("real_dir");
+        let real_sub = real_dir.join("sub");
+        fs::create_dir_all(&real_sub).expect("mkdir real_dir/sub");
+        let important = real_dir.join("important.md");
+        fs::write(&important, "protected content").expect("write important");
+
+        let link_dir = root.join("link_dir");
+        #[cfg(unix)]
+        let link_ready = std::os::unix::fs::symlink(&real_dir, &link_dir).is_ok();
+        #[cfg(windows)]
+        let link_ready = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link_dir.to_string_lossy(),
+                &real_dir.to_string_lossy(),
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success());
+
+        assert!(
+            link_ready,
+            "expected NTFS junction (Windows) or directory symlink (Unix) creation to succeed"
+        );
+
+        let mut blocked_paths = vec![
+            link_dir.join("important.md"),
+            link_dir.join("sub").join(".."),
+            real_dir.join("sub").join(".."),
+            real_dir.join("..").join("real_dir").join("important.md"),
+        ];
+        #[cfg(windows)]
+        {
+            let link_str = link_dir.to_string_lossy().into_owned();
+            blocked_paths.push(PathBuf::from(format!(r"\\?\{link_str}\important.md")));
+            blocked_paths.push(PathBuf::from(format!(r"\\?\{link_str}\sub\..")));
+        }
+
+        for target in &blocked_paths {
+            assert!(
+                rename_workspace_entry_in_workspace(&root, target, "hijacked.md").is_err(),
+                "rename must refuse ancestor-symlink or '..' path: {}",
+                target.display()
+            );
+            assert!(
+                delete_workspace_entry_with(&root, target, |_| Ok(())).is_err(),
+                "delete must refuse ancestor-symlink or '..' path: {}",
+                target.display()
+            );
+        }
+
+        assert!(real_dir.exists(), "real_dir must remain untouched");
+        assert_eq!(
+            fs::read_to_string(&important).expect("read important"),
+            "protected content"
+        );
+        assert!(!real_dir.join("hijacked.md").exists());
+
+        // When the workspace root ITSELF is accessed through an external symlink/junction,
+        // normal entries inside the workspace still rename & delete cleanly, while intra-workspace
+        // symlink/junction descendants remain blocked.
+        let suffix = next_temp_suffix();
+        let ws_alias = env::temp_dir().join(format!("bettermd-ws-alias-{suffix}"));
+        #[cfg(unix)]
+        let alias_ready = std::os::unix::fs::symlink(&root, &ws_alias).is_ok();
+        #[cfg(windows)]
+        let alias_ready = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &ws_alias.to_string_lossy(),
+                &root.to_string_lossy(),
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success());
+
+        if alias_ready {
+            let ok_file = ws_alias.join("real_dir").join("ok.md");
+            fs::write(&ok_file, "ok").expect("write ok");
+            let renamed = rename_workspace_entry_in_workspace(&ws_alias, &ok_file, "ok2.md")
+                .expect("normal file under symlinked workspace root should rename");
+            assert!(renamed.exists());
+            delete_workspace_entry_with(&ws_alias, &renamed, |p| {
+                fs::remove_file(p).map_err(|e| e.to_string())
+            })
+            .expect("normal file under symlinked workspace root should delete");
+            assert!(!renamed.exists());
+
+            // Intra-workspace junction under the aliased root is still blocked
+            assert!(
+                rename_workspace_entry_in_workspace(
+                    &ws_alias,
+                    &ws_alias.join("link_dir").join("important.md"),
+                    "stolen.md",
+                )
+                .is_err()
+            );
+            assert!(
+                delete_workspace_entry_with(
+                    &ws_alias,
+                    &ws_alias.join("link_dir").join("important.md"),
+                    |_| Ok(()),
+                )
+                .is_err()
+            );
+            let _ = fs::remove_dir(&ws_alias).or_else(|_| fs::remove_file(&ws_alias));
+        }
+
+        let _ = fs::remove_dir(&link_dir).or_else(|_| fs::remove_file(&link_dir));
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

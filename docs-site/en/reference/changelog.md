@@ -2,6 +2,37 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.9 (2026-12-15)
+
+### 🎨 Experience & Polish
+- **Zen Mode Find Bar Offset, Responsive Sidebar Filter & 4-Locale Changelog Headings**:
+  - Offset `.find-bar` to `top: 54px` in Zen Mode (`F11`) so `.zen-exit-pill` never overlaps or intercepts Find/Replace controls; anchored `.filter-popover` directly beneath the Sidebar section bar with responsive width so Favorites never shift it and narrow `200px` sidebars never clip checkboxes.
+  - Lowered `.mermaid-lightbox-backdrop` `z-index` from `120` to `80` so unsaved confirmation modals (`84`), toasts (`85`), and drop overlays (`90`) always stack visibly on top; moved `ContextMenu` / `TabContextMenu` `Escape` listeners to capture phase with `FindReplaceBar` coordination for one-layer-per-Escape dismissal; localized all `CHANGELOG.md` section headings in `WhatsNewModal` across all 4 locales (1,088/1,088/1,088 exact key parity).
+
+### 🐛 Bug Fixes
+- **P0 Markdown Performance & Table Data Safety**:
+  - Eliminated cubic $O(n^3)$ ReDoS in HTML `<img>` regexes across `markdownKnowledge.ts` and `exportDoc.ts` with a strictly linear $O(n)$ quote-aware CommonMark HTML tag scanner, also fixing `<img alt="a > b" src="./real.png">` false orphan-asset reports and escaped `\<img` false positives.
+  - Fixed `splitMdTableRow` and `findMarkdownTableAtOffset` in `markdownTable.ts` tracking backticks across table cells (violating GFM §4.10), preventing table formatting and visual editing from merging columns and corrupting data on rows like `| left \` | right \` |`.
+- **Rust Security, Path Resolution, Search & Sandbox**:
+  - Excluded Windows NTFS directory junctions (`mklink /J`) in workspace scan, search, and asset listing walkers so junctions cannot hide real workspace directories; hardened `rename_workspace_entry` / `delete_workspace_entry` to check every ancestor component below root and block `..` traversal; fixed continuous ignored events starving pending `watcher.rs` flushes past `MAX_BURST_DELAY`.
+  - Preserved `\` separators on Win32 verbatim prefixes (`\\?\D:\...`, `\\?\UNC\...`) in `paths.ts` when workspace roots use forward slashes; prevented non-`wholeWord` zero-length regexes in `search.ts` from splitting UTF-16 surrogate pairs (emojis/astral CJK); fixed ghost nested directories, implicit-parent rename/collision checks, `writeFile` collisions, and `deleteEntry` root protection across `sampleSandbox` and `demoWorkspace`.
+- **Watcher State Machine & Workspace Interaction**:
+  - Replaced `savedContent` / `savedXlsxWorkbook` rebasing in `useWorkspaceWatcher.ts` with a dedicated `diskDivergedFromClean` flag on `OpenTab`, fixing `V2 -> V3 -> V2` and `V2 -> delete -> V2` silent banner loss / Auto-Save overwrites and `V2 -> restore V1` false conflicts across both text and `.xlsx` tabs.
+  - Cleared stale `xlsxWorkbook`/`savedXlsxWorkbook` when renaming an open `.xlsx` tab to a non-`.xlsx` extension; reported `0` matches in non-Markdown `SplitCompareView` Compare/Diff modes instead of phantom `1 / N` counts; cleared `.csv-search-hit` in `openProjectSearchModal` and dismissed floating menus on `Ctrl+W`, `Ctrl+1..9`, and `Ctrl+Tab`.
+- **YAML / Godot Localization / JSON Schema**:
+  - Stripped UTF-8 BOM in `yamlToJson` so line 2+ is never silently dropped, and enforced token-start quote rules so mid-word apostrophes/quotes in unquoted YAML plain scalars (`don't_delete: true`, `note: Don't stop # comment`, `items: [don't, stop]`) never truncate mappings or corrupt comments/flow lists.
+  - Blocked nested arrays inside Godot leaf dialogue nodes (`events`, `commands`) from registering orphan nodes or hijacking cross-chapter IDs, fixed dict-mode `isNodeDict` denominator to use `nonContainerChildren.length`, ranked explicit `start_node` candidates by depth/specificity so nested `entry` never overrides root `start_node`, and terminated unclosed strings on newlines in `jsonSchema.ts` `analyzeCursorContext`'s main `0..limit` loop.
+- **Excel (.xlsx) / CSV Filters / Plain-Text Bookmarks & Tools**:
+  - Parsed and evaluated conditional zero/negative-date suppression guards in `excelWorkbook.ts` (`[=0]"";yyyy-mm-dd`, `[<=0]"N/A";yyyy/mm/dd`, `[>0]yyyy-mm-dd;""`) so `0` and negative values render as their literal placeholders instead of `1899-12-30`.
+  - Registered `@codemirror/commands` `invertedEffects` and `isolateHistory` in `plainTextBookmarks.ts` so `Ctrl+Z` (Undo) and `Ctrl+Y` (Redo) accurately restore and replay bookmarks after both `"preserve"` and `"clear"` whole-document line transforms; preserved document EOL in `joinLinesWithSeparator` for `\n`/`\r\n` separators.
+  - Gated `CsvEditor`'s trimming `filterValueGetter` strictly on GroupBy `exactFilterCols` so manual column filters accurately match leading/trailing whitespace and spaces-only cells.
+- **Markdown CommonMark Block Scanners, Pangu, Export & Alerts**:
+  - Fixed 4 `v0.13.8` regressions: `stripBlockquotePrefixes` `endCol` double-counting `virtualSpaces`, permissive `HTML_BLOCK_TYPE7_START_RE` swallowing headings after `<a + b>`, `PANGU_BARE_URL_STOP` swallowing quotes/emphasis/code sentinels after URLs, and `isInlineCommentBlockInterrupt` aborting on non-interrupting `2. ...` / empty `*`.
+  - Shared CommonMark §4.6 HTML block tracking (`<pre>`, `<script>`, `<style>`, `<div>`) and blockquoted/nested-list display math (`> $$`, 4+ space `$$`) across Pangu, WikiLinks, Link Extractor, TOC, Tables, and Task Togglers; fixed `maskInlineCodeAndMath` single-`$` vs `$$`, same-line nested list fence indent stacks (`- - ```js`), `- > - l1` `bqStates` seeding, newline-split tasks inside list-nested blockquotes, and `stripMarkdownHeadingInline` generics (`Map<K, V>`)/math/code-span ref labels.
+  - Fixed escaped `\$$...$$`, escaped `\)` and angle-bracket `)` link destinations, `preprocessWikiLinks` inside defined reference link labels, linear $O(n)$ unclosed `<!--` and heading `\~~`, `exportDoc.ts` Mermaid `<svg>` TOC leakage & `<img>` attribute `>`, and `rehypeGithubAlerts` backslash-escaped `> \[!NOTE]`.
+
+---
+
 ## v0.13.8 (2026-12-14)
 
 ### 🐛 Bug Fixes

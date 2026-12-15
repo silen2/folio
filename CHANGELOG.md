@@ -2,6 +2,37 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.13.9 (2026-12-15)
+
+### 🎨 体验与视觉优化
+- **禅模式查找定位、侧边栏筛选浮层与四语更新说明对齐**：
+  - 禅模式（`F11`）下将 `.find-bar` 自动下移至 `top: 54px`，彻底消除右上角退出禅模式胶囊与查找栏控件重叠误触的问题；将侧边栏 `.filter-popover` 锚定在区块标题栏下并采用响应式宽度，解决收藏区展开错位及 200px 窄栏左侧复选框裁剪。
+  - 修复 `Mermaid` 全屏灯箱 `z-index: 120` 覆盖未保存确认框、错误弹窗与拖拽层的问题（降至 `80` 低于弹窗 `84`）；`ContextMenu` / `TabContextMenu` 改为捕获阶段拦截 `Escape` 并与查找框协作，实现单次 `Escape` 逐层关闭浮层；补齐 `WhatsNewModal` 中所有 `CHANGELOG.md` 章节标题的英/日/韩四语本地化翻译（1088/1088/1088 键完全对齐）。
+
+### 🐛 Bug 修复
+- **P0 级 Markdown 性能与表格数据安全修复**：
+  - 彻底消除 `markdownKnowledge.ts` 与 `exportDoc.ts` 中 HTML `<img>` 正则的三次方 $O(n^3)$ ReDoS，改为严格线性 $O(n)$ 引号感知 HTML 标签扫描器，同时修复 `<img alt="a > b" src="./real.png">` 被健康检查误判为孤立附件、以及转义 `\<img` 被误提取的问题。
+  - 修复 `markdownTable.ts` 中 `splitMdTableRow` 与 `findMarkdownTableAtOffset` 跨单元格追踪反引号违背 GFM §4.10 的严重缺陷，防止格式化或可视化编辑 `| left \` | right \` |` 合并两列并永久破坏表格数据。
+- **Rust 工作区安全、路径解析、搜索与沙盒**：
+  - 修复 Windows NTFS 目录联接点（`mklink /J`）绕过扫描、搜索与图片列表的软链过滤导致真实目录被静默隐藏的问题；加固 `rename_workspace_entry` / `delete_workspace_entry` 逐级校验祖先软链/联接点并拦截 `..` 路径穿越；修复 Rust `watcher.rs` 持续忽略事件饥饿阻塞待上报变更超过 `MAX_BURST_DELAY` 的问题。
+  - 修复 `paths.ts` 在正斜杠工作区根（如 `D:/ws`、`//server/share`）下把 Windows 逐字路径（`\\?\D:\...`、`\\?\UNC\...`）改坏为 `//?/...` 的回归；修复非 `wholeWord` 零长度正则在 `advanceZeroLengthIndex` 劈裂 Emoji/扩展汉字 UTF-16 代理对的问题；修复沙盒与演示工作区隐式父目录下子目录消失、重命名漏搬运、`writeFile` 文件/目录冲突及 `deleteEntry` 允许删除根目录的问题。
+- **文件监听状态机与全应用交互**：
+  - 重构 `useWorkspaceWatcher.ts` 外部删除重建后的差异状态管理：引入独立的 `diskDivergedFromClean` 标记替代覆写 `savedContent` / `savedXlsxWorkbook`，彻底修复 `V2 -> V3 -> V2` 与 `V2 -> 删除 -> V2` 静默清横幅并导致自动保存用旧内容覆盖磁盘，以及磁盘恢复原值 `V1` 后持续误报冲突的回归问题（文本与 `.xlsx` 双分支全覆盖）。
+  - 修复重命名已打开 `.xlsx` 标签为非 `.xlsx`（如 `.csv`）后残留 `xlsxWorkbook` 导致保存后永久卡在脏状态的问题；修复非 Markdown 分屏对比/Diff 模式下查找栏显示虚假 `1 / N` 计数、`openProjectSearchModal` 按钮漏清 `.csv-search-hit` 高亮，以及 `Ctrl+W`/`Ctrl+1..9`/`Ctrl+Tab` 未关闭浮动菜单的问题。
+- **YAML / Godot 本地化 / JSON Schema**：
+  - 修复 `yamlToJson` 未剥离 UTF-8 BOM 导致第 1 行后整篇内容被静默丢弃，以及非引号普通标量词中出现 `'`/`"`（如 `don't_delete: true`、`note: Don't stop # comment`、`items: [don't, stop]`）导致键值截断与注释/流式数组损坏的问题。
+  - 修复 Godot `buildDialogueNodeGraph` 在对话节点内部数组（如 `events`/`commands`）误注册孤立节点或跨章节劫持真实节点 ID、字典模式 `isNodeDict` 分母计入章节容器漏注册同级共享叶节点，以及深层嵌套 `entry` 覆盖根节点 `start_node` 的问题；修复 `jsonSchema.ts` `analyzeCursorContext` 主循环缺少换行符终止字符串守卫导致前文未闭合字符串破坏后续全篇补全的问题。
+- **Excel (.xlsx) / CSV 筛选 / 纯文本书签与工具**：
+  - 修复 `excelWorkbook.ts` 条件零值/负值隐藏日期格式（如 `[=0]"";yyyy-mm-dd`、`[<=0]"N/A";yyyy/mm/dd`、`[>0]yyyy-mm-dd;""`）丢失条件守卫将 `0`/负数篡改为 `1899-12-30` 的回归，现按条件段精确还原空值或字面占位符。
+  - 在 `plainTextBookmarks.ts` 注册 `@codemirror/commands` 的 `invertedEffects` 与 `isolateHistory`，修复整篇行操作按 `Ctrl+Z` 撤销 / `Ctrl+Y` 重做时销毁第 2..N 行书签或无法恢复操作前书签的问题；修复 `joinLinesWithSeparator` 含 `\n`/`\r\n` 分隔符时破坏 CRLF 文档换行符与误清书签的问题。
+  - 将 `CsvEditor` 的去空白 `filterValueGetter` 严格限定在分组统计精确筛选列（`exactFilterCols`），恢复普通手动列筛选对前后空格与纯空格单元格的精确匹配。
+- **Markdown CommonMark 块状态机、盘古之白、导出与 Alert**：
+  - 修复 `stripBlockquotePrefixes` 在 `endCol` 重复计入 `virtualSpaces`、`HTML_BLOCK_TYPE7_START_RE` 吞掉 `<a + b>` 后续标题、`PANGU_BARE_URL_STOP` 吞掉 URL 后引号/强调/行内代码，以及 `isInlineCommentBlockInterrupt` 把 `2. ...` 与空 `*` 误判为段落中断的 4 项回归。
+  - 全面补齐 CommonMark §4.6 HTML 块（`<pre>`/`<script>`/`<style>`/`<div>`）与引用块/嵌套列表展示公式块（`> $$`、4+ 空格 `$$`）在 Pangu、WikiLink、链接提取、TOC、表格与任务切换中的统一跳过保护；修复 `maskInlineCodeAndMath` 单 `$` 误闭合于 `$$`、同行嵌套列表围栏缩进栈（`- - ```js`）、`- > - l1` 引用子列表围栏、列表嵌套引用换行拆分任务切换，以及 `stripMarkdownHeadingInline` 保留泛型（`Map<K, V>`）/不等式/公式与代码标签引用（``[`foo`]``）。
+  - 修复转义 `\$$...$$` 误匹配内层公式、链接目标转义括号 `\)` 与尖括号 `)`、`preprocessWikiLinks` 保护已定义引用链接标签内 `[[...]]`、重复未闭合 `<!--` 与标题 `~~` 的 $O(n^2)$ 扫描及 `\~~` 转义、导出 HTML 跳过 Mermaid `<svg>` 伪标题与 `<img>` 属性 `>`，以及 `rehypeGithubAlerts` 拦截反斜杠转义 `> \[!NOTE]`。
+
+---
+
 ## v0.13.8 (2026-12-14)
 
 ### 🐛 Bug 修复

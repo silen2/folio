@@ -1440,6 +1440,7 @@ export function App() {
           externalChange: undefined,
           dismissedExternalChange: undefined,
           missingOnDisk: undefined,
+          diskDivergedFromClean: undefined,
         });
         const pk = normalizePathKey(tab.node.path);
         delete prevCsvDelimiterRef.current[pk];
@@ -1952,6 +1953,7 @@ export function App() {
                 externalChange: undefined,
                 dismissedExternalChange: undefined,
                 missingOnDisk: undefined,
+                diskDivergedFromClean: undefined,
               };
             });
             if (wasMissingOnDisk) void rescan(currentRoot);
@@ -1972,6 +1974,7 @@ export function App() {
             externalChange: undefined,
             dismissedExternalChange: undefined,
             missingOnDisk: undefined,
+            diskDivergedFromClean: undefined,
           }));
           if (wasMissingOnDisk) void rescan(currentRoot);
           setSaveState("saved");
@@ -2301,12 +2304,18 @@ export function App() {
 
       if (activeTabPath && key === "Ctrl+W") {
         event.preventDefault();
+        setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         requestCloseTab(activeTabPath);
         return;
       }
 
       if (root && key === "Ctrl+Shift+T") {
         event.preventDefault();
+        setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         void reopenLastClosedTab();
         return;
       }
@@ -2322,6 +2331,9 @@ export function App() {
         const list = tabsRef.current;
         if (list.length > 0) {
           event.preventDefault();
+          setMenuOpen(false);
+          setContextMenu(undefined);
+          setTabMenu(undefined);
           const digit = Number(event.key);
           const target = digit === 9 ? list[list.length - 1] : list[digit - 1];
           if (target) {
@@ -2337,6 +2349,9 @@ export function App() {
 
       if (tabsRef.current.length > 1 && (key === "Ctrl+Tab" || key === "Ctrl+Shift+Tab")) {
         event.preventDefault();
+        setMenuOpen(false);
+        setContextMenu(undefined);
+        setTabMenu(undefined);
         const list = tabsRef.current;
         const currIdx = list.findIndex((tab) => samePath(tab.node.path, activeTabPath));
         const step = key === "Ctrl+Shift+Tab" ? -1 : 1;
@@ -2819,17 +2834,42 @@ export function App() {
           return { ...node, path: updatedPath, name: updatedName, extension: updatedExt };
         };
 
-        const renamedTabs = tabsRef.current.map((tab) =>
-          isSameOrDescendantPath(oldPath, tab.node.path, isDir)
+        const renamedTabs = tabsRef.current.map((tab) => {
+          if (!isSameOrDescendantPath(oldPath, tab.node.path, isDir)) return tab;
+          const nextNode = rewriteNode(tab.node);
+          const wasXlsx = isXlsxPath(tab.node.path);
+          const isNowXlsx = isXlsxPath(nextNode.path);
+          const xlsxTransition = !isNowXlsx
             ? {
-                ...tab,
-                node: rewriteNode(tab.node),
-                externalChange: undefined,
-                dismissedExternalChange: undefined,
-                missingOnDisk: undefined,
+                xlsxWorkbook: undefined,
+                savedXlsxWorkbook: undefined,
+                ...(wasXlsx
+                  ? { csvDelimiterOverride: isTsvPath(nextNode.path) ? "\t" : undefined }
+                  : {}),
               }
-            : tab,
-        );
+            : !wasXlsx
+              ? {
+                  xlsxWorkbook: {
+                    sheets: [{ name: "Sheet1", csv: tab.content }],
+                    activeSheet: "Sheet1",
+                  },
+                  savedXlsxWorkbook: {
+                    sheets: [{ name: "Sheet1", csv: tab.savedContent }],
+                    activeSheet: "Sheet1",
+                  },
+                  csvDelimiterOverride: ",",
+                }
+              : {};
+          return {
+            ...tab,
+            node: nextNode,
+            ...xlsxTransition,
+            externalChange: undefined,
+            dismissedExternalChange: undefined,
+            missingOnDisk: undefined,
+            diskDivergedFromClean: undefined,
+          };
+        });
         tabsRef.current = renamedTabs;
         setTabs(renamedTabs);
         if (isDir) {
@@ -3066,6 +3106,8 @@ export function App() {
                 byteSize: estimateUtf8Bytes(replaced.content),
                 externalChange: undefined,
                 dismissedExternalChange: undefined,
+                missingOnDisk: undefined,
+                diskDivergedFromClean: undefined,
               }));
             }
           }
@@ -3103,6 +3145,7 @@ export function App() {
   // In-File Floating Find & Replace engine
   const isMarkdownPreviewOnly =
     current?.extension === "md" && (viewMode === "preview" || isComparingActive);
+  const isNonMarkdownCompare = Boolean(isComparingActive && current?.extension !== "md");
 
   const fileFindResult = useMemo(() => {
     if (!findBarOpen || !current || findQuery.length === 0) {
@@ -3131,9 +3174,11 @@ export function App() {
     findWholeWord,
   ]);
 
-  const activeFileMatchCount = isMarkdownPreviewOnly
-    ? (previewMatchCount ?? fileFindResult.matches.length)
-    : fileFindResult.matches.length;
+  const activeFileMatchCount = isNonMarkdownCompare
+    ? 0
+    : isMarkdownPreviewOnly
+      ? (previewMatchCount ?? fileFindResult.matches.length)
+      : fileFindResult.matches.length;
 
   const pendingFindResetIdxRef = useRef<number | null>(null);
 
@@ -3975,6 +4020,7 @@ export function App() {
 
   const openProjectSearchModal = () => {
     setFindBarOpen(false);
+    setCsvSearchCell(undefined);
     setProjectSearchOpen(true);
   };
 
@@ -4234,6 +4280,7 @@ export function App() {
         externalChange: undefined,
         dismissedExternalChange: undefined,
         missingOnDisk: undefined,
+        diskDivergedFromClean: undefined,
       }));
       setWorkspaceChangeTick((v) => v + 1);
     },
@@ -4447,7 +4494,11 @@ export function App() {
               }
               onOpenFile={(node) => void openFileInTab(node)}
               onToggleFavorite={(node) => handleToggleFavoritePath(node.path)}
-              onOpenContextMenu={(node, x, y) => setContextMenu({ node, x, y })}
+              onOpenContextMenu={(node, x, y) => {
+                setTabMenu(undefined);
+                setMenuOpen(false);
+                setContextMenu({ node, x, y });
+              }}
               onRenameNode={(node) => setEntryModal({ mode: "rename", node })}
               onDeleteNode={(node) => setDeleteTarget(node)}
               onSelectTheme={prefs.setTheme}
@@ -4648,6 +4699,7 @@ export function App() {
                             externalChange: undefined,
                             dismissedExternalChange: undefined,
                             missingOnDisk: undefined,
+                            diskDivergedFromClean: undefined,
                           }));
                           showToolFeedback(t("文件已在外部更新，已自动刷新"), "success", "hot-reload");
                         } catch (reason) {
@@ -4670,6 +4722,7 @@ export function App() {
                       externalChange: undefined,
                       dismissedExternalChange: undefined,
                       missingOnDisk: undefined,
+                      diskDivergedFromClean: undefined,
                     }));
                     showToolFeedback(t("文件已在外部更新，已自动刷新"), "success", "hot-reload");
                   }}

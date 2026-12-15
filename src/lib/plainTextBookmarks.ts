@@ -1,8 +1,10 @@
+import { invertedEffects, isolateHistory } from "@codemirror/commands";
 import {
   RangeSet,
   RangeSetBuilder,
   StateEffect,
   StateField,
+  type EditorState,
   type Extension,
 } from "@codemirror/state";
 import {
@@ -144,21 +146,40 @@ export function dispatchWholeDocWithBookmarks(
       targetLines.length > 0
         ? setBookmarksEffect.of(targetLines)
         : clearBookmarksEffect.of(null),
+    annotations: isolateHistory.of("full"),
   });
 }
 
-export function getBookmarkedLineNumbers(view: EditorView): number[] {
-  const marks = view.state.field(bookmarkStateField, false);
+export function getBookmarkedLines(state: EditorState): number[] {
+  const marks = state.field(bookmarkStateField, false);
   if (!marks) return [];
   const lineSet = new Set<number>();
   const iter = marks.iter();
   while (iter.value) {
-    const line = view.state.doc.lineAt(Math.min(iter.from, view.state.doc.length));
+    const line = state.doc.lineAt(Math.min(iter.from, state.doc.length));
     lineSet.add(line.number);
     iter.next();
   }
   return Array.from(lineSet).sort((a, b) => a - b);
 }
+
+export function getBookmarkedLineNumbers(view: EditorView): number[] {
+  return getBookmarkedLines(view.state);
+}
+
+const bookmarkInvertedEffects = invertedEffects.of((tr) => {
+  if (!tr.docChanged) return [];
+  const hasWholeDocBookmarkEffect = tr.effects.some(
+    (effect) => effect.is(setBookmarksEffect) || effect.is(clearBookmarksEffect),
+  );
+  if (!hasWholeDocBookmarkEffect) return [];
+  const prevLines = getBookmarkedLines(tr.startState);
+  return [
+    prevLines.length > 0
+      ? setBookmarksEffect.of(prevLines)
+      : clearBookmarksEffect.of(null),
+  ];
+});
 
 export function jumpBookmark(view: EditorView, direction: "next" | "prev"): boolean {
   const lines = getBookmarkedLineNumbers(view);
@@ -184,6 +205,7 @@ export function buildBookmarkExtension(onCountChange?: (count: number) => void):
   const extensions: Extension[] = [
     bookmarkStateField,
     bookmarkLineDecorations,
+    bookmarkInvertedEffects,
     gutter({
       class: "cm-bookmark-gutter",
       markers: (v) => v.state.field(bookmarkStateField),

@@ -1141,6 +1141,11 @@ const enUS: Record<string, string> = {
   "无表头模式（自动命名）": "Headerless mode (auto-named)",
   "当前无表头模式，请先开启首行表头后再重命名列": "Headerless mode active; enable Header Row first to rename columns",
   "更新内容": "Release Notes",
+  "新增功能": "New Features",
+  "体验与视觉优化": "Experience & Visual Polish",
+  "Bug 修复": "Bug Fixes",
+  "性能与体验优化": "Performance & Polish",
+  "Bug 修复与优化": "Bug Fixes & Improvements",
   "仅换行符差异 (CRLF / LF)": "Line endings differ only (CRLF / LF)",
 };
 

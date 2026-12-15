@@ -267,4 +267,161 @@ describe("JSON Module 3: Godot localization CSV, BBCode & dialogue graph", () =>
     expect(optDictGraph.orphanNodeIds.size).toBe(0);
     expect(optDictGraph.deadLinks).toEqual([]);
   });
+
+  it("ignores nested custom arrays inside dialogue nodes so cross-chapter node IDs cannot be hijacked", () => {
+    const crossChapter = {
+      chapters: [
+        {
+          id: "ch1",
+          dialogue: [
+            {
+              id: "n1",
+              speaker: "Hero",
+              text: "Boom!",
+              next: "n2",
+              events: [
+                { id: "n2", type: "sfx_cue" },
+                { id: "ev_flash", type: "vfx" },
+              ],
+              fx: {
+                cues: [{ id: "n2", kind: "shake" }, { id: "ev_shake", kind: "cam" }],
+              },
+              choices: [
+                { id: "opt_continue", text: "Continue", next: "n2" },
+              ],
+            },
+          ],
+        },
+        {
+          id: "ch2",
+          dialogue: [
+            {
+              id: "n2",
+              speaker: "NPC",
+              text: "What was that?",
+              next: "end",
+            },
+          ],
+        },
+      ],
+    };
+
+    const graph = buildDialogueNodeGraph(crossChapter);
+    expect([...graph.nodesById.keys()]).toEqual(["n1", "n2"]);
+    expect(graph.nodesById.has("ev_flash")).toBe(false);
+    expect(graph.nodesById.has("ev_shake")).toBe(false);
+    expect(graph.nodesById.has("opt_continue")).toBe(false);
+    expect(graph.nodesById.get("n2")?.path).toBe("$.chapters[1].dialogue[0]");
+    expect(graph.refsByFieldPath.get("$.chapters[0].dialogue[0].next")?.valid).toBe(true);
+    expect(graph.refsByFieldPath.get("$.chapters[0].dialogue[0].choices[0].next")?.valid).toBe(true);
+    expect(graph.orphanNodeIds.size).toBe(0);
+    expect(graph.deadLinks).toEqual([]);
+  });
+
+  it("registers shared leaf dialogue nodes alongside multiple structural chapter wrappers in dict mode", () => {
+    const mixedRootDict = {
+      start_node: "c1_intro",
+      ch1: {
+        dialogue: [{ id: "c1_intro", speaker: "Hero", text: "Chapter 1", next: "c2_intro" }],
+      },
+      ch2: {
+        dialogue: [{ id: "c2_intro", speaker: "Hero", text: "Chapter 2", next: "c3_intro" }],
+      },
+      ch3: {
+        dialogue: [{ id: "c3_intro", speaker: "Hero", text: "Chapter 3", next: "fallback" }],
+      },
+      bye: {
+        speaker: "NPC",
+        text: "Goodbye!",
+        next: "end",
+      },
+      fallback: {
+        speaker: "NPC",
+        text: "Let's wrap up.",
+        next: "bye",
+      },
+    };
+
+    const graph = buildDialogueNodeGraph(mixedRootDict);
+    expect(graph.nodesById.has("bye")).toBe(true);
+    expect(graph.nodesById.has("fallback")).toBe(true);
+    expect(graph.nodesById.has("ch1")).toBe(false);
+    expect(graph.nodesById.has("ch2")).toBe(false);
+    expect(graph.nodesById.has("ch3")).toBe(false);
+    expect([...graph.nodesById.keys()].sort()).toEqual([
+      "bye",
+      "c1_intro",
+      "c2_intro",
+      "c3_intro",
+      "fallback",
+    ]);
+    expect(graph.startNodeId).toBe("c1_intro");
+    expect(graph.deadLinks).toEqual([]);
+    expect(graph.orphanNodeIds.size).toBe(0);
+  });
+
+  it("preserves root start_node over deeper entry / start_node fields and ignores entries inside dialogue nodes", () => {
+    const withNestedEntry = {
+      start_node: "welcome",
+      codex: { entry: "lore_01" },
+      chapters: [
+        {
+          id: "ch1",
+          start_node: "lore_01",
+          dialogue: [
+            {
+              id: "welcome",
+              speaker: "Guide",
+              text: "Welcome!",
+              next: "lore_01",
+              codex: { entry: "other" },
+            },
+            {
+              id: "lore_01",
+              speaker: "Guide",
+              text: "Ancient lore.",
+              next: "other",
+            },
+            {
+              id: "other",
+              speaker: "Guide",
+              text: "Farewell.",
+              next: "end",
+            },
+          ],
+        },
+      ],
+    };
+
+    const graph = buildDialogueNodeGraph(withNestedEntry);
+    expect(graph.startNodeId).toBe("welcome");
+    expect(graph.orphanNodeIds.size).toBe(0);
+    expect(graph.deadLinks).toEqual([]);
+
+    // Key ordering: deeper codex.entry appearing BEFORE root start_node still yields root start_node
+    const reordered = {
+      codex: { entry: "lore_01" },
+      start_node: "welcome",
+      nodes: [
+        { id: "lore_01", speaker: "Guide", text: "Lore", next: "end" },
+        { id: "welcome", speaker: "Guide", text: "Welcome", next: "lore_01" },
+      ],
+    };
+    expect(buildDialogueNodeGraph(reordered).startNodeId).toBe("welcome");
+
+    // Without root start_node, a dialogue node's internal codex.entry must NOT hijack startNodeId
+    const withoutRootStart = {
+      nodes: [
+        {
+          id: "n1",
+          speaker: "Hero",
+          text: "First",
+          next: "lore_01",
+          codex: { entry: "lore_01" },
+        },
+        { id: "lore_01", speaker: "Hero", text: "Second", next: "end" },
+      ],
+    };
+    expect(buildDialogueNodeGraph(withoutRootStart).startNodeId).toBe("n1");
+  });
 });

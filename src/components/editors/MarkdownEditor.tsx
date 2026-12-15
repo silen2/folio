@@ -149,7 +149,10 @@ interface HastNode {
   type: string;
   value?: string;
   tagName?: string;
-  position?: { start?: { line?: number } };
+  position?: {
+    start?: { line?: number; column?: number; offset?: number };
+    end?: { line?: number; column?: number; offset?: number };
+  };
   properties?: Record<string, unknown>;
   children?: HastNode[];
 }
@@ -210,7 +213,8 @@ const GITHUB_ALERT_META: Record<
 };
 
 export function rehypeGithubAlerts() {
-  return (tree: HastNode) => {
+  return (tree: HastNode, file?: { value?: unknown }) => {
+    const rawSource = typeof file?.value === "string" ? file.value : undefined;
     const visit = (node: HastNode) => {
       if (!node.children || node.children.length === 0) return;
 
@@ -230,6 +234,17 @@ export function rehypeGithubAlerts() {
           if (firstChild && firstChild.type === "text" && typeof firstChild.value === "string") {
             const match = GITHUB_ALERT_PATTERN.exec(firstChild.value);
             if (match) {
+              // Verify raw Markdown source did not escape `[!KIND]` (e.g. `> \[!NOTE]` or `> [!NOTE\]`)
+              let unescapedInSource = true;
+              const startOffset = firstChild.position?.start?.offset;
+              if (rawSource !== undefined && typeof startOffset === "number" && startOffset >= 0) {
+                const endOffset =
+                  typeof firstChild.position?.end?.offset === "number"
+                    ? Math.min(rawSource.length, firstChild.position.end.offset)
+                    : Math.min(rawSource.length, startOffset + 32);
+                const rawSlice = rawSource.slice(startOffset, endOffset);
+                unescapedInSource = GITHUB_ALERT_PATTERN.test(rawSlice);
+              }
               const separator = match[2];
               const nextSibling = pChildren[1];
               const followedByBr =
@@ -237,7 +252,8 @@ export function rehypeGithubAlerts() {
               // Reject when `[!NOTE]` matched `$` (no newline/whitespace) while immediately
               // followed on the same line by another inline element (`> [!NOTE]**bold**`, `> [!NOTE][link](url)`).
               const validEnding =
-                separator.length > 0 || pChildren.length === 1 || followedByBr;
+                unescapedInSource &&
+                (separator.length > 0 || pChildren.length === 1 || followedByBr);
               if (validEnding) {
                 const kind = match[1].toLowerCase() as GithubAlertKind;
                 const remainder = firstChild.value.slice(match[0].length);

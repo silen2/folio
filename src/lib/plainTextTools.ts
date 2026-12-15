@@ -216,10 +216,13 @@ export function joinLinesWithSeparator(
   rawSeparator: string,
   skipEmpty = true,
 ): string {
-  const { lines } = splitPreservingEol(text);
+  const { lines, eol } = splitPreservingEol(text);
   const sep = unescapeDelimiterInput(rawSeparator);
+  const normalizedSep = sep.includes("\n")
+    ? sep.replace(/\r\n/g, "\n").replace(/\n/g, eol)
+    : sep;
   const filtered = skipEmpty ? lines.filter((line) => line.trim().length > 0) : lines;
-  return filtered.join(sep);
+  return filtered.join(normalizedSep);
 }
 
 export function splitTextBySeparator(text: string, rawSeparator: string): string {

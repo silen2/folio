@@ -3,14 +3,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  isPathInsideWorkspace,
   relativePath,
   relativePosixPath,
   resolveWorkspaceAssetPath,
   resolveWorkspaceLink,
+  samePath,
 } from "./paths";
 import {
   findAllMatchesInText,
   replaceAllInRange,
+  replaceAllInText,
   replaceSingleOccurrence,
 } from "./search";
 
@@ -541,5 +544,105 @@ describe("Path normalization, Unicode relativePath, and UNC safety regressions",
     expect(relativePosixPath("\\\\SRVA\\S1\\a.md", "\\\\srva\\s1\\sub\\b.md")).toBe(
       "./sub/b.md",
     );
+  });
+
+  it("preserves Win32 verbatim prefixes (\\\\?\\ and \\\\?\\UNC\\) with forward-slash roots", () => {
+    // 1. Forward-slash Windows drive root + verbatim drive asset
+    const driveAsset = resolveWorkspaceAssetPath(
+      "D:/ws",
+      "D:/ws/doc.md",
+      "\\\\?\\D:\\ws\\img.png",
+    );
+    expect(driveAsset).toBe("\\\\?\\D:\\ws\\img.png");
+    expect(driveAsset?.startsWith("//?/")).toBe(false);
+    expect(isPathInsideWorkspace("D:/ws", driveAsset!)).toBe(true);
+    expect(samePath("D:/ws/img.png", driveAsset!)).toBe(true);
+
+    // 2. Forward-slash UNC root + verbatim UNC asset (upper & lower `unc`)
+    const uncAsset = resolveWorkspaceAssetPath(
+      "//server/share",
+      "//server/share/doc.md",
+      "\\\\?\\UNC\\server\\share\\img.png",
+    );
+    expect(uncAsset).toBe("\\\\?\\UNC\\server\\share\\img.png");
+    expect(uncAsset?.startsWith("//?/")).toBe(false);
+    expect(isPathInsideWorkspace("//server/share", uncAsset!)).toBe(true);
+    expect(samePath("//server/share/img.png", uncAsset!)).toBe(true);
+
+    const lowerUncAsset = resolveWorkspaceAssetPath(
+      "//server/share",
+      "//server/share/doc.md",
+      "\\\\?\\unc\\server\\share\\sub\\..\\img.png",
+    );
+    expect(lowerUncAsset).toBe("\\\\?\\unc\\server\\share\\img.png");
+    expect(isPathInsideWorkspace("//server/share", lowerUncAsset!)).toBe(true);
+
+    // 3. Forward-slash UNC root + verbatim UNC workspace link
+    const uncLink = resolveWorkspaceLink(
+      "//server/share/doc.md",
+      "\\\\?\\UNC\\server\\share\\other.md",
+      "//server/share",
+    );
+    expect(uncLink).toBe("\\\\?\\UNC\\server\\share\\other.md");
+    expect(uncLink.startsWith("//?/")).toBe(false);
+    expect(isPathInsideWorkspace("//server/share", uncLink)).toBe(true);
+    expect(samePath("//server/share/other.md", uncLink)).toBe(true);
+
+    // 4. Mixed verbatim currentFilePath + forward-slash workspace root
+    const mixedAsset = resolveWorkspaceAssetPath("D:/ws", "\\\\?\\D:\\ws\\doc.md", "./img.png");
+    expect(mixedAsset).toBe("\\\\?\\D:\\ws\\img.png");
+    expect(isPathInsideWorkspace("D:/ws", mixedAsset!)).toBe(true);
+    expect(samePath("D:/ws/img.png", mixedAsset!)).toBe(true);
+
+    // 5. Escaping verbatim paths remain rejected by workspace containment
+    expect(
+      resolveWorkspaceAssetPath("D:/ws", "D:/ws/doc.md", "\\\\?\\D:\\ws\\..\\outside.png"),
+    ).toBeNull();
+    expect(
+      resolveWorkspaceAssetPath(
+        "//server/share/ws",
+        "//server/share/ws/doc.md",
+        "\\\\?\\UNC\\server\\share\\ws\\..\\outside.png",
+      ),
+    ).toBeNull();
+  });
+
+  it("never splits UTF-16 surrogate pairs during zero-length regex search or replace without wholeWord", () => {
+    const isWellFormedUtf16 = (s: string) =>
+      typeof (s as string & { isWellFormed?: () => boolean }).isWellFormed === "function"
+        ? (s as string & { isWellFormed: () => boolean }).isWellFormed()
+        : !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+
+    const opts = { regex: true };
+    const found = findAllMatchesInText("😀x", "a*", opts);
+    expect(found.matches.map((m) => m.start)).toEqual([0, 2, 3]);
+
+    const replacedAll = replaceAllInText("😀x", "a*", "|", opts);
+    expect(replacedAll.count).toBe(3);
+    expect(replacedAll.content).toBe("|😀|x|");
+    expect(isWellFormedUtf16(replacedAll.content)).toBe(true);
+
+    const replacedRange = replaceAllInRange("😀x", 0, 3, "a*", "|", opts);
+    expect(replacedRange.count).toBe(3);
+    expect(replacedRange.content).toBe("|😀|x|");
+    expect(isWellFormedUtf16(replacedRange.content)).toBe(true);
+
+    // Even if a caller passes a mid-surrogate rangeStart, zero-length match at index 1 must be skipped
+    const midRange = replaceAllInRange("😀x", 1, 3, "a*", "|", opts);
+    expect(midRange.count).toBe(2);
+    expect(midRange.content).toBe("😀|x|");
+    expect(isWellFormedUtf16(midRange.content)).toBe(true);
+
+    // Lookahead targeting a low surrogate must not emit or replace mid-surrogate
+    const lookaheadFound = findAllMatchesInText("😀x", "(?=\\ude00)", opts);
+    expect(lookaheadFound.matches).toEqual([]);
+    const lookaheadReplaced = replaceAllInText("😀x", "(?=\\ude00)", "|", opts);
+    expect(lookaheadReplaced).toEqual({ content: "😀x", count: 0 });
+    expect(isWellFormedUtf16(lookaheadReplaced.content)).toBe(true);
+
+    // Single occurrence replacement around astral characters stays well-formed
+    const single = replaceSingleOccurrence("😀x", "a*", found.matches[1], "|", opts);
+    expect(single).toBe("😀|x");
+    expect(isWellFormedUtf16(single)).toBe(true);
   });
 });

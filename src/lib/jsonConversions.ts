@@ -109,12 +109,18 @@ function stripYamlInlineComment(raw: string): string {
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
+  let atTokenStart = true;
+  let afterFlowOrQuoted = false;
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
     if (inDouble) {
       if (escaped) escaped = false;
       else if (ch === "\\") escaped = true;
-      else if (ch === '"') inDouble = false;
+      else if (ch === '"') {
+        inDouble = false;
+        atTokenStart = false;
+        afterFlowOrQuoted = true;
+      }
       continue;
     }
     if (inSingle) {
@@ -122,13 +128,46 @@ function stripYamlInlineComment(raw: string): string {
         i += 1;
       } else if (ch === "'") {
         inSingle = false;
+        atTokenStart = false;
+        afterFlowOrQuoted = true;
       }
       continue;
     }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]))) {
+    if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]))) {
       return raw.slice(0, i).trimEnd();
+    }
+    if (atTokenStart && ch === '"') {
+      inDouble = true;
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
+    } else if (atTokenStart && ch === "'") {
+      inSingle = true;
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
+    } else if (ch === " " || ch === "\t") {
+      // Whitespace preserves atTokenStart and afterFlowOrQuoted
+    } else if (ch === "[" || ch === "{" || ch === ",") {
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (ch === "]" || ch === "}") {
+      atTokenStart = false;
+      afterFlowOrQuoted = true;
+    } else if (
+      ch === ":" &&
+      (i + 1 === raw.length || raw[i + 1] === " " || raw[i + 1] === "\t" || afterFlowOrQuoted)
+    ) {
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (
+      atTokenStart &&
+      (ch === "-" || ch === "?") &&
+      (i + 1 === raw.length || raw[i + 1] === " " || raw[i + 1] === "\t")
+    ) {
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else {
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
     }
   }
   return raw.trimEnd();
@@ -139,6 +178,8 @@ function splitYamlFlowItems(inner: string): string[] {
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
+  let atTokenStart = true;
+  let afterFlowOrQuoted = false;
   let bracketDepth = 0;
   let braceDepth = 0;
   let start = 0;
@@ -148,7 +189,11 @@ function splitYamlFlowItems(inner: string): string[] {
     if (inDouble) {
       if (escaped) escaped = false;
       else if (ch === "\\") escaped = true;
-      else if (ch === '"') inDouble = false;
+      else if (ch === '"') {
+        inDouble = false;
+        atTokenStart = false;
+        afterFlowOrQuoted = true;
+      }
       continue;
     }
     if (inSingle) {
@@ -156,18 +201,56 @@ function splitYamlFlowItems(inner: string): string[] {
         i += 1;
       } else if (ch === "'") {
         inSingle = false;
+        atTokenStart = false;
+        afterFlowOrQuoted = true;
       }
       continue;
     }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === "[") bracketDepth += 1;
-    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
-    else if (ch === "{") braceDepth += 1;
-    else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
-    else if (ch === "," && bracketDepth === 0 && braceDepth === 0) {
-      parts.push(inner.slice(start, i));
-      start = i + 1;
+    if (atTokenStart && ch === '"') {
+      inDouble = true;
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
+    } else if (atTokenStart && ch === "'") {
+      inSingle = true;
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
+    } else if (ch === " " || ch === "\t") {
+      // Whitespace preserves atTokenStart and afterFlowOrQuoted
+    } else if (ch === "[") {
+      bracketDepth += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (ch === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      atTokenStart = false;
+      afterFlowOrQuoted = true;
+    } else if (ch === "{") {
+      braceDepth += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (ch === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+      atTokenStart = false;
+      afterFlowOrQuoted = true;
+    } else if (ch === ",") {
+      if (bracketDepth === 0 && braceDepth === 0) {
+        parts.push(inner.slice(start, i));
+        start = i + 1;
+      }
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (
+      ch === ":" &&
+      (i + 1 === inner.length ||
+        inner[i + 1] === " " ||
+        inner[i + 1] === "\t" ||
+        afterFlowOrQuoted)
+    ) {
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else {
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
     }
   }
   parts.push(inner.slice(start));
@@ -259,6 +342,8 @@ function findYamlKeyColon(text: string, flowMode = false): number {
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
+  let atTokenStart = true;
+  let afterFlowOrQuoted = false;
   let bracketDepth = 0;
   let braceDepth = 0;
   for (let i = 0; i < text.length; i += 1) {
@@ -266,7 +351,11 @@ function findYamlKeyColon(text: string, flowMode = false): number {
     if (inDouble) {
       if (escaped) escaped = false;
       else if (ch === "\\") escaped = true;
-      else if (ch === '"') inDouble = false;
+      else if (ch === '"') {
+        inDouble = false;
+        atTokenStart = false;
+        afterFlowOrQuoted = true;
+      }
       continue;
     }
     if (inSingle) {
@@ -274,26 +363,61 @@ function findYamlKeyColon(text: string, flowMode = false): number {
         i += 1;
       } else if (ch === "'") {
         inSingle = false;
+        atTokenStart = false;
+        afterFlowOrQuoted = true;
       }
       continue;
     }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === "#" && (i === 0 || /\s/.test(text[i - 1]))) break;
-    else if (ch === "[") bracketDepth += 1;
-    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
-    else if (ch === "{") braceDepth += 1;
-    else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
-    else if (
+    if (ch === "#" && (i === 0 || /\s/.test(text[i - 1]))) break;
+    if (atTokenStart && ch === '"') {
+      inDouble = true;
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
+    } else if (atTokenStart && ch === "'") {
+      inSingle = true;
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
+    } else if (ch === " " || ch === "\t") {
+      // Whitespace preserves atTokenStart and afterFlowOrQuoted
+    } else if (ch === "[") {
+      bracketDepth += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (ch === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      atTokenStart = false;
+      afterFlowOrQuoted = true;
+    } else if (ch === "{") {
+      braceDepth += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (ch === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+      atTokenStart = false;
+      afterFlowOrQuoted = true;
+    } else if (ch === "," && (bracketDepth > 0 || braceDepth > 0)) {
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (
       bracketDepth === 0 &&
       braceDepth === 0 &&
       ch === ":" &&
       (i + 1 === text.length ||
         text[i + 1] === " " ||
         text[i + 1] === "\t" ||
-        (flowMode && /['"\]}]\s*$/.test(text.slice(0, i))))
+        (flowMode && afterFlowOrQuoted))
     ) {
       return i;
+    } else if (
+      (bracketDepth > 0 || braceDepth > 0) &&
+      ch === ":" &&
+      (i + 1 === text.length || text[i + 1] === " " || text[i + 1] === "\t" || afterFlowOrQuoted)
+    ) {
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else {
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
     }
   }
   return -1;
@@ -347,13 +471,16 @@ function parseBlockScalarHeader(val: string): BlockScalarHeader | null {
 }
 
 export function yamlToJson(yamlText: string): unknown {
-  const rawLines = yamlText.replace(/\r\n/g, "\n").split("\n");
+  const withoutBom = yamlText.startsWith("\uFEFF") ? yamlText.slice(1) : yamlText;
+  const rawLines = withoutBom.replace(/\r\n/g, "\n").split("\n");
   const lines: YamlRawLine[] = rawLines.map((raw) => {
-    const trimmed = raw.trim();
+    const indentMatch = /^[ \t]*/.exec(raw);
+    const indent = indentMatch ? indentMatch[0].length : 0;
+    const content = raw.slice(indent);
+    const trimmed = content.trim();
     const isBlank = trimmed.length === 0;
     const isIgnored = isBlank || trimmed.startsWith("#") || trimmed === "---" || trimmed === "...";
-    const indent = raw.length - raw.trimStart().length;
-    return { raw, indent, content: raw.trimStart(), isBlank, isIgnored };
+    return { raw, indent, content, isBlank, isIgnored };
   });
 
   let idx = 0;
@@ -510,7 +637,7 @@ export function yamlToJson(yamlText: string): unknown {
         const cur = lines[idx];
         if (cur.content !== "-" && !cur.content.startsWith("- ")) break;
         const afterDash = cur.content.slice(1);
-        const leadingAfterDash = afterDash.length - afterDash.trimStart().length;
+        const leadingAfterDash = (/^[ \t]*/.exec(afterDash)?.[0].length) ?? 0;
         const rest = afterDash.trim();
         const cleanedRest = stripYamlInlineComment(rest).trim();
         idx += 1;

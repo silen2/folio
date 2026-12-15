@@ -2,6 +2,35 @@
 
 このページでは、**Folio** の各バージョンにおけるすべての新機能、体験・ビジュアル改善、およびバグ修正を記録しています。新しいリリースが公開されると、GitHub Releases ページにも同じ変更内容が自動反映されます。
 
+## v0.13.9 (2026-12-15)
+
+### 🎨 体験改善と最適化
+- **禅モード検索バー配置・サイドバーフィルタ浮層・4 言語更新履歴見出しの改善**：
+  - 禅モード（`F11`）時に `.find-bar` を `top: 54px` へ配置し、右上の禅モード終了ピルとの重なり・誤クリックを解消。サイドバーの `.filter-popover` をセクションバー直下へレスポンシブ幅でアンカー固定し、お気に入り展開時のズレや最小幅 `200px` でのチェックボックス見切れを解消しました。
+  - Mermaid 全画面ライトボックスの `z-index` を `120` → `80` へ調整し未保存確認モーダル（`84`）・トースト（`85`）・ドロップ層（`90`）の前面表示を保証。`ContextMenu` / `TabContextMenu` の `Escape` 処理をキャプチャフェーズ化し、`WhatsNewModal` 内の `CHANGELOG.md` 見出しを全 4 言語化（1,088 キー完全一致）しました。
+
+### 🐛 バグ修正
+- **P0 Markdown 性能および表データ保護の修正**：
+  - `markdownKnowledge.ts`・`exportDoc.ts` の HTML `<img>` 正規表現にあった 3 乗 $O(n^3)$ ReDoS を線形 $O(n)$ の引用符対応 HTML タグスキャナへ刷新し、`<img alt="a > b" src="./real.png">` の孤立アセット誤判定および `\<img` 誤抽出も併せて解消しました。
+  - `markdownTable.ts` の `splitMdTableRow`・`findMarkdownTableAtOffset` でセルを跨ぐバッククォート追跡を廃止（GFM §4.10 準拠）し、`| left \` | right \` |` 等の整形・編集で列が結合破壊される重大不具合を修正しました。
+- **Rust セキュリティ・パス正規化・検索・サンドボックス**：
+  - Windows NTFS ディレクトリジャンクション（`mklink /J`）を走査・検索・アセット一覧の全 3 ウォーカーで除外し実ディレクトリ隠蔽を防止。`rename`/`delete` でルート配下の全祖先シンボリックリンクと `..` 経路を遮断し、`watcher.rs` の無視イベント連続流入による保留通知の飢餓を解消しました。
+  - `paths.ts` の `/` 区切りワークスペース下で `\\?\D:\...`・`\\?\UNC\...` が不正な `//?/...` へ壊れる回帰を修正。`search.ts` の非 `wholeWord` ゼロ長正規表現による絵文字 UTF-16 サロゲート対分断、およびサンドボックス／デモ環境のネストディレクトリ消失・衝突・ルート削除防止を修正しました。
+- **ファイル監視状態マシン・ワークスペース操作**：
+  - `useWorkspaceWatcher.ts` の `savedContent` / `savedXlsxWorkbook` 上書きを廃止して専用の `diskDivergedFromClean` フラグへ移行し、テキスト・`.xlsx` 双方で `V2 -> V3 -> V2` や `V2 -> 削除 -> V2` でのバナー消失＋自動保存上書き、および `V1` 復元時の誤競合回帰を完全解消しました。
+  - `.xlsx` タブを非 `.xlsx` 拡張子へ改名した際の永続ダーティ状態、非 Markdown 並排比較／Diff モードの虚偽 `1 / N` 検索件数、`openProjectSearchModal` での `.csv-search-hit` 残留、タブ切替ショートカット時のメニュー残留を修正しました。
+- **YAML / Godot ローカライズ / JSON Schema**：
+  - `yamlToJson` の UTF-8 BOM 除去漏れによる 2 行目以降の静かな消失、および非引用プレーンスカラー語中の `'`/`"`（`don't_delete: true` 等）によるマッピング切り捨て・コメント／フロー配列破損を修正しました。
+  - Godot 会話グラフのノード内カスタム配列（`events` 等）によるノード ID 乗っ取り・孤立ノード生成、辞書モード `isNodeDict` 分母計算、ネスト内 `entry` によるルート `start_node` 上書き、および `jsonSchema.ts` 主ループでの未閉鎖文字列の改行終端漏れを修正しました。
+- **Excel (.xlsx) / CSV フィルタ / プレーンテキストブックマーク**：
+  - `excelWorkbook.ts` で条件付きゼロ／負値日付非表示書式（`[=0]"";yyyy-mm-dd`、`[<=0]"N/A";yyyy/mm/dd` 等）の条件ガードを保持・評価し、`0` や負値が `1899-12-30` へ化ける回帰を修正しました。
+  - `plainTextBookmarks.ts` に `@codemirror/commands` の `invertedEffects`・`isolateHistory` を登録し、全文行操作後の `Ctrl+Z`／`Ctrl+Y` でブックマークを正確に復元・再適用。`joinLinesWithSeparator` の `\n`/`\r\n` 区切り時の改行コード維持、および `CsvEditor` トリム `filterValueGetter` の GroupBy 厳密フィルタ列限定（通常空白フィルタ保護）を修正しました。
+- **Markdown CommonMark・盤古スペース・書き出し・Alert**：
+  - `v0.13.8` 回帰 4 件（`stripBlockquotePrefixes` の `endCol` 二重加算、`HTML_BLOCK_TYPE7_START_RE` の `<a + b>` 見出し飲み込み、`PANGU_BARE_URL_STOP` の引用符／強調／コード飲み込み、`isInlineCommentBlockInterrupt` の `2. ...`／空 `*` 中断）を修正しました。
+  - CommonMark §4.6 HTML ブロック（`<pre>`/`<script>`/`<style>`/`<div>`）と引用／ネストリスト内ディスプレイ数式（`> $$`・4 空白 `$$`）の保護を全スキャナへ共通導入。`maskInlineCodeAndMath` の単 `$` vs `$$`、同行ネストリストフェンス（`- - ```js`）、`- > - l1` 引用子リストフェンス、リスト内引用改行分割タスク切替、`stripMarkdownHeadingInline` のジェネリクス（`Map<K, V>`）／数式／コード参照ラベル、エスケープ `\$$...$$`・`\)`、定義済み参照リンク内 WikiLink 保護、未閉鎖 `<!--`・`~~` の線形化、HTML 書き出し TOC の Mermaid `<svg>` 混入、および `> \[!NOTE]` の Alert 誤変換を修正しました。
+
+---
+
 ## v0.13.8 (2026-12-14)
 
 ### 🐛 バグ修正

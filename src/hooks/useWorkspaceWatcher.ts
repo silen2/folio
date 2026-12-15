@@ -29,9 +29,7 @@ import {
 import {
   areXlsxSheetsEqual,
   isPathInComparePair,
-  isTabContentDirty,
   isTabDirty,
-  mergeActiveXlsxSheets,
 } from "../lib/tabs";
 
 function isLikelyMissingFileError(reason: unknown): boolean {
@@ -156,24 +154,18 @@ export function useWorkspaceWatcher({
             const xlsxSignature = JSON.stringify(parsedWb.sheets);
             const savedSheets = latest.savedXlsxWorkbook?.sheets ?? [];
             if (areXlsxSheetsEqual(parsedWb.sheets, savedSheets)) {
-              const matchesActiveModifiedBanner =
-                latest.externalChange?.kind === "modified" &&
-                latest.externalChange.xlsxSignature === xlsxSignature;
-              if (matchesActiveModifiedBanner) {
-                if (latest.missingOnDisk) {
-                  updateTabByPath(latest.node.path, (item) => ({
-                    ...item,
-                    missingOnDisk: undefined,
-                  }));
-                }
-                continue;
-              }
-              if (latest.externalChange || latest.missingOnDisk || latest.dismissedExternalChange) {
+              if (
+                latest.externalChange ||
+                latest.missingOnDisk ||
+                latest.diskDivergedFromClean ||
+                latest.dismissedExternalChange
+              ) {
                 updateTabByPath(latest.node.path, (item) => ({
                   ...item,
                   externalChange: undefined,
                   dismissedExternalChange: undefined,
                   missingOnDisk: undefined,
+                  diskDivergedFromClean: undefined,
                 }));
               }
               continue;
@@ -183,14 +175,6 @@ export function useWorkspaceWatcher({
             const targetSheet =
               parsedWb.sheets.find((s) => s.name === prevActive) ??
               parsedWb.sheets[0] ?? { name: "Sheet1", csv: "" };
-
-            const shouldRebaseXlsxFromMissing = (item: OpenTab): boolean => {
-              if (!item.missingOnDisk || isTabContentDirty(item)) return false;
-              if (item.xlsxWorkbook) {
-                return !areXlsxSheetsEqual(mergeActiveXlsxSheets(item), parsedWb.sheets);
-              }
-              return targetSheet.csv !== item.content;
-            };
 
             if (!isTabDirty(latest)) {
               updateTabByPath(latest.node.path, (item) => ({
@@ -209,6 +193,7 @@ export function useWorkspaceWatcher({
                 externalChange: undefined,
                 dismissedExternalChange: undefined,
                 missingOnDisk: undefined,
+                diskDivergedFromClean: undefined,
               }));
               if (
                 samePath(latest.node.path, activeTabPath) ||
@@ -222,51 +207,31 @@ export function useWorkspaceWatcher({
                 latest.dismissedExternalChange.xlsxSignature === xlsxSignature
               ) {
                 if (latest.externalChange !== undefined || latest.missingOnDisk) {
-                  updateTabByPath(latest.node.path, (item) => {
-                    const rebase = shouldRebaseXlsxFromMissing(item);
-                    return {
-                      ...item,
-                      ...(rebase
-                        ? {
-                            savedContent: targetSheet.csv,
-                            savedXlsxWorkbook: {
-                              sheets: parsedWb.sheets.map((s) => ({ ...s })),
-                              activeSheet: targetSheet.name,
-                            },
-                          }
-                        : {}),
-                      externalChange: undefined,
-                      missingOnDisk: undefined,
-                    };
-                  });
+                  updateTabByPath(latest.node.path, (item) => ({
+                    ...item,
+                    externalChange: undefined,
+                    missingOnDisk: undefined,
+                    diskDivergedFromClean:
+                      item.diskDivergedFromClean || item.missingOnDisk || undefined,
+                  }));
                 }
                 continue;
               }
-              updateTabByPath(latest.node.path, (item) => {
-                const rebase = shouldRebaseXlsxFromMissing(item);
-                return {
-                  ...item,
-                  ...(rebase
-                    ? {
-                        savedContent: targetSheet.csv,
-                        savedXlsxWorkbook: {
-                          sheets: parsedWb.sheets.map((s) => ({ ...s })),
-                          activeSheet: targetSheet.name,
-                        },
-                      }
-                    : {}),
-                  missingOnDisk: undefined,
-                  dismissedExternalChange:
-                    item.dismissedExternalChange?.kind === "deleted"
-                      ? undefined
-                      : item.dismissedExternalChange,
-                  externalChange: {
-                    kind: "modified",
-                    diskContent: targetSheet.csv,
-                    xlsxSignature,
-                  },
-                };
-              });
+              updateTabByPath(latest.node.path, (item) => ({
+                ...item,
+                missingOnDisk: undefined,
+                diskDivergedFromClean:
+                  item.diskDivergedFromClean || item.missingOnDisk || undefined,
+                dismissedExternalChange:
+                  item.dismissedExternalChange?.kind === "deleted"
+                    ? undefined
+                    : item.dismissedExternalChange,
+                externalChange: {
+                  kind: "modified",
+                  diskContent: targetSheet.csv,
+                  xlsxSignature,
+                },
+              }));
             }
             continue;
           }
@@ -290,45 +255,22 @@ export function useWorkspaceWatcher({
             nextNormalized === latest.savedContent &&
             isEncodingEquivalentForContent(nextNormalized, decoded.encoding, latestSavedEncoding)
           ) {
-            const matchesActiveModifiedBanner =
-              latest.externalChange?.kind === "modified" &&
-              latest.externalChange.diskContent === nextNormalized &&
-              isEncodingEquivalentForContent(
-                nextNormalized,
-                decoded.encoding,
-                latest.externalChange.diskEncoding ?? "utf-8",
-              );
-            if (matchesActiveModifiedBanner) {
-              if (latest.missingOnDisk) {
-                updateTabByPath(latest.node.path, (item) => ({
-                  ...item,
-                  missingOnDisk: undefined,
-                }));
-              }
-              continue;
-            }
-            if (latest.externalChange || latest.missingOnDisk || latest.dismissedExternalChange) {
+            if (
+              latest.externalChange ||
+              latest.missingOnDisk ||
+              latest.diskDivergedFromClean ||
+              latest.dismissedExternalChange
+            ) {
               updateTabByPath(latest.node.path, (item) => ({
                 ...item,
                 externalChange: undefined,
                 dismissedExternalChange: undefined,
                 missingOnDisk: undefined,
+                diskDivergedFromClean: undefined,
               }));
             }
             continue;
           }
-
-          const shouldRebaseTextFromMissing = (item: OpenTab): boolean => {
-            if (!item.missingOnDisk || isTabContentDirty(item)) return false;
-            return !(
-              nextNormalized === item.content &&
-              isEncodingEquivalentForContent(
-                nextNormalized,
-                decoded.encoding,
-                item.encoding ?? "utf-8",
-              )
-            );
-          };
 
           if (!isTabDirty(latest)) {
             updateTabByPath(latest.node.path, (item) => ({
@@ -341,6 +283,7 @@ export function useWorkspaceWatcher({
               externalChange: undefined,
               dismissedExternalChange: undefined,
               missingOnDisk: undefined,
+              diskDivergedFromClean: undefined,
             }));
             if (
               samePath(latest.node.path, activeTabPath) ||
@@ -359,45 +302,31 @@ export function useWorkspaceWatcher({
               )
             ) {
               if (latest.externalChange !== undefined || latest.missingOnDisk) {
-                updateTabByPath(latest.node.path, (item) => {
-                  const rebase = shouldRebaseTextFromMissing(item);
-                  return {
-                    ...item,
-                    ...(rebase
-                      ? {
-                          savedContent: nextNormalized,
-                          savedEncoding: decoded.encoding,
-                        }
-                      : {}),
-                    externalChange: undefined,
-                    missingOnDisk: undefined,
-                  };
-                });
+                updateTabByPath(latest.node.path, (item) => ({
+                  ...item,
+                  externalChange: undefined,
+                  missingOnDisk: undefined,
+                  diskDivergedFromClean:
+                    item.diskDivergedFromClean || item.missingOnDisk || undefined,
+                }));
               }
               continue;
             }
-            updateTabByPath(latest.node.path, (item) => {
-              const rebase = shouldRebaseTextFromMissing(item);
-              return {
-                ...item,
-                ...(rebase
-                  ? {
-                      savedContent: nextNormalized,
-                      savedEncoding: decoded.encoding,
-                    }
-                  : {}),
-                missingOnDisk: undefined,
-                dismissedExternalChange:
-                  item.dismissedExternalChange?.kind === "deleted"
-                    ? undefined
-                    : item.dismissedExternalChange,
-                externalChange: {
-                  kind: "modified",
-                  diskContent: nextNormalized,
-                  diskEncoding: decoded.encoding,
-                },
-              };
-            });
+            updateTabByPath(latest.node.path, (item) => ({
+              ...item,
+              missingOnDisk: undefined,
+              diskDivergedFromClean:
+                item.diskDivergedFromClean || item.missingOnDisk || undefined,
+              dismissedExternalChange:
+                item.dismissedExternalChange?.kind === "deleted"
+                  ? undefined
+                  : item.dismissedExternalChange,
+              externalChange: {
+                kind: "modified",
+                diskContent: nextNormalized,
+                diskEncoding: decoded.encoding,
+              },
+            }));
           }
         } catch (reason) {
           if (isStaleRead()) continue;

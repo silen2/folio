@@ -2,6 +2,35 @@
 
 이 문서에는 **Folio**의 모든 버전별 새 기능, 사용성·시각 개선 및 버그 수정 내역이 기록되어 있습니다. 새 버전이 배포되면 GitHub Releases 페이지와 앱 내 변경 기록에도 동일한 내용이 동기화됩니다.
 
+## v0.13.9 (2026-12-15)
+
+### 🎨 사용성 개선 및 최적화
+- **선(Zen) 모드 검색 바 배치 · 사이드바 필터 팝오버 · 4개 국어 변경 기록 제목 정렬**:
+  - 선 모드(`F11`)에서 `.find-bar`를 `top: 54px`로 배치해 우측 상단 종료 알약 버튼과의 겹침 및 오클릭을 제거하고, 사이드바 `.filter-popover`를 섹션 바 바로 아래에 반응형 너비로 고정해 즐겨찾기 펼침 시 위치 어긋남과 최소 너비 `200px`에서의 체크박스 잘림을 해결했습니다.
+  - Mermaid 전체 화면 라이트박스의 `z-index`를 `120` → `80`으로 낮춰 미저장 확인 모달(`84`), 토스트(`85`), 드롭 오버레이(`90`)가 항상 위에 표시되도록 정리했습니다. `ContextMenu` / `TabContextMenu`의 `Escape` 처리를 캡처 단계로 전환하고, `WhatsNewModal`의 모든 `CHANGELOG.md` 소제목을 4개 국어로 번역했습니다(1,088키 완전 일치).
+
+### 🐛 버그 수정
+- **P0 Markdown 성능 및 표 데이터 보호 수정**:
+  - `markdownKnowledge.ts` 및 `exportDoc.ts`의 HTML `<img>` 정규식에 존재하던 3차 $O(n^3)$ ReDoS를 선형 $O(n)$ 따옴표 인식 HTML 태그 스캐너로 교체해 `<img alt="a > b" src="./real.png">` 고아 첨부 오탐과 `\<img` 오추출을 함께 해결했습니다.
+  - `markdownTable.ts`의 `splitMdTableRow` 및 `findMarkdownTableAtOffset`에서 셀 경계를 넘나드는 백틱 추적을 제거(GFM §4.10 준수)해 `| left \` | right \` |` 같은 행의 포맷팅/편집 시 열 병합 및 데이터 손상을 차단했습니다.
+- **Rust 보안 · 경로 정규화 · 검색 · 샌드박스**:
+  - Windows NTFS 디렉터리 정션(`mklink /J`)을 스캔·검색·애셋 목록 3개 워커 모두에서 제외해 실제 디렉터리 숨김을 차단하고, `rename`/`delete`에서 루트 하위 모든 상위 심볼릭 링크와 `..` 경로 우회를 차단했으며, `watcher.rs`의 연속 무시 이벤트로 인한 보류 알림 기아 현상을 수정했습니다.
+  - `paths.ts`에서 `/` 구분 워크스페이스 루트 사용 시 `\\?\D:\...`·`\\?\UNC\...`가 잘못된 `//?/...`로 망가지던 회귀를 수정하고, `search.ts` 비-`wholeWord` 제로 길이 정규식의 UTF-16 서로게이트 쌍(이모지) 분단 및 샌드박스/데모 워크스페이스의 중첩 폴더 유령화·충돌·루트 삭제 취약점을 수정했습니다.
+- **파일 감시 상태 머신 · 워크스페이스 상호작용**:
+  - `useWorkspaceWatcher.ts`의 `savedContent` / `savedXlsxWorkbook` 덮어쓰기를 전용 `diskDivergedFromClean` 플래그로 대체해 텍스트·`.xlsx` 양쪽에서 `V2 -> V3 -> V2`, `V2 -> 삭제 -> V2` 시 배너 소실 및 자동 저장 덮어쓰기와 `V1` 복구 시 거짓 충돌 회귀를 완전히 해결했습니다.
+  - 열린 `.xlsx` 탭을 비-`.xlsx` 확장자로 이름 변경 시 영구 dirty 고착, 비-Markdown 분할 비교/Diff 모드의 허위 `1 / N` 검색 카운트, `openProjectSearchModal`의 `.csv-search-hit` 잔류, 탭 전환 단축키 시 메뉴 잔류를 수정했습니다.
+- **YAML / Godot 로컬라이제이션 / JSON Schema**:
+  - `yamlToJson`의 UTF-8 BOM 미제거로 인한 2행 이후 전체 소실과 따옴표 없는 일반 스칼라 단어 내 `'`/`"`(`don't_delete: true`, `note: Don't stop # comment`, `items: [don't, stop]`)로 인한 매핑 절단 및 주석/플로우 배열 손상을 수정했습니다.
+  - Godot 대화 그래프 리프 노드 내 커스텀 배열(`events` 등)의 고아 노드 등록 및 타 챕터 ID 가로채기, 딕셔너리 모드 `isNodeDict` 분모 계산, 중첩 `entry`의 루트 `start_node` 덮어쓰기, `jsonSchema.ts` 주 루프의 미닫힘 문자열 줄바꿈 종료 누락을 수정했습니다.
+- **Excel (.xlsx) / CSV 필터 / 일반 텍스트 북마크 및 도구**:
+  - `excelWorkbook.ts`에서 조건부 0/음수 날짜 숨김 서식(`[=0]"";yyyy-mm-dd`, `[<=0]"N/A";yyyy/mm/dd`, `[>0]yyyy-mm-dd;""`)의 조건 가드를 보존·평가해 `0`/음수가 `1899-12-30`으로 변질되던 회귀를 수정했습니다.
+  - `plainTextBookmarks.ts`에 `@codemirror/commands` `invertedEffects` 및 `isolateHistory`를 등록해 전체 행 변환 후 `Ctrl+Z`/`Ctrl+Y` 실행 취소/다시 실행 시 북마크를 정확히 복원·재적용하고, `joinLinesWithSeparator`의 `\n`/`\r\n` 구분자 줄바꿈 보존 및 `CsvEditor` 트림 `filterValueGetter`의 GroupBy 정확 필터 열 한정(수동 공백 필터 복구)을 수정했습니다.
+- **Markdown CommonMark · 판구 공백 · 내보내기 · Alert**:
+  - `v0.13.8` 회귀 4건(`stripBlockquotePrefixes` `endCol` 이중 계산, `HTML_BLOCK_TYPE7_START_RE`의 `<a + b>` 제목 삼킴, `PANGU_BARE_URL_STOP`의 따옴표/강조/코드 삼킴, `isInlineCommentBlockInterrupt`의 `2. ...`/빈 `*` 중단)을 수정했습니다.
+  - CommonMark §4.6 HTML 블록(`<pre>`/`<script>`/`<style>`/`<div>`) 및 인용·중첩 목록 디스플레이 수식(`> $$`, 4공백 `$$`) 보호를 모든 스캐너에 공통 적용하고, `maskInlineCodeAndMath` 단일 `$` vs `$$`, 동일 행 중첩 목록 펜스(`- - ```js`), `- > - l1` 인용 하위 목록 펜스, 목록 내 인용 줄바꿈 분할 작업 토글, `stripMarkdownHeadingInline` 제네릭(`Map<K, V>`)/수식/코드 참조 라벨, 이스케이프 `\$$...$$`·`\)`, 정의된 참조 링크 내 WikiLink 보호, 미닫힘 `<!--`·`~~` 선형화, HTML 내보내기 TOC의 Mermaid `<svg>` 유출 및 `> \[!NOTE]` Alert 오변환을 수정했습니다.
+
+---
+
 ## v0.13.8 (2026-12-14)
 
 ### 🐛 버그 수정

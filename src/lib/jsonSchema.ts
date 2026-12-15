@@ -1232,6 +1232,7 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     kind: "object" | "array";
     expecting: "key" | "colon" | "value" | "comma";
     currentKey?: string;
+    pendingKey?: string;
     arrayIndex: number;
     existingKeys: Set<string>;
   }
@@ -1248,6 +1249,37 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
   while (i < limit) {
     const ch = rawJson[i];
     if (inString) {
+      if (ch === "\n" || ch === "\r") {
+        inString = false;
+        escaped = false;
+        const top = stack.at(-1);
+        if (top?.kind === "object") {
+          top.pendingKey = undefined;
+          if (top.expecting === "key") {
+            top.currentKey = undefined;
+            top.expecting = "key";
+          } else if (top.expecting === "value") {
+            const unclosedBody = rawJson.slice(stringStart + 1, i).trimEnd();
+            if (unclosedBody.endsWith(",")) {
+              top.currentKey = undefined;
+              top.expecting = "key";
+            } else {
+              top.expecting = "comma";
+            }
+          }
+        } else if (top?.kind === "array" && top.expecting === "value") {
+          const unclosedBody = rawJson.slice(stringStart + 1, i).trimEnd();
+          if (unclosedBody.endsWith(",")) {
+            top.arrayIndex += 1;
+            top.expecting = "value";
+          } else {
+            top.expecting = "comma";
+          }
+        }
+        stringStart = -1;
+        i += 1;
+        continue;
+      }
       if (escaped) {
         escaped = false;
       } else if (ch === "\\") {
@@ -1266,8 +1298,12 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
         if (top?.kind === "object" && top.expecting === "key") {
           top.currentKey = decoded;
           top.existingKeys.add(decoded);
+          top.pendingKey = undefined;
           top.expecting = "colon";
+        } else if (top?.kind === "object" && top.expecting === "comma") {
+          top.pendingKey = decoded;
         } else if (top && top.expecting === "value") {
+          top.pendingKey = undefined;
           top.expecting = "comma";
         }
       }
@@ -1306,8 +1342,11 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     if (ch === "{") {
       inPrimitive = false;
       const top = stack.at(-1);
-      if (top && top.expecting === "value") {
-        top.expecting = "comma";
+      if (top) {
+        top.pendingKey = undefined;
+        if (top.expecting === "value") {
+          top.expecting = "comma";
+        }
       }
       stack.push({ kind: "object", expecting: "key", arrayIndex: 0, existingKeys: new Set() });
       i += 1;
@@ -1317,8 +1356,11 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
     if (ch === "[") {
       inPrimitive = false;
       const top = stack.at(-1);
-      if (top && top.expecting === "value") {
-        top.expecting = "comma";
+      if (top) {
+        top.pendingKey = undefined;
+        if (top.expecting === "value") {
+          top.expecting = "comma";
+        }
       }
       stack.push({ kind: "array", expecting: "value", arrayIndex: 0, existingKeys: new Set() });
       i += 1;
@@ -1336,6 +1378,11 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
       inPrimitive = false;
       const top = stack.at(-1);
       if (top?.kind === "object") {
+        if (top.expecting === "comma" && top.pendingKey !== undefined) {
+          top.currentKey = top.pendingKey;
+          top.existingKeys.add(top.pendingKey);
+        }
+        top.pendingKey = undefined;
         top.expecting = "value";
       }
       i += 1;
@@ -1347,6 +1394,7 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
       const top = stack.at(-1);
       if (top?.kind === "object") {
         top.currentKey = undefined;
+        top.pendingKey = undefined;
         top.expecting = "key";
       } else if (top?.kind === "array") {
         top.arrayIndex += 1;
@@ -1441,7 +1489,9 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
   }
 
   const mode: "property-key" | "value" =
-    top.kind === "object" && top.expecting === "key" ? "property-key" : "value";
+    top.kind === "object" && (top.expecting === "key" || (inString && top.expecting === "comma"))
+      ? "property-key"
+      : "value";
 
   if (mode === "value") {
     if (top.kind === "object" && top.currentKey !== undefined) {

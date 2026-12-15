@@ -80,4 +80,50 @@ describe("Markdown CJK-aware table formatter & structural editor", () => {
     expect(dedentedRes.formattedCount).toBe(1);
     expect(dedentedRes.text.endsWith("\n  | 1 | 2 |")).toBe(true);
   });
+
+  it("splits table cells on unescaped pipes before inline code spans (GFM §4.10) and skips HTML/display-math blocks", () => {
+    // P0-2: backticks spanning across cells must NOT merge columns
+    const crossTickDoc = "| A | B |\n| --- | --- |\n| left ` | right ` |";
+    const crossMatch = findMarkdownTableAtOffset(crossTickDoc, crossTickDoc.indexOf("right"));
+    expect(crossMatch?.table.rows[0]).toEqual(["left `", "right `"]);
+    expect(crossMatch?.activeColIndex).toBe(1);
+
+    const headerCodePipeDoc = "| `a | b` |\n| --- | --- |\n| 1 | 2 |";
+    const headerMatch = findMarkdownTableAtOffset(headerCodePipeDoc, headerCodePipeDoc.indexOf("2"));
+    expect(headerMatch?.table.headers).toEqual(["`a", "b`"]);
+    expect(headerMatch?.table.rows).toEqual([["1", "2"]]);
+    expect(headerMatch?.activeColIndex).toBe(1);
+
+    // Escaped pipe inside inline code stays in the same cell
+    const escapedPipeDoc = "| A | B |\n| --- | --- |\n| `a \\| b` | target |";
+    const escMatch = findMarkdownTableAtOffset(escapedPipeDoc, escapedPipeDoc.indexOf("target"));
+    expect(escMatch?.table.rows[0]).toEqual(["`a \\| b`", "target"]);
+    expect(escMatch?.activeColIndex).toBe(1);
+
+    // P1-18 + P1-20: skip display math inside quotes/nested lists and CommonMark §4.6 HTML blocks
+    const skipDoc = [
+      "> $$",
+      "> | A | B |",
+      "> |---|---|",
+      "> $$",
+      "",
+      "- a",
+      "  - b",
+      "    $$",
+      "    | C | D |",
+      "    |---|---|",
+      "    $$",
+      "",
+      "<div>",
+      "| E | F |",
+      "|---|---|",
+      "</div>",
+      "",
+      "<pre>",
+      "| G | H |",
+      "|---|---|",
+      "</pre>",
+    ].join("\n");
+    expect(formatAllMarkdownTables(skipDoc)).toEqual({ text: skipDoc, formattedCount: 0 });
+  });
 });

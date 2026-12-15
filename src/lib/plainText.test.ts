@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { history, redo, undo, undoDepth } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
@@ -469,5 +470,84 @@ describe("Module 5 — Whole Word search, Replace in Selection, and CodeMirror h
   it("normalizes literal CRLF inside splitTextBySeparator separators (P2-22)", () => {
     expect(splitTextBySeparator("a;\r\nb;\r\nc", ";\r\n")).toBe("a\r\nb\r\nc");
     expect(splitTextBySeparator("a;\nb;\nc", ";\r\n")).toBe("a\nb\nc");
+  });
+
+  it("preserves document EOL when joinLinesWithSeparator separator contains \\n or \\r\\n (P2-16)", () => {
+    expect(joinLinesWithSeparator("a\r\nb\r\nc", ";\\n", true)).toBe("a;\r\nb;\r\nc");
+    expect(joinLinesWithSeparator("a\r\nb\r\nc", "\\n", true)).toBe("a\r\nb\r\nc");
+    expect(joinLinesWithSeparator("a\nb\nc", ";\r\n", false)).toBe("a;\nb;\nc");
+    expect(joinLinesWithSeparator("a\r\nb\r\nc", ";\r\n", true)).toBe("a;\r\nb;\r\nc");
+    expect(joinLinesWithSeparator("a\r\n\r\nb\r\nc", "\\n\\n", true)).toBe("a\r\n\r\nb\r\n\r\nc");
+  });
+
+  it("restores and replays bookmarks accurately across Undo and Redo of whole-doc transforms (P1-10)", () => {
+    const host = document.createElement("div");
+    let latestCount = -1;
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc: "  alpha  \n  beta  \n  gamma  ",
+        extensions: [
+          history(),
+          ...buildBookmarkExtension((count) => {
+            latestCount = count;
+          }),
+        ],
+      }),
+    });
+
+    toggleBookmarkAtPos(view, view.state.doc.line(1).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(3).from);
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+    expect(latestCount).toBe(2);
+    // Manual bookmark toggling does not create fake undo history entries
+    expect(undoDepth(view.state)).toBe(0);
+
+    // 1. "preserve" transform (Trim)
+    dispatchWholeDocWithBookmarks(
+      view,
+      trimLineWhitespace(view.state.doc.toString(), "both").text,
+      "preserve",
+    );
+    expect(view.state.doc.toString()).toBe("alpha\nbeta\ngamma");
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+    expect(latestCount).toBe(2);
+
+    // 2. Immediately follow with "clear" transform (Reverse) — isolated as its own history entry
+    dispatchWholeDocWithBookmarks(view, sortLines(view.state.doc.toString(), "reverse"), "clear");
+    expect(view.state.doc.toString()).toBe("gamma\nbeta\nalpha");
+    expect(getBookmarkedLineNumbers(view)).toEqual([]);
+    expect(latestCount).toBe(0);
+
+    // 3. First Undo reverts Reverse AND restores bookmarks [1, 3]
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("alpha\nbeta\ngamma");
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+    expect(latestCount).toBe(2);
+
+    // 4. Second Undo reverts Trim AND keeps bookmarks [1, 3] (Lines 2..N are NOT wiped!)
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("  alpha  \n  beta  \n  gamma  ");
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+    expect(latestCount).toBe(2);
+
+    // 5. First Redo reapplies Trim AND preserves bookmarks [1, 3]
+    expect(redo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("alpha\nbeta\ngamma");
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3]);
+    expect(latestCount).toBe(2);
+
+    // 6. Second Redo reapplies Reverse AND clears bookmarks cleanly
+    expect(redo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("gamma\nbeta\nalpha");
+    expect(getBookmarkedLineNumbers(view)).toEqual([]);
+    expect(latestCount).toBe(0);
+
+    // 7. Manual clearAllBookmarks without doc edit does not push a history entry
+    const depthBeforeClear = undoDepth(view.state);
+    clearAllBookmarks(view);
+    expect(undoDepth(view.state)).toBe(depthBeforeClear);
+
+    view.destroy();
   });
 });

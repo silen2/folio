@@ -139,6 +139,7 @@
 
 /* Section Label + Micro Tools Row */
 .sidebar-section-bar {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -165,9 +166,9 @@
 .filter-popover {
   position: absolute;
   z-index: 40;
-  top: 118px;
-  right: 10px;
-  width: 214px;
+  top: calc(100% + 4px);
+  right: 8px;
+  width: min(214px, calc(100% - 16px));
   padding: 8px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
@@ -206,6 +207,7 @@
   width: 14px;
   height: 14px;
   margin: 0;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -1635,6 +1637,10 @@
   border-radius: 0;
   border: 0;
   box-shadow: none;
+}
+
+.app-shell.is-zen-mode .find-bar {
+  top: 54px;
 }
 
 .zen-exit-pill {
