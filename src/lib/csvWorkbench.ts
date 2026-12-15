@@ -1131,11 +1131,24 @@ export function computeCsvTableDiff(
     });
 
     const consumedRight = new Set<number>();
+    const rightCursor = new Map<string, number>();
 
     leftTable.rows.forEach((leftRow, leftIdx) => {
       const k = (leftRow[leftKeyCol] ?? "").trim() || `__row_${leftIdx}`;
       const bucket = rightByKey.get(k);
-      const match = bucket?.find((item) => !consumedRight.has(item.index));
+      let match: { row: CsvGridRow; index: number } | undefined;
+      if (bucket) {
+        let cursor = rightCursor.get(k) ?? 0;
+        while (cursor < bucket.length && consumedRight.has(bucket[cursor].index)) {
+          cursor += 1;
+        }
+        if (cursor < bucket.length) {
+          match = bucket[cursor];
+          rightCursor.set(k, cursor + 1);
+        } else {
+          rightCursor.set(k, cursor);
+        }
+      }
 
       if (!match) {
         removedRows += 1;

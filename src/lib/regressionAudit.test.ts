@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { render } from "@testing-library/react";
@@ -113,6 +115,7 @@ import {
   findInlineCodeSpans,
   isLineIndexInsideFence,
   parseReferenceLinkDefAt,
+  slugifyHeading,
   slugifyPlainText,
   stripBlockquotePrefixes,
   stripMarkdownHeadingInline,
@@ -4778,5 +4781,305 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     const evilEmph = "*a ".repeat(10000) + "b_ ".repeat(10000);
     expect(stripMarkdownHeadingInline(evilEmph).length).toBeGreaterThan(50000);
     expect(performance.now() - tEmph).toBeLessThan(200);
+  });
+
+  it("hardens Round-17 Partition-5 Markdown/CommonMark/Pangu/Tables/Popover audit (12 linear-time & remark-parity fixes)", () => {
+    // 1. [P1-9] Multiline <img> lookahead: linear O(n) timing, no false-skip on unclosed `<img bad`, trailing blockquote & list-bq <img>
+    const tImg0 = performance.now();
+    const repeatedMultiImg = '<img\n  src="a.png">\n'.repeat(4000);
+    const extracted4000 = extractMarkdownLinksAndImages(repeatedMultiImg);
+    expect(performance.now() - tImg0).toBeLessThan(400);
+    expect(extracted4000).toHaveLength(4000);
+    expect(extracted4000[0].target).toBe("a.png");
+
+    const unclosedThenRealImg = '<img bad\n<img\n  src="./real.png"\n  alt="ok">';
+    expect(extractMarkdownLinksAndImages(unclosedThenRealImg).map((r) => r.target)).toEqual([
+      "./real.png",
+    ]);
+
+    const unclosedQuoteThenRealImg = '<img bad="unclosed\n<img\n  src="./real2.png"\n  alt="ok">';
+    expect(extractMarkdownLinksAndImages(unclosedQuoteThenRealImg).map((r) => r.target)).toEqual([
+      "./real2.png",
+    ]);
+
+    const bqTwoMultiImg = '> <img\n>   src="./first.png"> <img\n>   src="./second.png">';
+    expect(extractMarkdownLinksAndImages(bqTwoMultiImg).map((r) => [r.target, r.line])).toEqual([
+      ["./first.png", 1],
+      ["./second.png", 2],
+    ]);
+
+    const listBqMultiImg = '- > <img\n  >   src="./lbq.png"\n  >   alt="ok">';
+    expect(extractMarkdownLinksAndImages(listBqMultiImg).map((r) => [r.target, r.line])).toEqual([
+      ["./lbq.png", 1],
+    ]);
+
+    const listBqTwoMultiImg = '- > <img\n  >   src="./f1.png"> <img\n  >   src="./f2.png">';
+    expect(extractMarkdownLinksAndImages(listBqTwoMultiImg).map((r) => r.target)).toEqual([
+      "./f1.png",
+      "./f2.png",
+    ]);
+
+    // 2. [P1-10] List-prefixed blockquote (`- > text` / `1. > text`) followed by `===`/`---` never emits fake Setext headings
+    expect(extractMarkdownHeadingsCore("- > text\n===")).toEqual([]);
+    expect(extractMarkdownHeadingsCore("1. > text\n---")).toEqual([]);
+    expect(extractMarkdownHeadingsCore("- > - nested\n===")).toEqual([]);
+    // Meanwhile non-interrupting `2. > text` after a paragraph stays a paragraph line -> valid Setext H1
+    expect(extractMarkdownHeadingsCore("Para\n2. > text\n===").map((h) => [h.level, h.text])).toEqual([
+      [1, "Para 2. > text"],
+    ]);
+
+    // 3. [P1-11] Fenced code block inside a blockquote-nested list preserves `indentState.bqStates` across all scanners
+    const bqListFenceDoc = [
+      "> - l1",
+      ">   ```js",
+      ">   code",
+      ">   ```",
+      ">     [real](./a.md) [[RealWiki]] 中文123",
+      ">     - [ ] real task",
+    ].join("\n");
+    expect(extractMarkdownLinksAndImages(bqListFenceDoc).map((r) => r.target)).toEqual([
+      "./a.md",
+      "RealWiki",
+    ]);
+    expect(preprocessWikiLinks(bqListFenceDoc)).toContain("[RealWiki](folio-wikilink://RealWiki)");
+    expect(formatPanguSpacing(bqListFenceDoc).text).toContain("中文 123");
+    expect(toggleTaskListCheckbox(bqListFenceDoc, 0)).toContain(">     - [x] real task");
+    expect(toggleTaskListCheckboxAtLine(bqListFenceDoc, 6)).toContain(">     - [x] real task");
+
+    // 6-space indent inside `> - l1` after the fence is STILL indented code (`2 + 4 = 6`)
+    const bqListFenceCodeAfter = [
+      "> - l1",
+      ">   ```js",
+      ">   code",
+      ">   ```",
+      ">       [fake](./f.md) [[FakeWiki]] 中文123",
+    ].join("\n");
+    expect(extractMarkdownLinksAndImages(bqListFenceCodeAfter)).toEqual([]);
+    expect(formatPanguSpacing(bqListFenceCodeAfter).text).toContain("中文123");
+
+    // 4. [P1-12] Non-interrupting `2. ```js` (CommonMark §5.2) does NOT open a bogus fenced code block
+    const nonIntFenceTop = "Para\n2. ```js\n[real](./a.md) [[RealWiki]] 中文123\n# Real Heading";
+    expect(isLineIndexInsideFence(nonIntFenceTop.split("\n"), 2)).toBe(false);
+    expect(extractMarkdownLinksAndImages(nonIntFenceTop).map((r) => r.target)).toEqual([
+      "./a.md",
+      "RealWiki",
+    ]);
+    expect(formatPanguSpacing(nonIntFenceTop).text).toContain("中文 123");
+    expect(extractMarkdownHeadingsCore(nonIntFenceTop).map((h) => h.text)).toEqual(["Real Heading"]);
+
+    const nonIntFenceBq = "> Para\n> 2. ```js\n> [real](./a.md) [[RealWiki]] 中文123";
+    expect(isLineIndexInsideFence(nonIntFenceBq.split("\n"), 2)).toBe(false);
+    expect(extractMarkdownLinksAndImages(nonIntFenceBq).map((r) => r.target)).toEqual([
+      "./a.md",
+      "RealWiki",
+    ]);
+    expect(formatPanguSpacing(nonIntFenceBq).text).toContain("中文 123");
+
+    const nonIntFenceList = "- Para\n  2. ```js\n  [real](./a.md) [[RealWiki]] 中文123";
+    expect(isLineIndexInsideFence(nonIntFenceList.split("\n"), 2)).toBe(false);
+    expect(extractMarkdownLinksAndImages(nonIntFenceList).map((r) => r.target)).toEqual([
+      "./a.md",
+      "RealWiki",
+    ]);
+    expect(formatPanguSpacing(nonIntFenceList).text).toContain("中文 123");
+
+    // Interrupting `1. ```js` and standalone `updateFenceState` (no indentState) STILL open fences
+    expect(isLineIndexInsideFence(["Para", "1. ```js", "   code", "   ```"], 2)).toBe(true);
+    expect(updateFenceState("2. ```js", createFenceState())).toBe(true);
+
+    // 5. [P1-13] Lazy Type-7 HTML tag after blockquote paragraph (`> para\n<span>`) does NOT swallow following blocks
+    const lazyType7Doc = [
+      "> para",
+      "<span>",
+      "# Real Heading",
+      "- [ ] real task",
+      "[real](./a.md) [[RealWiki]] 中文123",
+    ].join("\n");
+    expect(extractMarkdownHeadingsCore(lazyType7Doc).map((h) => [h.level, h.text])).toEqual([
+      [1, "Real Heading"],
+    ]);
+    expect(extractMarkdownLinksAndImages(lazyType7Doc).map((r) => r.target)).toEqual([
+      "./a.md",
+      "RealWiki",
+    ]);
+    expect(preprocessWikiLinks(lazyType7Doc)).toContain("[RealWiki](folio-wikilink://RealWiki)");
+    expect(formatPanguSpacing(lazyType7Doc).text).toContain("中文 123");
+    expect(toggleTaskListCheckbox(lazyType7Doc, 0)).toContain("- [x] real task");
+    expect(toggleTaskListCheckboxAtLine(lazyType7Doc, 4)).toContain("- [x] real task");
+
+    // 6. [P1-14] Empty list item followed by blank line (`-\n\n    ...`) closes the empty list item (CommonMark §5.2 Rule #3)
+    const emptyListBlankDoc = "-\n\n    [fake](./f.md) [[FakeWiki]] 中文123\n    - [ ] fake task";
+    expect(extractMarkdownLinksAndImages(emptyListBlankDoc)).toEqual([]);
+    expect(preprocessWikiLinks(emptyListBlankDoc)).toBe(emptyListBlankDoc);
+    expect(formatPanguSpacing(emptyListBlankDoc).text).toBe(emptyListBlankDoc);
+    expect(toggleTaskListCheckbox(emptyListBlankDoc, 0)).toBe(emptyListBlankDoc);
+    expect(toggleTaskListCheckboxAtLine(emptyListBlankDoc, 4)).toBe(emptyListBlankDoc);
+
+    const emptyListBlankTable = "-\n\n    | a | b |\n    | - | - |";
+    expect(findMarkdownTableAtOffset(emptyListBlankTable, 8)).toBeNull();
+    expect(formatAllMarkdownTables(emptyListBlankTable)).toEqual({
+      text: emptyListBlankTable,
+      formattedCount: 0,
+    });
+
+    const emptyOrderedBlank = "1.\n\n    [fake](./f.md) [[FakeWiki]] 中文123";
+    expect(extractMarkdownLinksAndImages(emptyOrderedBlank)).toEqual([]);
+    expect(formatPanguSpacing(emptyOrderedBlank).text).toBe(emptyOrderedBlank);
+
+    const emptyBqBlank = "> -\n>\n>     [fake](./f.md) [[FakeWiki]] 中文123";
+    expect(extractMarkdownLinksAndImages(emptyBqBlank)).toEqual([]);
+    expect(formatPanguSpacing(emptyBqBlank).text).toBe(emptyBqBlank);
+
+    // Non-empty list item followed by blank line + 4-space continuation stays inside the list item
+    const nonEmptyListBlank = "-\n  item\n\n    [real](./r.md) [[RealWiki]] 中文123";
+    expect(extractMarkdownLinksAndImages(nonEmptyListBlank).map((r) => r.target)).toEqual([
+      "./r.md",
+      "RealWiki",
+    ]);
+    expect(formatPanguSpacing(nonEmptyListBlank).text).toContain("中文 123");
+
+    // 7. [P1-15] formatPanguSpacing & preprocessWikiLinks preserve attributes inside multiline inline HTML tags
+    const multiImgTag = '<img\n  src="./中文v2.png"\n  alt="see [[NotWiki]]">';
+    expect(formatPanguSpacing(multiImgTag).text).toBe(multiImgTag);
+    expect(preprocessWikiLinks(multiImgTag)).toBe(multiImgTag);
+    expect(extractMarkdownLinksAndImages(multiImgTag).map((r) => [r.kind, r.target])).toEqual([
+      ["image", "./中文v2.png"],
+    ]);
+
+    const multiATag = '<a\n  href="./中文v2.md">中文123</a>';
+    expect(formatPanguSpacing(multiATag).text).toBe('<a\n  href="./中文v2.md">中文 123</a>');
+    const multiAWiki = '<a\n  href="./中文v2.md"\n  title="[[NotWiki]]">[[RealWiki]]</a>';
+    expect(preprocessWikiLinks(multiAWiki)).toBe(
+      '<a\n  href="./中文v2.md"\n  title="[[NotWiki]]">[RealWiki](folio-wikilink://RealWiki)</a>',
+    );
+    expect(extractMarkdownLinksAndImages(multiAWiki).map((r) => r.target)).toEqual(["RealWiki"]);
+
+    const tUnclosedTag0 = performance.now();
+    const evilUnclosedTags = `${"<img\n".repeat(6000)}中文123 [[RealWiki]]`;
+    expect(formatPanguSpacing(evilUnclosedTags).text).toContain("中文 123");
+    expect(preprocessWikiLinks(evilUnclosedTags)).toContain("[RealWiki](folio-wikilink://RealWiki)");
+    expect(performance.now() - tUnclosedTag0).toBeLessThan(400);
+
+    // 8. [P2-16] toggleTaskListCheckbox: indented continuations, split empty-line tasks, and tab checkboxes
+    expect(toggleTaskListCheckbox("- [ ]\n    cont", 0)).toBe("- [x]\n    cont");
+    expect(toggleTaskListCheckbox("10. [ ]\n    cont", 0)).toBe("10. [x]\n    cont");
+    expect(toggleTaskListCheckbox("100. [ ]\n     cont", 0)).toBe("100. [x]\n     cont");
+    expect(toggleTaskListCheckbox("-\n  [ ]\n  cont", 0)).toBe("-\n  [x]\n  cont");
+    expect(toggleTaskListCheckbox("> -\n>   [ ]\n>   cont", 0)).toBe("> -\n>   [x]\n>   cont");
+    expect(toggleTaskListCheckbox("-\n  [ ]\n\n  not cont", 0)).toBe("-\n  [ ]\n\n  not cont");
+    expect(toggleTaskListCheckbox("- [\t] task", 0)).toBe("- [x] task");
+    expect(toggleTaskListCheckboxAtLine("- [\t] task", 1)).toBe("- [x] task");
+    expect(toggleTaskListCheckbox("-\n  [\t] task", 0)).toBe("-\n  [x] task");
+
+    // 9. [P2-17] Inline math vs code-span left-to-right precedence & multiline inline math
+    const mathBeforeTick = "$a `b$ [real](./r.md) [[RealWiki]] 中文123 c`";
+    expect(extractMarkdownLinksAndImages(mathBeforeTick).map((r) => r.target)).toEqual([
+      "./r.md",
+      "RealWiki",
+    ]);
+    expect(preprocessWikiLinks(mathBeforeTick)).toBe(
+      "$a `b$ [real](./r.md) [RealWiki](folio-wikilink://RealWiki) 中文123 c`",
+    );
+    expect(formatPanguSpacing(mathBeforeTick).text).toBe(
+      "$a `b$ [real](./r.md) [[RealWiki]] 中文 123 c`",
+    );
+
+    const tickBeforeMath = "`a $b` [real](./r.md) [[RealWiki]] 中文123 $c$";
+    expect(extractMarkdownLinksAndImages(tickBeforeMath).map((r) => r.target)).toEqual([
+      "./r.md",
+      "RealWiki",
+    ]);
+    expect(formatPanguSpacing(tickBeforeMath).text).toBe(
+      "`a $b` [real](./r.md) [[RealWiki]] 中文 123 $c$",
+    );
+
+    const multiInlineMath = "$a +\n[notlink](./a.md) [[NotWiki]] 中文1 +\nb$ [real](./r.md) [[RealWiki]] 中文2";
+    expect(extractMarkdownLinksAndImages(multiInlineMath).map((r) => r.target)).toEqual([
+      "./r.md",
+      "RealWiki",
+    ]);
+    expect(preprocessWikiLinks(multiInlineMath)).toBe(
+      "$a +\n[notlink](./a.md) [[NotWiki]] 中文1 +\nb$ [real](./r.md) [RealWiki](folio-wikilink://RealWiki) 中文2",
+    );
+    expect(formatPanguSpacing(multiInlineMath).text).toBe(
+      "$a +\n[notlink](./a.md) [[NotWiki]] 中文1 +\nb$ [real](./r.md) [[RealWiki]] 中文 2",
+    );
+
+    // Unclosed currency `$100` in separate paragraphs stays literal prose
+    const currencyParas = "Price $100\nSee [real](./a.md) [[RealWiki]] 中文123\n\nTotal $200";
+    expect(extractMarkdownLinksAndImages(currencyParas).map((r) => r.target)).toEqual([
+      "./a.md",
+      "RealWiki",
+    ]);
+    expect(formatPanguSpacing(currencyParas).text).toContain("中文 123");
+
+    // Adversarial multiline math timing (distinct `$` run lengths) stays strictly O(n)
+    const tMath0 = performance.now();
+    const evilDollars = Array.from({ length: 400 }, (_, idx) => "$".repeat((idx % 20) + 1)).join("\n") + "\n\n中文123";
+    expect(formatPanguSpacing(evilDollars).text).toContain("中文 123");
+    expect(performance.now() - tMath0).toBeLessThan(400);
+
+    // 10. [P2-18] Heading HTML named & numeric character references decode cleanly in Outline & TOC
+    expect(stripMarkdownHeadingInline("A &amp; B &lt;C&gt; &#35;1")).toBe("A & B <C> #1");
+    expect(slugifyHeading("A &amp; B &lt;C&gt; &#35;1")).toBe("a-b-c-1");
+    expect(
+      stripMarkdownHeadingInline(
+        "&quot;Q&quot; &apos;A&apos; &copy;&reg;&trade; &mdash;&ndash;&hellip; &#123;&#x23;&#x1F600;",
+      ),
+    ).toBe("\"Q\" 'A' ©®™ —–… {#😀");
+    // Out-of-range / zero / surrogate numeric refs -> U+FFFD per CommonMark §2.5; entities inside code/math stay verbatim
+    expect(stripMarkdownHeadingInline("&#0; &#xD800; &#x110000; `&amp;` $&amp;$ \\&amp;")).toBe(
+      "\uFFFD \uFFFD \uFFFD &amp; $&amp;$ &amp;",
+    );
+    const entityHeadingDoc = "## A &amp; B &lt;C&gt; &#35;1";
+    expect(extractOutlineHeadings(entityHeadingDoc)[0].text).toBe("A & B <C> #1");
+    expect(insertOrUpdateMarkdownToc(entityHeadingDoc).text).toContain(
+      "- [A & B \\<C> #1](#a-b-c-1)",
+    );
+
+    // 11. [P2-19] CommonMark §6.3 nested links & CommonMark §4.7 multiline reference link definition titles
+    expect(
+      extractMarkdownLinksAndImages("[a [b](./inner.md) c](./outer.md)").map((r) => [r.kind, r.target]),
+    ).toEqual([["link", "./inner.md"]]);
+    expect(
+      extractMarkdownLinksAndImages("[![img](./a.png)](./link.md)").map((r) => [r.kind, r.target]),
+    ).toEqual([
+      ["image", "./a.png"],
+      ["link", "./link.md"],
+    ]);
+    expect(
+      extractMarkdownLinksAndImages("[a `[b](./inner.md)` c](./outer.md)").map((r) => r.target),
+    ).toEqual(["./outer.md"]);
+    expect(
+      extractMarkdownLinksAndImages("[a [b][r] c](./outer.md)\n\n[r]: ./inner.md").map((r) => r.target),
+    ).toEqual(["./inner.md"]);
+
+    const multiRefDefTitle = [
+      "[a]: ./a.md",
+      '  "title',
+      '  [fake](./f.md) [[FakeWiki]] 中文123"',
+      "",
+      "[a]",
+    ].join("\n");
+    expect(extractMarkdownLinksAndImages(multiRefDefTitle).map((r) => r.target)).toEqual(["./a.md"]);
+    expect(preprocessWikiLinks(multiRefDefTitle)).toContain('  [fake](./f.md) [[FakeWiki]] 中文123"');
+    expect(formatPanguSpacing(multiRefDefTitle).text).toContain(
+      '  [fake](./f.md) [[FakeWiki]] 中文123"',
+    );
+
+    // Blank line inside multiline ref-def title rejects title & preserves titleless ref-def
+    const blankInRefTitle = '[a]: ./a.md\n  "title\n\n  [real](./r.md)"\n\n[a]';
+    expect(extractMarkdownLinksAndImages(blankInRefTitle).map((r) => r.target)).toEqual([
+      "./r.md",
+      "./a.md",
+    ]);
+
+    // 12. [P2-10 part] MarkdownEditor Bubble Menu subscribes to folio:dismiss-popovers & guards IME Escape
+    const mdEditorSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/editors/MarkdownEditor.tsx"),
+      "utf8",
+    );
+    expect(mdEditorSrc).toContain('window.addEventListener("folio:dismiss-popovers"');
+    expect(mdEditorSrc).toContain("if (event.isComposing || event.keyCode === 229) return;");
   });
 });

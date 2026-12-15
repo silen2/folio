@@ -244,4 +244,81 @@ describe("JSON Schema validation, AST indexing, autocomplete & hover", () => {
     expect(labels).not.toContain('a"b');
     expect(labels).not.toContain("line\nbreak");
   });
+
+  it("indexes, validates, and resolves hover linearly on 2,000 pretty-printed objects (< 400ms)", () => {
+    const items = Array.from({ length: 2000 }, (_, i) => ({
+      id: `ITEM_${i}`,
+      name: `Entry ${i}`,
+      count: i,
+      active: i % 2 === 0,
+    }));
+    const raw = JSON.stringify(items, null, 2);
+    const schema: JsonSchemaObject = {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "name", "count", "active"],
+        properties: {
+          id: { type: "string", description: "Unique item identifier" },
+          name: { type: "string" },
+          count: { type: "integer", minimum: 0 },
+          active: { type: "boolean" },
+        },
+      },
+    };
+
+    const start = performance.now();
+    const spans = indexJsonSourceLocations(raw);
+    const issues = validateJsonAgainstSchema(raw, items, schema);
+    const hoverOffset = raw.lastIndexOf('"ITEM_1999"') + 2;
+    const hover = getJsonSchemaHover(raw, hoverOffset, schema);
+    const elapsed = performance.now() - start;
+
+    expect(spans.size).toBe(10001);
+    expect(issues).toEqual([]);
+    expect(hover?.path).toBe("$[1999].id");
+    expect(hover?.description).toBe("Unique item identifier");
+    expect(spans.get("/1999/id")?.line).toBeGreaterThan(10000);
+    expect(elapsed).toBeLessThan(400);
+  });
+
+  it("validates uniqueItems accurately for objects/primitives and scales linearly to 4,000 items (< 300ms)", () => {
+    const uniqueSchema: JsonSchemaObject = { type: "array", uniqueItems: true };
+
+    // Key order in objects does not distinguish duplicates
+    const dupObjData = [{ a: 1, b: 2 }, { b: 2, a: 1 }];
+    const dupObjIssues = validateJsonAgainstSchema(JSON.stringify(dupObjData), dupObjData, uniqueSchema);
+    expect(dupObjIssues).toHaveLength(1);
+    expect(dupObjIssues[0].keyword).toBe("uniqueItems");
+    expect(dupObjIssues[0].pointer).toBe("/1");
+
+    // Distinct JSON types & values must NOT collide: 1 vs "1", null vs "null", true vs 1, nested arrays
+    const distinctMixed = [1, "1", null, "null", true, false, [1, 2], [2, 1], { a: 1 }, { a: "1" }];
+    expect(
+      validateJsonAgainstSchema(JSON.stringify(distinctMixed), distinctMixed, uniqueSchema),
+    ).toEqual([]);
+
+    // Numeric equivalence: 1 === 1.0, -0 === 0, and nested array duplicates
+    const dupNumeric = [1, 1.0];
+    expect(
+      validateJsonAgainstSchema(JSON.stringify(dupNumeric), dupNumeric, uniqueSchema),
+    ).toHaveLength(1);
+    const dupZero = [0, -0];
+    expect(
+      validateJsonAgainstSchema(JSON.stringify(dupZero), dupZero, uniqueSchema),
+    ).toHaveLength(1);
+    const dupNested = [[1, { x: true, y: null }], [1, { y: null, x: true }]];
+    expect(
+      validateJsonAgainstSchema(JSON.stringify(dupNested), dupNested, uniqueSchema),
+    ).toHaveLength(1);
+
+    // 4,000 unique items performance check (< 300ms)
+    const manyUnique = Array.from({ length: 4000 }, (_, i) => ({ id: i, tag: `k_${i}` }));
+    const manyRaw = JSON.stringify(manyUnique);
+    const start = performance.now();
+    const manyIssues = validateJsonAgainstSchema(manyRaw, manyUnique, uniqueSchema);
+    const elapsed = performance.now() - start;
+    expect(manyIssues).toEqual([]);
+    expect(elapsed).toBeLessThan(300);
+  });
 });

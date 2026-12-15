@@ -588,4 +588,107 @@ describe("JSON Module 3: Godot localization CSV, BBCode & dialogue graph", () =>
     const brokenGraph = buildDialogueNodeGraph(brokenEntryNode);
     expect(brokenGraph.deadLinks.some((d) => d.targetId === "missing_start")).toBe(true);
   });
+
+  it("keeps jump-only nodes with commands/conditions and prose nodes with stages as leaf dialogue nodes", () => {
+    // Jump-only command node: `next` + `commands: [{ id, code }]` must not be demoted to a structural container
+    const jumpWithCommands = {
+      nodes: [
+        { id: "n1", speaker: "Hero", text: "Take this.", next: "n2" },
+        { id: "n2", next: "n3", commands: [{ id: "cmd_1", code: "GIVE_SWORD" }] },
+        { id: "n3", speaker: "NPC", text: "Thank you!", next: "end" },
+      ],
+    };
+    const cmdGraph = buildDialogueNodeGraph(jumpWithCommands);
+    expect([...cmdGraph.nodesById.keys()]).toEqual(["n1", "n2", "n3"]);
+    expect(cmdGraph.nodesById.has("cmd_1")).toBe(false);
+    expect(cmdGraph.startNodeId).toBe("n1");
+    expect(cmdGraph.orphanNodeIds.size).toBe(0);
+    expect(cmdGraph.deadLinks).toEqual([]);
+
+    // Jump-only condition node: `next` + dict-shaped `conditions: { c1: { code }, c2: { code } }`
+    const jumpWithConditions = {
+      nodes: [
+        { id: "n1", speaker: "Hero", text: "Check the gate.", next: "n2" },
+        {
+          id: "n2",
+          next: "n3",
+          conditions: {
+            c1: { code: "HAS_KEY" },
+            c2: { code: "LEVEL_5" },
+          },
+        },
+        { id: "n3", speaker: "Gate", text: "The door opens.", next: "end" },
+      ],
+    };
+    const condGraph = buildDialogueNodeGraph(jumpWithConditions);
+    expect([...condGraph.nodesById.keys()]).toEqual(["n1", "n2", "n3"]);
+    expect(condGraph.nodesById.has("c1")).toBe(false);
+    expect(condGraph.nodesById.has("c2")).toBe(false);
+    expect(condGraph.startNodeId).toBe("n1");
+    expect(condGraph.orphanNodeIds.size).toBe(0);
+    expect(condGraph.deadLinks).toEqual([]);
+
+    // Prose-bearing leaf node carrying attachment arrays (`stages` / `parts` / `segments`)
+    const proseWithStages = {
+      nodes: [
+        {
+          id: "n1",
+          speaker: "Mage",
+          text: "Charging spell!",
+          next: "n2",
+          stages: [{ id: "st1", code: "CHARGE_VFX" }],
+          parts: [{ id: "pt1", code: "GLOW_HAND" }],
+        },
+        { id: "n2", speaker: "Mage", text: "Release!", next: "end" },
+      ],
+    };
+    const stageGraph = buildDialogueNodeGraph(proseWithStages);
+    expect([...stageGraph.nodesById.keys()]).toEqual(["n1", "n2"]);
+    expect(stageGraph.nodesById.has("st1")).toBe(false);
+    expect(stageGraph.nodesById.has("pt1")).toBe(false);
+    expect(stageGraph.startNodeId).toBe("n1");
+    expect(stageGraph.orphanNodeIds.size).toBe(0);
+    expect(stageGraph.deadLinks).toEqual([]);
+  });
+
+  it("ignores non-dialogue character/item catalogs and dict-mode metadata siblings", () => {
+    // Repro A: sibling `characters[]` catalog alongside `dialogue[]`
+    const withCharacters = {
+      characters: [
+        { id: "hero", name: "Arthur", portrait: "res://hero.png" },
+        { id: "npc", name: "Merlin", portrait: "res://merlin.png" },
+      ],
+      dialogue: [
+        { id: "n1", speaker: "hero", text: "Hello", next: "n2" },
+        { id: "n2", speaker: "npc", text: "Greetings", next: "end" },
+      ],
+    };
+    const charGraph = buildDialogueNodeGraph(withCharacters);
+    expect([...charGraph.nodesById.keys()]).toEqual(["n1", "n2"]);
+    expect(charGraph.startNodeId).toBe("n1");
+    expect(charGraph.orphanNodeIds.size).toBe(0);
+    expect(charGraph.deadLinks).toEqual([]);
+
+    // Ordinary non-dialogue item catalog carrying `id`, `name`, `target`, `link`
+    const itemCatalog = [
+      { id: "item_1", name: "Sword", target: "enemy", link: "https://example.com/sword" },
+      { id: "item_2", name: "Potion", target: "self", link: "https://example.com/potion" },
+    ];
+    const catalogGraph = buildDialogueNodeGraph(itemCatalog);
+    expect(catalogGraph.nodesById.size).toBe(0);
+    expect(catalogGraph.deadLinks).toEqual([]);
+
+    // Repro B: dict-mode dialogue nodes alongside sibling `meta` object with `link`
+    const dictWithMeta = {
+      meta: { author: "Alice", version: 1, link: "https://example.com/script" },
+      n1: { speaker: "Hero", text: "Hello", next: "n2" },
+      n2: { speaker: "NPC", text: "Goodbye", next: "end" },
+    };
+    const metaDictGraph = buildDialogueNodeGraph(dictWithMeta);
+    expect([...metaDictGraph.nodesById.keys()]).toEqual(["n1", "n2"]);
+    expect(metaDictGraph.nodesById.has("meta")).toBe(false);
+    expect(metaDictGraph.startNodeId).toBe("n1");
+    expect(metaDictGraph.orphanNodeIds.size).toBe(0);
+    expect(metaDictGraph.deadLinks).toEqual([]);
+  });
 });

@@ -2,6 +2,31 @@
 
 このページでは、**Folio** の各バージョンにおけるすべての新機能、体験・ビジュアル改善、およびバグ修正を記録しています。新しいリリースが公開されると、GitHub Releases ページにも同じ変更内容が自動反映されます。
 
+## v0.13.11 (2026-12-15)
+
+### 🎨 体験改善と最適化
+- **ダークテーマ印刷／PDF 視認性・全エディタ浮層連動・削除二重実行防止の強化**：
+  - `@media print` 内で `[data-theme="dark"]` / `[data-theme="paper"]` の全 CSS カスタムプロパティ・コードブロック・Callout をライト紙面値へリセットし `color-scheme: light` を強制することで、ダークテーマ印刷時に見出し・太字・数式・表ヘッダが白紙上で薄灰色になり読めなくなる問題を解消しました。
+  - 4 つのエディタ内蔵浮層（`PlainTextEditor` `.text-dropdown`・`CsvEditor` `.csv-context-menu`・`JsonEditor` `.json-tools-popover`・`MarkdownEditor` `.md-bubble-menu`）を `folio:dismiss-popovers` とキャプチャフェーズ IME `Escape` ガードへ統合し、`LocalHistoryModal` の重複バブル `Escape` リスナを削除しました。
+  - ワークスペース削除確認ダイアログに `busy` と同期再入ロックを導入してダブルクリックによる二重 IPC エラーを防止し、2 MB 超の無効 JSON でステータスバーが誤って「JSON 形式有効」と表示しないよう修正しました。
+
+### 🐛 バグ修正
+- **パフォーマンス改善（複数箇所の 2–8 秒級 $O(N^2)$ フリーズ解消）**：
+  - `jsonSchema.ts` の `indexJsonSourceLocations` を $O(N)$ `buildLineStarts`＋二分探索へ刷新し（172–348 KB の検証／ホバーを **2–8 秒 → 100 ms 未満**へ高速化）、`uniqueItems` も正規ハッシュバケット化で $O(N)$ 化しました。
+  - `jsonTools.ts` の `repairDirtyJson` で `pass2.trimEnd().slice(-1)` の繰り返しを $O(1)$ `lastNonWs` 追跡＋配列結合へ置換し（249–499 KB 構文診断を **2–7.8 秒 → 100 ms 未満**）、`csvWorkbench.ts` の `computeCsvTableDiff` もキー別カーソル `Map` により 2 万行重複キー比較を **2.13 秒 → 50 ms 未満**へ高速化しました。
+  - `markdownKnowledge.ts` の複数行 `<img>` 先読みにあった隠蔽 $O(n^2)$ 退化・`<img bad` 後の誤スキップ・引用内複数行 `<img>` 取りこぼしを未引用 `>` 即時停止により解消しました。
+- **Rust セキュリティ・パス正規化・検索抜粋・クイックオープン**：
+  - `create_workspace_entry_in_workspace`・`ensure_workspace_image_dir`・`resolve_writable_workspace_file` に `reject_symlink_or_parent_traversal` と末尾ディレクトリ記法（`/`・`\`・`/.`・`\.`）拒否を統一導入し、`decode_base64` の不正パディング検証を厳格化しました。
+  - `paths.ts` 全 9 関数で `isUncPosixPrefix` による POSIX `///...` と UNC `//...` の区別および `\\?\UNC\\...` 正規化を統一。`buildCenteredSnippet` の絵文字サロゲート対保護、`quickOpen.ts` の `'İ'` 後方ピンインハイライト位置補正、仮想ワークスペースの末尾記号拒否を修正しました。
+- **ワークスペース外 Markdown 診断・Godot・YAML・GDScript**：
+  - `MarkdownHealthModal` がアクティブワークスペース外の単独 `.md` を別ワークスペースのツリーと突き合わせて誤ったリンク切れや参照中画像の孤立削除を提示する問題を修正（対象フォルダを直接走査し、走査不能時は孤立削除を無効化）。
+  - `v0.13.10` Godot 回帰（`next`＋`commands` ノードや `stages` 配列付き会話ノードの誤コンテナ判定）を修正し、`characters[]`・`meta` 等の非会話オブジェクトによる `startNodeId` 乗っ取りを遮断。`yamlToJson` の `--- # comment`・`%YAML 1.2`・`...` 文書終端処理、および `generateGdscriptFromJson` の無効な `var _:` 識別子生成を修正しました。
+- **プレーンテキスト行単位ブックマーク再配置・Markdown CommonMark**：
+  - `PlainTextEditor` に行単位 LCS ブックマーク再配置（`remapBookmarkedLines`）を導入し、行数変化を伴う外部置換／削除時のブックマーク消失・ゴースト化・ズレを解消（`Ctrl+Z`/`Ctrl+Y` 完全対応）。
+  - `v0.13.10` Markdown 回帰（`- > text\n===` 誤 Setext 見出し、引用ネストリスト内フェンス終了時の `bqStates` 消失）を修正。非中断 `Para\n2. ```js`・`> para\n<span>`・空リスト＋空行後の 4 空白コード、複数行インライン HTML タグの盤古／WikiLink 保護、タスク継続行／空行分割／タブチェックボックス、インライン数式とコードスパンの左から右優先順＋複数行数式、見出し HTML 文字実体デコード、§6.3 ネストリンクと §4.7 複数行参照定義タイトルを修正しました。
+
+---
+
 ## v0.13.10 (2026-12-15)
 
 ### 🎨 体験改善と最適化

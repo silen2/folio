@@ -3143,12 +3143,14 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     });
     expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 4]);
 
-    // 2. External multi-line Replace All that changes line count shifts trailing bookmarks & restores on Undo
+    // 2. External multi-line Replace All that changes line count remaps lines via line-level alignment & restores on Undo
     setExternalDoc("x\ny 1\nkeep 2\nx\ny 3\nbar 4");
     await waitFor(() => {
       expect(view.state.doc.toString()).toBe("x\ny 1\nkeep 2\nx\ny 3\nbar 4");
     });
-    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 6]);
+    // Line 1 ("bar 1"->"x\ny 1") anchors on 1 ("x"), untouched "keep 2" moves 2->3 (never onto inserted "y 1"),
+    // Line 3 ("bar 3"->"x\ny 3") anchors on 4 ("x"), and untouched "bar 4" shifts 4->6.
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 3, 4, 6]);
     expect(undo(view)).toBe(true);
     await waitFor(() => {
       expect(view.state.doc.toString()).toBe("bar 1\nkeep 2\nbar 3\nbar 4");
@@ -3232,4 +3234,306 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
 
     ptView.unmount();
   });
+
+  it("remaps PlainTextEditor bookmarks accurately across shared-prefix deletion/insertion, multi-line delete Replace All, and newline-inserting Replace All with Undo/Redo (P2-14)", async () => {
+    // Case A: Shared-prefix line deletion (untouched lines survive, deleted line never ghosts) + indented lines + shared-prefix insertion
+    const cmRefA = createRef<ReactCodeMirrorRef>();
+    let setDocA!: (next: string) => void;
+    function CaseAHarness({ initial }: { initial: string }) {
+      const [doc, setDoc] = useState(initial);
+      setDocA = setDoc;
+      return (
+        <PlainTextEditor
+          value={doc}
+          filePath="D:\\ws\\p2-14-a.log"
+          editorRef={cmRefA}
+          onChange={setDoc}
+          t={t}
+        />
+      );
+    }
+
+    const viewA1 = render(
+      <CaseAHarness initial={"INFO start\nINFO step 1\nINFO step 2\nINFO end"} />,
+    );
+    await waitFor(() => {
+      expect(cmRefA.current?.view).toBeTruthy();
+    });
+    let view = cmRefA.current!.view!;
+    toggleBookmarkAtPos(view, view.state.doc.line(3).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(4).from);
+    expect(getBookmarkedLineNumbers(view)).toEqual([3, 4]);
+
+    // Delete "INFO step 1\n" -> untouched "INFO step 2" & "INFO end" shift cleanly to [2, 3]
+    setDocA("INFO start\nINFO step 2\nINFO end");
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("INFO start\nINFO step 2\nINFO end");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([2, 3]);
+    expect(view.state.doc.line(2).text).toBe("INFO step 2");
+    expect(view.state.doc.line(3).text).toBe("INFO end");
+
+    // Undo restores [3, 4], Redo restores [2, 3]
+    expect(undo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("INFO start\nINFO step 1\nINFO step 2\nINFO end");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([3, 4]);
+    expect(redo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("INFO start\nINFO step 2\nINFO end");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([2, 3]);
+    viewA1.unmount();
+
+    // Case A ghost check: bookmark strictly on deleted shared-prefix line 2 must NOT ghost onto "INFO step 2"
+    const viewA2 = render(
+      <CaseAHarness initial={"INFO start\nINFO step 1\nINFO step 2\nINFO end"} />,
+    );
+    await waitFor(() => {
+      expect(cmRefA.current?.view).toBeTruthy();
+    });
+    view = cmRefA.current!.view!;
+    toggleBookmarkAtPos(view, view.state.doc.line(2).from);
+    expect(getBookmarkedLineNumbers(view)).toEqual([2]);
+    setDocA("INFO start\nINFO step 2\nINFO end");
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("INFO start\nINFO step 2\nINFO end");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([]);
+    expect(undo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("INFO start\nINFO step 1\nINFO step 2\nINFO end");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([2]);
+    viewA2.unmount();
+
+    // Case A indented lines + shared-prefix insertion
+    const viewA3 = render(<CaseAHarness initial={"  alpha\n  beta\n  gamma\n  delta"} />);
+    await waitFor(() => {
+      expect(cmRefA.current?.view).toBeTruthy();
+    });
+    view = cmRefA.current!.view!;
+    toggleBookmarkAtPos(view, view.state.doc.line(2).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(3).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(4).from);
+    setDocA("  alpha\n  gamma\n  delta");
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("  alpha\n  gamma\n  delta");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([2, 3]);
+    expect(view.state.doc.line(2).text).toBe("  gamma");
+    expect(view.state.doc.line(3).text).toBe("  delta");
+    // Re-inserting "  beta\n" before "  gamma" shifts bookmarks from [2, 3] to [3, 4] (never sticking on inserted "  beta")
+    setDocA("  alpha\n  beta\n  gamma\n  delta");
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("  alpha\n  beta\n  gamma\n  delta");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([3, 4]);
+    viewA3.unmount();
+
+    // Case B: Multi-match line-deleting Replace All (^DEBUG.*\n -> "") preserves all untouched bookmarks [2, 4, 5] -> [1, 2, 3]
+    const cmRefB = createRef<ReactCodeMirrorRef>();
+    let setDocB!: (next: string) => void;
+    function CaseBHarness() {
+      const [doc, setDoc] = useState(
+        "DEBUG init\nERROR db failed\nDEBUG retry 1\nERROR timeout\nINFO done",
+      );
+      setDocB = setDoc;
+      return (
+        <PlainTextEditor
+          value={doc}
+          filePath="D:\\ws\\p2-14-b.log"
+          editorRef={cmRefB}
+          onChange={setDoc}
+          t={t}
+        />
+      );
+    }
+
+    const viewB = render(<CaseBHarness />);
+    await waitFor(() => {
+      expect(cmRefB.current?.view).toBeTruthy();
+    });
+    const bView = cmRefB.current!.view!;
+    toggleBookmarkAtPos(bView, bView.state.doc.line(2).from);
+    toggleBookmarkAtPos(bView, bView.state.doc.line(4).from);
+    toggleBookmarkAtPos(bView, bView.state.doc.line(5).from);
+    expect(getBookmarkedLineNumbers(bView)).toEqual([2, 4, 5]);
+
+    setDocB("ERROR db failed\nERROR timeout\nINFO done");
+    await waitFor(() => {
+      expect(bView.state.doc.toString()).toBe("ERROR db failed\nERROR timeout\nINFO done");
+    });
+    expect(getBookmarkedLineNumbers(bView)).toEqual([1, 2, 3]);
+    expect(bView.state.doc.line(1).text).toBe("ERROR db failed");
+    expect(bView.state.doc.line(2).text).toBe("ERROR timeout");
+    expect(bView.state.doc.line(3).text).toBe("INFO done");
+
+    expect(undo(bView)).toBe(true);
+    await waitFor(() => {
+      expect(bView.state.doc.toString()).toBe(
+        "DEBUG init\nERROR db failed\nDEBUG retry 1\nERROR timeout\nINFO done",
+      );
+    });
+    expect(getBookmarkedLineNumbers(bView)).toEqual([2, 4, 5]);
+    expect(redo(bView)).toBe(true);
+    await waitFor(() => {
+      expect(bView.state.doc.toString()).toBe("ERROR db failed\nERROR timeout\nINFO done");
+    });
+    expect(getBookmarkedLineNumbers(bView)).toEqual([1, 2, 3]);
+    viewB.unmount();
+
+    // Case C: Multi-match newline-inserting Replace All (bar -> x\ny) moves untouched bookmark [2] ("keep 2") to [3] (never [2] "y 1")
+    const cmRefC = createRef<ReactCodeMirrorRef>();
+    let setDocC!: (next: string) => void;
+    function CaseCHarness() {
+      const [doc, setDoc] = useState("bar 1\nkeep 2\nbar 3\nbar 4");
+      setDocC = setDoc;
+      return (
+        <PlainTextEditor
+          value={doc}
+          filePath="D:\\ws\\p2-14-c.txt"
+          editorRef={cmRefC}
+          onChange={setDoc}
+          t={t}
+        />
+      );
+    }
+
+    const viewC = render(<CaseCHarness />);
+    await waitFor(() => {
+      expect(cmRefC.current?.view).toBeTruthy();
+    });
+    const cView = cmRefC.current!.view!;
+    toggleBookmarkAtPos(cView, cView.state.doc.line(2).from);
+    expect(getBookmarkedLineNumbers(cView)).toEqual([2]);
+
+    setDocC("x\ny 1\nkeep 2\nx\ny 3\nbar 4");
+    await waitFor(() => {
+      expect(cView.state.doc.toString()).toBe("x\ny 1\nkeep 2\nx\ny 3\nbar 4");
+    });
+    expect(getBookmarkedLineNumbers(cView)).toEqual([3]);
+    expect(cView.state.doc.line(3).text).toBe("keep 2");
+
+    expect(undo(cView)).toBe(true);
+    await waitFor(() => {
+      expect(cView.state.doc.toString()).toBe("bar 1\nkeep 2\nbar 3\nbar 4");
+    });
+    expect(getBookmarkedLineNumbers(cView)).toEqual([2]);
+    expect(cView.state.doc.line(2).text).toBe("keep 2");
+
+    expect(redo(cView)).toBe(true);
+    await waitFor(() => {
+      expect(cView.state.doc.toString()).toBe("x\ny 1\nkeep 2\nx\ny 3\nbar 4");
+    });
+    expect(getBookmarkedLineNumbers(cView)).toEqual([3]);
+    expect(cView.state.doc.line(3).text).toBe("keep 2");
+    viewC.unmount();
+  });
+
+  it("dismisses PlainTextEditor .text-dropdown and CsvEditor .csv-context-menu on folio:dismiss-popovers/resize while ignoring IME Escape (P2-10)", async () => {
+    const dispatchComposingEscape = () => {
+      const ev = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(ev, "isComposing", { value: true });
+      window.dispatchEvent(ev);
+    };
+
+    // 1. PlainTextEditor .text-dropdown
+    const ptView = render(
+      <PlainTextEditor
+        value="alpha\nbeta"
+        filePath="D:\\ws\\popovers.txt"
+        onChange={vi.fn()}
+        t={t}
+      />,
+    );
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    expect(ptView.container.querySelector(".text-dropdown")).not.toBeNull();
+
+    // IME Escape (isComposing: true and keyCode: 229) must NOT dismiss .text-dropdown
+    dispatchComposingEscape();
+    expect(ptView.container.querySelector(".text-dropdown")).not.toBeNull();
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(ptView.container.querySelector(".text-dropdown")).not.toBeNull();
+
+    // folio:dismiss-popovers closes .text-dropdown
+    window.dispatchEvent(new CustomEvent("folio:dismiss-popovers"));
+    await waitFor(() => {
+      expect(ptView.container.querySelector(".text-dropdown")).toBeNull();
+    });
+
+    // Window resize also closes .text-dropdown
+    fireEvent.click(ptView.getByRole("button", { name: "行书签" }));
+    expect(ptView.container.querySelector(".text-dropdown")).not.toBeNull();
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => {
+      expect(ptView.container.querySelector(".text-dropdown")).toBeNull();
+    });
+
+    // Normal Escape closes .text-dropdown
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    expect(ptView.container.querySelector(".text-dropdown")).not.toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(ptView.container.querySelector(".text-dropdown")).toBeNull();
+    });
+    ptView.unmount();
+
+    // 2. CsvEditor .csv-context-menu
+    const csvGridRef = createRef<AgGridReact<CsvGridRow>>();
+    const csvTable = parseCsvTable("id,name\n1,Alice\n2,Bob", true, "zh-CN");
+    const csvView = render(
+      <CsvEditor
+        table={csvTable}
+        fileName="popovers.csv"
+        resolvedTheme="light"
+        fontFamily="JetBrains Mono"
+        fontSize={13}
+        hasHeader={true}
+        gridRef={csvGridRef}
+        onRowsChange={vi.fn()}
+        onChangeTable={vi.fn()}
+        onToggleHeader={vi.fn()}
+        onFormatCsv={vi.fn()}
+        onAddRow={vi.fn()}
+        onDeleteRows={vi.fn()}
+        t={t}
+      />,
+    );
+
+    const cell = await waitFor(() => {
+      const el = csvView.container.querySelector<HTMLElement>('.ag-cell[col-id="column_0"]');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.contextMenu(cell);
+    expect(csvView.container.querySelector(".csv-context-menu")).not.toBeNull();
+
+    // IME Escape (isComposing: true and keyCode: 229) must NOT dismiss .csv-context-menu
+    dispatchComposingEscape();
+    expect(csvView.container.querySelector(".csv-context-menu")).not.toBeNull();
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(csvView.container.querySelector(".csv-context-menu")).not.toBeNull();
+
+    // folio:dismiss-popovers closes .csv-context-menu
+    window.dispatchEvent(new CustomEvent("folio:dismiss-popovers"));
+    await waitFor(() => {
+      expect(csvView.container.querySelector(".csv-context-menu")).toBeNull();
+    });
+
+    // Normal Escape closes .csv-context-menu
+    fireEvent.contextMenu(cell);
+    expect(csvView.container.querySelector(".csv-context-menu")).not.toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(csvView.container.querySelector(".csv-context-menu")).toBeNull();
+    });
+    csvView.unmount();
+  }, 15_000);
 });

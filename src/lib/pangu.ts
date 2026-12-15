@@ -9,18 +9,18 @@ import {
   createHtmlBlockState,
   createHtmlCommentBlockState,
   createIndentedCodeState,
-  createInlineHtmlCommentState,
   createInlineMathScanner,
+  createMultilineInlineState,
   findFrontmatterEndLine,
-  findInlineCodeSpans,
+  findInlineCodeAndMathSpans,
   findInlineMathSpanEnd,
   isEscapedAt,
   markReferenceLinkDefConsumed,
   normalizeMarkdownRefLabel,
   parseCommonMarkHtmlTagAt,
-  partitionLineForInlineHtmlComment,
-  resetIndentedCodeStateAfterBlock,
-  resetInlineHtmlCommentState,
+  partitionLineForMultilineInline,
+  resetMultilineInlineState,
+  syncIndentedCodeStateAfterFence,
   updateFenceState,
 } from "./markdownCore";
 
@@ -61,7 +61,7 @@ function protectExactCodeSpans(line: string): {
   masked: string;
   restore: (text: string) => string;
 } {
-  const spans = findInlineCodeSpans(line);
+  const spans = findInlineCodeAndMathSpans(line).filter((s) => s.kind === "code");
   if (spans.length === 0) {
     return { masked: line, restore: (text) => text };
   }
@@ -562,14 +562,14 @@ export function formatPanguSpacing(
   const htmlComment = createHtmlCommentBlockState();
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
-  const inlineComment = createInlineHtmlCommentState();
+  const multilineInline = createMultilineInlineState();
 
   for (; index < lines.length; index += 1) {
     const line = lines[index];
 
     if (htmlBlock.type !== 0) {
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
-        resetInlineHtmlCommentState(inlineComment);
+        resetMultilineInlineState(multilineInline);
         outLines.push(line);
         continue;
       }
@@ -591,24 +591,17 @@ export function formatPanguSpacing(
 
     // 2. Track fenced code blocks (``` or ~~~) including blockquote & list-indented fences
     if (!displayMath.inMath && !htmlComment.inComment) {
-      const wasListFence = (fence.minIndent ?? 0) > 0;
-      const prevFenceMinIndent = fence.minIndent;
-      const prevFenceListIndents = fence.listIndents;
       if (
         updateFenceState(line, fence, {
           allowListIndent: indentState.inList,
           listContentIndent: indentState.listContentIndent,
           maxListContentIndent: indentState.maxListContentIndent,
           listIndents: indentState.listIndents,
+          indentState,
         })
       ) {
-        resetIndentedCodeStateAfterBlock(
-          indentState,
-          fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-          fence.inFence ? fence.minIndent : prevFenceMinIndent,
-          fence.inFence ? fence.listIndents : prevFenceListIndents,
-        );
-        resetInlineHtmlCommentState(inlineComment);
+        syncIndentedCodeStateAfterFence(indentState, fence);
+        resetMultilineInlineState(multilineInline);
         outLines.push(line);
         continue;
       }
@@ -621,25 +614,25 @@ export function formatPanguSpacing(
 
     // 3. Track HTML comment blocks, CommonMark §4.6 HTML blocks, display math blocks, and indented code blocks
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
-      resetInlineHtmlCommentState(inlineComment);
+      resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
     }
 
     if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
-      resetInlineHtmlCommentState(inlineComment);
+      resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
     }
 
     if (advanceDisplayMathState(line, displayMath, indentState)) {
-      resetInlineHtmlCommentState(inlineComment);
+      resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
     }
 
     if (advanceIndentedCodeState(line, indentState)) {
-      resetInlineHtmlCommentState(inlineComment);
+      resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
     }
@@ -647,13 +640,17 @@ export function formatPanguSpacing(
     // 4. Preserve Markdown reference link definitions (single-line, multiline, quoted, nested-list)
     if (defLineIndices.has(index)) {
       markReferenceLinkDefConsumed(indentState);
-      resetInlineHtmlCommentState(inlineComment);
+      resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
     }
 
-    // 5. Preserve CommonMark §6.6 mid-line multiline inline HTML comments (`Text <!--\n...\n-->`)
-    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment, lines, index);
+    // 5. Preserve CommonMark §6.6 multiline inline HTML comments/tags & remark-math multiline inline math
+    const inlinePart = partitionLineForMultilineInline(line, multilineInline, lines, index, {
+      comments: true,
+      tags: true,
+      math: true,
+    });
     if (inlinePart.skipEntireLine) {
       outLines.push(line);
       continue;

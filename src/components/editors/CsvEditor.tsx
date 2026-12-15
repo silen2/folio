@@ -728,11 +728,12 @@ export function CsvEditor({
     setHiddenColKeys((prev) => enforceAtLeastOneVisibleColumn(prev, table.keys));
   }, [table.keys]);
 
-  // Dismiss context menu on outside click / scroll / Escape
+  // Dismiss context menu on outside click / resize / Escape / global popover dismiss
   useEffect(() => {
     if (!gridContextMenu) return;
     const dismiss = () => setGridContextMenu(null);
     const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();
@@ -743,10 +744,12 @@ export function CsvEditor({
     window.addEventListener("mousedown", dismiss);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", dismiss);
+    window.addEventListener("folio:dismiss-popovers", dismiss);
     return () => {
       window.removeEventListener("mousedown", dismiss);
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", dismiss);
+      window.removeEventListener("folio:dismiss-popovers", dismiss);
     };
   }, [gridContextMenu]);
 

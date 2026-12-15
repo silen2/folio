@@ -135,5 +135,13 @@ describe("Markdown CJK-aware table formatter & structural editor", () => {
     expect(findMarkdownTableAtOffset("a | b\n-|-", 0)?.table.headers).toEqual(["a", "b"]);
     expect(findMarkdownTableAtOffset("a | b\n-- | --", 0)?.table.headers).toEqual(["a", "b"]);
     expect(findMarkdownTableAtOffset("| a | b |\n| - | - |", 0)?.table.headers).toEqual(["a", "b"]);
+
+    // Round-17 P1-14: empty list item followed by blank line closes the item -> 4-space indented table is code, not a GFM table
+    const emptyListCodeTable = "-\n\n    | a | b |\n    | - | - |";
+    expect(findMarkdownTableAtOffset(emptyListCodeTable, 8)).toBeNull();
+    expect(formatAllMarkdownTables(emptyListCodeTable)).toEqual({
+      text: emptyListCodeTable,
+      formattedCount: 0,
+    });
   });
 });

@@ -518,6 +518,10 @@ function hasSandboxDir(dirPath: string): boolean {
   return false;
 }
 
+function hasTrailingDirSyntax(rawPath: string): boolean {
+  return /[\\/]+$/.test(rawPath) || /(?:^|[\\/])\.$/.test(rawPath);
+}
+
 function normalizeSandboxPath(path: string): string {
   const unified = path.replaceAll("\\", "/");
   const hasUncPrefix = unified.startsWith("//") && !unified.startsWith("///");
@@ -631,6 +635,9 @@ export function sandboxReadFile(path: string): string {
 }
 
 export function sandboxWriteFile(path: string, content: string): void {
+  if (hasTrailingDirSyntax(path)) {
+    throw new Error("Target file path must not end with a path separator or directory segment.");
+  }
   const normalized = normalizeSandboxPath(path);
   if (
     samePath(normalized, SANDBOX_WORKSPACE_ROOT) ||
@@ -673,6 +680,9 @@ function isValidSandboxEntryName(name: string): boolean {
 }
 
 export function sandboxCreateEntry(path: string, isDir: boolean): void {
+  if (!isDir && hasTrailingDirSyntax(path)) {
+    throw new Error("Target file path must not end with a path separator or directory segment.");
+  }
   const normalized = normalizeSandboxPath(path);
   if (!validateVirtualRelativeSegments(normalized, SANDBOX_WORKSPACE_ROOT)) {
     throw new Error("The name must not contain a path or invalid characters.");

@@ -423,4 +423,62 @@ describe("Virtual Sample Sandbox (4-language showcase)", () => {
       }
     }
   });
+
+  it("rejects trailing path separators and /. segments on virtual file writes and file creation", () => {
+    initSandboxWorkspace("en-US", { forceReset: true });
+    const originalWelcome = sandboxReadFile(SANDBOX_SAMPLE_PATHS.md);
+
+    // 1. Sample sandbox: trailing /, \, /., \. rejected for existing & new file writes and file creation
+    for (const suffix of ["/", "\\", "//", "/.", "\\.", "/./", "/./."]) {
+      expect(() => sandboxWriteFile(`${SANDBOX_SAMPLE_PATHS.md}${suffix}`, "pwned")).toThrow();
+      expect(() =>
+        sandboxWriteFile(`${SANDBOX_WORKSPACE_ROOT}/r17_fresh.md${suffix}`, "pwned"),
+      ).toThrow();
+      expect(() =>
+        sandboxCreateEntry(`${SANDBOX_WORKSPACE_ROOT}/r17_new.md${suffix}`, false),
+      ).toThrow();
+    }
+    expect(sandboxReadFile(SANDBOX_SAMPLE_PATHS.md)).toBe(originalWelcome);
+    expect(() => sandboxReadFile(`${SANDBOX_WORKSPACE_ROOT}/r17_fresh.md`)).toThrow();
+    expect(() => sandboxReadFile(`${SANDBOX_WORKSPACE_ROOT}/r17_new.md`)).toThrow();
+
+    // Folder creation with trailing slash still works cleanly
+    sandboxCreateEntry(`${SANDBOX_WORKSPACE_ROOT}/r17_ok_dir/`, true);
+    expect(sandboxScanWorkspace(ALL_FILE_KINDS).some((n) => n.name === "r17_ok_dir" && n.is_dir)).toBe(
+      true,
+    );
+
+    initSandboxWorkspace("en-US", { forceReset: true });
+
+    // 2. Demo workspace: trailing /, \, /., \. rejected for existing & new file writes and file creation
+    const readmePath = `${DEMO_WORKSPACE_ROOT}\\README.md`;
+    const originalReadme = demoReadFile(readmePath);
+    const okDemoDir = `${DEMO_WORKSPACE_ROOT}\\r17_ok_demo_dir`;
+    try {
+      for (const suffix of ["/", "\\", "\\\\", "/.", "\\.", "/./", "\\.\\."]) {
+        expect(() => demoWriteFile(`${readmePath}${suffix}`, "pwned")).toThrow();
+        expect(() =>
+          demoWriteFile(`${DEMO_WORKSPACE_ROOT}\\r17_fresh.md${suffix}`, "pwned"),
+        ).toThrow();
+        expect(() =>
+          demoCreateEntry(`${DEMO_WORKSPACE_ROOT}\\r17_new.md${suffix}`, false),
+        ).toThrow();
+      }
+      expect(demoReadFile(readmePath)).toBe(originalReadme);
+      expect(() => demoReadFile(`${DEMO_WORKSPACE_ROOT}\\r17_fresh.md`)).toThrow();
+      expect(() => demoReadFile(`${DEMO_WORKSPACE_ROOT}\\r17_new.md`)).toThrow();
+
+      // Folder creation with trailing separator still works cleanly
+      demoCreateEntry(`${okDemoDir}\\`, true);
+      expect(
+        demoScanWorkspace(ALL_FILE_KINDS).some((n) => n.name === "r17_ok_demo_dir" && n.is_dir),
+      ).toBe(true);
+    } finally {
+      try {
+        demoDeleteEntry(okDemoDir);
+      } catch {
+        // ignore if not created
+      }
+    }
+  });
 });

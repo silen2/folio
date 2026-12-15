@@ -519,17 +519,30 @@ export function buildCenteredSnippet(
   }
 
   if (matchStart < 0 || matchStart + matchLen <= maxChars - 12) {
+    let end = Math.max(0, maxChars);
+    if (isInsideSurrogatePair(trimmed, end)) {
+      end -= 1;
+    }
     return {
-      snippet: trimmed.slice(0, maxChars),
+      snippet: trimmed.slice(0, end),
       truncatedStart: false,
-      truncatedEnd: true,
+      truncatedEnd: end < trimmed.length,
     };
   }
 
   const leadContext = Math.max(0, Math.min(28, Math.floor((maxChars - matchLen) / 3)));
   const start = Math.max(0, matchStart - leadContext);
-  const end = Math.min(trimmed.length, start + maxChars);
-  const adjustedStart = Math.max(0, Math.min(matchStart, end - maxChars));
+  let end = Math.min(trimmed.length, start + maxChars);
+  let adjustedStart = Math.max(0, Math.min(matchStart, end - maxChars));
+  if (isInsideSurrogatePair(trimmed, adjustedStart)) {
+    adjustedStart = adjustedStart === matchStart ? adjustedStart - 1 : adjustedStart + 1;
+  }
+  if (isInsideSurrogatePair(trimmed, end)) {
+    end -= 1;
+  }
+  if (end < adjustedStart) {
+    end = adjustedStart;
+  }
 
   return {
     snippet: trimmed.slice(adjustedStart, end),

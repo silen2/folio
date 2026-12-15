@@ -4,7 +4,10 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { StatusBar } from "./components/chrome/StatusBar";
 import { ImageLightbox } from "./components/overlays/ImageLightbox";
+import { LocalHistoryModal } from "./components/overlays/LocalHistoryModal";
+import { MarkdownHealthModal } from "./components/overlays/MarkdownHealthModal";
 import { WhatsNewModal } from "./components/overlays/WhatsNewModal";
 import { APP_VERSION, parseChangelogDocument } from "./lib/changelog";
 import { DEMO_WORKSPACE_ROOT } from "./lib/demoWorkspace";
@@ -2902,4 +2905,332 @@ describe("App end-to-end workspace flows", () => {
       expect(hiddenSelectors).toContain(required);
     }
   });
+
+  it("R17 P1-3: @media print resets [data-theme='dark'] custom properties and callout tokens to crisp light paper", () => {
+    const baseCss = readFileSync(path.resolve(process.cwd(), "src/styles/base.css"), "utf8");
+    const tokensCss = readFileSync(path.resolve(process.cwd(), "src/styles/tokens.css"), "utf8");
+
+    const extractBlock = (css: string, needle: string): string => {
+      const start = css.indexOf(needle);
+      expect(start).toBeGreaterThan(-1);
+      const open = css.indexOf("{", start);
+      let depth = 0;
+      for (let i = open; i < css.length; i += 1) {
+        if (css[i] === "{") depth += 1;
+        else if (css[i] === "}") {
+          depth -= 1;
+          if (depth === 0) return css.slice(open + 1, i);
+        }
+      }
+      throw new Error(`Unclosed block for ${needle}`);
+    };
+
+    const printBlock = extractBlock(baseCss, "@media print");
+    const darkTokensBlock = extractBlock(tokensCss, '[data-theme="dark"]');
+
+    // Extract the light-paper token reset rule inside @media print
+    const tokenResetMatch = /([^{}@]+)\{([^{}]*color-scheme:\s*light\s*!important[^{}]*)\}/.exec(
+      printBlock,
+    );
+    expect(tokenResetMatch).not.toBeNull();
+    const tokenSelectors = tokenResetMatch![1]
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const tokenDecls = tokenResetMatch![2];
+
+    for (const requiredSel of [
+      ":root",
+      '[data-theme="dark"]',
+      ".app-shell",
+      '.app-shell[data-theme="dark"]',
+    ]) {
+      expect(tokenSelectors).toContain(requiredSel);
+    }
+
+    // Core dark-theme variables must be overridden with dark ink on light paper
+    expect(tokenDecls).toMatch(/color-scheme:\s*light\s*!important/);
+    expect(tokenDecls).toMatch(/--text-primary:\s*#14171f\b/i);
+    expect(tokenDecls).not.toMatch(/--text-primary:\s*#eef0f4\b/i);
+    expect(tokenDecls).toMatch(/--text-secondary:\s*#/);
+    expect(tokenDecls).toMatch(/--bg-canvas:\s*#ffffff\b/i);
+    expect(tokenDecls).toMatch(/--bg-surface:\s*#/);
+    expect(tokenDecls).toMatch(/--bg-code:\s*#/);
+    expect(tokenDecls).toMatch(/--border-subtle:\s*/);
+
+    // Every content-affecting variable defined under [data-theme="dark"] in tokens.css
+    // (excluding scrollbar & welcome mesh) must be reset inside @media print
+    const darkVarMatches = [...darkTokensBlock.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]);
+    const ignoredPrintVars = new Set([
+      "--bg-welcome-mesh",
+      "--scrollbar-thumb",
+      "--scrollbar-thumb-hover",
+    ]);
+    for (const varName of darkVarMatches) {
+      if (ignoredPrintVars.has(varName)) continue;
+      expect(tokenDecls, `Expected @media print to reset ${varName}`).toContain(`${varName}:`);
+    }
+
+    // Dark-mode GitHub callout alerts (defined later in editor-markdown.css) must also be reset
+    for (const kind of ["note", "tip", "important", "warning", "caution"]) {
+      expect(printBlock).toContain(`[data-theme="dark"] .markdown-article .md-alert.is-${kind}`);
+    }
+    expect(printBlock).toMatch(/print-color-adjust:\s*exact/);
+  });
+
+  it("R17 P1-4: MarkdownHealthModal audits standalone files outside workspaceRoot against docDir instead of active workspaceTree", async () => {
+    const t = (key: string, params?: Record<string, string | number>) => translate("zh-CN", key, params);
+    const wsATree: FileNode[] = [
+      {
+        name: "other.md",
+        path: "D:\\wsA\\other.md",
+        is_dir: false,
+        extension: "md",
+      },
+    ];
+    const wsBTree: FileNode[] = [
+      {
+        name: "guide.md",
+        path: "D:\\wsB\\guide.md",
+        is_dir: false,
+        extension: "md",
+      },
+      {
+        name: "sibling.md",
+        path: "D:\\wsB\\sibling.md",
+        is_dir: false,
+        extension: "md",
+      },
+    ];
+
+    const listAssetsSpy = vi
+      .spyOn(desktop, "listWorkspaceAssets")
+      .mockImplementation(async (rootArg, dirArg) => {
+        expect(rootArg).toBe("D:\\wsB");
+        if (dirArg.toLowerCase().endsWith("\\assets")) {
+          return ["D:\\wsB\\assets\\hero.png", "D:\\wsB\\assets\\chart.png"];
+        }
+        return ["D:\\wsB\\assets\\hero.png", "D:\\wsB\\assets\\chart.png"];
+      });
+    const scanSpy = vi.spyOn(desktop, "scanWorkspace").mockResolvedValue(wsBTree);
+    const readSpy = vi.spyOn(desktop, "readTextFile").mockImplementation(async (filePath) => {
+      if (filePath === "D:\\wsB\\sibling.md") {
+        return "# Sibling\n\n![Chart](./assets/chart.png)\n";
+      }
+      throw new Error(`Unexpected readTextFile(${filePath})`);
+    });
+
+    const { unmount } = render(
+      <MarkdownHealthModal
+        docContent="# Guide\n\nSee [Sibling](./sibling.md) and ![Hero](./assets/hero.png)\n"
+        docPath="D:\\wsB\\guide.md"
+        docName="guide.md"
+        workspaceRoot="D:\\wsA"
+        workspaceTree={wsATree}
+        openTabs={[]}
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("状态良好：未发现失效链接、缺失图片或冗余 ./assets/ 资源。"),
+      ).toBeInTheDocument();
+    });
+
+    expect(scanSpy).toHaveBeenCalledWith("D:\\wsB", ["md", "json", "csv", "text"]);
+    expect(readSpy).toHaveBeenCalledWith("D:\\wsB\\sibling.md");
+    expect(readSpy).not.toHaveBeenCalledWith("D:\\wsA\\other.md");
+    expect(listAssetsSpy).toHaveBeenCalled();
+    expect(screen.getByText("失效链接 0")).toBeInTheDocument();
+    expect(screen.getByText("缺失图片 0")).toBeInTheDocument();
+    expect(screen.getByText("冗余孤儿图片 0")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "移至回收站" })).not.toBeInTheDocument();
+
+    unmount();
+
+    // Fallback: when scanWorkspace(docDir) fails, never fall back to wsA's tree and never flag unverified orphans
+    scanSpy.mockRejectedValueOnce(new Error("Directory unreadable"));
+    readSpy.mockClear();
+
+    render(
+      <MarkdownHealthModal
+        docContent="# Guide\n\nSee [Other](./other.md) and ![Hero](./assets/hero.png)\n"
+        docPath="D:\\wsB\\guide.md"
+        docName="guide.md"
+        workspaceRoot="D:\\wsA"
+        workspaceTree={wsATree}
+        openTabs={[]}
+        onClose={vi.fn()}
+        t={t}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("失效链接 1")).toBeInTheDocument();
+    });
+    expect(readSpy).not.toHaveBeenCalledWith("D:\\wsA\\other.md");
+    expect(screen.getByText("缺失图片 0")).toBeInTheDocument();
+    expect(screen.getByText("冗余孤儿图片 0")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "移至回收站" })).not.toBeInTheDocument();
+  });
+
+  it("R17 P2-7: LocalHistoryModal delegates Escape to Modal with IME and topmost-modal stack guards", async () => {
+    const t = (key: string, params?: Record<string, string | number>) => translate("zh-CN", key, params);
+    const onClose = vi.fn();
+
+    render(
+      <LocalHistoryModal
+        filePath="D:\\ws\\notes.md"
+        fileName="notes.md"
+        currentContent="# Hello"
+        onRestore={vi.fn()}
+        onClose={onClose}
+        t={t}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "本地修改历史" })).toBeInTheDocument();
+    });
+
+    // IME composition Escape must NOT close LocalHistoryModal
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // When another modal-backdrop sits on top of LocalHistoryModal, Escape must NOT close the underlying modal
+    const topBackdrop = document.createElement("div");
+    topBackdrop.className = "modal-backdrop";
+    document.body.appendChild(topBackdrop);
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      topBackdrop.remove();
+    }
+
+    // Plain Escape when LocalHistoryModal is topmost DOES close it via Modal
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("R17 P2-8: StatusBar omits misleading 'JSON 格式有效' badge for invalid JSON larger than 2 MB", () => {
+    const t = (key: string, params?: Record<string, string | number>) => translate("zh-CN", key, params);
+    const hugeInvalidJson = `{"broken": ${"x".repeat(2 * 1024 * 1024 + 64)}`;
+
+    const { rerender } = render(
+      <StatusBar
+        fileKind="json"
+        filePath="D:\\ws\\huge.json"
+        content={hugeInvalidJson}
+        isDirty={false}
+        saveState="idle"
+        showQuickControls={false}
+        themePreference="light"
+        locale="zh-CN"
+        onCycleTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        t={t}
+      />,
+    );
+
+    expect(screen.queryByText("JSON 格式有效")).not.toBeInTheDocument();
+    expect(screen.queryByText("JSON 语法有误")).not.toBeInTheDocument();
+
+    // Normal-sized valid and invalid JSON still report accurate status
+    rerender(
+      <StatusBar
+        fileKind="json"
+        filePath="D:\\ws\\small.json"
+        content='{"ok": true}'
+        isDirty={false}
+        saveState="idle"
+        showQuickControls={false}
+        themePreference="light"
+        locale="zh-CN"
+        onCycleTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(screen.getByText("JSON 格式有效")).toBeInTheDocument();
+
+    rerender(
+      <StatusBar
+        fileKind="json"
+        filePath="D:\\ws\\small.json"
+        content='{"broken": }'
+        isDirty={false}
+        saveState="idle"
+        showQuickControls={false}
+        themePreference="light"
+        locale="zh-CN"
+        onCycleTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        t={t}
+      />,
+    );
+    expect(screen.getByText("JSON 语法有误")).toBeInTheDocument();
+  });
+
+  it("R17 P2-9: Workspace delete ConfirmDialog enforces busy re-entrancy lock on double-click", async () => {
+    let resolveDelete!: () => void;
+    const deleteSpy = vi.spyOn(desktop, "deleteWorkspaceEntry").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+
+    render(<App />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+
+    // Open context menu on README.md in the file tree and click 删除
+    const readmeNode = screen.getByRole("button", { name: "README.md" });
+    fireEvent.contextMenu(readmeNode);
+    const contextMenu = document.querySelector(".context-menu") as HTMLElement;
+    expect(contextMenu).toBeInTheDocument();
+    fireEvent.click(within(contextMenu).getByRole("menuitem", { name: "删除" }));
+
+    const confirmDialog = await screen.findByRole("alertdialog");
+    expect(within(confirmDialog).getByText(/确定将文件「README\.md」移至系统回收站吗/)).toBeInTheDocument();
+
+    const confirmBtn = within(confirmDialog).getByRole("button", { name: "删除" });
+    const cancelBtn = within(confirmDialog).getByRole("button", { name: "取消" });
+
+    // Rapid double-click while deleteWorkspaceEntry IPC is still in flight
+    fireEvent.click(confirmBtn);
+    fireEvent.click(confirmBtn);
+
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(confirmBtn).toBeDisabled();
+      expect(cancelBtn).toBeDisabled();
+    });
+
+    // Escape and Cancel must not dismiss the dialog while delete is in flight
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    // Complete IPC and verify clean completion with zero ErrorDialog
+    await act(async () => {
+      resolveDelete();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    });
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/文件操作失败/)).not.toBeInTheDocument();
+  }, 15_000);
 });

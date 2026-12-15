@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ImageOff, Link2, RefreshCw, Trash2, X } from "lucide-react";
 import type { FileNode, OpenTab } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
@@ -6,6 +6,7 @@ import {
   deleteWorkspaceEntry,
   listWorkspaceAssets,
   readTextFile,
+  scanWorkspace,
 } from "../../lib/desktop";
 import {
   baseName,
@@ -53,21 +54,47 @@ export function MarkdownHealthModal({
   const [scanning, setScanning] = useState(true);
   const [scanError, setScanError] = useState<string | null>(null);
   const [deletingPath, setDeletingPath] = useState<string | null>(null);
+  const [canDeleteOrphans, setCanDeleteOrphans] = useState(true);
+  const mountedRef = useRef(true);
+  const scanSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const runAudit = useCallback(async (isCancelled?: () => boolean) => {
+    const seq = ++scanSeqRef.current;
+    const cancelled = () => !mountedRef.current || Boolean(isCancelled?.()) || scanSeqRef.current !== seq;
     setScanning(true);
     setScanError(null);
     try {
       const docDir = parentDir(docPath);
-      const effectiveRoot = isPathInsideWorkspace(workspaceRoot, docPath) ? workspaceRoot : docDir;
+      const isInsideActiveWorkspace =
+        Boolean(workspaceRoot) && isPathInsideWorkspace(workspaceRoot, docPath);
+      const effectiveRoot = isInsideActiveWorkspace ? workspaceRoot : docDir;
       const separator = effectiveRoot.includes("\\") ? "\\" : "/";
       const imageSubdir = sanitizeImageSubdir(markdownImageDir).replace(/\//g, separator);
       const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}${imageSubdir}`;
-      const [assetsFiles, allWorkspaceImages] = await Promise.all([
+      let siblingDocsVerified = true;
+      const [assetsFiles, allWorkspaceImages, effectiveTree] = await Promise.all([
         listWorkspaceAssets(effectiveRoot, assetsDir).catch(() => [] as string[]),
         listWorkspaceAssets(effectiveRoot, effectiveRoot).catch(() => [] as string[]),
+        isInsideActiveWorkspace
+          ? Promise.resolve(workspaceTree)
+          : effectiveRoot
+            ? scanWorkspace(effectiveRoot, ["md", "json", "csv", "text"]).catch(() => {
+                siblingDocsVerified = false;
+                return [] as FileNode[];
+              })
+            : (() => {
+                siblingDocsVerified = false;
+                return Promise.resolve([] as FileNode[]);
+              })(),
       ]);
-      if (isCancelled?.()) return;
+      if (cancelled()) return;
 
       // Scan workspace Markdown files across folders so assets referenced by parent/child/sibling docs
       // are NOT falsely flagged as orphans!
@@ -78,7 +105,7 @@ export function MarkdownHealthModal({
         }
       }
       const docDirKey = normalizePathKey(docDir);
-      const otherMdNodes = listWorkspaceMarkdownFiles(workspaceTree)
+      const otherMdNodes = listWorkspaceMarkdownFiles(effectiveTree)
         .filter((n) => normalizePathKey(n.path) !== normalizePathKey(docPath))
         .sort((a, b) => {
           const aSame = normalizePathKey(parentDir(a.path)) === docDirKey ? 0 : 1;
@@ -87,7 +114,7 @@ export function MarkdownHealthModal({
         });
       const siblingDocs: { path: string; content: string }[] = [];
       for (const sib of otherMdNodes.slice(0, 300)) {
-        if (isCancelled?.()) return;
+        if (cancelled()) return;
         const draft = openMap.get(normalizePathKey(sib.path));
         if (draft !== undefined) {
           siblingDocs.push({ path: sib.path, content: draft });
@@ -99,24 +126,25 @@ export function MarkdownHealthModal({
           }
         }
       }
-      if (isCancelled?.()) return;
+      if (cancelled()) return;
 
       const next = auditMarkdownDocumentHealth({
         doc: docContent,
         docPath,
         workspaceRoot: effectiveRoot,
-        workspaceTree,
+        workspaceTree: effectiveTree,
         assetsFiles,
         allWorkspaceImages,
         siblingDocs,
       });
-      setReport(next);
+      setCanDeleteOrphans(siblingDocsVerified);
+      setReport(siblingDocsVerified ? next : { ...next, orphanAssets: [] });
     } catch (reason) {
-      if (!isCancelled?.()) {
+      if (!cancelled()) {
         setScanError(reason instanceof Error ? reason.message : String(reason));
       }
     } finally {
-      if (!isCancelled?.()) {
+      if (!cancelled()) {
         setScanning(false);
       }
     }
@@ -131,6 +159,7 @@ export function MarkdownHealthModal({
   }, [runAudit]);
 
   const handleTrashAsset = async (assetPath: string) => {
+    if (!canDeleteOrphans || deletingPath) return;
     setDeletingPath(assetPath);
     try {
       const effectiveRoot = isPathInsideWorkspace(workspaceRoot, docPath)
@@ -142,7 +171,9 @@ export function MarkdownHealthModal({
     } catch (reason) {
       onNotify?.(t("删除失败：{reason}", { reason: String(reason) }), "warning");
     } finally {
-      setDeletingPath(null);
+      if (mountedRef.current) {
+        setDeletingPath(null);
+      }
     }
   };
 

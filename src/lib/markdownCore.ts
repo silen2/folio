@@ -26,6 +26,12 @@ export interface FenceState {
   maxCloseIndent?: number;
   containers?: FenceContainerStep[];
   listIndents?: number[];
+  innerListIndents?: number[];
+  lastClosedQuoteDepth?: number;
+  lastClosedMinIndent?: number;
+  lastClosedListIndents?: number[];
+  lastClosedInnerMinIndent?: number;
+  lastClosedInnerListIndents?: number[];
   bqBaseIndent?: number;
   bqStates?: IndentedCodeState[];
 }
@@ -35,6 +41,7 @@ export interface UpdateFenceOptions {
   listContentIndent?: number;
   maxListContentIndent?: number;
   listIndents?: readonly number[];
+  indentState?: IndentedCodeState;
 }
 
 export function createFenceState(): FenceState {
@@ -48,6 +55,12 @@ export function createFenceState(): FenceState {
     maxCloseIndent: 3,
     containers: [],
     listIndents: [],
+    innerListIndents: [],
+    lastClosedQuoteDepth: 0,
+    lastClosedMinIndent: 0,
+    lastClosedListIndents: [],
+    lastClosedInnerMinIndent: 0,
+    lastClosedInnerListIndents: [],
     bqBaseIndent: 0,
     bqStates: [],
   };
@@ -80,6 +93,7 @@ export interface IndentedCodeState {
   bqBaseIndent?: number;
   bqStates?: IndentedCodeState[];
   lastLineStartedList?: boolean;
+  lastLineWasEmptyListMarker?: boolean;
 }
 
 export function createIndentedCodeState(): IndentedCodeState {
@@ -99,6 +113,7 @@ export function createIndentedCodeState(): IndentedCodeState {
     bqBaseIndent: 0,
     bqStates: [],
     lastLineStartedList: false,
+    lastLineWasEmptyListMarker: false,
   };
 }
 
@@ -177,6 +192,7 @@ export function resetIndentedCodeStateAfterBlock(
   state.bqBaseIndent = 0;
   state.bqStates = [];
   state.lastLineStartedList = false;
+  state.lastLineWasEmptyListMarker = false;
   if (!preserveList) {
     state.listIndents = [];
     syncListIndentSummary(state);
@@ -239,10 +255,53 @@ function resetIndentedCodeStateAfterBqBlock(
   }
 }
 
+export function syncIndentedCodeStateAfterFence(
+  indentState: IndentedCodeState,
+  fence: FenceState,
+): void {
+  const quoteDepth = fence.inFence ? (fence.quoteDepth ?? 0) : (fence.lastClosedQuoteDepth ?? 0);
+  const minIndent = fence.inFence ? (fence.minIndent ?? 0) : (fence.lastClosedMinIndent ?? 0);
+  const listIndents = fence.inFence ? fence.listIndents : fence.lastClosedListIndents;
+  const innerMinIndent = fence.inFence
+    ? (fence.innerMinIndent ?? 0)
+    : (fence.lastClosedInnerMinIndent ?? 0);
+  const innerListIndents = fence.inFence
+    ? fence.innerListIndents
+    : fence.lastClosedInnerListIndents;
+
+  if (quoteDepth > 0) {
+    resetIndentedCodeStateAfterBqBlock(
+      indentState,
+      minIndent,
+      quoteDepth,
+      minIndent > 0,
+      minIndent || undefined,
+      listIndents,
+      innerMinIndent > 0,
+      innerMinIndent || undefined,
+      innerListIndents,
+    );
+  } else {
+    resetIndentedCodeStateAfterBlock(
+      indentState,
+      minIndent > 0,
+      minIndent || undefined,
+      listIndents,
+    );
+  }
+}
+
 export function markReferenceLinkDefConsumed(state: IndentedCodeState): void {
   state.inParagraph = false;
   state.inQuoteParagraph = false;
   state.canStartIndentedCode = true;
+  if (state.bqStates && state.bqStates.length > 0) {
+    for (const bq of state.bqStates) {
+      bq.inParagraph = false;
+      bq.inQuoteParagraph = false;
+      bq.canStartIndentedCode = true;
+    }
+  }
 }
 
 export interface LineBoundaryInfo {
@@ -1054,36 +1113,210 @@ export function findInlineMathSpanEnd(
   return { end: -1, advance: openEnd };
 }
 
+export interface InlineCodeOrMathSpan {
+  kind: "code" | "math";
+  start: number;
+  end: number;
+  body: string;
+}
+
 /**
- * Masks both inline code spans (CommonMark §6.1) and inline math spans (`$$...$$` / `$...$`,
- * honoring backslash parity and remark-math v6 exact-delimiter-length rules) with spaces
- * in strictly O(n) time so downstream scanners never misparse `<!--` inside code or math.
+ * Strictly O(n) left-to-right token-order scanner for inline code spans (CommonMark §6.1)
+ * and inline math spans (remark-math v6), respecting raw HTML comments, autolinks, and
+ * single-line HTML tags so earlier openers always take precedence (e.g. `$a \`b$ ... c\``
+ * closes `$a \`b$` first instead of letting backticks swallow `$`).
  */
-function maskInlineCodeAndMath(line: string): string {
-  const codeMasked = maskInlineCodeSpans(line);
-  if (!codeMasked.includes("$")) return codeMasked;
+export function findInlineCodeAndMathSpans(text: string): InlineCodeOrMathSpan[] {
+  const hasTick = text.includes("`");
+  const hasDollar = text.includes("$");
+  if (!hasTick && !hasDollar) return [];
 
-  const mathScanner = createInlineMathScanner();
-  let out = "";
-  let i = 0;
-  const len = codeMasked.length;
-
-  while (i < len) {
-    if (codeMasked[i] !== "$") {
-      out += codeMasked[i];
-      i += 1;
-      continue;
-    }
-    const res = findInlineMathSpanEnd(codeMasked, i, mathScanner);
-    if (res.end >= 0) {
-      out += " ".repeat(res.end - i);
-      i = res.end;
-    } else {
-      out += codeMasked.slice(i, res.advance);
-      i = res.advance;
+  const len = text.length;
+  const tickRunsByLen = new Map<number, number[]>();
+  if (hasTick) {
+    let k = 0;
+    while (k < len) {
+      if (text[k] !== "`") {
+        k += 1;
+        continue;
+      }
+      const runStart = k;
+      while (k < len && text[k] === "`") k += 1;
+      const runLen = k - runStart;
+      let arr = tickRunsByLen.get(runLen);
+      if (!arr) {
+        arr = [];
+        tickRunsByLen.set(runLen, arr);
+      }
+      arr.push(runStart);
     }
   }
 
+  const mathScanner = createInlineMathScanner();
+  if (hasDollar) {
+    ensureInlineMathIndexed(text, mathScanner);
+  }
+
+  const tickCursorByLen = new Map<number, number>();
+  const spans: InlineCodeOrMathSpan[] = [];
+  let noMoreCommentClose = false;
+  let slashes = 0;
+  let line = 0;
+  let i = 0;
+
+  while (i < len) {
+    const ch = text[i];
+    if (ch === "\\") {
+      slashes += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "\n") {
+      line += 1;
+      slashes = 0;
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      if (slashes % 2 === 1) {
+        slashes = 0;
+        i += 1;
+        continue;
+      }
+      slashes = 0;
+      const openStart = i;
+      while (i < len && text[i] === "`") i += 1;
+      const tickLen = i - openStart;
+      const runs = tickRunsByLen.get(tickLen);
+      if (runs) {
+        let c = tickCursorByLen.get(tickLen) ?? 0;
+        while (c < runs.length && runs[c] < i) c += 1;
+        if (c < runs.length) {
+          const closeStart = runs[c];
+          tickCursorByLen.set(tickLen, c + 1);
+          let body = text.slice(i, closeStart);
+          if (body.includes("\n")) {
+            for (let b = i; b < closeStart; b += 1) {
+              if (text[b] === "\n") line += 1;
+            }
+          }
+          if (
+            body.length >= 2 &&
+            body.startsWith(" ") &&
+            body.endsWith(" ") &&
+            body.trim().length > 0
+          ) {
+            body = body.slice(1, -1);
+          }
+          const end = closeStart + tickLen;
+          spans.push({ kind: "code", start: openStart, end, body });
+          i = end;
+          continue;
+        }
+        tickCursorByLen.set(tickLen, c);
+      }
+      continue;
+    }
+    if (ch === "$") {
+      if (slashes % 2 === 1) {
+        slashes = 0;
+        i += 1;
+        continue;
+      }
+      slashes = 0;
+      const openStart = i;
+      while (i < len && text[i] === "$") i += 1;
+      const dollarLen = i - openStart;
+      const runs = mathScanner.runsByLen.get(dollarLen);
+      if (runs && runs.length >= 2) {
+        let c = mathScanner.cursorByLen.get(dollarLen) ?? 0;
+        while (c < runs.length && runs[c].pos < i) c += 1;
+        if (c < runs.length && runs[c].line === line) {
+          const closeStart = runs[c].pos;
+          mathScanner.cursorByLen.set(dollarLen, c + 1);
+          const end = closeStart + dollarLen;
+          spans.push({ kind: "math", start: openStart, end, body: text.slice(openStart, end) });
+          i = end;
+          continue;
+        }
+        mathScanner.cursorByLen.set(dollarLen, c);
+      }
+      continue;
+    }
+    if (ch === "<" && slashes % 2 === 0) {
+      slashes = 0;
+      if (text.startsWith("<!--", i)) {
+        if (text[i + 4] === ">") {
+          i += 5;
+          continue;
+        }
+        if (text.startsWith("->", i + 4)) {
+          i += 6;
+          continue;
+        }
+        if (!noMoreCommentClose) {
+          const closeIdx = text.indexOf("-->", i + 4);
+          if (closeIdx >= 0) {
+            for (let b = i + 4; b < closeIdx; b += 1) {
+              if (text[b] === "\n") line += 1;
+            }
+            i = closeIdx + 3;
+            continue;
+          }
+          noMoreCommentClose = true;
+        }
+      }
+      // CommonMark §6.5 autolink
+      let autoEnd = -1;
+      for (let s = i + 1; s < len; s += 1) {
+        const sc = text[s];
+        if (sc === ">") {
+          autoEnd = s;
+          break;
+        }
+        if (sc === "<" || sc === " " || sc === "\t" || sc === "\n" || sc === "\r") {
+          break;
+        }
+      }
+      if (autoEnd > i + 1) {
+        const inner = text.slice(i + 1, autoEnd);
+        if (CM_URI_AUTOLINK_INNER_RE.test(inner) || CM_EMAIL_AUTOLINK_INNER_RE.test(inner)) {
+          i = autoEnd + 1;
+          continue;
+        }
+      }
+      // CommonMark §6.6 single-line HTML tag
+      const tag = parseCommonMarkHtmlTagAt(text, i, { allowNewlines: false });
+      if (tag) {
+        i = tag.end;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    slashes = 0;
+    i += 1;
+  }
+
+  return spans;
+}
+
+/**
+ * Masks both inline code spans (CommonMark §6.1) and inline math spans (`$$...$$` / `$...$`,
+ * honoring left-to-right token precedence, backslash parity, and remark-math v6 rules) with spaces
+ * in strictly O(n) time so downstream scanners never misparse `<!--` inside code or math.
+ */
+function maskInlineCodeAndMath(line: string): string {
+  const spans = findInlineCodeAndMathSpans(line);
+  if (spans.length === 0) return line;
+  let out = "";
+  let cursor = 0;
+  for (const span of spans) {
+    out += line.slice(cursor, span.start);
+    out += " ".repeat(span.end - span.start);
+    cursor = span.end;
+  }
+  out += line.slice(cursor);
   return out;
 }
 
@@ -1118,7 +1351,7 @@ export function findUnclosedInlineHtmlCommentStart(line: string): number {
   return -1;
 }
 
-function isInlineCommentBlockInterrupt(probe: string): boolean {
+export function isInlineCommentBlockInterrupt(probe: string): boolean {
   if (probe.trim() === "") return true;
   if (/^ {0,3}(?:`{3,}|~{3,}|>|#{1,6}(?:[ \t]|$))/.test(probe)) return true;
   if (/^ {0,3}\${2,}[^$]*$/.test(probe)) return true;
@@ -1325,6 +1558,625 @@ export function partitionLineForInlineHtmlComment(
   return { skipEntireLine: false, prefixVerbatim: "", prose: line, suffixVerbatim: "" };
 }
 
+export interface MultilineContainerInfo {
+  minIndent: number;
+  quoteDepth: number;
+  innerStart: string;
+}
+
+export function detectMultilineContainer(line: string): MultilineContainerInfo {
+  const topQuote = stripBlockquotePrefixes(line);
+  if (topQuote.depth > 0) {
+    return { minIndent: 0, quoteDepth: topQuote.depth, innerStart: topQuote.rest };
+  }
+  const leadIndent = countLeadingIndentColumns(line);
+  let pos = 0;
+  while (pos < line.length && (line[pos] === " " || line[pos] === "\t")) pos += 1;
+  let colBase = leadIndent;
+  let minIndent = 0;
+  const tbInfo = computeLineBoundaryInfo(line);
+  while (!isBlockBoundaryAt(line, pos, tbInfo)) {
+    const lm = matchListMarkerAt(line, pos, colBase);
+    if (!lm || lm.wsCols === 0 || lm.wsCols >= 5) break;
+    colBase = lm.contentCols;
+    minIndent = lm.contentCols;
+    pos = lm.wsEndPos;
+  }
+  const quoteCheckMinIndent = minIndent > 0 ? minIndent : leadIndent >= 4 ? leadIndent : 0;
+  if (quoteCheckMinIndent > 0) {
+    const nestedQuote = stripBlockquotePrefixesAt(line, pos, Infinity, colBase);
+    if (nestedQuote.depth > 0) {
+      return {
+        minIndent: quoteCheckMinIndent,
+        quoteDepth: nestedQuote.depth,
+        innerStart: materializeLineSuffix(
+          line,
+          nestedQuote.pos,
+          nestedQuote.endCol,
+          nestedQuote.virtualSpaces,
+        ),
+      };
+    }
+  }
+  return { minIndent: 0, quoteDepth: 0, innerStart: pos === 0 ? line : line.slice(pos) };
+}
+
+export function stripMultilineContainer(
+  line: string,
+  minIndent: number,
+  quoteDepth: number,
+  requireQuoteMatch = false,
+): {
+  ok: boolean;
+  probe: string;
+  rawOffset: number;
+  rawLeadingEnd: number;
+  leadingExpandedLen: number;
+} {
+  let rawOffset = 0;
+  let cur = line;
+  let startCol = 0;
+
+  if (minIndent > 0) {
+    if (countLeadingIndentColumns(line) < minIndent) {
+      return { ok: false, probe: "", rawOffset: 0, rawLeadingEnd: 0, leadingExpandedLen: 0 };
+    }
+    let cols = 0;
+    let idx = 0;
+    while (idx < line.length && cols < minIndent) {
+      if (line[idx] === " ") cols += 1;
+      else if (line[idx] === "\t") cols += 4 - (cols % 4);
+      else break;
+      idx += 1;
+    }
+    rawOffset = idx;
+    const leftover = cols > minIndent ? " ".repeat(cols - minIndent) : "";
+    cur = leftover + line.slice(idx);
+    startCol = minIndent;
+  }
+
+  let probe = cur;
+  if (quoteDepth > 0) {
+    const q = stripBlockquotePrefixes(cur, quoteDepth, startCol);
+    if (requireQuoteMatch && q.depth < quoteDepth) {
+      return { ok: false, probe: "", rawOffset: 0, rawLeadingEnd: 0, leadingExpandedLen: 0 };
+    }
+    if (q.depth > 0) {
+      if (minIndent > 0 && rawOffset > 0) {
+        const rawSlice = line.slice(rawOffset);
+        const qRaw = stripBlockquotePrefixes(rawSlice, quoteDepth, startCol);
+        rawOffset += qRaw.rawOffset;
+      } else {
+        rawOffset = q.rawOffset;
+      }
+      probe = q.rest;
+    }
+  }
+
+  let rawLeadingEnd = rawOffset;
+  while (rawLeadingEnd < line.length && (line[rawLeadingEnd] === " " || line[rawLeadingEnd] === "\t")) {
+    rawLeadingEnd += 1;
+  }
+  let leadingExpandedLen = 0;
+  while (
+    leadingExpandedLen < probe.length &&
+    (probe[leadingExpandedLen] === " " || probe[leadingExpandedLen] === "\t")
+  ) {
+    leadingExpandedLen += 1;
+  }
+
+  return { ok: true, probe, rawOffset, rawLeadingEnd, leadingExpandedLen };
+}
+
+export interface MultilineInlineState {
+  activeKind: "none" | "comment" | "tag" | "math";
+  endLineIndex: number;
+  endRawOffset: number;
+  noCommentCloseBeforeLine?: number;
+  noTagCloseBeforeLine?: number;
+  indexedMathParaStart?: number;
+  indexedMathParaEnd?: number;
+  indexedMathContainerKey?: string;
+  paraMathRunsByLen?: Map<number, Array<{ lineIdx: number; rawStart: number; rawEnd: number }>>;
+  paraMathCursorByLen?: Map<number, number>;
+}
+
+export function createMultilineInlineState(): MultilineInlineState {
+  return {
+    activeKind: "none",
+    endLineIndex: -1,
+    endRawOffset: 0,
+  };
+}
+
+export function resetMultilineInlineState(state: MultilineInlineState): void {
+  state.activeKind = "none";
+  state.endLineIndex = -1;
+  state.endRawOffset = 0;
+}
+
+export interface MultilineInlineOptions {
+  comments?: boolean;
+  tags?: boolean;
+  math?: boolean;
+}
+
+function ensureParagraphMathIndexed(
+  lines: readonly string[],
+  startLineIdx: number,
+  container: MultilineContainerInfo,
+  state: MultilineInlineState,
+): void {
+  const containerKey = `${container.minIndent}:${container.quoteDepth}`;
+  if (
+    state.indexedMathParaStart !== undefined &&
+    state.indexedMathParaEnd !== undefined &&
+    state.indexedMathContainerKey === containerKey &&
+    startLineIdx >= state.indexedMathParaStart &&
+    startLineIdx < state.indexedMathParaEnd
+  ) {
+    return;
+  }
+
+  const runsByLen = new Map<number, Array<{ lineIdx: number; rawStart: number; rawEnd: number }>>();
+  let paraEnd = lines.length;
+  for (let j = startLineIdx + 1; j < lines.length; j += 1) {
+    const stripped = stripMultilineContainer(lines[j], container.minIndent, container.quoteDepth);
+    if (!stripped.ok || isInlineCommentBlockInterrupt(stripped.probe)) {
+      paraEnd = j;
+      break;
+    }
+    const rawLine = lines[j];
+    const startOffset = stripped.rawOffset;
+    let slashes = 0;
+    let k = startOffset;
+    while (k < rawLine.length) {
+      const ch = rawLine[k];
+      if (ch === "\\") {
+        slashes += 1;
+        k += 1;
+        continue;
+      }
+      if (ch === "$") {
+        if (slashes % 2 === 1) {
+          slashes = 0;
+          k += 1;
+          continue;
+        }
+        slashes = 0;
+        const runStart = k;
+        while (k < rawLine.length && rawLine[k] === "$") k += 1;
+        const runLen = k - runStart;
+        let arr = runsByLen.get(runLen);
+        if (!arr) {
+          arr = [];
+          runsByLen.set(runLen, arr);
+        }
+        arr.push({ lineIdx: j, rawStart: runStart, rawEnd: k });
+        continue;
+      }
+      slashes = 0;
+      k += 1;
+    }
+  }
+
+  state.indexedMathParaStart = startLineIdx;
+  state.indexedMathParaEnd = paraEnd;
+  state.indexedMathContainerKey = containerKey;
+  state.paraMathRunsByLen = runsByLen;
+  state.paraMathCursorByLen = new Map();
+}
+
+function scanTagQuoteFragment(
+  text: string,
+  fromIdx: number,
+  initialQuote: '"' | "'" | null,
+): {
+  quote: '"' | "'" | null;
+  sawUnquotedGt: boolean;
+  sawAnyGt: boolean;
+  sawUnquotedLt: boolean;
+} {
+  let quote = initialQuote;
+  let sawAnyGt = false;
+  for (let i = fromIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote !== null) {
+      if (ch === ">") sawAnyGt = true;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return { quote, sawUnquotedGt: true, sawAnyGt: true, sawUnquotedLt: false };
+    } else if (ch === "<") {
+      return { quote, sawUnquotedGt: false, sawAnyGt, sawUnquotedLt: true };
+    }
+  }
+  return { quote, sawUnquotedGt: false, sawAnyGt, sawUnquotedLt: false };
+}
+
+function findEarliestMultilineInlineOpener(
+  segment: string,
+  lines: readonly string[],
+  lineIndex: number,
+  container: MultilineContainerInfo,
+  state: MultilineInlineState,
+  opts: Required<MultilineInlineOptions>,
+): {
+  kind: "comment" | "tag" | "math";
+  openOffset: number;
+  endLineIndex: number;
+  endRawOffset: number;
+} | null {
+  const hasLt = segment.includes("<");
+  const hasDollar = segment.includes("$");
+  if ((!hasLt || (!opts.comments && !opts.tags)) && (!hasDollar || !opts.math)) {
+    return null;
+  }
+  if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(container.innerStart)) {
+    return null;
+  }
+
+  const len = segment.length;
+  const tickRunsByLen = new Map<number, number[]>();
+  if (segment.includes("`")) {
+    let k = 0;
+    while (k < len) {
+      if (segment[k] !== "`") {
+        k += 1;
+        continue;
+      }
+      const runStart = k;
+      while (k < len && segment[k] === "`") k += 1;
+      const runLen = k - runStart;
+      let arr = tickRunsByLen.get(runLen);
+      if (!arr) {
+        arr = [];
+        tickRunsByLen.set(runLen, arr);
+      }
+      arr.push(runStart);
+    }
+  }
+  const tickCursorByLen = new Map<number, number>();
+
+  const mathScanner = createInlineMathScanner();
+  if (hasDollar) {
+    ensureInlineMathIndexed(segment, mathScanner);
+  }
+
+  let noMoreSameLineCommentClose = false;
+  let slashes = 0;
+  let i = 0;
+
+  while (i < len) {
+    const ch = segment[i];
+    if (ch === "\\") {
+      slashes += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      if (slashes % 2 === 1) {
+        slashes = 0;
+        i += 1;
+        continue;
+      }
+      slashes = 0;
+      const openStart = i;
+      while (i < len && segment[i] === "`") i += 1;
+      const tickLen = i - openStart;
+      const runs = tickRunsByLen.get(tickLen);
+      if (runs) {
+        let c = tickCursorByLen.get(tickLen) ?? 0;
+        while (c < runs.length && runs[c] < i) c += 1;
+        if (c < runs.length) {
+          tickCursorByLen.set(tickLen, c + 1);
+          i = runs[c] + tickLen;
+          continue;
+        }
+        tickCursorByLen.set(tickLen, c);
+      }
+      continue;
+    }
+    if (ch === "$") {
+      if (slashes % 2 === 1) {
+        slashes = 0;
+        i += 1;
+        continue;
+      }
+      slashes = 0;
+      const openStart = i;
+      while (i < len && segment[i] === "$") i += 1;
+      const dollarLen = i - openStart;
+      const runs = mathScanner.runsByLen.get(dollarLen);
+      if (runs && runs.length >= 2) {
+        let c = mathScanner.cursorByLen.get(dollarLen) ?? 0;
+        while (c < runs.length && runs[c].pos < i) c += 1;
+        if (c < runs.length) {
+          mathScanner.cursorByLen.set(dollarLen, c + 1);
+          i = runs[c].pos + dollarLen;
+          continue;
+        }
+        mathScanner.cursorByLen.set(dollarLen, c);
+      }
+      if (opts.math) {
+        ensureParagraphMathIndexed(lines, lineIndex, container, state);
+        const paraRuns = state.paraMathRunsByLen?.get(dollarLen);
+        if (paraRuns && paraRuns.length > 0) {
+          let c = state.paraMathCursorByLen?.get(dollarLen) ?? 0;
+          while (c < paraRuns.length && paraRuns[c].lineIdx <= lineIndex) c += 1;
+          if (c < paraRuns.length) {
+            state.paraMathCursorByLen?.set(dollarLen, c + 1);
+            return {
+              kind: "math",
+              openOffset: openStart,
+              endLineIndex: paraRuns[c].lineIdx,
+              endRawOffset: paraRuns[c].rawEnd,
+            };
+          }
+          state.paraMathCursorByLen?.set(dollarLen, c);
+        }
+      }
+      continue;
+    }
+    if (ch === "<" && slashes % 2 === 0) {
+      slashes = 0;
+      if (segment.startsWith("<!--", i)) {
+        if (segment[i + 4] === ">") {
+          i += 5;
+          continue;
+        }
+        if (segment.startsWith("->", i + 4)) {
+          i += 6;
+          continue;
+        }
+        if (!noMoreSameLineCommentClose) {
+          const closeIdx = segment.indexOf("-->", i + 4);
+          if (closeIdx >= 0) {
+            i = closeIdx + 3;
+            continue;
+          }
+          noMoreSameLineCommentClose = true;
+        }
+        if (opts.comments) {
+          if (
+            state.noCommentCloseBeforeLine === undefined ||
+            lineIndex >= state.noCommentCloseBeforeLine
+          ) {
+            let found = false;
+            let endBlock = lines.length;
+            for (let j = lineIndex + 1; j < lines.length; j += 1) {
+              const stripped = stripMultilineContainer(
+                lines[j],
+                container.minIndent,
+                container.quoteDepth,
+              );
+              if (!stripped.ok || isInlineCommentBlockInterrupt(stripped.probe)) {
+                endBlock = j;
+                break;
+              }
+              const closeIdx = lines[j].indexOf("-->", stripped.rawOffset);
+              if (closeIdx >= 0) {
+                found = true;
+                return {
+                  kind: "comment",
+                  openOffset: i,
+                  endLineIndex: j,
+                  endRawOffset: closeIdx + 3,
+                };
+              }
+            }
+            if (!found) {
+              state.noCommentCloseBeforeLine = endBlock;
+            }
+          }
+        }
+        i += 4;
+        continue;
+      }
+
+      // CommonMark §6.5 autolink
+      let autoEnd = -1;
+      for (let s = i + 1; s < len; s += 1) {
+        const sc = segment[s];
+        if (sc === ">") {
+          autoEnd = s;
+          break;
+        }
+        if (sc === "<" || sc === " " || sc === "\t" || sc === "\n" || sc === "\r") {
+          break;
+        }
+      }
+      if (autoEnd > i + 1) {
+        const inner = segment.slice(i + 1, autoEnd);
+        if (CM_URI_AUTOLINK_INNER_RE.test(inner) || CM_EMAIL_AUTOLINK_INNER_RE.test(inner)) {
+          i = autoEnd + 1;
+          continue;
+        }
+      }
+
+      // CommonMark §6.6 single-line HTML tag
+      const tag = parseCommonMarkHtmlTagAt(segment, i, { allowNewlines: false });
+      if (tag) {
+        i = tag.end;
+        continue;
+      }
+
+      // Multiline inline HTML open/close tag (`<img\n  src="...">`, `<a\n  href="...">`)
+      if (
+        opts.tags &&
+        i + 1 < len &&
+        (isAsciiLetter(segment.charCodeAt(i + 1)) ||
+          (segment[i + 1] === "/" && i + 2 < len && isAsciiLetter(segment.charCodeAt(i + 2)))) &&
+        (state.noTagCloseBeforeLine === undefined || lineIndex >= state.noTagCloseBeforeLine)
+      ) {
+        const firstScan = scanTagQuoteFragment(segment, i + 1, null);
+        if (!firstScan.sawUnquotedGt && !firstScan.sawUnquotedLt) {
+          const headText = segment.slice(i);
+          const partTexts: string[] = [headText];
+          const partMeta: Array<{
+            lineIdx: number;
+            offset: number;
+            rawLeadingEnd: number;
+            leadingExpandedLen: number;
+          }> = [];
+          let totalLen = headText.length + 1;
+          let quote = firstScan.quote;
+          let sawAnyGt = firstScan.sawAnyGt;
+          let stoppedByNestedLt = false;
+          let lastScannedLine = lineIndex;
+
+          for (let j = lineIndex + 1; j < lines.length; j += 1) {
+            const stripped = stripMultilineContainer(
+              lines[j],
+              container.minIndent,
+              container.quoteDepth,
+              container.minIndent > 0 && container.quoteDepth > 0,
+            );
+            if (!stripped.ok || isInlineCommentBlockInterrupt(stripped.probe)) {
+              break;
+            }
+            const lineScan = scanTagQuoteFragment(stripped.probe, 0, quote);
+            if (lineScan.sawUnquotedLt) {
+              stoppedByNestedLt = true;
+              break;
+            }
+            partMeta.push({
+              lineIdx: j,
+              offset: totalLen,
+              rawLeadingEnd: stripped.rawLeadingEnd,
+              leadingExpandedLen: stripped.leadingExpandedLen,
+            });
+            partTexts.push(stripped.probe);
+            totalLen += stripped.probe.length + 1;
+            quote = lineScan.quote;
+            if (lineScan.sawAnyGt) sawAnyGt = true;
+            lastScannedLine = j;
+            if (lineScan.sawUnquotedGt) {
+              break;
+            }
+          }
+
+          if (partMeta.length > 0) {
+            const joined = partTexts.join("\n");
+            const multiTag = parseCommonMarkHtmlTagAt(joined, 0, { allowNewlines: true });
+            if (multiTag) {
+              let endIdx = partMeta.length - 1;
+              while (endIdx > 0 && partMeta[endIdx].offset >= multiTag.end) {
+                endIdx -= 1;
+              }
+              const endPart = partMeta[endIdx];
+              const localEnd = multiTag.end - endPart.offset;
+              const endRawOffset =
+                localEnd >= endPart.leadingExpandedLen
+                  ? endPart.rawLeadingEnd + (localEnd - endPart.leadingExpandedLen)
+                  : endPart.rawLeadingEnd;
+              return {
+                kind: "tag",
+                openOffset: i,
+                endLineIndex: endPart.lineIdx,
+                endRawOffset,
+              };
+            }
+            if (!sawAnyGt && !stoppedByNestedLt) {
+              state.noTagCloseBeforeLine = lastScannedLine + 1;
+            }
+          }
+        }
+      }
+
+      i += 1;
+      continue;
+    }
+    slashes = 0;
+    i += 1;
+  }
+
+  return null;
+}
+
+/**
+ * Strictly O(n) unified line partitioner for CommonMark multiline inline HTML comments
+ * (`<!--\n...\n-->`), multiline inline HTML tags (`<img\n  src="...">`, `<a\n  href="...">`),
+ * and remark-math v6 multiline inline math (`$a +\n...\nb$`) within a paragraph.
+ * Always leaves unclosed delimiters literal and honors left-to-right token precedence.
+ */
+export function partitionLineForMultilineInline(
+  line: string,
+  state: MultilineInlineState,
+  lines: readonly string[],
+  lineIndex: number,
+  options?: MultilineInlineOptions,
+): {
+  skipEntireLine: boolean;
+  prefixVerbatim: string;
+  prose: string;
+  suffixVerbatim: string;
+} {
+  const opts: Required<MultilineInlineOptions> = {
+    comments: options?.comments ?? true,
+    tags: options?.tags ?? true,
+    math: options?.math ?? true,
+  };
+
+  if (state.activeKind !== "none") {
+    if (lineIndex < state.endLineIndex) {
+      return { skipEntireLine: true, prefixVerbatim: line, prose: "", suffixVerbatim: "" };
+    }
+    if (lineIndex === state.endLineIndex) {
+      state.activeKind = "none";
+      const closeOffset = Math.min(state.endRawOffset, line.length);
+      const prefixVerbatim = line.slice(0, closeOffset);
+      const afterClose = line.slice(closeOffset);
+      if (afterClose) {
+        const container = detectMultilineContainer(lines[lineIndex] ?? line);
+        const nextOpen = findEarliestMultilineInlineOpener(
+          afterClose,
+          lines,
+          lineIndex,
+          container,
+          state,
+          opts,
+        );
+        if (nextOpen) {
+          state.activeKind = nextOpen.kind;
+          state.endLineIndex = nextOpen.endLineIndex;
+          state.endRawOffset = nextOpen.endRawOffset;
+          return {
+            skipEntireLine: false,
+            prefixVerbatim,
+            prose: afterClose.slice(0, nextOpen.openOffset),
+            suffixVerbatim: afterClose.slice(nextOpen.openOffset),
+          };
+        }
+      }
+      return { skipEntireLine: false, prefixVerbatim, prose: afterClose, suffixVerbatim: "" };
+    }
+    state.activeKind = "none";
+  }
+
+  if (!line.includes("<") && !line.includes("$")) {
+    return { skipEntireLine: false, prefixVerbatim: "", prose: line, suffixVerbatim: "" };
+  }
+
+  const container = detectMultilineContainer(lines[lineIndex] ?? line);
+  const found = findEarliestMultilineInlineOpener(line, lines, lineIndex, container, state, opts);
+  if (found) {
+    state.activeKind = found.kind;
+    state.endLineIndex = found.endLineIndex;
+    state.endRawOffset = found.endRawOffset;
+    return {
+      skipEntireLine: false,
+      prefixVerbatim: "",
+      prose: line.slice(0, found.openOffset),
+      suffixVerbatim: line.slice(found.openOffset),
+    };
+  }
+  return { skipEntireLine: false, prefixVerbatim: "", prose: line, suffixVerbatim: "" };
+}
+
 export function stripLeadingIndentCols(line: string, targetCols: number): string {
   let cols = 0;
   let idx = 0;
@@ -1376,12 +2228,19 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
   const wasInParagraph = Boolean(state.inParagraph);
   const prevQuoteDepth = state.quoteDepth ?? 0;
   const wasInQuoteParagraph = Boolean(state.inQuoteParagraph);
+  const wasEmptyListMarker = Boolean(state.lastLineWasEmptyListMarker);
   state.wasInParagraphBeforeLine = wasInParagraph;
   state.wasQuoteDepthBeforeLine = prevQuoteDepth;
   state.wasInQuoteParagraphBeforeLine = wasInQuoteParagraph;
   state.lastLineStartedList = false;
+  state.lastLineWasEmptyListMarker = false;
 
   if (line.trim() === "") {
+    if (wasEmptyListMarker && state.listIndents.length > 0) {
+      // CommonMark §5.2 Rule #3: an empty list item followed by a blank line immediately closes that item
+      state.listIndents.pop();
+      syncListIndentSummary(state);
+    }
     state.canStartIndentedCode = true;
     state.inParagraph = false;
     state.quoteDepth = 0;
@@ -1504,7 +2363,8 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
       syncListIndentSummary(state);
 
       if (lm.isEmpty) {
-        // Empty list marker (`-` or `1.`) -> next line can start an indented code block inside the item
+        // Empty list marker (`-` or `1.`) -> next line can start an indented code block inside the item,
+        // unless the next line is blank (CommonMark §5.2 Rule #3 closes the empty item).
         state.canStartIndentedCode = true;
         state.inParagraph = false;
         state.quoteDepth = 0;
@@ -1512,6 +2372,7 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
         state.bqBaseIndent = 0;
         state.bqStates = [];
         state.lastLineStartedList = true;
+        state.lastLineWasEmptyListMarker = true;
         return false;
       }
       if (lm.wsCols >= 5) {
@@ -1559,7 +2420,7 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
       state.inQuoteParagraph = inQuotePara;
       state.canStartIndentedCode = !inQuotePara;
       state.inParagraph = false;
-      state.lastLineStartedList = Boolean(bqState.lastLineStartedList);
+      state.lastLineStartedList = startedAnyList || Boolean(bqState.lastLineStartedList);
       return insideBqCode;
     } else if (isFenceStartAt(line, curPos)) {
       state.canStartIndentedCode = false;
@@ -1716,6 +2577,7 @@ function matchListPrefixedFenceOpener(
   outerQuoteDepth: number,
   enclosingListIndents?: readonly number[],
   outerListPrefixIndent = 0,
+  mustInterruptParagraph = false,
 ): {
   char: "`" | "~";
   length: number;
@@ -1765,11 +2627,13 @@ function matchListPrefixedFenceOpener(
 
   let matchedMarker = false;
   let extraQuoteDepth = 0;
+  let mustInterrupt = mustInterruptParagraph;
   while (true) {
     const lm = matchListMarkerAt(rest, pos, curStartCol + localColBase, virtualSpaces);
     if (lm && lm.wsCols > 0) {
       // CommonMark §5.2: 5+ columns of spaces after list marker starts an indented code block, not a fence
       if (lm.wsCols >= 5) return null;
+      if (mustInterrupt && !canListMarkerInterruptParagraph(lm)) return null;
       localColBase = lm.contentCols - curStartCol;
       // Preserve ALL nested same-line list indents (e.g. `- - ```js` -> [2, 4], `100. - ```js` -> [5, 7])
       if (
@@ -1800,6 +2664,7 @@ function matchListPrefixedFenceOpener(
         pendingListIndents = [];
         pos = q.pos;
         virtualSpaces = q.virtualSpaces;
+        mustInterrupt = false;
         continue;
       }
     }
@@ -1846,7 +2711,20 @@ function matchListPrefixedFenceOpener(
   };
 }
 
-function resetFenceFields(state: FenceState): void {
+function resetFenceFields(state: FenceState, recordClosed = false): void {
+  if (recordClosed) {
+    state.lastClosedQuoteDepth = state.quoteDepth ?? 0;
+    state.lastClosedMinIndent = state.minIndent ?? 0;
+    state.lastClosedListIndents = state.listIndents ? [...state.listIndents] : [];
+    state.lastClosedInnerMinIndent = state.innerMinIndent ?? 0;
+    state.lastClosedInnerListIndents = state.innerListIndents ? [...state.innerListIndents] : [];
+  } else {
+    state.lastClosedQuoteDepth = 0;
+    state.lastClosedMinIndent = 0;
+    state.lastClosedListIndents = [];
+    state.lastClosedInnerMinIndent = 0;
+    state.lastClosedInnerListIndents = [];
+  }
   state.inFence = false;
   state.char = "";
   state.length = 0;
@@ -1856,6 +2734,7 @@ function resetFenceFields(state: FenceState): void {
   state.maxCloseIndent = 3;
   state.containers = [];
   state.listIndents = [];
+  state.innerListIndents = [];
 }
 
 function buildEffectiveFenceContainers(state: FenceState): FenceContainerStep[] {
@@ -1974,6 +2853,9 @@ export function updateFenceState(
             if (isBqListNested) {
               containers.push({ kind: "list", minIndent: activeBqListIndent });
             }
+            const innerKeptIndents = isBqListNested
+              ? bqState.listIndents.filter((li) => li <= activeBqListIndent)
+              : [];
             state.inFence = true;
             state.char = ch;
             state.length = open[1].length;
@@ -1983,6 +2865,7 @@ export function updateFenceState(
             state.maxCloseIndent = isBqListNested ? activeBqListIndent + 3 : 3;
             state.containers = containers;
             state.listIndents = outerIndentsAtActive;
+            state.innerListIndents = innerKeptIndents;
             resetIndentedCodeStateAfterBlock(
               bqState,
               isBqListNested,
@@ -1992,12 +2875,19 @@ export function updateFenceState(
           }
         }
 
+        const trackedBq =
+          getActiveBqIndentedCodeState(options?.indentState, activeListIndent, innerQ.depth) ??
+          bqState;
+        const mustInterruptBq =
+          Boolean(trackedBq.inParagraph) &&
+          (!trackedBq.inList || innerIndent >= trackedBq.maxListContentIndent);
         const listQuoteInline = matchListPrefixedFenceOpener(
           innerQ.rest,
           innerQ.endCol,
           innerQ.depth,
           bqState.inList ? bqState.listIndents : undefined,
           activeListIndent,
+          mustInterruptBq,
         );
         if (listQuoteInline) {
           state.inFence = true;
@@ -2009,6 +2899,7 @@ export function updateFenceState(
           state.maxCloseIndent = Math.max(listQuoteInline.indentAfterQuote + 3, 3);
           state.containers = listQuoteInline.containers;
           state.listIndents = outerIndentsAtActive;
+          state.innerListIndents = listQuoteInline.innerListIndents;
           if (listQuoteInline.extraQuoteDepth === 0 && listQuoteInline.innerListIndents.length > 0) {
             resetIndentedCodeStateAfterBlock(
               bqState,
@@ -2048,6 +2939,9 @@ export function updateFenceState(
           if (isBqListNested) {
             containers.push({ kind: "list", minIndent: activeBqListIndent });
           }
+          const innerKeptIndents = isBqListNested
+            ? bqState.listIndents.filter((li) => li <= activeBqListIndent)
+            : [];
           state.inFence = true;
           state.char = ch;
           state.length = open[1].length;
@@ -2057,6 +2951,7 @@ export function updateFenceState(
           state.maxCloseIndent = isBqListNested ? activeBqListIndent + 3 : 3;
           state.containers = containers;
           state.listIndents = [];
+          state.innerListIndents = innerKeptIndents;
           resetIndentedCodeStateAfterBlock(
             bqState,
             isBqListNested,
@@ -2066,11 +2961,17 @@ export function updateFenceState(
         }
       }
 
+      const trackedBq = getActiveBqIndentedCodeState(options?.indentState, 0, depth) ?? bqState;
+      const mustInterruptBq =
+        Boolean(trackedBq.inParagraph) &&
+        (!trackedBq.inList || indent >= trackedBq.maxListContentIndent);
       const listInlineFence = matchListPrefixedFenceOpener(
         rest,
         endCol,
         depth,
         bqState.inList ? bqState.listIndents : undefined,
+        0,
+        mustInterruptBq,
       );
       if (listInlineFence) {
         state.inFence = true;
@@ -2082,6 +2983,7 @@ export function updateFenceState(
         state.maxCloseIndent = Math.max(listInlineFence.indentAfterQuote + 3, 3);
         state.containers = listInlineFence.containers;
         state.listIndents = [];
+        state.innerListIndents = listInlineFence.innerListIndents;
         if (listInlineFence.extraQuoteDepth === 0 && listInlineFence.innerListIndents.length > 0) {
           resetIndentedCodeStateAfterBlock(
             bqState,
@@ -2128,15 +3030,21 @@ export function updateFenceState(
             ? optionListIndents.filter((li) => li <= activeListIndent)
             : [activeListIndent]
           : [];
+        state.innerListIndents = [];
         return true;
       }
     }
 
+    const mustInterruptOuter =
+      Boolean(options?.indentState?.inParagraph) &&
+      (!options?.indentState?.inList || rawIndent >= (options?.indentState?.maxListContentIndent ?? 0));
     const listInlineFence = matchListPrefixedFenceOpener(
       rest,
       0,
       0,
       optionListIndents,
+      0,
+      mustInterruptOuter,
     );
     if (listInlineFence) {
       state.inFence = true;
@@ -2151,6 +3059,7 @@ export function updateFenceState(
           : Math.max(listInlineFence.indentBeforeQuote + 3, 3);
       state.containers = listInlineFence.containers;
       state.listIndents = listInlineFence.listIndents;
+      state.innerListIndents = listInlineFence.innerListIndents;
       if (
         listInlineFence.extraQuoteDepth > 0 &&
         listInlineFence.innerListIndents.length > 0
@@ -2185,6 +3094,7 @@ export function updateFenceState(
       while (!isBlockBoundaryAt(line, seedPos, tbInfo)) {
         const lm = matchListMarkerAt(line, seedPos, seedCol);
         if (!lm || lm.wsCols === 0 || lm.wsCols >= 5) break;
+        if (mustInterruptOuter && !canListMarkerInterruptParagraph(lm)) break;
         seedCol = lm.contentCols;
         peeledListIndent = seedCol;
         seedPos = lm.wsEndPos;
@@ -2317,7 +3227,7 @@ export function updateFenceState(
   const closeRe = state.char === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
   const close = cur.trim().match(closeRe);
   if (close && close[1].length >= state.length) {
-    resetFenceFields(state);
+    resetFenceFields(state, true);
     return true;
   }
   return false;
@@ -2777,12 +3687,15 @@ export function advanceCommonMarkHtmlBlockState(
   const inContinuingParagraph =
     !openedNewContainer &&
     (quoteDepth === 0
-      ? Boolean(indentState?.inParagraph)
+      ? Boolean(indentState?.inParagraph || indentState?.inQuoteParagraph)
       : Boolean(
           indentState?.inQuoteParagraph && quoteDepth <= (indentState.quoteDepth ?? 0),
         ));
-  const canStartType7 =
-    options?.canStartType7 !== undefined ? options.canStartType7 : !inContinuingParagraph;
+  const canStartType7 = openedNewContainer
+    ? true
+    : options?.canStartType7 !== undefined
+      ? options.canStartType7
+      : !inContinuingParagraph;
   if (canStartType7 && isCommonMarkHtmlBlockType7Start(cur)) {
     return commit(7, true);
   }
@@ -3078,9 +3991,6 @@ export function isLineIndexInsideFence(
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
       if (advanceDisplayMathState(line, displayMath, indentState)) continue;
     }
-    const wasListFence = (fence.minIndent ?? 0) > 0;
-    const prevFenceMinIndent = fence.minIndent;
-    const prevFenceListIndents = fence.listIndents;
     if (
       !displayMath.inMath &&
       !htmlComment.inComment &&
@@ -3089,14 +3999,10 @@ export function isLineIndexInsideFence(
         listContentIndent: indentState.listContentIndent,
         maxListContentIndent: indentState.maxListContentIndent,
         listIndents: indentState.listIndents,
+        indentState,
       })
     ) {
-      resetIndentedCodeStateAfterBlock(
-        indentState,
-        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-        fence.inFence ? fence.minIndent : prevFenceMinIndent,
-        fence.inFence ? fence.listIndents : prevFenceListIndents,
-      );
+      syncIndentedCodeStateAfterFence(indentState, fence);
       continue;
     }
     if (fence.inFence) continue;
@@ -3144,16 +4050,14 @@ export interface ParsedReferenceLinkDef {
 }
 
 const REF_DEF_HEAD_RE = /^ {0,3}\[(?!\^)((?:\\.|[^[\]\\\r\n])+)\]:[ \t]*(.*)$/;
-const REF_DEF_DEST_RE =
-  /^(?:<((?:\\.|[^<>\\\r\n])*)>|([^\s<>]+))(?:[ \t]+((?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\((?:\\.|[^()\\\r\n])*\))))?[ \t]*$/;
-const REF_DEF_TITLE_ONLY_RE =
-  /^[ \t]*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\((?:\\.|[^()\\\r\n])*\))[ \t]*$/;
+const REF_DEF_DEST_ONLY_RE = /^(?:<((?:\\.|[^<>\\\r\n])*)>|([^\s<>]+))/;
 
 /**
  * Parses a CommonMark §4.7 reference link definition starting at `lines[startIdx]`,
  * supporting escaped brackets (`[图\[v1\]]`), backslash-unescaped destinations (`./doc\)1.md`),
  * empty angle-bracket destinations (`<>`), multiline destinations (`[id]:\n  ./img.png`),
- * optional titles, and definitions inside blockquotes or nested list items.
+ * single-line & multiline optional titles (`"..."`, `'...'`, `(...)`), and definitions inside
+ * blockquotes or nested list items.
  */
 export function parseReferenceLinkDefAt(
   lines: readonly string[],
@@ -3214,40 +4118,94 @@ export function parseReferenceLinkDefAt(
     return cur;
   };
 
-  if (afterColon) {
-    const dm = REF_DEF_DEST_RE.exec(afterColon);
+  // CommonMark §4.7 multiline title parser (`"..."`, `'...'`, `(...)`) across non-blank, non-interrupting lines
+  const parseMultilineTitle = (titleStartLineIdx: number, firstLineText: string): number => {
+    const openCh = firstLineText[0];
+    if (openCh !== '"' && openCh !== "'" && openCh !== "(") return -1;
+    const closeCh = openCh === "(" ? ")" : openCh;
+    let curLineIdx = titleStartLineIdx;
+    let curText = firstLineText;
+    let pos = 1;
+
+    while (curLineIdx < lines.length) {
+      while (pos < curText.length) {
+        const ch = curText[pos];
+        if (ch === "\\") {
+          pos += 2;
+          continue;
+        }
+        if (openCh === "(" && ch === "(") {
+          // CommonMark §6.3: unescaped `(` is forbidden inside `(...)` titles
+          return -1;
+        }
+        if (ch === closeCh) {
+          for (let k = pos + 1; k < curText.length; k += 1) {
+            if (curText[k] !== " " && curText[k] !== "\t") return -1;
+          }
+          return curLineIdx;
+        }
+        pos += 1;
+      }
+      curLineIdx += 1;
+      if (curLineIdx >= lines.length) return -1;
+      const cont = stripContinuationPrefix(lines[curLineIdx]);
+      if (cont === null || cont.trim() === "" || isInlineCommentBlockInterrupt(cont)) {
+        return -1;
+      }
+      curText = cont;
+      pos = 0;
+    }
+    return -1;
+  };
+
+  const parseDestAndOptionalTitle = (
+    destText: string,
+    destLineIdx: number,
+  ): ParsedReferenceLinkDef | null => {
+    const dm = REF_DEF_DEST_ONLY_RE.exec(destText);
     if (!dm) return null;
     const isAngle = dm[1] !== undefined;
     const target = (dm[1] ?? dm[2] ?? "").trim().replace(CM_ASCII_PUNCT_ESCAPE_RE, "$1");
     if (!isAngle && !target) return null;
-    let endIdx = startIdx;
-    // Check optional title on next line ONLY when no title was already captured on this line
-    if (startIdx + 1 < lines.length && !dm[3]) {
-      const nextInner = stripContinuationPrefix(lines[startIdx + 1]);
-      if (nextInner && REF_DEF_TITLE_ONLY_RE.test(nextInner)) {
-        endIdx = startIdx + 1;
+
+    const afterDest = destText.slice(dm[0].length);
+    if (afterDest.trim().length > 0) {
+      if (afterDest[0] !== " " && afterDest[0] !== "\t") return null;
+      const titleText = afterDest.trimStart();
+      const closeLineIdx = parseMultilineTitle(destLineIdx, titleText);
+      if (closeLineIdx < 0) return null;
+      return { key, target, endIdx: closeLineIdx };
+    }
+
+    let endIdx = destLineIdx;
+    if (destLineIdx + 1 < lines.length) {
+      const nextInner = stripContinuationPrefix(lines[destLineIdx + 1]);
+      if (nextInner && !isInlineCommentBlockInterrupt(nextInner)) {
+        const trimmedNext = nextInner.trimStart();
+        if (
+          trimmedNext.startsWith('"') ||
+          trimmedNext.startsWith("'") ||
+          trimmedNext.startsWith("(")
+        ) {
+          const closeLineIdx = parseMultilineTitle(destLineIdx + 1, trimmedNext);
+          if (closeLineIdx >= destLineIdx + 1) {
+            endIdx = closeLineIdx;
+          }
+        }
       }
     }
     return { key, target, endIdx };
+  };
+
+  if (afterColon) {
+    return parseDestAndOptionalTitle(afterColon, startIdx);
   }
 
   // Multiline definition: destination on the immediately following line
   if (startIdx + 1 >= lines.length) return null;
   const nextLine = stripContinuationPrefix(lines[startIdx + 1]);
   if (!nextLine || !nextLine.trim()) return null;
-  const dm = REF_DEF_DEST_RE.exec(nextLine.trim());
-  if (!dm) return null;
-  const isAngle = dm[1] !== undefined;
-  const target = (dm[1] ?? dm[2] ?? "").trim().replace(CM_ASCII_PUNCT_ESCAPE_RE, "$1");
-  if (!isAngle && !target) return null;
-  let endIdx = startIdx + 1;
-  if (startIdx + 2 < lines.length && !dm[3]) {
-    const thirdInner = stripContinuationPrefix(lines[startIdx + 2]);
-    if (thirdInner && REF_DEF_TITLE_ONLY_RE.test(thirdInner)) {
-      endIdx = startIdx + 2;
-    }
-  }
-  return { key, target, endIdx };
+  return parseDestAndOptionalTitle(nextLine.trim(), startIdx + 1);
 }
 
 export function unquoteYamlFlowScalar(raw: string): string {
@@ -3313,13 +4271,13 @@ export function collectDefinedMarkdownRefLabels(
   const htmlComment = createHtmlCommentBlockState();
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
-  const inlineComment = createInlineHtmlCommentState();
+  const multilineInline = createMultilineInlineState();
 
   for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
     if (htmlBlock.type !== 0) {
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
-        resetInlineHtmlCommentState(inlineComment);
+        resetMultilineInlineState(multilineInline);
         continue;
       }
     }
@@ -3330,49 +4288,42 @@ export function collectDefinedMarkdownRefLabels(
       if (advanceDisplayMathState(line, displayMath, indentState)) continue;
     }
     if (!displayMath.inMath && !htmlComment.inComment) {
-      const wasListFence = (fence.minIndent ?? 0) > 0;
-      const prevFenceMinIndent = fence.minIndent;
-      const prevFenceListIndents = fence.listIndents;
       if (
         updateFenceState(line, fence, {
           allowListIndent: indentState.inList,
           listContentIndent: indentState.listContentIndent,
           maxListContentIndent: indentState.maxListContentIndent,
           listIndents: indentState.listIndents,
+          indentState,
         })
       ) {
-        resetIndentedCodeStateAfterBlock(
-          indentState,
-          fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-          fence.inFence ? fence.minIndent : prevFenceMinIndent,
-          fence.inFence ? fence.listIndents : prevFenceListIndents,
-        );
-        resetInlineHtmlCommentState(inlineComment);
+        syncIndentedCodeStateAfterFence(indentState, fence);
+        resetMultilineInlineState(multilineInline);
         continue;
       }
     }
     if (fence.inFence) continue;
 
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
-      resetInlineHtmlCommentState(inlineComment);
+      resetMultilineInlineState(multilineInline);
       continue;
     }
     if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
-      resetInlineHtmlCommentState(inlineComment);
+      resetMultilineInlineState(multilineInline);
       continue;
     }
     if (advanceDisplayMathState(line, displayMath, indentState)) {
-      resetInlineHtmlCommentState(inlineComment);
+      resetMultilineInlineState(multilineInline);
       continue;
     }
     if (advanceIndentedCodeState(line, indentState)) {
-      resetInlineHtmlCommentState(inlineComment);
+      resetMultilineInlineState(multilineInline);
       continue;
     }
 
-    // Parse reference link definitions BEFORE inline HTML comment partitioning so a ref def
-    // title containing `"<!--"` never poisons `inlineComment` for subsequent ref defs.
-    if (!inlineComment.inInlineComment) {
+    // Parse reference link definitions BEFORE multiline inline partitioning so a ref def
+    // title containing `"<!--"` or `"$"` never poisons multiline inline state for subsequent ref defs.
+    if (multilineInline.activeKind === "none") {
       const def = parseReferenceLinkDefAt(lines, i, indentState);
       if (def) {
         labels.add(def.key);
@@ -3385,10 +4336,18 @@ export function collectDefinedMarkdownRefLabels(
       }
     }
 
-    const inlinePart = partitionLineForInlineHtmlComment(line, inlineComment, lines, i);
+    const inlinePart = partitionLineForMultilineInline(line, multilineInline, lines, i, {
+      comments: true,
+      tags: false,
+      math: true,
+    });
     if (inlinePart.skipEntireLine) continue;
 
-    if (!inlinePart.prefixVerbatim && !inlinePart.suffixVerbatim && !inlineComment.inInlineComment) {
+    if (
+      !inlinePart.prefixVerbatim &&
+      !inlinePart.suffixVerbatim &&
+      multilineInline.activeKind === "none"
+    ) {
       const def = parseReferenceLinkDefAt(lines, i, indentState);
       if (def) {
         labels.add(def.key);
@@ -3703,36 +4662,6 @@ const HEADING_REF_LINK_RE = new RegExp(
   "g",
 );
 
-function protectInlineMathForHeading(
-  input: string,
-  pushProtected: (rendered: string, raw?: string) => string,
-): string {
-  if (!input.includes("$")) return input;
-  const mathScanner = createInlineMathScanner();
-  let out = "";
-  let i = 0;
-  const len = input.length;
-
-  while (i < len) {
-    if (input[i] !== "$") {
-      out += input[i];
-      i += 1;
-      continue;
-    }
-    const res = findInlineMathSpanEnd(input, i, mathScanner);
-    if (res.end >= 0) {
-      const span = input.slice(i, res.end);
-      out += pushProtected(span, span);
-      i = res.end;
-    } else {
-      out += input.slice(i, res.advance);
-      i = res.advance;
-    }
-  }
-
-  return out;
-}
-
 /**
  * Strips matched GFM `~...~` and `~~...~~` strikethrough delimiters (matching remark-gfm default
  * `singleTilde: true`) in strictly O(n) time, honoring CommonMark flanking rules and backslash
@@ -3887,10 +4816,71 @@ function stripHeadingHtmlAndPreserveAutolinks(
   return out;
 }
 
+const COMMON_HTML_NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  AMP: "&",
+  lt: "<",
+  LT: "<",
+  gt: ">",
+  GT: ">",
+  quot: '"',
+  QUOT: '"',
+  apos: "'",
+  nbsp: "\u00A0",
+  copy: "\u00A9",
+  COPY: "\u00A9",
+  reg: "\u00AE",
+  REG: "\u00AE",
+  trade: "\u2122",
+  mdash: "\u2014",
+  ndash: "\u2013",
+  hellip: "\u2026",
+  laquo: "\u00AB",
+  raquo: "\u00BB",
+  bull: "\u2022",
+  middot: "\u00B7",
+  times: "\u00D7",
+  divide: "\u00F7",
+  plusmn: "\u00B1",
+};
+
+const CM_ESCAPE_OR_ENTITY_RE =
+  /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g;
+
+function decodeCommonMarkEscapesAndEntities(text: string): string {
+  if (!text.includes("\\") && !text.includes("&")) return text;
+  return text.replace(
+    CM_ESCAPE_OR_ENTITY_RE,
+    (
+      match,
+      escapedPunct: string | undefined,
+      decStr: string | undefined,
+      hexStr: string | undefined,
+      named: string | undefined,
+    ) => {
+      if (escapedPunct !== undefined) return escapedPunct;
+      if (decStr !== undefined || hexStr !== undefined) {
+        const cp =
+          decStr !== undefined ? Number.parseInt(decStr, 10) : Number.parseInt(hexStr!, 16);
+        // CommonMark §2.5: code point 0, UTF-16 surrogates, or > U+10FFFF map to U+FFFD
+        if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+          return "\uFFFD";
+        }
+        return String.fromCodePoint(cp);
+      }
+      if (named !== undefined) {
+        return COMMON_HTML_NAMED_ENTITIES[named] ?? match;
+      }
+      return match;
+    },
+  );
+}
+
 /**
  * Strips inline Markdown syntax (links, emphasis, HTML tags/comments, backslash escapes, code spans)
- * to produce clean heading plain text while preserving CommonMark autolinks, inline math,
- * generics (`Map<K, V>`), intraword underscores (`snake_case`), and content inside inline code spans.
+ * and decodes CommonMark §2.5 HTML entities/numeric character references to produce clean heading
+ * plain text while preserving CommonMark autolinks, inline math, generics (`Map<K, V>`),
+ * intraword underscores (`snake_case`), and content inside inline code spans.
  * When `definedRefLabels` is supplied, reference-style `[label][ref]` / `![alt][ref]` and shortcut
  * `[label]` / `![alt]` are ONLY stripped when the referenced label is actually defined (preserving
  * code/array indexing like `Array [i][j]`).
@@ -3899,7 +4889,7 @@ export function stripMarkdownHeadingInline(
   text: string,
   definedRefLabels?: ReadonlySet<string>,
 ): string {
-  const spans = findInlineCodeSpans(text);
+  const spans = findInlineCodeAndMathSpans(text);
   const protectedRendered: string[] = [];
   const protectedRaw: string[] = [];
   const pushProtected = (rendered: string, raw = rendered): string => {
@@ -3908,14 +4898,15 @@ export function stripMarkdownHeadingInline(
     protectedRaw.push(raw);
     return `\uE000${idx}\uE000`;
   };
-  let withCodePlaceholders = "";
+  let withProtected = "";
   let cursor = 0;
   for (const span of spans) {
-    withCodePlaceholders += text.slice(cursor, span.start);
-    withCodePlaceholders += pushProtected(span.body, text.slice(span.start, span.end));
+    withProtected += text.slice(cursor, span.start);
+    const rawSlice = text.slice(span.start, span.end);
+    withProtected += pushProtected(span.kind === "code" ? span.body : rawSlice, rawSlice);
     cursor = span.end;
   }
-  withCodePlaceholders += text.slice(cursor);
+  withProtected += text.slice(cursor);
 
   const restoreCode = (s: string) =>
     s.replace(/\uE000(\d+)\uE000/g, (_m, idxStr: string) => protectedRendered[Number(idxStr)] ?? "");
@@ -3941,9 +4932,7 @@ export function stripMarkdownHeadingInline(
     return label;
   };
 
-  const withMathProtected = protectInlineMathForHeading(withCodePlaceholders, pushProtected);
-
-  let withoutLinks = withMathProtected
+  let withoutLinks = withProtected
     .replace(HEADING_INLINE_IMAGE_RE, (m, alt: string, off: number, s: string) =>
       isEscapedAt(s, off) ? m : alt,
     )
@@ -3980,7 +4969,7 @@ export function stripMarkdownHeadingInline(
     stripHeadingHtmlAndPreserveAutolinks(withoutLinks, pushProtected),
   );
 
-  const stripped = stripCommonMarkEmphasis(withoutLinks).replace(CM_ASCII_PUNCT_ESCAPE_RE, "$1");
+  const stripped = decodeCommonMarkEscapesAndEntities(stripCommonMarkEmphasis(withoutLinks));
 
   return restoreCode(stripped).trim();
 }
@@ -4157,9 +5146,6 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
         continue;
       }
     }
-    const wasListFence = (fence.minIndent ?? 0) > 0;
-    const prevFenceMinIndent = fence.minIndent;
-    const prevFenceListIndents = fence.listIndents;
     if (
       !displayMath.inMath &&
       !htmlComment.inComment &&
@@ -4168,14 +5154,10 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
         listContentIndent: indentState.listContentIndent,
         maxListContentIndent: indentState.maxListContentIndent,
         listIndents: indentState.listIndents,
+        indentState,
       })
     ) {
-      resetIndentedCodeStateAfterBlock(
-        indentState,
-        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-        fence.inFence ? fence.minIndent : prevFenceMinIndent,
-        fence.inFence ? fence.listIndents : prevFenceListIndents,
-      );
+      syncIndentedCodeStateAfterFence(indentState, fence);
       paragraphLines = [];
       paragraphStartLine = -1;
       inGfmTable = false;
@@ -4190,7 +5172,7 @@ export function extractMarkdownHeadingsCore(markdown: string): MarkdownHeadingIt
     }
     if (
       advanceCommonMarkHtmlBlockState(raw, htmlBlock, indentState, {
-        canStartType7: paragraphLines.length === 0 && !inGfmTable,
+        canStartType7: paragraphLines.length === 0 && !inGfmTable && !indentState.inQuoteParagraph,
       }) !== 0
     ) {
       paragraphLines = [];

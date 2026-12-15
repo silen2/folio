@@ -382,15 +382,24 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     if !cleaned.len().is_multiple_of(4) {
         return Err("Invalid base64 payload length.".into());
     }
-    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
-    for chunk in cleaned.as_chunks::<4>().0 {
+    let chunks = cleaned.as_chunks::<4>().0;
+    let mut out = Vec::with_capacity(chunks.len() * 3);
+    for (idx, chunk) in chunks.iter().enumerate() {
         let a = val(chunk[0]).ok_or_else(|| "Invalid base64 character.".to_string())?;
         let b = val(chunk[1]).ok_or_else(|| "Invalid base64 character.".to_string())?;
         out.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
+        if chunk[2] == b'=' {
+            if chunk[3] != b'=' || idx + 1 != chunks.len() {
+                return Err("Invalid base64 padding.".into());
+            }
+        } else {
             let c = val(chunk[2]).ok_or_else(|| "Invalid base64 character.".to_string())?;
             out.push((b << 4) | (c >> 2));
-            if chunk[3] != b'=' {
+            if chunk[3] == b'=' {
+                if idx + 1 != chunks.len() {
+                    return Err("Invalid base64 padding.".into());
+                }
+            } else {
                 let d = val(chunk[3]).ok_or_else(|| "Invalid base64 character.".to_string())?;
                 out.push((c << 6) | d);
             }
@@ -420,11 +429,18 @@ pub fn read_workspace_image(root: String, path: String) -> Result<String, String
 }
 
 fn ensure_workspace_image_dir(root: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let normalized_dir = reject_symlink_or_parent_traversal(
+        root,
+        dir,
+        "Refusing to write image through a symbolic link.",
+    )?;
     let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
-    let canonical_dir = if dir.exists() {
-        dir.canonicalize().map_err(|error| error.to_string())?
+    let canonical_dir = if normalized_dir.exists() {
+        normalized_dir
+            .canonicalize()
+            .map_err(|error| error.to_string())?
     } else {
-        let mut cursor = dir;
+        let mut cursor = normalized_dir.as_path();
         let mut missing_segments: Vec<String> = Vec::new();
         while !cursor.exists() {
             if cursor.symlink_metadata().is_ok() {
@@ -457,6 +473,9 @@ fn ensure_workspace_image_dir(root: &Path, dir: &Path) -> Result<PathBuf, String
     if canonical_dir != canonical_root && !canonical_dir.starts_with(&canonical_root) {
         return Err("Image directory must belong to the current workspace.".into());
     }
+    if !canonical_dir.is_dir() {
+        return Err("Image target path is not a directory.".into());
+    }
     Ok(canonical_dir)
 }
 
@@ -481,7 +500,7 @@ pub fn save_workspace_image_in_workspace(
 
     let target = canonical_dir.join(file_name);
     if let Ok(meta) = target.symlink_metadata() {
-        if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() || is_symlink_or_junction(&target) {
             return Err("Refusing to overwrite a symbolic link.".into());
         }
     }
@@ -727,14 +746,24 @@ pub fn read_binary_file_base64(path: String) -> Result<String, String> {
     read_binary_file_to_base64(Path::new(&path))
 }
 
+fn has_trailing_dir_syntax(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw == "."
+        || raw.ends_with('/')
+        || raw.ends_with('\\')
+        || raw.ends_with("/.")
+        || raw.ends_with("\\.")
+}
+
 fn resolve_writable_workspace_file(
     root: &Path,
     path: &Path,
     allow_xlsx: bool,
 ) -> Result<PathBuf, String> {
-    let raw_str = path.to_string_lossy();
-    if raw_str.ends_with('/') || raw_str.ends_with('\\') {
-        return Err("Target file path must not end with a path separator.".into());
+    if has_trailing_dir_syntax(path) {
+        return Err(
+            "Target file path must not end with a path separator or directory segment.".into(),
+        );
     }
     let normalized_path = reject_symlink_or_parent_traversal(
         root,
@@ -1549,14 +1578,24 @@ pub fn create_workspace_entry_in_workspace(
     path: &Path,
     is_dir: bool,
 ) -> Result<(), String> {
-    let entry_name = path
+    if !is_dir && has_trailing_dir_syntax(path) {
+        return Err(
+            "Target file path must not end with a path separator or directory segment.".into(),
+        );
+    }
+    let normalized_input = reject_symlink_or_parent_traversal(
+        root,
+        path,
+        "Refusing to create entry through a symbolic link.",
+    )?;
+    let entry_name = normalized_input
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("The name must not contain a path or invalid characters.")?;
     if !valid_entry_name(entry_name) {
         return Err("The name must not contain a path or invalid characters.".into());
     }
-    let (_, path) = resolve_workspace_path(root, path)?;
+    let (_, path) = resolve_workspace_path(root, &normalized_input)?;
     if path.symlink_metadata().is_ok() {
         return Err("A file or folder with this name already exists.".into());
     }
@@ -3594,5 +3633,332 @@ mod tests {
         let _ = fs::remove_dir(&link_dir).or_else(|_| fs::remove_file(&link_dir));
         fs::remove_dir_all(outside).expect("cleanup outside");
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round17_create_entry_blocks_symlink_traversal_and_trailing_dir_syntax() {
+        let suffix = next_temp_suffix();
+        let parent_dir = env::temp_dir().join(format!("bettermd-r17-create-parent-{suffix}"));
+        let ws = parent_dir.join("ws");
+        let docs = ws.join("docs");
+        fs::create_dir_all(&docs).expect("mkdir parent/ws/docs");
+
+        let up_link = ws.join("up_link");
+        let parent_alias = env::temp_dir().join(format!("bettermd-r17-create-palias-{suffix}"));
+        let ws_alias = env::temp_dir().join(format!("bettermd-r17-create-walias-{suffix}"));
+
+        #[cfg(unix)]
+        let links_ready = std::os::unix::fs::symlink(&parent_dir, &up_link).is_ok()
+            && std::os::unix::fs::symlink(&parent_dir, &parent_alias).is_ok()
+            && std::os::unix::fs::symlink(&ws, &ws_alias).is_ok();
+        #[cfg(windows)]
+        let links_ready = [
+            (&up_link, &parent_dir),
+            (&parent_alias, &parent_dir),
+            (&ws_alias, &ws),
+        ]
+        .iter()
+        .all(|(link, target)| {
+            Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
+                .output()
+                .is_ok_and(|out| out.status.success())
+        });
+        assert!(
+            links_ready,
+            "expected directory symlink (Unix) or NTFS junction (Windows) creation to succeed"
+        );
+
+        // 1. Intra-workspace symlink/junction and `..` traversal must be rejected for files & folders
+        let mut blocked = vec![
+            ws.join("up_link").join("ws").join("via_link.md"),
+            parent_alias
+                .join("ws")
+                .join("up_link")
+                .join("ws")
+                .join("via_alias_link.md"),
+            docs.join("..").join("via_parent.md"),
+            ws.join("..").join("outside_escape.md"),
+        ];
+        #[cfg(windows)]
+        {
+            let ws_clean = strip_verbatim_prefix(&ws.canonicalize().expect("canon ws"));
+            let ws_str = ws_clean.to_string_lossy().into_owned();
+            blocked.push(PathBuf::from(format!(
+                r"\\.\{ws_str}\up_link\ws\via_dev.md"
+            )));
+            let ws_fwd = ws_str.replace('\\', "/");
+            blocked.push(PathBuf::from(format!(
+                "//./{ws_fwd}/up_link/ws/via_fwd_dev.md"
+            )));
+        }
+
+        for target in &blocked {
+            assert!(
+                create_workspace_entry_in_workspace(&ws, target, false).is_err(),
+                "file creation must reject symlink/traversal path: {}",
+                target.display()
+            );
+            assert!(
+                create_workspace_entry_in_workspace(&ws, target, true).is_err(),
+                "folder creation must reject symlink/traversal path: {}",
+                target.display()
+            );
+        }
+        assert!(!ws.join("via_link.md").exists());
+        assert!(!ws.join("via_alias_link.md").exists());
+        assert!(!ws.join("via_parent.md").exists());
+        assert!(!parent_dir.join("outside_escape.md").exists());
+
+        // 2. Trailing separators and `/.` / `\.` segments must be rejected when creating files
+        let bad_base = ws.join("trailing.md").to_string_lossy().into_owned();
+        for bad_file in [
+            PathBuf::from(format!("{bad_base}/")),
+            PathBuf::from(format!(r"{bad_base}\")),
+            PathBuf::from(format!("{bad_base}/.")),
+            PathBuf::from(format!(r"{bad_base}\.")),
+            PathBuf::from(format!("{bad_base}/./.")),
+            PathBuf::from(format!("{bad_base}/./")),
+        ] {
+            assert!(
+                create_workspace_entry_in_workspace(&ws, &bad_file, false).is_err(),
+                "file creation must reject trailing dir syntax: {}",
+                bad_file.display()
+            );
+        }
+        assert!(!ws.join("trailing.md").exists());
+
+        // 3. External root-alias and strict-ancestor-alias creation still works cleanly
+        create_workspace_entry_in_workspace(&ws_alias, &ws_alias.join("ok_alias.md"), false)
+            .expect("normal file under aliased workspace root should create");
+        assert!(ws.join("ok_alias.md").is_file());
+        create_workspace_entry_in_workspace(&ws_alias, &ws_alias.join("ok_alias_dir"), true)
+            .expect("normal folder under aliased workspace root should create");
+        assert!(ws.join("ok_alias_dir").is_dir());
+        create_workspace_entry_in_workspace(
+            &ws,
+            &parent_alias.join("ws").join("ok_parent_alias.md"),
+            false,
+        )
+        .expect("normal file under external strict-ancestor alias should create");
+        assert!(ws.join("ok_parent_alias.md").is_file());
+
+        let _ = fs::remove_dir(&up_link).or_else(|_| fs::remove_file(&up_link));
+        let _ = fs::remove_dir(&parent_alias).or_else(|_| fs::remove_file(&parent_alias));
+        let _ = fs::remove_dir(&ws_alias).or_else(|_| fs::remove_file(&ws_alias));
+        fs::remove_dir_all(parent_dir).expect("cleanup parent_dir");
+    }
+
+    #[test]
+    fn round17_image_dir_blocks_symlink_and_parent_traversal() {
+        let suffix = next_temp_suffix();
+        let parent_dir = env::temp_dir().join(format!("bettermd-r17-img-parent-{suffix}"));
+        let ws = parent_dir.join("ws");
+        let docs = ws.join("docs");
+        let existing_assets = ws.join("assets");
+        fs::create_dir_all(&docs).expect("mkdir docs");
+        fs::create_dir_all(&existing_assets).expect("mkdir assets");
+        let source_png = parent_dir.join("external_source.png");
+        let png_bytes = [137u8, 80, 78, 71, 13, 10, 26, 10];
+        let png_b64 = encode_base64(&png_bytes);
+        fs::write(&source_png, png_bytes).expect("write source png");
+        let regular_file = ws.join("note.md");
+        fs::write(&regular_file, "hello").expect("write note");
+
+        let up_link = ws.join("up_link");
+        let link_assets = ws.join("link_assets");
+        let parent_alias = env::temp_dir().join(format!("bettermd-r17-img-palias-{suffix}"));
+        let ws_alias = env::temp_dir().join(format!("bettermd-r17-img-walias-{suffix}"));
+
+        #[cfg(unix)]
+        let links_ready = std::os::unix::fs::symlink(&parent_dir, &up_link).is_ok()
+            && std::os::unix::fs::symlink(&existing_assets, &link_assets).is_ok()
+            && std::os::unix::fs::symlink(&parent_dir, &parent_alias).is_ok()
+            && std::os::unix::fs::symlink(&ws, &ws_alias).is_ok();
+        #[cfg(windows)]
+        let links_ready = [
+            (&up_link, &parent_dir),
+            (&link_assets, &existing_assets),
+            (&parent_alias, &parent_dir),
+            (&ws_alias, &ws),
+        ]
+        .iter()
+        .all(|(link, target)| {
+            Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
+                .output()
+                .is_ok_and(|out| out.status.success())
+        });
+        assert!(
+            links_ready,
+            "expected directory symlink (Unix) or NTFS junction (Windows) creation to succeed"
+        );
+
+        let blocked_dirs = [
+            ws.join("up_link").join("ws").join("assets"),
+            ws.join("up_link").join("ws").join("created_via_link"),
+            parent_alias
+                .join("ws")
+                .join("up_link")
+                .join("ws")
+                .join("assets"),
+            link_assets.clone(),
+            link_assets.join("nested_via_link"),
+            docs.join("..").join("assets"),
+            docs.join("..").join("created_via_dotdot"),
+            regular_file.clone(),
+        ];
+
+        for target_dir in &blocked_dirs {
+            assert!(
+                save_workspace_image_in_workspace(&ws, target_dir, "blocked.png", &png_b64)
+                    .is_err(),
+                "save_workspace_image_in_workspace must reject target dir: {}",
+                target_dir.display()
+            );
+            assert!(
+                copy_image_to_workspace_assets_in_workspace(&ws, &source_png, target_dir).is_err(),
+                "copy_image_to_workspace_assets_in_workspace must reject target dir: {}",
+                target_dir.display()
+            );
+        }
+
+        assert!(!existing_assets.join("blocked.png").exists());
+        assert!(!existing_assets.join("external_source.png").exists());
+        assert!(!existing_assets.join("nested_via_link").exists());
+        assert!(!ws.join("created_via_link").exists());
+        assert!(!ws.join("created_via_dotdot").exists());
+
+        // External root-alias and strict-ancestor-alias image writes still work cleanly
+        let saved = save_workspace_image_in_workspace(
+            &ws_alias,
+            &ws_alias.join("alias_media"),
+            "ok.png",
+            &png_b64,
+        )
+        .expect("save image under aliased workspace root");
+        assert!(saved.starts_with(&ws_alias));
+        assert!(ws.join("alias_media").join("ok.png").is_file());
+
+        let copied = copy_image_to_workspace_assets_in_workspace(
+            &ws,
+            &source_png,
+            &parent_alias.join("ws").join("parent_alias_media"),
+        )
+        .expect("copy image under external strict-ancestor alias");
+        assert_eq!(copied, "external_source.png");
+        assert!(ws
+            .join("parent_alias_media")
+            .join("external_source.png")
+            .is_file());
+
+        let _ = fs::remove_dir(&up_link).or_else(|_| fs::remove_file(&up_link));
+        let _ = fs::remove_dir(&link_assets).or_else(|_| fs::remove_file(&link_assets));
+        let _ = fs::remove_dir(&parent_alias).or_else(|_| fs::remove_file(&parent_alias));
+        let _ = fs::remove_dir(&ws_alias).or_else(|_| fs::remove_file(&ws_alias));
+        fs::remove_dir_all(parent_dir).expect("cleanup parent_dir");
+    }
+
+    #[test]
+    fn round17_writable_file_rejects_trailing_dot_and_separator_syntax() {
+        let root = fixture();
+        let readme = root.join("README.md");
+        let existing_xlsx = root.join("book.xlsx");
+        let original_xlsx = b"PK\x03\x04original".to_vec();
+        fs::write(&existing_xlsx, &original_xlsx).expect("write book.xlsx");
+
+        let readme_str = readme.to_string_lossy().into_owned();
+        let new_md_str = root.join("new.md").to_string_lossy().into_owned();
+        for bad_text_target in [
+            PathBuf::from(format!("{readme_str}/.")),
+            PathBuf::from(format!(r"{readme_str}\.")),
+            PathBuf::from(format!("{readme_str}/./.")),
+            PathBuf::from(format!("{readme_str}/./")),
+            PathBuf::from(format!("{new_md_str}/")),
+            PathBuf::from(format!(r"{new_md_str}\")),
+            PathBuf::from(format!("{new_md_str}/.")),
+            PathBuf::from(format!(r"{new_md_str}\.")),
+            PathBuf::from(format!("{new_md_str}/./.")),
+        ] {
+            assert!(
+                write_text_file_in_workspace(&root, &bad_text_target, "corrupted").is_err(),
+                "text write must reject trailing dir syntax: {}",
+                bad_text_target.display()
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(&readme).expect("read readme"),
+            "BetterMD\nwelcome"
+        );
+        assert!(!root.join("new.md").exists());
+
+        let xlsx_str = existing_xlsx.to_string_lossy().into_owned();
+        let new_xlsx_str = root.join("fresh.xlsx").to_string_lossy().into_owned();
+        let payload = encode_base64(b"PK\x03\x04corrupted");
+        for bad_bin_target in [
+            PathBuf::from(format!("{xlsx_str}/.")),
+            PathBuf::from(format!(r"{xlsx_str}\.")),
+            PathBuf::from(format!("{xlsx_str}/./.")),
+            PathBuf::from(format!("{new_xlsx_str}/.")),
+            PathBuf::from(format!(r"{new_xlsx_str}\.")),
+            PathBuf::from(format!("{new_xlsx_str}/")),
+            PathBuf::from(format!(r"{new_xlsx_str}\")),
+        ] {
+            assert!(
+                write_binary_file_in_workspace(&root, &bad_bin_target, &payload).is_err(),
+                "binary write must reject trailing dir syntax: {}",
+                bad_bin_target.display()
+            );
+        }
+        assert_eq!(fs::read(&existing_xlsx).expect("read xlsx"), original_xlsx);
+        assert!(!root.join("fresh.xlsx").exists());
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round17_decode_base64_rejects_malformed_padding() {
+        for malformed in [
+            "AA=A",
+            "AA=!",
+            "AA==AAAA",
+            "AAA=AAAA",
+            "=AAA",
+            "A=AA",
+            "====",
+            "AA==\nAAAA",
+            "AAA=\r\nAAAA",
+        ] {
+            assert!(
+                decode_base64(malformed).is_err(),
+                "decode_base64 must reject malformed padding: {malformed:?}"
+            );
+        }
+
+        assert_eq!(decode_base64("").expect("empty"), Vec::<u8>::new());
+        assert_eq!(decode_base64("AA==").expect("AA=="), vec![0]);
+        assert_eq!(decode_base64("AAA=").expect("AAA="), vec![0, 0]);
+        assert_eq!(decode_base64("AAAA").expect("AAAA"), vec![0, 0, 0]);
+        assert_eq!(
+            decode_base64("AAAAAA==").expect("multi-chunk =="),
+            vec![0, 0, 0, 0]
+        );
+        assert_eq!(
+            decode_base64("AAAA\nAAA=").expect("whitespace + trailing ="),
+            vec![0, 0, 0, 0, 0]
+        );
+        assert_eq!(decode_base64("SGVsbG8=").expect("Hello"), b"Hello");
     }
 }

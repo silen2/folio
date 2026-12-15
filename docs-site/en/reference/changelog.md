@@ -2,6 +2,34 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.11 (2026-12-15)
+
+### 🎨 Experience & Polish
+- **Dark-Theme Print/PDF Legibility, Full Editor Popover Dismissal & Delete Re-entrancy Lock**:
+  - Reset all `[data-theme="dark"]` / `[data-theme="paper"]` CSS custom properties, code blocks, and callouts inside `@media print` with `color-scheme: light !important`, fixing invisible light-gray headings, bold text, inline code, KaTeX math, table headers, and frontmatter values when printing or exporting PDF from Dark theme.
+  - Wired all 4 editor-internal floating popovers (`PlainTextEditor` `.text-dropdown`, `CsvEditor` `.csv-context-menu`, `JsonEditor` `.json-tools-popover`, `MarkdownEditor` `.md-bubble-menu`) to `folio:dismiss-popovers` and capture-phase IME `Escape` guards so they never stay orphaned across `Ctrl+B`/`F11`/`Ctrl+F`; removed `LocalHistoryModal`'s redundant bubble-phase `Escape` listener.
+  - Added a `busy` state and synchronous re-entrancy lock to the workspace delete `ConfirmDialog` to prevent double-click IPC errors, and stopped `StatusBar` from showing a false `"Valid JSON"` pill on invalid JSON files larger than 2 MB.
+
+### 🐛 Bug Fixes
+- **Performance (Eliminated Multi-Second $O(N^2)$ Main-Thread Freezes)**:
+  - Replaced per-node `offsetToLineCol` scans in `indexJsonSourceLocations` (`jsonSchema.ts`) with $O(N)$ `buildLineStarts` + binary search (cutting 172–348 KB Schema validation/hover from **2–8s** to **<100 ms**), and bucketed `uniqueItems` validation by canonical hash keys to $O(N)$.
+  - Replaced repeated `pass2.trimEnd().slice(-1)` scans in `repairDirtyJson` (`jsonTools.ts`) with $O(1)$ `lastNonWs` tracking and chunk joins (cutting 249–499 KB syntax diagnostics from **2–7.8s** to **<100 ms**).
+  - Replaced `bucket.find` in `computeCsvTableDiff` (`csvWorkbench.ts`) with an $O(1)$-amortized per-key cursor map (cutting 20k duplicate-key row diff from **2.13s** to **<50 ms**).
+  - Fixed hidden $O(n^2)$ blowup, false-skip after `<img bad`, and dropped blockquote/list-bq `<img>` tags in `markdownKnowledge.ts`'s multiline `<img>` lookahead by stopping on the first unquoted `>`.
+- **Rust Security, Path Parity, Snippets & Quick Open**:
+  - Added `reject_symlink_or_parent_traversal` and shared `has_trailing_dir_syntax` (`/` / `\` / `/.` / `\.`) enforcement across `create_workspace_entry_in_workspace`, `ensure_workspace_image_dir`, and `resolve_writable_workspace_file`; enforced strict RFC 4648 padding checks in `decode_base64` (rejecting `"AA=A"`, `"AA=!"`, `"AA==AAAA"`).
+  - Unified `isUncPosixPrefix` across all 9 helpers in `paths.ts` for POSIX `///...` vs UNC `//...` and fixed `normalizePathKey` on `\\?\UNC\\...`; snapped `buildCenteredSnippet` boundaries off UTF-16 surrogate pairs; mapped `quickOpen.ts` Pinyin highlights back through `buildLowerMap` for `'İ'`; aligned virtual sandbox/demo file writes & creates with Rust trailing-separator/dot rejection.
+- **Standalone Markdown Health Safety, Godot, YAML & GDScript**:
+  - Fixed `MarkdownHealthModal` auditing standalone `.md` files outside `workspaceRoot` against the wrong `workspaceTree` by scanning `effectiveRoot` directly (preventing false broken links and false orphan-asset Trash deletion, with deletion safely disabled if scanning fails).
+  - Fixed the `v0.13.10` Godot `containsNestedDialogueNodes` regression so jump/command nodes (`next` + `commands`) and prose nodes with `stages` attachments are never demoted to structural containers, and filtered out non-dialogue `characters[]` / `meta` objects from hijacking `startNodeId`.
+  - Fixed `yamlToJson` handling of `--- # comment`, `%YAML 1.2`/`%TAG` directives, and `...` document termination; fixed `generateGdscriptFromJson` emitting invalid GDScript 4 `var _:` identifiers for punctuation/underscore keys.
+- **Plain-Text Line-Level Bookmark Remapping & Markdown CommonMark**:
+  - Added line-level LCS bookmark remapping (`remapBookmarkedLines`) in `PlainTextEditor` for line-count-changing external edits/Replace All (fixing shared-prefix deletions, multi-line regex deletions, and newline-inserting replacements with full Undo/Redo fidelity).
+  - Fixed `v0.13.10` Markdown regressions: `- > text\n===` fake Setext headings and blockquote-nested list fences wiping `indentState.bqStates`; blocked non-interrupting `Para\n2. ```js` fences, lazy `> para\n<span>` Type-7 HTML blocks, and blank-line-closed empty list items (`-\n\n    code`); protected multiline inline HTML tags in Pangu & WikiLinks.
+  - Fixed `toggleTaskListCheckbox` indented continuations, empty-line split tasks, and tab checkboxes (`- [\t] task`); unified left-to-right inline code/math precedence and multiline inline math; decoded CommonMark HTML character entities in headings (`&amp;`/`&lt;`/`&#35;`) with TOC `<` escaping; enforced §6.3 nested-link extraction and §4.7 multiline reference-definition titles.
+
+---
+
 ## v0.13.10 (2026-12-15)
 
 ### 🎨 Experience & Polish

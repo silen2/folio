@@ -272,4 +272,24 @@ describe("JSONL / NDJSON / JSONC formats & full JSONPath query engine", () => {
     expect(yamlToJson(rootTwoNlYaml)).toBe("hi\n\n");
     expect(yamlToJson(`${rootTwoNlYaml}\n`)).toBe("hi\n\n");
   });
+
+  it("handles YAML directives, commented document-start markers, and stops at document-end markers", () => {
+    // Document-start marker with inline comment
+    expect(yamlToJson("--- # config header\na: 1\nb: 2\n")).toEqual({ a: 1, b: 2 });
+
+    // %YAML / %TAG directives before document-start marker
+    expect(yamlToJson("%YAML 1.2\n---\na: 1\n")).toEqual({ a: 1 });
+    expect(
+      yamlToJson("%YAML 1.2\n%TAG !e! tag:example.com,2000:app/\n--- # app config\na: 1\nb: 2\n"),
+    ).toEqual({ a: 1, b: 2 });
+
+    // Document-end marker `...` terminates the first document without merging subsequent documents
+    expect(yamlToJson("a: 1\n...\nb: 2\n")).toEqual({ a: 1 });
+    expect(yamlToJson("a: 1\n... # end of doc 1\nb: 2\n")).toEqual({ a: 1 });
+    expect(yamlToJson("a: 1\n---\nb: 2\n")).toEqual({ a: 1 });
+    expect(yamlToJson("- first\n- second\n...\n- third\n")).toEqual(["first", "second"]);
+
+    // Keep-chomping `|+` followed by `...` and a second document preserves trailing newlines without merging
+    expect(yamlToJson("text: |+\n  hi\n\n...\nother: 2\n")).toEqual({ text: "hi\n\n" });
+  });
 });

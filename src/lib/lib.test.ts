@@ -586,5 +586,19 @@ describe("tab split compare helpers", () => {
     );
     expect(formatPanguSpacing("中文$ a + 中文b $测试").text).toBe("中文$ a + 中文b $测试");
     expect(formatPanguSpacing(">     中文123").text).toBe(">     中文123");
+
+    // Round-17: multiline HTML tags, inline math/code precedence, multiline inline math, empty list blank line, multiline ref-def titles
+    expect(formatPanguSpacing('<img\n  src="./中文v2.png"\n  alt="see [[NotWiki]]">').text).toBe(
+      '<img\n  src="./中文v2.png"\n  alt="see [[NotWiki]]">',
+    );
+    expect(formatPanguSpacing('<a\n  href="./中文v2.md">中文123</a>').text).toBe(
+      '<a\n  href="./中文v2.md">中文 123</a>',
+    );
+    expect(formatPanguSpacing("$a `b$ 中文123 c`").text).toBe("$a `b$ 中文 123 c`");
+    expect(formatPanguSpacing("$a +\n中文1 +\nb$ 中文2").text).toBe("$a +\n中文1 +\nb$ 中文 2");
+    expect(formatPanguSpacing("-\n\n    中文123").text).toBe("-\n\n    中文123");
+    expect(formatPanguSpacing('[a]: ./a.md\n  "标题\n  中文123"').text).toBe(
+      '[a]: ./a.md\n  "标题\n  中文123"',
+    );
   });
 });

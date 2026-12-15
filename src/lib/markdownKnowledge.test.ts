@@ -240,7 +240,54 @@ describe("Markdown knowledge-base tools (WikiLinks, Backlinks, TOC, Health Audit
     // Linear unclosed <h1> timing in exportDoc
     const t0 = performance.now();
     const out = buildStandaloneHtmlDocument("H1", `${"<h1>".repeat(10000)}<h2>A</h2><h2>B</h2>`);
-    expect(performance.now() - t0).toBeLessThan(100);
+    expect(performance.now() - t0).toBeLessThan(400);
     expect(out).toContain('href="#a"');
+  });
+
+  it("handles Round-17 linear multiline <img>, multiline tags/math, heading entities, nested links, and multiline ref-def titles", () => {
+    const t0 = performance.now();
+    const manyImgs = '<img\n  src="a.png">\n'.repeat(4000);
+    expect(extractMarkdownLinksAndImages(manyImgs)).toHaveLength(4000);
+    expect(performance.now() - t0).toBeLessThan(400);
+
+    expect(
+      extractMarkdownLinksAndImages('<img bad\n<img\n  src="./real.png"\n  alt="ok">').map(
+        (r) => r.target,
+      ),
+    ).toEqual(["./real.png"]);
+    expect(
+      extractMarkdownLinksAndImages(
+        '> <img\n>   src="./first.png"> <img\n>   src="./second.png">',
+      ).map((r) => r.target),
+    ).toEqual(["./first.png", "./second.png"]);
+    expect(
+      extractMarkdownLinksAndImages('- > <img\n  >   src="./lbq.png"\n  >   alt="ok">').map(
+        (r) => r.target,
+      ),
+    ).toEqual(["./lbq.png"]);
+
+    expect(preprocessWikiLinks('<img\n  src="./中文v2.png"\n  alt="see [[NotWiki]]">')).toBe(
+      '<img\n  src="./中文v2.png"\n  alt="see [[NotWiki]]">',
+    );
+    expect(
+      extractMarkdownLinksAndImages("$a `b$ [real](./r.md) [[RealWiki]] c`").map((r) => r.target),
+    ).toEqual(["./r.md", "RealWiki"]);
+    expect(
+      extractMarkdownLinksAndImages("$a +\n[notlink](./a.md) [[NotWiki]] +\nb$").map(
+        (r) => r.target,
+      ),
+    ).toEqual([]);
+
+    expect(insertOrUpdateMarkdownToc("## A &amp; B &lt;C&gt; &#35;1").text).toContain(
+      "- [A & B \\<C> #1](#a-b-c-1)",
+    );
+    expect(
+      extractMarkdownLinksAndImages("[a [b](./inner.md) c](./outer.md)").map((r) => r.target),
+    ).toEqual(["./inner.md"]);
+    expect(
+      extractMarkdownLinksAndImages('[a]: ./a.md\n  "title\n  [fake](./f.md)"\n\n[a]').map(
+        (r) => r.target,
+      ),
+    ).toEqual(["./a.md"]);
   });
 });

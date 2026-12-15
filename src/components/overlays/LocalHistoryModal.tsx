@@ -69,17 +69,6 @@ export function LocalHistoryModal({
     void reload();
   }, [filePath]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
-
   const selected = useMemo(
     () => entries.find((item) => item.id === selectedId) ?? entries[0],
     [entries, selectedId],

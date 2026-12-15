@@ -3,9 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  expandedPathsForFile,
   isPathAffectedByChanges,
   isPathInsideWorkspace,
   normalizePathKey,
+  parentDir,
   relativePath,
   relativePosixPath,
   resolveWorkspaceAssetPath,
@@ -13,11 +15,17 @@ import {
   samePath,
 } from "./paths";
 import {
+  buildCenteredSnippet,
   findAllMatchesInText,
   replaceAllInRange,
   replaceAllInText,
   replaceSingleOccurrence,
 } from "./search";
+import {
+  type QuickOpenFile,
+  rankQuickOpenFiles,
+  sliceHighlightedRanges,
+} from "./quickOpen";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, "../..");
@@ -678,5 +686,194 @@ describe("Path normalization, Unicode relativePath, and UNC safety regressions",
     expect(isPathInsideWorkspace("/", "///Users//alice//a.md")).toBe(true);
     expect(isPathInsideWorkspace("/", "//server/share/a.md")).toBe(false);
     expect(isPathAffectedByChanges("D:\\ws\\sub\\a.md", ["D:\\ws\\\\sub\\\\a.md"])).toBe(true);
+  });
+
+  it("treats POSIX ///... as POSIX across all path helpers and preserves UNC on \\\\?\\UNC\\\\...", () => {
+    // 1. parentDir
+    expect(parentDir("///Users/alice/a.md")).toBe("/Users/alice");
+    expect(parentDir("///Users")).toBe("/");
+    expect(parentDir("///")).toBe("/");
+    expect(parentDir("//server/share/a.md")).toBe("//server/share");
+
+    // 2. normalizePathKey on \\?\UNC\\... (extra leading slashes after UNC\)
+    expect(normalizePathKey("\\\\?\\UNC\\\\server\\share\\a.md")).toBe("//server/share/a.md");
+    expect(normalizePathKey("\\\\?\\unc\\\\\\server\\\\share\\a.md")).toBe("//server/share/a.md");
+    expect(normalizePathKey("\\\\?\\UNC\\/server/share/a.md")).toBe("//server/share/a.md");
+    expect(samePath("\\\\?\\UNC\\\\server\\share\\a.md", "//server/share/a.md")).toBe(true);
+    expect(samePath("\\\\?\\UNC\\\\server\\share\\a.md", "/server/share/a.md")).toBe(false);
+
+    // 3. resolvePathFromBase via resolveWorkspaceLink (POSIX /// base is NOT locked at UNC depth 2)
+    expect(resolveWorkspaceLink("///Users/alice/docs/a.md", "./b.md")).toBe(
+      "/Users/alice/docs/b.md",
+    );
+    expect(resolveWorkspaceLink("///Users/alice/docs/a.md", "../../../../etc/hosts")).toBe(
+      "/etc/hosts",
+    );
+
+    // 4. normalizeAbsoluteRawPath via resolveWorkspaceLink (bare ///... and file://///...)
+    expect(resolveWorkspaceLink("/Users/alice/docs/a.md", "///Users/alice/notes/b.md")).toBe(
+      "/Users/alice/notes/b.md",
+    );
+    expect(
+      resolveWorkspaceLink("/Users/alice/docs/a.md", "file://///Users/alice/notes/b.md"),
+    ).toBe("/Users/alice/notes/b.md");
+
+    // 5. resolveWorkspaceLink with workspaceRoot (///... resolves inside workspace, //server/share stays UNC)
+    expect(
+      resolveWorkspaceLink("/Users/alice/ws/a.md", "///sub/b.md", "/Users/alice/ws"),
+    ).toBe("/Users/alice/ws/sub/b.md");
+    expect(
+      resolveWorkspaceLink("///Users/alice/ws/a.md", "/sub/b.md", "///Users/alice/ws"),
+    ).toBe("/Users/alice/ws/sub/b.md");
+    expect(
+      resolveWorkspaceLink("/Users/alice/ws/a.md", "//server/share/b.md", "/Users/alice/ws"),
+    ).toBe("//server/share/b.md");
+
+    // 6. relativePosixPath treats ///... as POSIX and \\?\UNC\\... as UNC
+    expect(relativePosixPath("///Users/alice/docs/a.md", "///Users/alice/assets/img.png")).toBe(
+      "../assets/img.png",
+    );
+    expect(relativePosixPath("/Users/alice/docs/a.md", "///Users/alice/assets/img.png")).toBe(
+      "../assets/img.png",
+    );
+    expect(relativePosixPath("///Users/alice/docs/a.md", "/Users/alice/assets/img.png")).toBe(
+      "../assets/img.png",
+    );
+    expect(
+      relativePosixPath("\\\\?\\UNC\\\\srvA\\s1\\a.md", "\\\\?\\UNC\\\\srvA\\s2\\b.md"),
+    ).toBe("//srvA/s2/b.md");
+
+    // 7. resolveWorkspaceAssetPath treats ///... as workspace-root-relative POSIX, not UNC
+    expect(
+      resolveWorkspaceAssetPath("/Users/alice/ws", "/Users/alice/ws/doc.md", "///assets/img.png"),
+    ).toBe("/Users/alice/ws/assets/img.png");
+    expect(
+      resolveWorkspaceAssetPath("///Users/alice/ws", "///Users/alice/ws/doc.md", "./img.png"),
+    ).toBe("/Users/alice/ws/img.png");
+    expect(
+      resolveWorkspaceAssetPath("/Users/alice/ws", "/Users/alice/ws/doc.md", "//server/share/img.png"),
+    ).toBeNull();
+
+    // 8. expandedPathsForFile treats ///... as POSIX and preserves // UNC
+    expect([...expandedPathsForFile("///Users/alice/docs/a.md")]).toEqual([
+      "/Users",
+      "/Users/alice",
+      "/Users/alice/docs",
+    ]);
+    expect([...expandedPathsForFile("//server/share/docs/a.md")]).toEqual([
+      "//server",
+      "//server/share",
+      "//server/share/docs",
+    ]);
+  });
+
+  it("never splits UTF-16 surrogate pairs in buildCenteredSnippet on emoji or CJK Ext-B lines", () => {
+    const isWellFormedUtf16 = (s: string) =>
+      typeof (s as string & { isWellFormed?: () => boolean }).isWellFormed === "function"
+        ? (s as string & { isWellFormed: () => boolean }).isWellFormed()
+        : !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+
+    for (const astralChar of ["😀", "𠀀", "𠮷"]) {
+      // 1. Prefix truncation (both no-match and early-match) across odd/even lead offsets and maxChars
+      for (const prefix of ["", "x", "xy"]) {
+        const line = `${prefix}${astralChar.repeat(80)}`;
+        for (const maxChars of [15, 16, 109, 110, 111]) {
+          const noMatch = buildCenteredSnippet(line, "notfound", undefined, maxChars);
+          expect(isWellFormedUtf16(noMatch.snippet)).toBe(true);
+          expect(noMatch.truncatedStart).toBe(false);
+          expect(noMatch.truncatedEnd).toBe(true);
+        }
+      }
+
+      // 2. Centered truncation where both start and end can land inside surrogate pairs
+      for (const lead of ["", "a", "ab", "abc"]) {
+        const line = `${lead}${astralChar.repeat(60)}NEEDLE${astralChar.repeat(60)}`;
+        for (const maxChars of [20, 21, 50, 51, 110, 111]) {
+          const centered = buildCenteredSnippet(line, "NEEDLE", undefined, maxChars);
+          expect(isWellFormedUtf16(centered.snippet)).toBe(true);
+          expect(centered.snippet).toContain("NEEDLE");
+          expect(centered.truncatedStart).toBe(true);
+          expect(centered.truncatedEnd).toBe(true);
+        }
+      }
+
+      // 3. Long astral match exceeding maxChars
+      const longMatchLine = `a${astralChar.repeat(80)}`;
+      const longHit = buildCenteredSnippet(longMatchLine, astralChar.repeat(60), undefined, 31);
+      expect(isWellFormedUtf16(longHit.snippet)).toBe(true);
+    }
+  });
+
+  it("maps Quick Open Pinyin highlight indices accurately after case-expanding Unicode characters", () => {
+    const makeFile = (relPath: string): QuickOpenFile => {
+      const slash = relPath.lastIndexOf("/");
+      const name = slash >= 0 ? relPath.slice(slash + 1) : relPath;
+      const dirPath = slash >= 0 ? relPath.slice(0, slash) : "";
+      return {
+        node: { name, path: `/ws/${relPath}`, is_dir: false, extension: "md" },
+        name,
+        relPath,
+        dirPath,
+        kind: "md",
+      };
+    };
+
+    const rankSingle = (relPath: string, query: string) => {
+      const items = rankQuickOpenFiles([makeFile(relPath)], query, {
+        openPaths: new Set(),
+        recentOrder: new Map(),
+      });
+      expect(items, `expected ${relPath} to match ${query}`).toHaveLength(1);
+      return items[0];
+    };
+
+    // Case-expanding Turkish dotted I (`İ` -> `i\u0307`, length 1 -> 2)
+    const singleI = rankSingle("İ中文.md", "zw");
+    expect(singleI.nameMatches).toEqual([1, 2]);
+    expect(
+      sliceHighlightedRanges("İ中文.md", singleI.nameMatches)
+        .filter((c) => c.match)
+        .map((c) => c.text),
+    ).toEqual(["中文"]);
+
+    const doubleIMd = rankSingle("İİ中文.md", "zw");
+    expect(doubleIMd.nameMatches).toEqual([2, 3]);
+    expect(
+      sliceHighlightedRanges("İİ中文.md", doubleIMd.nameMatches)
+        .filter((c) => c.match)
+        .map((c) => c.text),
+    ).toEqual(["中文"]);
+
+    // Without extension: original length is 4, indices must stay strictly in bounds [2, 3]
+    const doubleIBare = rankSingle("İİ中文", "zw");
+    expect(doubleIBare.nameMatches).toEqual([2, 3]);
+    expect(
+      sliceHighlightedRanges("İİ中文", doubleIBare.nameMatches)
+        .filter((c) => c.match)
+        .map((c) => c.text),
+    ).toEqual(["中文"]);
+
+    // Case-expanding char between Han characters
+    const midI = rankSingle("中İ文.md", "zw");
+    expect(midI.nameMatches).toEqual([0, 2]);
+
+    // Surrogate-pair prefix + Han
+    const emojiHan = rankSingle("😀中文.md", "zw");
+    expect(emojiHan.nameMatches).toEqual([2, 3]);
+    const emojiAndHan = rankSingle("😀中文.md", "😀zw");
+    expect(emojiAndHan.nameMatches).toEqual([0, 1, 2, 3]);
+
+    // Normal Chinese & mixed ASCII/Chinese filenames remain exact
+    const normalHan = rankSingle("文档管理.md", "wdgl");
+    expect(normalHan.nameMatches).toEqual([0, 1, 2, 3]);
+    const mixedRm = rankSingle("ReadMe文档.md", "rmwd");
+    expect(mixedRm.nameMatches).toEqual([0, 4, 6, 7]);
+    const mixedWd = rankSingle("ReadMe文档.md", "wd");
+    expect(mixedWd.nameMatches).toEqual([6, 7]);
+
+    // Directory + filename Pinyin match after case-expanding directory prefix
+    const dirHan = rankSingle("İ目录/中文.md", "mlzw");
+    expect(dirHan.dirMatches).toEqual([1, 2]);
+    expect(dirHan.nameMatches).toEqual([0, 1]);
   });
 });

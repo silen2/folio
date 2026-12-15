@@ -13,6 +13,7 @@ import {
   findFrontmatterEndLine,
   isCommonMarkHtmlBlockInterrupt,
   resetIndentedCodeStateAfterBlock,
+  syncIndentedCodeStateAfterFence,
   updateFenceState,
 } from "./markdownCore";
 
@@ -325,9 +326,6 @@ function findAllTableBlocks(
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
       if (advanceDisplayMathState(raw, displayMath, indentState)) continue;
     }
-    const wasListFence = (fence.minIndent ?? 0) > 0;
-    const prevFenceMinIndent = fence.minIndent;
-    const prevFenceListIndents = fence.listIndents;
     if (
       !displayMath.inMath &&
       !htmlComment.inComment &&
@@ -336,14 +334,10 @@ function findAllTableBlocks(
         listContentIndent: indentState.listContentIndent,
         maxListContentIndent: indentState.maxListContentIndent,
         listIndents: indentState.listIndents,
+        indentState,
       })
     ) {
-      resetIndentedCodeStateAfterBlock(
-        indentState,
-        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-        fence.inFence ? fence.minIndent : prevFenceMinIndent,
-        fence.inFence ? fence.listIndents : prevFenceListIndents,
-      );
+      syncIndentedCodeStateAfterFence(indentState, fence);
       continue;
     }
     if (fence.inFence) continue;

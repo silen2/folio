@@ -162,8 +162,12 @@ export function baseName(path: string): string {
   return path.split(/[\\/]+/).filter(Boolean).at(-1) ?? path;
 }
 
+function isUncPosixPrefix(path: string): boolean {
+  return path.startsWith("//") && !path.startsWith("///");
+}
+
 function stripVerbatimPrefixStr(path: string): string {
-  return path.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+  return path.replace(/^\\\\\?\\UNC[\\/]+/i, "\\\\").replace(/^\\\\\?\\/, "");
 }
 
 export function parentDir(path: string): string {
@@ -174,7 +178,9 @@ export function parentDir(path: string): string {
       ? "\\\\?\\"
       : "";
   const inner = verbatimPrefix ? path.slice(verbatimPrefix.length) : path;
-  const isUnc = Boolean(verbatimUncMatch) || (!verbatimPrefix && (inner.startsWith("\\\\") || inner.startsWith("//")));
+  const isUnc =
+    Boolean(verbatimUncMatch) ||
+    (!verbatimPrefix && (inner.startsWith("\\\\") || isUncPosixPrefix(inner)));
   const separator = isUnc
     ? verbatimUncMatch || inner.startsWith("\\\\")
       ? "\\"
@@ -235,13 +241,15 @@ export function relativePath(root: string | undefined, target: string): string {
 }
 
 export function normalizePathKey(path: string): string {
-  const unified = path
-    .replace(/^\\\\\?\\UNC\\/i, "//")
-    .replace(/^\\\\\?\\/, "")
-    .replace(/\\/g, "/");
-  const hasUncPrefix = unified.startsWith("//") && !unified.startsWith("///");
+  const isVerbatimUnc = /^\\\\\?\\UNC[\\/]+/i.test(path);
+  const unified = (
+    isVerbatimUnc
+      ? path.replace(/^\\\\\?\\UNC[\\/]+/i, "//")
+      : path.replace(/^\\\\\?\\/, "")
+  ).replace(/\\/g, "/");
+  const hasUncPrefix = isVerbatimUnc || isUncPosixPrefix(unified);
   const collapsed = hasUncPrefix
-    ? `//${unified.slice(2).replace(/\/+/g, "/")}`
+    ? `//${unified.replace(/^\/+/, "").replace(/\/+/g, "/")}`
     : unified.replace(/\/+/g, "/");
   return collapsed.replace(/\/+$/, "").toLowerCase();
 }
@@ -293,7 +301,12 @@ export function rewriteMovedPath(
   const newTrimmed = newPath.replace(/[\\/]+$/, "");
   const oldSegCount = oldTrimmed.split(/[\\/]+/).filter(Boolean).length;
   // Walk segment-by-segment so Unicode case-length changes (e.g. İ -> i\u0307) never slice mid-segment
-  const candLead = cleanCandidate.startsWith("\\\\") || cleanCandidate.startsWith("//") ? 2 : cleanCandidate.startsWith("/") ? 1 : 0;
+  const candLead =
+    cleanCandidate.startsWith("\\\\") || isUncPosixPrefix(cleanCandidate)
+      ? 2
+      : cleanCandidate.startsWith("/")
+        ? 1
+        : 0;
   let pos = candLead;
   let seenSegs = 0;
   while (pos < cleanCandidate.length && seenSegs < oldSegCount) {
@@ -317,7 +330,7 @@ export function breadcrumbSegments(root: string | undefined, target: string): st
 function resolvePathFromBase(base: string, rel: string, separator: string): string {
   const isVerbatim = base.startsWith("\\\\?\\");
   const effectiveSep = isVerbatim ? "\\" : separator;
-  const isUnc = base.startsWith("\\\\") || base.startsWith("//");
+  const isUnc = base.startsWith("\\\\") || isUncPosixPrefix(base);
   const isPosixAbs = !isUnc && base.startsWith("/");
   const cleanBase = base.replace(/[\\/]+$/, "");
   const parts = (isUnc ? cleanBase.slice(2) : cleanBase)
@@ -358,7 +371,7 @@ function normalizeAbsoluteRawPath(absRaw: string, separator: string): string {
   if (driveMatch) {
     return resolvePathFromBase(driveMatch[1], driveMatch[2] ?? "", separator);
   }
-  if (absRaw.startsWith("\\\\") || absRaw.startsWith("//")) {
+  if (absRaw.startsWith("\\\\") || isUncPosixPrefix(absRaw)) {
     const isVerbatim = absRaw.startsWith("\\\\?\\");
     const effectiveSep = isVerbatim ? "\\" : separator;
     const rest = absRaw.slice(2);
@@ -429,7 +442,7 @@ export function resolveWorkspaceLink(
   if (/^[A-Za-z]:[\\/]/.test(rawPath)) {
     return normalizeAbsoluteRawPath(rawPath, "\\");
   }
-  if (rawPath.startsWith("\\\\") || rawPath.startsWith("//")) {
+  if (rawPath.startsWith("\\\\") || isUncPosixPrefix(rawPath)) {
     return normalizeAbsoluteRawPath(rawPath, separator);
   }
   const useWorkspaceBase =
@@ -451,8 +464,8 @@ export function relativePosixPath(fromFilePath: string, toFilePath: string): str
   const fromParts = fromDir.split("/").filter(Boolean);
   const toParts = toNorm.split("/").filter(Boolean);
 
-  const fromIsUnc = fromDir.startsWith("//");
-  const toIsUnc = toNorm.startsWith("//");
+  const fromIsUnc = isUncPosixPrefix(fromDir);
+  const toIsUnc = isUncPosixPrefix(toNorm);
   // Distinct UNC servers/shares or UNC vs non-UNC: cannot form relative path
   if (fromIsUnc || toIsUnc) {
     if (
@@ -526,7 +539,7 @@ export function resolveWorkspaceAssetPath(
     resolved = decodeFileUriToAbsPath(decoded, separator);
   } else if (/^[A-Za-z]:[\\/]/.test(decoded)) {
     resolved = normalizeAbsoluteRawPath(decoded, separator);
-  } else if (decoded.startsWith("\\\\") || decoded.startsWith("//")) {
+  } else if (decoded.startsWith("\\\\") || isUncPosixPrefix(decoded)) {
     resolved = normalizeAbsoluteRawPath(decoded, separator);
   } else if (decoded.startsWith("/")) {
     resolved = resolvePathFromBase(workspaceRoot, decoded, separator);
@@ -570,7 +583,7 @@ export function filterFileTreeByKinds(
 }
 
 export function expandedPathsForFile(path: string): Set<string> {
-  const isUnc = path.startsWith("\\\\") || path.startsWith("//");
+  const isUnc = path.startsWith("\\\\") || isUncPosixPrefix(path);
   const separator = isUnc
     ? path.startsWith("\\\\")
       ? "\\"

@@ -1192,10 +1192,24 @@ export function MarkdownEditor({
     lineEndingRef.current = valueRef.current.includes("\r\n") ? "\r\n" : "\n";
   }, [filePath]);
 
-  // Dismiss Bubble Menu on Escape without leaking to Zen Mode
+  // Dismiss Bubble Menu on global popover-dismiss broadcast
+  useEffect(() => {
+    const onDismissPopovers = () => {
+      if (bubbleHideTimerRef.current !== null) {
+        window.clearTimeout(bubbleHideTimerRef.current);
+        bubbleHideTimerRef.current = null;
+      }
+      setBubblePos(null);
+    };
+    window.addEventListener("folio:dismiss-popovers", onDismissPopovers);
+    return () => window.removeEventListener("folio:dismiss-popovers", onDismissPopovers);
+  }, []);
+
+  // Dismiss Bubble Menu on Escape without leaking to Zen Mode (guard IME composition)
   useEffect(() => {
     if (!bubblePos) return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();

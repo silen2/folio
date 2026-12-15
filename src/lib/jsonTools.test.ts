@@ -107,6 +107,31 @@ describe("JSON Module 1: jsonTools", () => {
     expect(d2?.repairHint).toBe("unescape");
   });
 
+  it("runs diagnoseJsonSyntax and repairDirtyJson in linear time on 4,000 pretty-printed objects (< 400ms)", () => {
+    const items = Array.from({ length: 4000 }, (_, i) => ({
+      id: i,
+      label: `item_${i}`,
+      enabled: i % 2 === 0,
+    }));
+    const validPretty = JSON.stringify(items, null, 2);
+    const dirtyWithTrailingComma = validPretty.replace(/\n\]$/, ",\n]");
+
+    const start = performance.now();
+    const diag = diagnoseJsonSyntax(dirtyWithTrailingComma);
+    const repaired = repairDirtyJson(dirtyWithTrailingComma);
+    const elapsed = performance.now() - start;
+
+    expect(diag).not.toBeNull();
+    expect(diag?.repairHint).toBe("repair");
+    expect(repaired).toBe(validPretty);
+    expect(elapsed).toBeLessThan(400);
+
+    // Preserve rejection of invalid lone commas
+    expect(() => repairDirtyJson("{,}")).toThrow();
+    expect(() => repairDirtyJson("[,]")).toThrow();
+    expect(() => repairDirtyJson("[1,,]")).toThrow();
+  });
+
   it("computes sticky JSONPath breadcrumbs across deep nested ES queries and Godot nodes", () => {
     const esQuery = JSON.stringify(
       {

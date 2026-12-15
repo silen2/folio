@@ -15,9 +15,9 @@ import {
   isLineIndexInsideFence,
   matchListMarkerAt,
   parseYamlFlowArray,
-  resetIndentedCodeStateAfterBlock,
   stripBlockquotePrefixes,
   stripLeadingIndentCols,
+  syncIndentedCodeStateAfterFence,
   unquoteYamlFlowScalar,
   updateFenceState,
   type IndentedCodeState,
@@ -187,8 +187,8 @@ function matchGfmTaskLine(
   if (!lastWasListMarker) return null;
   const rest = line.slice(pos);
   const boxMatch = requireText
-    ? /^\[([ xX])(\][ \t]+\S.*)$/.exec(rest)
-    : /^\[([ xX])(\](?:[ \t].*|$))$/.exec(rest);
+    ? /^\[([ \txX])(\][ \t]+\S.*)$/.exec(rest)
+    : /^\[([ \txX])(\](?:[ \t].*|$))$/.exec(rest);
   if (!boxMatch) return null;
 
   return {
@@ -415,8 +415,8 @@ function matchIndentedTaskBoxLine(
 
   const rest = line.slice(pos);
   const m = requireText
-    ? /^\[([ xX])(\][ \t]+\S.*)$/.exec(rest)
-    : /^\[([ xX])(\](?:[ \t]+\S.*|[ \t]*))$/.exec(rest);
+    ? /^\[([ \txX])(\][ \t]+\S.*)$/.exec(rest)
+    : /^\[([ \txX])(\](?:[ \t]+\S.*|[ \t]*))$/.exec(rest);
   if (!m) return null;
   return { prefix: `${line.slice(0, pos)}[`, mark: m[1], suffix: m[2] };
 }
@@ -463,9 +463,6 @@ export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based:
         continue;
       }
     }
-    const wasListFence = (fence.minIndent ?? 0) > 0;
-    const prevFenceMinIndent = fence.minIndent;
-    const prevFenceListIndents = fence.listIndents;
     if (
       !displayMath.inMath &&
       !htmlComment.inComment &&
@@ -474,14 +471,10 @@ export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based:
         listContentIndent: indentState.listContentIndent,
         maxListContentIndent: indentState.maxListContentIndent,
         listIndents: indentState.listIndents,
+        indentState,
       })
     ) {
-      resetIndentedCodeStateAfterBlock(
-        indentState,
-        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-        fence.inFence ? fence.minIndent : prevFenceMinIndent,
-        fence.inFence ? fence.listIndents : prevFenceListIndents,
-      );
+      syncIndentedCodeStateAfterFence(indentState, fence);
       if (i === idx) return markdown;
       continue;
     }
@@ -594,9 +587,6 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
       if (advanceDisplayMathState(line, displayMath, indentState)) continue;
     }
-    const wasListFence = (fence.minIndent ?? 0) > 0;
-    const prevFenceMinIndent = fence.minIndent;
-    const prevFenceListIndents = fence.listIndents;
     if (
       !displayMath.inMath &&
       !htmlComment.inComment &&
@@ -605,14 +595,10 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
         listContentIndent: indentState.listContentIndent,
         maxListContentIndent: indentState.maxListContentIndent,
         listIndents: indentState.listIndents,
+        indentState,
       })
     ) {
-      resetIndentedCodeStateAfterBlock(
-        indentState,
-        fence.inFence ? (fence.minIndent ?? 0) > 0 : wasListFence,
-        fence.inFence ? fence.minIndent : prevFenceMinIndent,
-        fence.inFence ? fence.listIndents : prevFenceListIndents,
-      );
+      syncIndentedCodeStateAfterFence(indentState, fence);
       continue;
     }
     if (fence.inFence) continue;
@@ -648,21 +634,79 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
     const activeBqMaxListIndent =
       quoteDepth > 0 ? (bqStateAfter?.maxListContentIndent ?? 0) : 0;
 
-    // Support newline-split task items (`-\n  [ ] task`, `> -\n>   [ ] task`, `- > -\n  >   [ ] task`,
-    // `> - l1\n>\n>   - l2\n>\n>     -\n>       [ ] deep`, `100. outer\n\n     > -\n     >   [ ] task`)
+    const isTaskContinuationLine = (
+      nextRawLine: string,
+      contOuterIndent: number,
+      contQuoteDepth: number,
+      nextThreshold: number,
+    ): boolean => {
+      let nextLine = nextRawLine;
+      let nextStartCol = 0;
+      if (contQuoteDepth > 0) {
+        if (contOuterIndent > 0) {
+          if (countLeadingIndentColumns(nextLine) < contOuterIndent) {
+            return false;
+          }
+          nextLine = stripLeadingIndentCols(nextLine, contOuterIndent);
+          nextStartCol = contOuterIndent;
+        }
+        const nextQ = stripBlockquotePrefixes(nextLine, contQuoteDepth, nextStartCol);
+        if (nextQ.depth < contQuoteDepth) {
+          return false;
+        }
+        nextLine = nextQ.rest;
+      }
+      const nextTrim = nextLine.trim();
+      return (
+        nextTrim.length > 0 &&
+        countLeadingIndentColumns(nextLine) < nextThreshold &&
+        !/^\s*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/.test(nextLine) &&
+        !/^\s*(?:>|\$\$|#{1,6}(?:\s|$)|`{3,}|~{3,}|<!--|(?:\*\s*){3,}$|(?:-\s*){3,}$|(?:_\s*){3,}$)/.test(
+          nextLine,
+        )
+      );
+    };
+
+    // Support newline-split task items (`-\n  [ ] task`, `-\n  [ ]\n  cont`, `> -\n>   [ ] task`,
+    // `- > -\n  >   [ ] task`, `> - l1\n>\n>   - l2\n>\n>     -\n>       [ ] deep`, `100. outer\n\n     > -\n     >   [ ] task`)
     const emptyMarker = parseEmptyListMarkerLine(
       line,
       activeOuterIndent,
       beforeCtx.bqListIndents,
     );
     if (emptyMarker && i + 1 < lines.length) {
-      const splitBox = matchIndentedTaskBoxLine(
+      let splitBox = matchIndentedTaskBoxLine(
         lines[i + 1],
         true,
         emptyMarker.quoteDepth,
         emptyMarker.contentIndent,
         emptyMarker.outerListIndent,
       );
+      if (!splitBox && i + 2 < lines.length) {
+        const emptySplitBox = matchIndentedTaskBoxLine(
+          lines[i + 1],
+          false,
+          emptyMarker.quoteDepth,
+          emptyMarker.contentIndent,
+          emptyMarker.outerListIndent,
+        );
+        if (emptySplitBox) {
+          const splitNextThreshold =
+            emptyMarker.quoteDepth > 0
+              ? emptyMarker.contentIndent + 4
+              : emptyMarker.outerListIndent + emptyMarker.contentIndent + 4;
+          if (
+            isTaskContinuationLine(
+              lines[i + 2],
+              emptyMarker.outerListIndent,
+              emptyMarker.quoteDepth,
+              splitNextThreshold,
+            )
+          ) {
+            splitBox = emptySplitBox;
+          }
+        }
+      }
       if (splitBox) {
         if (count === checkboxIndex) {
           const nextMark = splitBox.mark.toLowerCase() === "x" ? " " : "x";
@@ -678,41 +722,15 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
     if (!match) {
       const emptyMatch = matchGfmTaskLine(line, false, activeBqMaxListIndent);
       if (emptyMatch && i + 1 < lines.length) {
-        let nextLine = lines[i + 1];
-        let nextQuoteOk = true;
-        let nextStartCol = 0;
-        if (outerListIndent > 0) {
-          if (countLeadingIndentColumns(nextLine) < outerListIndent) {
-            nextQuoteOk = false;
-          } else {
-            nextLine = stripLeadingIndentCols(nextLine, outerListIndent);
-            nextStartCol = outerListIndent;
-          }
-        }
-        if (nextQuoteOk && quoteDepth > 0) {
-          const nextQ = stripBlockquotePrefixes(nextLine, quoteDepth, nextStartCol);
-          if (nextQ.depth < quoteDepth) {
-            nextQuoteOk = false;
-          } else {
-            nextLine = nextQ.rest;
-          }
-        }
-        const nextTrim = nextLine.trim();
         const nextThreshold =
           quoteDepth > 0
             ? bqStateAfter?.inList
               ? bqStateAfter.maxListContentIndent + 4
               : 4
-            : codeThreshold;
-        const isContinuation =
-          nextQuoteOk &&
-          nextTrim.length > 0 &&
-          countLeadingIndentColumns(nextLine) < nextThreshold &&
-          !/^\s*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/.test(nextLine) &&
-          !/^\s*(?:>|\$\$|#{1,6}(?:\s|$)|`{3,}|~{3,}|<!--|(?:\*\s*){3,}$|(?:-\s*){3,}$|(?:_\s*){3,}$)/.test(
-            nextLine,
-          );
-        if (isContinuation) {
+            : indentState.inList
+              ? indentState.maxListContentIndent + 4
+              : 4;
+        if (isTaskContinuationLine(lines[i + 1], outerListIndent, quoteDepth, nextThreshold)) {
           match = emptyMatch;
         }
       }

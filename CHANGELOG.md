@@ -2,6 +2,34 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.13.11 (2026-12-15)
+
+### 🎨 体验与视觉优化
+- **深色主题打印/导出 PDF 清晰度、全编辑器浮层联动与删除防误触加固**：
+  - 在 `@media print` 全面重置 `[data-theme="dark"]` / `[data-theme="paper"]` 的全部颜色、背景、边框、代码块与 Callout CSS 变量并强制 `color-scheme: light`，彻底解决深色主题下打印或导出 PDF 时标题、粗体、行内代码、KaTeX 公式、表头与 Frontmatter 值呈浅灰几乎不可见的问题。
+  - 将 4 个编辑器内部浮动菜单（`PlainTextEditor` `.text-dropdown`、`CsvEditor` `.csv-context-menu`、`JsonEditor` `.json-tools-popover`、`MarkdownEditor` `.md-bubble-menu`）全部接入 `folio:dismiss-popovers` 统一收口与捕获阶段 IME `Escape` 守卫，消除快捷键切换视图/收起侧边栏/禅模式后浮层孤立悬空的问题；移除 `LocalHistoryModal` 冗余冒泡阶段 `Escape` 监听。
+  - 为工作区删除确认框 `ConfirmDialog` 增加 `busy` 状态与同步重入锁，彻底消除快速双击「删除」触发二次 IPC 弹错；当 JSON 文件超过 2 MB 跳过同步校验时，状态栏不再误显「JSON 格式有效」。
+
+### 🐛 Bug 修复
+- **性能优化（消除多处 2–8 秒级 $O(N^2)$ 主线程冻结）**：
+  - `indexJsonSourceLocations`（`jsonSchema.ts`）改用一次性 $O(N)$ `buildLineStarts` + 二分定位，将 172–348 KB 文档的 Schema 校验与悬浮提示从 **2–8 秒**降至 **<100 ms**；`uniqueItems` 校验改为规范哈希分桶 + 碰撞深比对降至 $O(N)$。
+  - `repairDirtyJson`（`jsonTools.ts`）以 $O(1)$ 追踪 `lastNonWs` 与数组拼接替代循环内 `pass2.trimEnd().slice(-1)`，将 249–499 KB 语法错误实时诊断从 **2–7.8 秒**降至 **<100 ms**。
+  - `computeCsvTableDiff`（`csvWorkbench.ts`）在重复/低基数对齐列上用游标 `Map` 替代 `bucket.find`，将 2 万行对比从 **2.13 秒**降至 **<50 ms**。
+  - 修复 `markdownKnowledge.ts` 连续合法多行 `<img>` 预读的隐蔽 $O(n^2)$ 退化（遇首个未引号闭合 `>` 立即截断），同步修复 `<img bad` 后合法多行 `<img>` 被跳过及引用块/列表引用内多行 `<img>` 漏提的回归。
+- **Rust 安全、路径规范化、摘要与快速打开**：
+  - 为 `create_workspace_entry_in_workspace` 与 `ensure_workspace_image_dir` 补齐 `reject_symlink_or_parent_traversal` 校验；抽出共享 `has_trailing_dir_syntax`，在创建与写入文件时同步拦截尾随 `/`、`\`、`/.`、`\.`（含 `README.md/.` 等）；严格化 `decode_base64` 填充校验（拒绝 `"AA=A"`、`"AA=!"`、`"AA==AAAA"`）。
+  - 在 `paths.ts` 全部 9 个路径辅助函数中统一 `isUncPosixPrefix` 区分 POSIX `///...` 与 UNC `//...`，并修复 `normalizePathKey` 对 `\\?\UNC\\...` 误剥 UNC 前缀；修复 `buildCenteredSnippet` 截断劈裂 Emoji UTF-16 代理对、`quickOpen.ts` 拼音匹配在 `'İ'` 等变长小写字符后的高亮偏移，以及虚拟沙盒/演示工作区文件创建/写入拦截尾随目录语法。
+- **独立 Markdown 体检安全与 Godot / YAML / GDScript 修复**：
+  - 修复 `MarkdownHealthModal` 对当前工作区外独立 `.md` 文件体检时误用当前工作区 `workspaceTree` 的问题：改为并行扫描文件所在目录，彻底消除同目录相对链接误报死链及误将同级文档引用图片标为可移入回收站的孤立附件（目录不可扫描时自动禁用孤立删除）。
+  - 修复 `v0.13.10` Godot `containsNestedDialogueNodes` 回归：区分强对话叶字段与弱 `code` 字段、收窄叶节点覆盖容器键，避免无文案跳转/命令节点（`next` + `commands`）与含 `stages` 附件的节点被误判为结构容器；过滤数组/字典中的 `characters[]`、`meta` 等非对话对象防止劫持 `startNodeId`。
+  - 修复 `yamlToJson` 处理 `--- # comment`、`%YAML 1.2`/`%TAG` 指令并在顶层 `...` 处停止首文档解析（不再合并后续文档）；修复 `generateGdscriptFromJson` 对 `"-"`/`"_"` 键生成非法 GDScript 4 保留占位符 `var _:` 的问题。
+- **PlainText 书签行级重映射与 Markdown CommonMark 边界**：
+  - 为 `PlainTextEditor` 外部改行数替换/删除引入行级 LCS 书签映射器（`remapBookmarkedLines`），修复共享前缀删行、多行正则删行与换行插入替换（`bar -> x\ny`）导致的未改动行丢书签、幽灵书签与错位回归，并完整保留 `Ctrl+Z` / `Ctrl+Y` 撤销重做。
+  - 修复 `v0.13.10` Markdown 回归：`- > text\n===` 误提假 Setext 标题，以及引用嵌套列表内围栏代码块闭合清空 `indentState.bqStates` 导致后续正文与任务被误判为缩进代码；修复 `Para\n2. ```js` 伪围栏、`> para\n<span>` 懒惰 Type-7 HTML 块、`-\n\n    code` 空列表项后空行闭合，以及 `formatPanguSpacing`/`preprocessWikiLinks` 保护跨行行内 HTML 标签。
+  - 修复 `toggleTaskListCheckbox` 缩进续行（`- [ ]\n    cont`）、空行拆分（`-\n  [ ]\n  cont`）与 Tab 复选框（`- [\t] task`）；实现行内代码与数学公式左到右统一扫描及跨行行内公式保护；支持标题 HTML 字符实体解码（`&amp;`/`&lt;`/`&#35;`）与 TOC `<` 转义对齐预览锚点；修复 CommonMark §6.3 嵌套链接提取内层链接与 §4.7 多行引用定义标题。
+
+---
+
 ## v0.13.10 (2026-12-15)
 
 ### 🎨 体验与视觉优化

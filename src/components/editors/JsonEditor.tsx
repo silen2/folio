@@ -661,6 +661,15 @@ export function JsonEditor({
     });
   }, [diagnostic, editorRef, schemaIssues]);
 
+  useEffect(() => {
+    const onDismiss = () => {
+      setToolsMenuOpen(false);
+      setSchemaMenuOpen(false);
+    };
+    window.addEventListener("folio:dismiss-popovers", onDismiss);
+    return () => window.removeEventListener("folio:dismiss-popovers", onDismiss);
+  }, []);
+
   // Close Smart Tools / Schema dropdowns on outside click or Escape
   useEffect(() => {
     if (!toolsMenuOpen && !schemaMenuOpen) return;
@@ -673,6 +682,7 @@ export function JsonEditor({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();

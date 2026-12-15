@@ -120,4 +120,19 @@ describe("JSON reverse generators (Schema, GDScript, TypeScript, SQL DDL) & remo
     expect(mysql).toContain("`safe_big` BIGINT NOT NULL");
     expect(mysql).toContain("`small_int` INT NOT NULL");
   });
+
+  it("avoids invalid all-underscore GDScript 4 identifiers for punctuation/underscore JSON keys", () => {
+    const gd = generateGdscriptFromJson({ "-": "dash", _: "under", __: "double" });
+    expect(gd).not.toMatch(/\bvar _+:/);
+    expect(gd).not.toMatch(/\binst\._+\b/);
+    expect(gd).toContain('var field_value: String = ""');
+    expect(gd).toContain('var field_value_2: String = ""');
+    expect(gd).toContain('var field_value_3: String = ""');
+    expect(gd).toContain('inst.field_value = data["-"]');
+    expect(gd).toContain('inst.field_value_2 = data["_"]');
+    expect(gd).toContain('inst.field_value_3 = data["__"]');
+    expect(gd).toContain('"-": field_value,');
+    expect(gd).toContain('"_": field_value_2,');
+    expect(gd).toContain('"__": field_value_3,');
+  });
 });

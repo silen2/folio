@@ -119,19 +119,30 @@ function scoreSingleTarget(
 
   // 2. Chinese Pinyin match (supports full pinyin, initials, and mixed strings)
   if (HAN_REGEX.test(text) && ASCII_LETTER_REGEX.test(token)) {
-    const pyIndices = matchPinyin(text, token, {
+    const pyIndices = matchPinyin(lowerText, lowerToken, {
       precision: "start",
-      insensitive: true,
+      insensitive: false,
     });
     if (pyIndices && pyIndices.length > 0) {
-      const firstIdx = pyIndices[0];
-      const span = pyIndices[pyIndices.length - 1] - firstIdx + 1;
-      const contiguousBonus = span === pyIndices.length ? 22 : 8;
-      const startBonus = firstIdx === 0 ? 18 : 0;
-      return {
-        score: baseBoost + 78 + contiguousBonus + startBonus - firstIdx * 0.4,
-        indices: pyIndices,
-      };
+      const origSet = new Set<number>();
+      const indices: number[] = [];
+      for (const pyIdx of pyIndices) {
+        const orig = toOrigIndex[pyIdx];
+        if (orig !== undefined && !origSet.has(orig)) {
+          origSet.add(orig);
+          pushCodePointIndices(indices, text, orig);
+        }
+      }
+      if (indices.length > 0) {
+        const firstIdx = indices[0];
+        const span = indices[indices.length - 1] - firstIdx + 1;
+        const contiguousBonus = span === indices.length ? 22 : 8;
+        const startBonus = firstIdx === 0 ? 18 : 0;
+        return {
+          score: baseBoost + 78 + contiguousBonus + startBonus - firstIdx * 0.4,
+          indices,
+        };
+      }
     }
   }
 

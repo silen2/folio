@@ -382,6 +382,8 @@ export function App() {
   const [tabMenu, setTabMenu] = useState<TabContextMenuState>();
   const [entryModal, setEntryModal] = useState<EntryModalState>();
   const [deleteTarget, setDeleteTarget] = useState<FileNode>();
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const deleteBusyRef = useRef(false);
   const [pendingAction, setPendingAction] = useState<PendingAction>();
   const [errorMessage, setErrorMessage] = useState<string>();
 
@@ -2905,7 +2907,7 @@ export function App() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!root || !deleteTarget) return;
+    if (!root || !deleteTarget || deleteBusyRef.current) return;
     const targetPath = deleteTarget.path;
     const isDir = deleteTarget.is_dir;
     const affectedTabs = tabsRef.current.filter((tab) =>
@@ -2915,6 +2917,8 @@ export function App() {
       setErrorMessage(t("请先保存或放弃当前文件的更改，再删除。"));
       return;
     }
+    deleteBusyRef.current = true;
+    setDeleteBusy(true);
     try {
       await deleteWorkspaceEntry(root, targetPath);
       if (affectedTabs.length > 0) {
@@ -2955,6 +2959,9 @@ export function App() {
       await rescan();
     } catch (reason) {
       setErrorMessage(t("文件操作失败：{reason}", { reason: String(reason) }));
+    } finally {
+      deleteBusyRef.current = false;
+      setDeleteBusy(false);
     }
   };
 
@@ -5810,8 +5817,11 @@ export function App() {
           )}
           confirmLabel={t("删除")}
           danger
+          busy={deleteBusy}
           onConfirm={() => void handleConfirmDelete()}
-          onCancel={() => setDeleteTarget(undefined)}
+          onCancel={() => {
+            if (!deleteBusyRef.current) setDeleteTarget(undefined);
+          }}
           t={t}
         />
       )}

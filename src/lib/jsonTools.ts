@@ -262,7 +262,8 @@ export function repairDirtyJson(text: string): string {
   }
 
   // Pass 2: Quote unquoted object keys and strip trailing commas outside strings
-  let pass2 = "";
+  const pass2Chunks: string[] = [];
+  let lastNonWs = "";
   let j = 0;
   const p1Len = pass1.length;
 
@@ -271,16 +272,21 @@ export function repairDirtyJson(text: string): string {
 
     // Copy double-quoted string verbatim
     if (ch === '"') {
-      pass2 += ch;
+      const strStart = j;
       j += 1;
       while (j < p1Len) {
         const sCh = pass1[j];
-        pass2 += sCh;
         j += 1;
         if (sCh === "\\" && j < p1Len) {
-          pass2 += pass1[j];
           j += 1;
         } else if (sCh === '"') {
+          break;
+        }
+      }
+      pass2Chunks.push(pass1.slice(strStart, j));
+      for (let k = j - 1; k >= strStart; k -= 1) {
+        if (!/\s/.test(pass1[k])) {
+          lastNonWs = pass1[k];
           break;
         }
       }
@@ -293,26 +299,25 @@ export function repairDirtyJson(text: string): string {
       while (look < p1Len && /\s/.test(pass1[look])) {
         look += 1;
       }
-      const prevNonWs = pass2.trimEnd().slice(-1);
       if (
         (pass1[look] === "}" || pass1[look] === "]") &&
-        prevNonWs !== "" &&
-        prevNonWs !== "{" &&
-        prevNonWs !== "[" &&
-        prevNonWs !== ","
+        lastNonWs !== "" &&
+        lastNonWs !== "{" &&
+        lastNonWs !== "[" &&
+        lastNonWs !== ","
       ) {
         j += 1;
         continue;
       }
-      pass2 += ch;
+      pass2Chunks.push(ch);
+      lastNonWs = ",";
       j += 1;
       continue;
     }
 
     // Quote unquoted object key after { or , (e.g. { foo_bar: 1 })
     if (/[A-Za-z_$]/.test(ch)) {
-      const prevNonWs = pass2.trimEnd().slice(-1);
-      if (prevNonWs === "{" || prevNonWs === ",") {
+      if (lastNonWs === "{" || lastNonWs === ",") {
         let end = j + 1;
         while (end < p1Len && /[A-Za-z0-9_$-]/.test(pass1[end])) {
           end += 1;
@@ -322,17 +327,22 @@ export function repairDirtyJson(text: string): string {
           colonLook += 1;
         }
         if (pass1[colonLook] === ":") {
-          pass2 += `"${pass1.slice(j, end)}"`;
+          pass2Chunks.push(`"${pass1.slice(j, end)}"`);
+          lastNonWs = '"';
           j = end;
           continue;
         }
       }
     }
 
-    pass2 += ch;
+    pass2Chunks.push(ch);
+    if (!/\s/.test(ch)) {
+      lastNonWs = ch;
+    }
     j += 1;
   }
 
+  const pass2 = pass2Chunks.join("");
   const parsed: unknown = parseJsonLossless(pass2);
   return stringifyJsonLossless(parsed, 2);
 }

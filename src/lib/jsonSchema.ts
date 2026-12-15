@@ -130,17 +130,33 @@ export function pointerToJsonPath(pointer: string): string {
   return out;
 }
 
-function offsetToLineCol(text: string, offset: number): { line: number; column: number } {
-  const safe = Math.max(0, Math.min(offset, text.length));
-  let line = 1;
-  let lastNewline = -1;
-  for (let i = 0; i < safe; i += 1) {
-    if (text[i] === "\n") {
-      line += 1;
-      lastNewline = i;
+function buildLineStarts(text: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      starts.push(i + 1);
     }
   }
-  return { line, column: safe - lastNewline };
+  return starts;
+}
+
+function offsetToLineColFromStarts(
+  lineStarts: number[],
+  textLength: number,
+  offset: number,
+): { line: number; column: number } {
+  const safe = Math.max(0, Math.min(offset, textLength));
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid] <= safe) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return { line: lo + 1, column: safe - lineStarts[lo] + 1 };
 }
 
 /**
@@ -151,7 +167,10 @@ export function indexJsonSourceLocations(
   isJsonl = false,
 ): Map<string, JsonSourceSpan> {
   const map = new Map<string, JsonSourceSpan>();
-  let len = rawJson.length;
+  const totalLen = rawJson.length;
+  const lineStarts = buildLineStarts(rawJson);
+  const posAt = (offset: number) => offsetToLineColFromStarts(lineStarts, totalLen, offset);
+  let len = totalLen;
   let idx = 0;
 
   const skipWs = () => {
@@ -217,7 +236,7 @@ export function indexJsonSourceLocations(
       skipWs();
       if (idx < len && rawJson[idx] === "}") {
         idx += 1;
-        const pos = offsetToLineCol(rawJson, keySpan ? keySpan.from : valueFrom);
+        const pos = posAt(keySpan ? keySpan.from : valueFrom);
         map.set(pointer, {
           keyFrom: keySpan?.from,
           keyTo: keySpan?.to,
@@ -253,7 +272,7 @@ export function indexJsonSourceLocations(
         }
         return false;
       }
-      const pos = offsetToLineCol(rawJson, keySpan ? keySpan.from : valueFrom);
+      const pos = posAt(keySpan ? keySpan.from : valueFrom);
       map.set(pointer, {
         keyFrom: keySpan?.from,
         keyTo: keySpan?.to,
@@ -270,7 +289,7 @@ export function indexJsonSourceLocations(
       skipWs();
       if (idx < len && rawJson[idx] === "]") {
         idx += 1;
-        const pos = offsetToLineCol(rawJson, keySpan ? keySpan.from : valueFrom);
+        const pos = posAt(keySpan ? keySpan.from : valueFrom);
         map.set(pointer, {
           keyFrom: keySpan?.from,
           keyTo: keySpan?.to,
@@ -303,7 +322,7 @@ export function indexJsonSourceLocations(
         }
         return false;
       }
-      const pos = offsetToLineCol(rawJson, keySpan ? keySpan.from : valueFrom);
+      const pos = posAt(keySpan ? keySpan.from : valueFrom);
       map.set(pointer, {
         keyFrom: keySpan?.from,
         keyTo: keySpan?.to,
@@ -318,7 +337,7 @@ export function indexJsonSourceLocations(
     if (ch === '"') {
       const str = readString();
       if (!str) return false;
-      const pos = offsetToLineCol(rawJson, valueFrom);
+      const pos = posAt(valueFrom);
       map.set(pointer, {
         keyFrom: keySpan?.from,
         keyTo: keySpan?.to,
@@ -337,7 +356,7 @@ export function indexJsonSourceLocations(
       }
       idx += 1;
     }
-    const pos = offsetToLineCol(rawJson, valueFrom);
+    const pos = posAt(valueFrom);
     map.set(pointer, {
       keyFrom: keySpan?.from,
       keyTo: keySpan?.to,
@@ -394,6 +413,36 @@ function deepEqual(a: unknown, b: unknown): boolean {
     return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k]));
   }
   return false;
+}
+
+function canonicalUniqueKey(value: unknown): string {
+  if (value === null) return "null";
+  const rawBig = unwrapRawBigIntSentinel(value);
+  if (rawBig !== null) {
+    try {
+      return `n:${BigInt(rawBig).toString()}`;
+    } catch {
+      return `n:${rawBig}`;
+    }
+  }
+  const kind = typeof value;
+  if (kind === "boolean") return value ? "b:1" : "b:0";
+  if (kind === "number") {
+    const num = value as number;
+    if (Number.isInteger(num)) {
+      return `n:${BigInt(num).toString()}`;
+    }
+    return `n:${String(num)}`;
+  }
+  if (kind === "string") return `s:${JSON.stringify(value)}`;
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalUniqueKey).join(",")}]`;
+  }
+  if (isPlainObject(value)) {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalUniqueKey(value[k])}`).join(",")}}`;
+  }
+  return `${kind}:${String(value)}`;
 }
 
 function getJsonType(value: unknown): string {
@@ -522,6 +571,7 @@ export function validateJsonAgainstSchema(
 ): JsonSchemaIssue[] {
   const spans = indexJsonSourceLocations(rawJson, Boolean(options?.isJsonl));
   const issues: JsonSchemaIssue[] = [];
+  let lineStarts: number[] | null = null;
 
   const pushIssue = (
     pointer: string,
@@ -534,7 +584,10 @@ export function validateJsonAgainstSchema(
     const span = spans.get(pointer) ?? spans.get("");
     const from = preferKeySpan && span?.keyFrom !== undefined ? span.keyFrom : (span?.valueFrom ?? 0);
     const to = preferKeySpan && span?.keyTo !== undefined ? span.keyTo : (span?.valueTo ?? Math.min(rawJson.length, from + 1));
-    const pos = offsetToLineCol(rawJson, from);
+    if (lineStarts === null) {
+      lineStarts = buildLineStarts(rawJson);
+    }
+    const pos = offsetToLineColFromStarts(lineStarts, rawJson.length, from);
     issues.push({
       pointer: pointer || "/",
       jsonPath: pointerToJsonPath(pointer),
@@ -769,15 +822,23 @@ export function validateJsonAgainstSchema(
         }
       }
       if (schema.uniqueItems) {
+        const seenBuckets = new Map<string, unknown[]>();
         for (let i = 0; i < value.length; i += 1) {
-          for (let j = i + 1; j < value.length; j += 1) {
-            if (deepEqual(value[i], value[j])) {
-              valid = false;
-              if (collect) {
-                pushIssue(`${pointer}/${j}`, "uniqueItems", "数组存在重复元素", undefined);
-              }
+          const item = value[i];
+          const key = canonicalUniqueKey(item);
+          const bucket = seenBuckets.get(key);
+          if (bucket && bucket.some((prev) => deepEqual(prev, item))) {
+            valid = false;
+            if (collect) {
+              pushIssue(`${pointer}/${i}`, "uniqueItems", "数组存在重复元素", undefined);
+              if (issues.length >= MAX_SCHEMA_ISSUES) break;
+            } else {
               break;
             }
+          } else if (bucket) {
+            bucket.push(item);
+          } else {
+            seenBuckets.set(key, [item]);
           }
         }
       }

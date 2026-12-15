@@ -80,6 +80,259 @@ import {
 import { computeMinimalTextDiff } from "../../lib/markdownHelpers";
 
 const LARGE_TEXT_HIGHLIGHT_THRESHOLD = 2 * 1024 * 1024;
+const MAX_BOOKMARK_DIFF_CELLS = 1_500_000;
+const MAX_BOOKMARK_DIFF_ANCHOR_LINES = 20_000;
+
+type BookmarkLineDiffOp =
+  | { type: "equal"; oldLine: number; newLine: number }
+  | { type: "delete"; oldLine: number }
+  | { type: "insert"; newLine: number };
+
+function findUniqueBookmarkLineAnchors(
+  oldLines: string[],
+  o0: number,
+  o1: number,
+  newLines: string[],
+  n0: number,
+  n1: number,
+): Array<[number, number]> {
+  const oldPos = new Map<string, number>();
+  for (let i = o0; i < o1; i += 1) {
+    const line = oldLines[i];
+    oldPos.set(line, oldPos.has(line) ? -1 : i);
+  }
+  const newPos = new Map<string, number>();
+  for (let j = n0; j < n1; j += 1) {
+    const line = newLines[j];
+    const op = oldPos.get(line);
+    if (op !== undefined && op >= 0) {
+      newPos.set(line, newPos.has(line) ? -1 : j);
+    }
+  }
+  const pairs: Array<[number, number]> = [];
+  for (let i = o0; i < o1; i += 1) {
+    const line = oldLines[i];
+    if (oldPos.get(line) !== i) continue;
+    const np = newPos.get(line);
+    if (np !== undefined && np >= 0) {
+      pairs.push([i, np]);
+    }
+  }
+  if (pairs.length === 0) return [];
+
+  // Longest Increasing Subsequence by new line index (O(K log K))
+  const tails: number[] = [];
+  const prev = new Int32Array(pairs.length).fill(-1);
+  for (let idx = 0; idx < pairs.length; idx += 1) {
+    const nVal = pairs[idx][1];
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pairs[tails[mid]][1] < nVal) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[idx] = tails[lo - 1];
+    tails[lo] = idx;
+  }
+  const lis: Array<[number, number]> = [];
+  let cur = tails[tails.length - 1];
+  while (cur >= 0) {
+    lis.push(pairs[cur]);
+    cur = prev[cur];
+  }
+  lis.reverse();
+  return lis;
+}
+
+function diffLinesForBookmarks(
+  oldLines: string[],
+  oStart: number,
+  oEnd: number,
+  newLines: string[],
+  nStart: number,
+  nEnd: number,
+  ops: BookmarkLineDiffOp[],
+  depth = 0,
+): void {
+  let o0 = oStart;
+  let n0 = nStart;
+  while (o0 < oEnd && n0 < nEnd && oldLines[o0] === newLines[n0]) {
+    ops.push({ type: "equal", oldLine: o0 + 1, newLine: n0 + 1 });
+    o0 += 1;
+    n0 += 1;
+  }
+
+  let suffix = 0;
+  while (
+    oEnd - suffix > o0 &&
+    nEnd - suffix > n0 &&
+    oldLines[oEnd - 1 - suffix] === newLines[nEnd - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const o1 = oEnd - suffix;
+  const n1 = nEnd - suffix;
+  const m = o1 - o0;
+  const n = n1 - n0;
+
+  if (m === 0 && n > 0) {
+    for (let j = n0; j < n1; j += 1) {
+      ops.push({ type: "insert", newLine: j + 1 });
+    }
+  } else if (n === 0 && m > 0) {
+    for (let i = o0; i < o1; i += 1) {
+      ops.push({ type: "delete", oldLine: i + 1 });
+    }
+  } else if (m > 0 && n > 0) {
+    if (m * n <= MAX_BOOKMARK_DIFF_CELLS) {
+      const cols = n + 1;
+      const dp = new Int32Array((m + 1) * cols);
+      for (let i = m - 1; i >= 0; i -= 1) {
+        const rowOff = i * cols;
+        const nextRowOff = (i + 1) * cols;
+        for (let j = n - 1; j >= 0; j -= 1) {
+          if (oldLines[o0 + i] === newLines[n0 + j]) {
+            dp[rowOff + j] = dp[nextRowOff + j + 1] + 1;
+          } else {
+            const down = dp[nextRowOff + j];
+            const right = dp[rowOff + j + 1];
+            dp[rowOff + j] = down >= right ? down : right;
+          }
+        }
+      }
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        if (oldLines[o0 + i] === newLines[n0 + j]) {
+          ops.push({ type: "equal", oldLine: o0 + i + 1, newLine: n0 + j + 1 });
+          i += 1;
+          j += 1;
+        } else if (dp[(i + 1) * cols + j] >= dp[i * cols + j + 1]) {
+          ops.push({ type: "delete", oldLine: o0 + i + 1 });
+          i += 1;
+        } else {
+          ops.push({ type: "insert", newLine: n0 + j + 1 });
+          j += 1;
+        }
+      }
+      while (i < m) {
+        ops.push({ type: "delete", oldLine: o0 + i + 1 });
+        i += 1;
+      }
+      while (j < n) {
+        ops.push({ type: "insert", newLine: n0 + j + 1 });
+        j += 1;
+      }
+    } else if (
+      depth < 8 &&
+      m <= MAX_BOOKMARK_DIFF_ANCHOR_LINES &&
+      n <= MAX_BOOKMARK_DIFF_ANCHOR_LINES
+    ) {
+      const anchors = findUniqueBookmarkLineAnchors(oldLines, o0, o1, newLines, n0, n1);
+      if (anchors.length > 0) {
+        let curO = o0;
+        let curN = n0;
+        for (const [ao, an] of anchors) {
+          diffLinesForBookmarks(oldLines, curO, ao, newLines, curN, an, ops, depth + 1);
+          ops.push({ type: "equal", oldLine: ao + 1, newLine: an + 1 });
+          curO = ao + 1;
+          curN = an + 1;
+        }
+        diffLinesForBookmarks(oldLines, curO, o1, newLines, curN, n1, ops, depth + 1);
+      }
+    }
+  }
+
+  for (let k = 0; k < suffix; k += 1) {
+    ops.push({ type: "equal", oldLine: o1 + k + 1, newLine: n1 + k + 1 });
+  }
+}
+
+function remapBookmarkedLines(
+  oldDoc: string,
+  newDoc: string,
+  prevMarks: number[],
+): number[] {
+  if (prevMarks.length === 0) return [];
+  const oldLines = oldDoc.split("\n");
+  const newLines = newDoc.split("\n");
+  const oldLen = oldLines.length;
+  const newLen = newLines.length;
+
+  let prefix = 0;
+  while (prefix < oldLen && prefix < newLen && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    oldLen - suffix > prefix &&
+    newLen - suffix > prefix &&
+    oldLines[oldLen - 1 - suffix] === newLines[newLen - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const lineDelta = newLen - oldLen;
+  const oldMidEnd = oldLen - suffix;
+  const newMidEnd = newLen - suffix;
+  const nextSet = new Set<number>();
+  const midMarks: number[] = [];
+
+  for (const lineNum of prevMarks) {
+    if (lineNum <= prefix) {
+      nextSet.add(lineNum);
+    } else if (lineNum > oldMidEnd) {
+      const shifted = lineNum + lineDelta;
+      if (shifted >= 1 && shifted <= newLen) {
+        nextSet.add(shifted);
+      }
+    } else {
+      midMarks.push(lineNum);
+    }
+  }
+
+  if (midMarks.length > 0 && oldMidEnd > prefix && newMidEnd > prefix) {
+    const ops: BookmarkLineDiffOp[] = [];
+    diffLinesForBookmarks(oldLines, prefix, oldMidEnd, newLines, prefix, newMidEnd, ops, 0);
+    const oldToNew = new Map<number, number>();
+    let idx = 0;
+    while (idx < ops.length) {
+      const op = ops[idx];
+      if (op.type === "equal") {
+        oldToNew.set(op.oldLine, op.newLine);
+        idx += 1;
+        continue;
+      }
+      const dels: number[] = [];
+      const ins: number[] = [];
+      while (idx < ops.length && ops[idx].type !== "equal") {
+        const cur = ops[idx];
+        if (cur.type === "delete") dels.push(cur.oldLine);
+        else if (cur.type === "insert") ins.push(cur.newLine);
+        idx += 1;
+      }
+      if (
+        dels.length > 0 &&
+        (dels.length === ins.length || (dels.length === 1 && ins.length > 0))
+      ) {
+        for (let k = 0; k < dels.length; k += 1) {
+          oldToNew.set(dels[k], ins[k]);
+        }
+      }
+    }
+    for (const lineNum of midMarks) {
+      const mapped = oldToNew.get(lineNum);
+      if (mapped !== undefined && mapped >= 1 && mapped <= newLen) {
+        nextSet.add(mapped);
+      }
+    }
+  }
+
+  return Array.from(nextSet).sort((a, b) => a - b);
+}
 
 function countNewlines(text: string): number {
   let count = 0;
@@ -221,27 +474,36 @@ export function PlainTextEditor({
 
   useEffect(() => {
     if (!openMenu) return;
+    const dismiss = () => {
+      setOpenMenu(null);
+      setMenuPos(null);
+    };
     const onPointerDown = (event: MouseEvent) => {
       if (
         menuContainerRef.current &&
         !menuContainerRef.current.contains(event.target as Node)
       ) {
-        setOpenMenu(null);
+        dismiss();
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        setOpenMenu(null);
+        dismiss();
       }
     };
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", dismiss);
+    window.addEventListener("folio:dismiss-popovers", dismiss);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", dismiss);
+      window.removeEventListener("folio:dismiss-popovers", dismiss);
     };
   }, [openMenu]);
 
@@ -589,44 +851,22 @@ export function PlainTextEditor({
             } else {
               dispatchWholeDocWithBookmarks(view, lfValue, prevMarks);
             }
-          } else if (diff.start === diff.end && removedNewlines === 0) {
-            // Pure insertion (e.g. Tail -f appending lines): never drops existing bookmarks.
+          } else if (
+            diff.start === diff.end &&
+            diff.start === currentDoc.length &&
+            removedNewlines === 0 &&
+            (diff.inserted.startsWith("\n") || !prevMarks.includes(view.state.doc.lines))
+          ) {
+            // Pure EOF append (e.g. Tail -f appending lines): never shifts or drops existing bookmarks.
             view.dispatch({
               changes: { from: diff.start, to: diff.end, insert: diff.inserted },
               annotations: isolateHistory.of("full"),
             });
           } else {
-            // Multi-line replacement/deletion that alters line count: remap surviving
-            // 1-based bookmark line numbers atomically so Ctrl+Z restores prevMarks.
-            const lineDelta = insertedNewlines - removedNewlines;
-            const nextLineCount = view.state.doc.lines + lineDelta;
-            const startLineObj = view.state.doc.lineAt(diff.start);
-            const rawEndLineObj = view.state.doc.lineAt(diff.end);
-            const diffStartLine = startLineObj.number;
-            const endsAtUntouchedLineBoundary =
-              diff.end > diff.start &&
-              diff.end === rawEndLineObj.from &&
-              rawEndLineObj.number > diffStartLine &&
-              (diff.inserted === ""
-                ? diff.start === startLineObj.from
-                : diff.inserted.endsWith("\n"));
-            const diffEndLine = endsAtUntouchedLineBoundary
-              ? rawEndLineObj.number - 1
-              : rawEndLineObj.number;
-            const newDiffEndLine = diffEndLine + lineDelta;
-            const nextMarks: number[] = [];
-            for (const lineNum of prevMarks) {
-              if (lineNum < diffStartLine) {
-                nextMarks.push(lineNum);
-              } else if (lineNum > diffEndLine) {
-                const shifted = lineNum + lineDelta;
-                if (shifted >= 1 && shifted <= nextLineCount) {
-                  nextMarks.push(shifted);
-                }
-              } else if (lineNum <= newDiffEndLine && lineNum >= 1 && lineNum <= nextLineCount) {
-                nextMarks.push(lineNum);
-              }
-            }
+            // Line-count-changing edit (insertions, deletions, multi-match Replace All):
+            // align lines via prefix/suffix + LCS diff so untouched lines map accurately,
+            // deleted lines drop cleanly without ghosting, and Ctrl+Z restores prevMarks.
+            const nextMarks = remapBookmarkedLines(currentDoc, lfValue, prevMarks);
             dispatchWholeDocWithBookmarks(view, lfValue, nextMarks);
           }
         }

@@ -297,4 +297,74 @@ describe("CSV Workbench core engine (Modules 1–6)", () => {
       avg: 30,
     });
   });
+
+  it("aligns duplicate-key CSV diffs in FIFO order and scales linearly O(N) on 20,000 duplicate keys (P2-15)", () => {
+    const left = parseCsvTable(
+      ["status,val", "active,a1", "active,a2", "active,a3", "closed,c1"].join("\n"),
+      true,
+      "zh-CN",
+    );
+    const right = parseCsvTable(
+      ["status,val", "active,a1", "active,a2_mod", "closed,c1", "closed,c2"].join("\n"),
+      true,
+      "zh-CN",
+    );
+
+    const diff = computeCsvTableDiff(left, right, "status");
+    expect(diff.activeKeyHeader).toBe("status");
+    expect(diff.addedRows).toBe(1);
+    expect(diff.removedRows).toBe(1);
+    expect(diff.modifiedRows).toBe(1);
+    expect(diff.modifiedCells).toBe(1);
+    expect(
+      diff.rows.map((r) => ({
+        key: r.rowKeyLabel,
+        left: r.leftRowNumber,
+        right: r.rightRowNumber,
+        status: r.status,
+      })),
+    ).toEqual([
+      { key: "active", left: 1, right: 1, status: "same" },
+      { key: "active", left: 2, right: 2, status: "modified" },
+      { key: "active", left: 3, right: undefined, status: "removed" },
+      { key: "closed", left: 4, right: 3, status: "same" },
+      { key: "closed", left: undefined, right: 4, status: "added" },
+    ]);
+
+    // 20,000 rows sharing the exact same alignment key must complete in linear O(N) time (< 400ms)
+    const count = 20_000;
+    const bigLeftRows = Array.from({ length: count }, (_, i) => ({
+      __rowId: `l-${i}`,
+      column_0: "DUP",
+      column_1: String(i),
+    }));
+    const bigRightRows = Array.from({ length: count + 1 }, (_, i) => ({
+      __rowId: `r-${i}`,
+      column_0: "DUP",
+      column_1: i === count - 1 ? "changed" : String(i),
+    }));
+    const bigLeft = {
+      headers: ["key", "val"],
+      keys: ["column_0", "column_1"],
+      rows: bigLeftRows,
+      delimiter: ",",
+    };
+    const bigRight = {
+      headers: ["key", "val"],
+      keys: ["column_0", "column_1"],
+      rows: bigRightRows,
+      delimiter: ",",
+    };
+
+    const start = performance.now();
+    const bigDiff = computeCsvTableDiff(bigLeft, bigRight, "key");
+    const elapsedMs = performance.now() - start;
+
+    expect(bigDiff.rows).toHaveLength(count + 1);
+    expect(bigDiff.modifiedRows).toBe(1);
+    expect(bigDiff.modifiedCells).toBe(1);
+    expect(bigDiff.addedRows).toBe(1);
+    expect(bigDiff.removedRows).toBe(0);
+    expect(elapsedMs).toBeLessThan(400);
+  });
 });

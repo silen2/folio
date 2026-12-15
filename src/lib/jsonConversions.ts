@@ -470,6 +470,9 @@ interface YamlRawLine {
   content: string;
   isBlank: boolean;
   isIgnored: boolean;
+  isDocStart: boolean;
+  isDocEnd: boolean;
+  isDirective: boolean;
 }
 
 interface BlockScalarHeader {
@@ -507,9 +510,14 @@ export function yamlToJson(yamlText: string): unknown {
     const content = raw.slice(indent);
     const trimmed = content.trim();
     const isBlank = trimmed.length === 0;
-    const isIgnored = isBlank || trimmed.startsWith("#") || trimmed === "---" || trimmed === "...";
-    return { raw, indent, content, isBlank, isIgnored };
+    const isDocStart = indent === 0 && /^---(?:[ \t]|$)/.test(content);
+    const isDocEnd = indent === 0 && /^\.\.\.(?:[ \t]|$)/.test(content);
+    const isDirective = indent === 0 && /^%(?:YAML|TAG)(?:[ \t]|$)/.test(content);
+    const isIgnored = isBlank || trimmed.startsWith("#");
+    return { raw, indent, content, isBlank, isIgnored, isDocStart, isDocEnd, isDirective };
   });
+
+  const isDocBoundary = (line: YamlRawLine): boolean => line.isDocEnd || line.isDocStart;
 
   let idx = 0;
   const skipIgnored = () => {
@@ -518,8 +526,25 @@ export function yamlToJson(yamlText: string): unknown {
     }
   };
 
-  skipIgnored();
-  if (idx >= lines.length) return {};
+  // Skip leading blank lines, comments, YAML directives (%YAML / %TAG), and document-start markers (`---` / `--- # comment`)
+  while (idx < lines.length) {
+    const line = lines[idx];
+    if (line.isIgnored || line.isDirective) {
+      idx += 1;
+      continue;
+    }
+    if (line.isDocStart) {
+      const afterMarker = stripYamlInlineComment(line.content.slice(3)).trim();
+      if (!afterMarker) {
+        idx += 1;
+        continue;
+      }
+      lines[idx] = { ...line, content: afterMarker, isDocStart: false };
+      break;
+    }
+    break;
+  }
+  if (idx >= lines.length || lines[idx].isDocEnd) return {};
 
   const readBlockScalar = (
     parentIndent: number,
@@ -637,7 +662,7 @@ export function yamlToJson(yamlText: string): unknown {
     const cleanedVal = stripYamlInlineComment(valRaw).trim();
     if (!cleanedVal) {
       skipIgnored();
-      const nextLine = idx < lines.length ? lines[idx] : undefined;
+      const nextLine = idx < lines.length && !isDocBoundary(lines[idx]) ? lines[idx] : undefined;
       const isZeroIndentedSeq =
         nextLine &&
         nextLine.indent === ownerIndent &&
@@ -651,7 +676,7 @@ export function yamlToJson(yamlText: string): unknown {
 
   const parseBlock = (minIndent: number): unknown => {
     skipIgnored();
-    if (idx >= lines.length) return null;
+    if (idx >= lines.length || isDocBoundary(lines[idx])) return null;
     const first = lines[idx];
     if (first.indent < minIndent) return null;
 
@@ -661,7 +686,7 @@ export function yamlToJson(yamlText: string): unknown {
       const seqIndent = first.indent;
       while (idx < lines.length) {
         skipIgnored();
-        if (idx >= lines.length || lines[idx].indent !== seqIndent) break;
+        if (idx >= lines.length || isDocBoundary(lines[idx]) || lines[idx].indent !== seqIndent) break;
         const cur = lines[idx];
         if (cur.content !== "-" && !cur.content.startsWith("- ")) break;
         const afterDash = cur.content.slice(1);
@@ -672,7 +697,7 @@ export function yamlToJson(yamlText: string): unknown {
         if (!cleanedRest) {
           skipIgnored();
           arr.push(
-            idx < lines.length && lines[idx].indent > seqIndent
+            idx < lines.length && !isDocBoundary(lines[idx]) && lines[idx].indent > seqIndent
               ? parseBlock(lines[idx].indent)
               : null,
           );
@@ -705,7 +730,7 @@ export function yamlToJson(yamlText: string): unknown {
           setOwnProp(obj, k, parseValueAfterKey(itemIndent, valRaw));
           while (idx < lines.length) {
             skipIgnored();
-            if (idx >= lines.length || lines[idx].indent !== itemIndent) break;
+            if (idx >= lines.length || isDocBoundary(lines[idx]) || lines[idx].indent !== itemIndent) break;
             const sub = lines[idx];
             if (sub.content === "-" || sub.content.startsWith("- ")) break;
             const subColon = findYamlKeyColon(sub.content);
@@ -727,7 +752,7 @@ export function yamlToJson(yamlText: string): unknown {
     const mapIndent = first.indent;
     while (idx < lines.length) {
       skipIgnored();
-      if (idx >= lines.length || lines[idx].indent !== mapIndent) break;
+      if (idx >= lines.length || isDocBoundary(lines[idx]) || lines[idx].indent !== mapIndent) break;
       const cur = lines[idx];
       if (cur.content === "-" || cur.content.startsWith("- ")) break;
       const colonIdx = findYamlKeyColon(cur.content);

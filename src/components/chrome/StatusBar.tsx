@@ -285,10 +285,12 @@ export function StatusBar({
     ((DEFAULT_CONTENT_ZOOM - MIN_CONTENT_ZOOM) / (MAX_CONTENT_ZOOM - MIN_CONTENT_ZOOM)) * 100;
   const lineCount = content ? content.split(/\r?\n/).length : 0;
   const charCount = content.length;
-  const jsonValid =
-    fileKind === "json" && content.length <= 2 * 1024 * 1024
-      ? isValidJson(content, filePath)
-      : true;
+  const jsonValid: boolean | null =
+    fileKind !== "json"
+      ? null
+      : content.length <= 2 * 1024 * 1024
+        ? isValidJson(content, filePath)
+        : null;
   const delimiterLabel =
     csvTable?.delimiter === "\t" ? "Tab" : csvTable?.delimiter ?? ",";
   const eol: LineEnding = detectEol(content);
@@ -329,7 +331,7 @@ export function StatusBar({
               </>
             )}
 
-            {fileKind === "json" && (
+            {jsonValid !== null && (
               <span className="statusbar-item">
                 {t(jsonValid ? "JSON 格式有效" : "JSON 语法有误")}
               </span>

@@ -2,6 +2,31 @@
 
 이 문서에는 **Folio**의 모든 버전별 새 기능, 사용성·시각 개선 및 버그 수정 내역이 기록되어 있습니다. 새 버전이 배포되면 GitHub Releases 페이지와 앱 내 변경 기록에도 동일한 내용이 동기화됩니다.
 
+## v0.13.11 (2026-12-15)
+
+### 🎨 사용성 개선 및 최적화
+- **다크 테마 인쇄/PDF 가독성 · 전체 에디터 팝오버 연동 · 삭제 재진입 잠금 강화**:
+  - `@media print`에서 `[data-theme="dark"]` / `[data-theme="paper"]`의 모든 CSS 변수·코드 블록·Callout을 라이트 용지 값으로 재설정하고 `color-scheme: light`를 강제해, 다크 테마 인쇄/PDF 내보내기 시 제목·굵은 글씨·인라인 코드·KaTeX 수식·표 헤더가 흰 배경 위 옅은 회색으로 보이지 않던 문제를 해결했습니다.
+  - 4개 에디터 내부 부유 메뉴(`PlainTextEditor` `.text-dropdown`, `CsvEditor` `.csv-context-menu`, `JsonEditor` `.json-tools-popover`, `MarkdownEditor` `.md-bubble-menu`)를 `folio:dismiss-popovers` 일괄 닫기와 캡처 단계 IME `Escape` 가드에 연결하고, `LocalHistoryModal`의 중복 버블 `Escape` 리스너를 제거했습니다.
+  - 워크스페이스 삭제 확인 모달에 `busy` 상태와 동기 재진입 잠금을 추가해 더블클릭 시 중복 IPC 오류를 차단했으며, 2 MB 초과 무효 JSON에서 상태 바가 거짓 「JSON 형식 유효」를 표시하지 않도록 수정했습니다.
+
+### 🐛 버그 수정
+- **성능 최적화(2–8초급 $O(N^2)$ 메인 스레드 프리징 다수 해소)**:
+  - `jsonSchema.ts` `indexJsonSourceLocations`를 $O(N)$ `buildLineStarts` + 이진 탐색으로 교체해(172–348 KB 검증/호버 **2–8초 → 100 ms 미만**) `uniqueItems`도 정규 해시 버킷으로 $O(N)$화했습니다.
+  - `jsonTools.ts` `repairDirtyJson`의 반복 `pass2.trimEnd().slice(-1)`를 $O(1)$ `lastNonWs` 추적 + 청크 결합으로 교체해(249–499 KB 구문 진단 **2–7.8초 → 100 ms 미만**) `csvWorkbench.ts` `computeCsvTableDiff`도 키별 커서 `Map`으로 2만 행 중복 키 비교를 **2.13초 → 50 ms 미만**으로 단축했습니다.
+  - `markdownKnowledge.ts` 여러 줄 `<img>` 미리보기의 숨은 $O(n^2)$ 저하, `<img bad` 뒤 정상 이미지 누락, 인용/목록-인용 내 여러 줄 `<img>` 누락을 첫 비인용 `>` 즉시 종료로 해결했습니다.
+- **Rust 보안 · 경로 일관성 · 검색 스니펫 · 빠른 열기**:
+  - `create_workspace_entry_in_workspace`, `ensure_workspace_image_dir`, `resolve_writable_workspace_file`에 `reject_symlink_or_parent_traversal`과 끝 디렉터리 문법(`/`·`\`·`/.`·`\.`) 차단을 일괄 적용하고, `decode_base64` 패딩 검증을 엄격화했습니다.
+  - `paths.ts` 9개 함수 전체에 `isUncPosixPrefix`를 적용해 POSIX `///...`와 UNC `//...` 및 `\\?\UNC\\...`를 일관 처리하고, `buildCenteredSnippet` 이모지 서로게이트 쌍 보호, `quickOpen.ts` `'İ'` 뒤 병음 하이라이트 보정, 가상 워크스페이스 끝 디렉터리 문법 거부를 적용했습니다.
+- **외부 Markdown 진단 안전 · Godot · YAML · GDScript**:
+  - `MarkdownHealthModal`이 활성 워크스페이스 밖 단독 `.md` 파일을 엉뚱한 `workspaceTree`와 대조해 거짓 깨진 링크와 사용 중 이미지의 고아 삭제 버튼을 띄우던 문제를 수정했습니다(대상 폴더 직접 스캔, 스캔 실패 시 고아 삭제 비활성화).
+  - `v0.13.10` Godot 회귀(`next`+`commands` 점프 노드 및 `stages` 첨부 대화 노드의 구조 컨테이너 오분류)를 수정하고 `characters[]`/`meta` 비대화 객체의 `startNodeId` 가로채기를 차단했으며, `yamlToJson`의 `--- # comment`·`%YAML 1.2`·`...` 문서 종료와 `generateGdscriptFromJson`의 잘못된 `var _:` 식별자를 수정했습니다.
+- **일반 텍스트 행 단위 북마크 재매핑 · Markdown CommonMark**:
+  - `PlainTextEditor`에 행 단위 LCS 북마크 재매핑(`remapBookmarkedLines`)을 도입해 줄 수가 바뀌는 외부 바꾸기/삭제 시 미변경 행 북마크 소실·유령화·오이동을 해결했습니다(`Ctrl+Z`/`Ctrl+Y` 완전 지원).
+  - `v0.13.10` Markdown 회귀(`- > text\n===` 거짓 Setext 제목, 인용 중첩 목록 펜스 종료 시 `bqStates` 소실)를 수정하고, 비-중단 `Para\n2. ```js`·`> para\n<span>`·빈 목록+빈 줄 뒤 4공백 코드, 여러 줄 인라인 HTML 태그의 판구/WikiLink 보호, 작업 이어쓰기/빈 줄 분할/탭 체크박스, 인라인 코드·수식 좌→우 우선순위 및 여러 줄 수식, 제목 HTML 엔티티 디코딩, §6.3 중첩 링크와 §4.7 여러 줄 참조 정의 제목을 수정했습니다.
+
+---
+
 ## v0.13.10 (2026-12-15)
 
 ### 🎨 사용성 개선 및 최적화

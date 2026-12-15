@@ -140,6 +140,10 @@ function hasDemoDirOrImplicit(dirPath: string): boolean {
   return false;
 }
 
+function hasTrailingDirSyntax(rawPath: string): boolean {
+  return /[\\/]+$/.test(rawPath) || /(?:^|[\\/])\.$/.test(rawPath);
+}
+
 function normalizeDemoPath(path: string): string {
   const unified = path.replaceAll("/", "\\");
   if (/^\\\\\?\\UNC\\/i.test(unified)) {
@@ -246,6 +250,9 @@ export function demoReadFile(path: string): string {
 }
 
 export function demoWriteFile(path: string, content: string): void {
+  if (hasTrailingDirSyntax(path)) {
+    throw new Error("Target file path must not end with a path separator or directory segment.");
+  }
   const normalized = normalizeDemoPath(path);
   if (
     samePath(normalized, DEMO_WORKSPACE_ROOT) ||
@@ -270,6 +277,9 @@ export function demoWriteFile(path: string, content: string): void {
 }
 
 export function demoCreateEntry(path: string, isDir: boolean): void {
+  if (!isDir && hasTrailingDirSyntax(path)) {
+    throw new Error("Target file path must not end with a path separator or directory segment.");
+  }
   const normalized = normalizeDemoPath(path);
   if (!validateDemoRelativeSegments(normalized)) {
     throw new Error("The name must not contain a path or invalid characters.");

@@ -16,7 +16,8 @@ function toSafeIdentifier(raw: string, fallback = "field"): string {
 }
 
 function toSafeGdIdentifier(raw: string, used: Set<string>): string {
-  const base0 = toSafeIdentifier(toSnakeCase(raw) || raw);
+  const rawBase = toSafeIdentifier(toSnakeCase(raw) || raw);
+  const base0 = /^_+$/.test(rawBase) ? "field_value" : rawBase;
   const base = GDSCRIPT_KEYWORDS.has(base0) ? `${base0}_val` : base0;
   let candidate = base;
   let n = 2;
