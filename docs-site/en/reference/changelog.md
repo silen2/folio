@@ -2,6 +2,37 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.12 (2026-12-15)
+
+### 🎨 Experience & Polish
+- **Modal Accessibility, Shortcut Conflict Guards & Offline History Hardening**:
+  - Added topmost-modal `Tab`/`Shift+Tab` keyboard focus trapping and unmount focus restoration to `Modal`; prevented `SettingsModal` from recording reserved system shortcuts (`Ctrl+S`, `Ctrl+P`, etc.) or duplicating sibling search bindings.
+  - Added IndexedDB connection-failure recovery and a 25-file LRU cap on the in-memory fallback in `localHistory`; aligned Web sandbox/demo entry validation with Rust naming rules; removed stale duplicate `.statusbar-button.is-zoom` rules in `workspace.css`.
+  - Rewrote `docs/architecture.md` with complete architecture diagrams, IPC inventory, and format engine boundaries, and synchronized outdated version links, encoding counts (7), shortcut counts (43), and UI language counts (4) across all 4-locale READMEs and docs.
+
+### 🐛 Bug Fixes
+- **Data Safety, Rust Encoding & Multi-Window Workspace Watcher**:
+  - Blocked silent `Auto-Save` from overwriting external edits or resurrecting externally deleted files after dismissing `ExternalChangeBanner` with "Keep Content", requiring an explicit manual save.
+  - Included `UTF-8` in Rust `decode_text_bytes` candidate scoring so UTF-8 files with isolated corrupt bytes are never misdecoded into permanent GB18030 mojibake; created Unix atomic temp files with `0o600` and preserved existing permissions across `rename` to protect `.env` secrets.
+  - Handled OS watcher overflows (`need_rescan()` / `Err`) as full workspace rescan events and switched `workspace-changed` emission from global broadcast to per-window `emit_to` (paired with per-window frontend listeners) to eliminate `N×` multi-window storms; normalized `savingPathsRef` keys and skipped redundant rescans/image cache flushes for Folio's own saves.
+- **App Shell, CRLF Regex Search & Path Sync**:
+  - Automatically flushed active cell edits and switched CSV Table view to Text mode before `Ctrl+H` / Replace operations to protect column delimiters and quoting.
+  - Added CRLF-normalized matching with `O(log K)` offset mapping across `search.ts` so regex patterns like `^\s*$` and `\s+$` never tear Windows `\r\n` pairs.
+  - Synced and pruned `recentFiles` on rename/delete; enabled pasting and previewing local images in standalone `.md` files outside `workspaceRoot`; reset PlainText analyze mode and stale search flags when switching from Project Search; fixed `scrollToHeadingInArticle` slugging and `defaultPrevented` shortcut guards.
+- **Markdown Core, Health Audit & Export**:
+  - Disabled one-click orphan asset deletion in `MarkdownHealthModal` when sibling `.md` count exceeds 300 or any read fails, and counted standard `[label](./img.png)` links as active asset references to prevent accidental deletion.
+  - Added GFM footnote definition (`[^1]:`) 4-column container support, fixed list/blockquote lazy-continuation Setext heading and indented-code edge cases, added multiline inline code span protection, and handled HTML block / GFM table / nested-fence interrupts; fixed Frontmatter indented `- bullet` in block scalars, task checkbox continuations, GFM table header backticks & pipe-less body rows, and multiline inline link destinations in `pangu.ts`.
+  - Fixed `![[Note]]` rendering as broken `<img>`, `[[Doc|Alias\]]` trailing backslash escaping, `./`/`/` WikiLink paths, paired `$` and markdown symbol escaping in TOC labels, dark-theme `@media print` resets & empty `id=""` handling in `exportDoc.ts`, rich-text `.md-alert`/`.frontmatter-card` styles, and linear-time `namespaceSvgIds` in `MermaidBlock.tsx`.
+- **JSON / Schema / YAML / JSONPath / Godot**:
+  - Added a syntax-error offset scanner (`findFirstJsonErrorOffset`) for modern V8 errors without `position`, preserved 1:1 column alignment when stripping JSONC comments in diagnostics, and enabled clickable JSONL syntax diagnostics.
+  - Added Draft-07 / 2020-12 boolean JSON Schema (`true`/`false`) support across validation, `$ref`, composites, and completions (with 4-locale messages), and upgraded `extractDeclaredSchemaRef` to a streaming comment-aware scanner.
+  - Fixed `yamlToJson` tab indentation, multiline flow collections, anchors/aliases/merge keys (`&`/`*`/`<<:`), multiline plain scalars, and `queryStringToJson` URLs with `=` in the path; added `$..[...]` and `===`/`!==` to JSONPath; prevented Worker timeouts in `jsonAsync.ts`/`csvAsync.ts` from permanently disabling Workers; preserved BigInt sentinels & empty-table Undo in `JsonTableView`; added `replies` & inline `{ zh, en }` support plus LF preservation in Godot localization; guarded TS reserved built-in names in `generateTypeScriptFromJson`.
+- **CSV / Excel (.xlsx) / Plain Text & Diff**:
+  - Added ECMA-376 `ST_Xstring` (`_x000D_`/`_x005F_`) round-trip decoding/encoding, overridden built-in `numFmtId` detection, boolean `<v>true</v>` support, and code-point-safe emoji sheet title truncation in `excelWorkbook.ts`/`csv.ts`; preserved original EOL/trailing newline in CSV serialization and disabled AG Grid column drag-reorder to prevent desync; shared `stripGodotBbcodeToPlainText` preserving `[Shift]`/`[E]` and `[lb]`/`[rb]`.
+  - Prioritized structured log levels over body keywords in `classifyLogLine`; added `.properties` backslash continuations, `.env` `export ` stripping, and colon/equals disambiguation; upgraded `textDiff.ts` to budgeted Myers `O((M+N)D)` diff; hoisted Rainbow CSV state into a CM6 `StateField` and wired `csvHasHeader`.
+
+---
+
 ## v0.13.11 (2026-12-15)
 
 ### 🎨 Experience & Polish

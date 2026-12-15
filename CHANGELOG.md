@@ -2,6 +2,37 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.13.12 (2026-12-15)
+
+### 🎨 体验与视觉优化
+- **弹窗键盘无障碍、快捷键防冲突与离线存储加固**：
+  - 为 `Modal` 补齐顶层弹窗 `Tab`/`Shift+Tab` 键盘焦点陷阱与关闭后焦点自动恢复；`SettingsModal` 录制快捷键时自动拦截 `Ctrl+S`/`Ctrl+P` 等系统保留快捷键及相邻搜索键冲突。
+  - 为 `localHistory` 补齐 IndexedDB 异常断连后的句柄失效重建与内存回退 LRU 上限（25 个文件）；对齐浏览器沙盒与演示工作区的文件名/路径校验规则；移除 `workspace.css` 中覆盖缩放按钮默认/修改态的重复样式。
+  - 重写 `docs/architecture.md` 为完整的系统架构文档，并同步修正四语 `README` 与操作手册中过时的安装包版本、编码数（7 种）、快捷键数（43 项）与界面语言数（4 种）。
+
+### 🐛 Bug 修复
+- **数据安全、Rust 后端编码与多窗口目录监听**：
+  - 修复外部文件修改/删除横幅点击「保留内容」关闭后，`Auto-Save` 仍会静默覆盖磁盘新内容或重新复活已删除文件的高危问题，改为要求用户显式手动保存。
+  - Rust `decode_text_bytes` 将 `UTF-8` 纳入候选编码评分，防止含孤立非法字节的 UTF-8 文件被永久误解码为 GB18030 乱码；Unix 原子写入以 `0o600` 创建临时文件并继承原文件权限，保护 `.env` 等敏感配置文件权限不被放宽。
+  - Rust `watcher.rs` 捕获 OS 事件缓冲区溢出（`need_rescan()` / `Err`）并推送全量重扫信号，同时将 `workspace-changed` 广播改为按窗口定向 `emit_to`（前端同步切为当前窗口监听），彻底消除多窗口 `N×` 广播风暴；前端统一 `savingPathsRef` 路径键归一化并过滤自身保存引发的冗余重扫与图片缓存清空。
+- **App 壳层、正则查找替换与路径同步**：
+  - 在 CSV 表格视图触发 `Ctrl+H` / 替换操作前自动刷入当前单元格编辑并切换至源码视图，防止纯文本替换破坏列分隔与引号结构。
+  - 为 `search.ts` 正则查找与替换引入 CRLF 规范化视图与 `O(log K)` 偏移双射，确保 Windows `\r\n` 文件执行 `^\s*$`、`\s+$` 等正则替换时绝不撕裂换行符。
+  - 文件重命名/删除同步更新或清理 `recentFiles`；修复工作区外独立 `.md` 文件粘贴与预览本地图片、项目搜索切入文件内查找时的模式/开关状态重置、`scrollToHeadingInArticle` 锚点一致性，以及自定义搜索快捷键穿透问题。
+- **Markdown 解析内核、文档体检与导出**：
+  - `MarkdownHealthModal` 在工作区 `.md` 文档超过 300 篇或任意读取失败时禁用孤立附件一键清理，且将普通 Markdown 链接引用的图片纳入已引用集合，杜绝误删正在使用的图片资源。
+  - `markdownCore.ts` 补齐 GFM 脚注定义（`[^1]:`）4 列续行容器支持、列表/引用懒续行幽灵 Setext 标题与缩进代码判定、跨行行内代码保护及 HTML 块/GFM 表格/嵌套列表围栏打断；修复 Frontmatter 块标量缩进 `- bullet`、任务复选框 6 空格/懒续行/HTML 块打断、GFM 表头代码与无竖线表体行，以及 Pangu 多行链接目标保护。
+  - 修复 `![[Note]]` 误转为损坏 `<img>`、`[[Doc|Alias\]]` 尾反斜杠与 `./`/`/` 相对 WikiLink 解析、TOC 成对 `$` 与格式化字符转义；完善深色主题独立导出 HTML 的 `@media print` 重置与空 `id=""` 去重、富文本导出补全 Callout/Frontmatter 内联样式，并将 Mermaid `namespaceSvgIds` 重写为单趟线性扫描。
+- **JSON / Schema / YAML / JSONPath / Godot**：
+  - 新增现代 V8（无 `position` 字段）语法报错扫描定位器与 1:1 列宽 JSONC 剥离，全面启用内容识别的 JSONL 语法诊断与点击跳行。
+  - JSON Schema 支持 Draft-07 / 2020-12 布尔 Schema（`true`/`false`，含 `$ref`、组合分支与补全过滤，同步四语词条），`extractDeclaredSchemaRef` 升级为单趟流式注释感知扫描。
+  - 修复 `yamlToJson` Tab 缩进误判，补齐多行流式集合、锚点/别名/合并键（`&`/`*`/`<<:`）、多行纯标量及带路径等号 URL 的 `queryStringToJson`；JSONPath 支持 `$..[...]` 与 `===`/`!==`；修复 JSON/CSV Web Worker 单次超时永久降级回退主线程；`JsonTableView` 保留 BigInt 列无损哨兵并支持空表态撤销；Godot 试玩器支持 `replies` 与内联 `{ zh, en }` 且 CSV 写回保留原换行；TypeScript 逆向生成规避 `Record`/`Array`/`Date` 等内建保留类型名。
+- **CSV / Excel (.xlsx) / 纯文本分析与 Diff**：
+  - `excelWorkbook.ts` 支持 ECMA-376 `ST_Xstring`（`_x000D_`/`_x005F_`）无损编解码、样式表覆写内建 `numFmtId` 识别、布尔 `<v>true</v>` 兼容与 Emoji 工作表名码点安全截断；CSV 序列化保留原有换行与尾换行，并禁用 AG Grid 拖拽换列防止列位漂移；抽取共享 `stripGodotBbcodeToPlainText` 保留 `[Shift]`/`[E]` 与 `[lb]`/`[rb]`。
+  - 日志级别分类优先采用结构化级别字段而非正文关键字；`.properties`/`.env` 支持反斜杠跨行续行、`export ` 前缀与冒号/等号消歧；文本对比升级为带工作预算的 Myers `O((M+N)D)` 算法，解决数千行重复文本退化；Rainbow CSV 状态提升为 CM6 `StateField` 并透传 `csvHasHeader`。
+
+---
+
 ## v0.13.11 (2026-12-15)
 
 ### 🎨 体验与视觉优化

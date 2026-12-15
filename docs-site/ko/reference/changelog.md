@@ -2,6 +2,37 @@
 
 이 문서에는 **Folio**의 모든 버전별 새 기능, 사용성·시각 개선 및 버그 수정 내역이 기록되어 있습니다. 새 버전이 배포되면 GitHub Releases 페이지와 앱 내 변경 기록에도 동일한 내용이 동기화됩니다.
 
+## v0.13.12 (2026-12-15)
+
+### 🎨 사용성 개선 및 최적화
+- **모달 접근성 · 단축키 충돌 방지 · 로컬 기록 안정화**:
+  - `Modal`에 최상위 모달 `Tab`/`Shift+Tab` 키보드 포커스 트랩과 닫힘 후 포커스 복원을 추가하고, `SettingsModal`에서 `Ctrl+S`/`Ctrl+P` 등 시스템 예약 단축키 및 인접 검색 단축키 중복 등록을 차단했습니다.
+  - `localHistory`에 IndexedDB 연결 오류 시 자동 복구 및 메모리 폴백 LRU 상한(25개 파일)을 적용하고, 웹 샌드박스/데모의 파일명 검증을 Rust와 일치시켰으며 `workspace.css`의 중복 줌 버튼 스타일을 정리했습니다.
+  - `docs/architecture.md`를 전체 시스템 아키텍처 문서로 전면 개편하고, 4개 국어 `README`와 매뉴얼의 구버전 링크·인코딩 수(7종)·단축키 수(43개)·언어 수(4개)를 최신화했습니다.
+
+### 🐛 버그 수정
+- **데이터 보호 · Rust 인코딩 · 다중 창 파일 감시**:
+  - 외부 변경/삭제 배너에서 「내용 유지」를 누른 뒤 `Auto-Save`가 디스크의 새 내용을 덮어쓰거나 삭제된 파일을 다시 생성하던 치명적 문제를 수정해 명시적 수동 저장을 요구하도록 변경했습니다.
+  - Rust `decode_text_bytes` 후보 채점에 `UTF-8`을 포함해 고립된 손상 바이트가 있는 UTF-8 파일이 GB18030 깨짐 문자로 영구 오인식되지 않도록 수정했으며, Unix 원자적 임시 파일을 `0o600`으로 생성하고 기존 권한을 유지해 `.env` 보안 권한을 보호했습니다.
+  - Rust `watcher.rs`에서 OS 버퍼 오버플로(`need_rescan()`/`Err`)를 전체 재스캔 신호로 처리하고 `workspace-changed`를 창 단위 `emit_to`로 전환(프런트엔드 창 전용 리스너 연동)해 다중 창 `N×` 방송 폭주를 제거했습니다. 자체 저장 경로 정규화로 불필요한 재스캔 및 이미지 캐시 초기화도 차단했습니다.
+- **앱 셸 · CRLF 정규식 검색 · 경로 동기화**:
+  - CSV 표 보기에서 `Ctrl+H`/바꾸기를 실행할 때 편집 중인 셀을 확정하고 자동으로 소스 보기로 전환해 열 구분자 및 따옴표 손상을 방지했습니다.
+  - `search.ts` 정규식 검색/바꾸기에 CRLF 정규화 뷰와 `O(log K)` 오프셋 매핑을 도입해 Windows `\r\n` 파일에서 `^\s*$`, `\s+$` 치환 시 줄바꿈 쌍이 찢어지지 않도록 수정했습니다.
+  - 이름 변경/삭제 시 `recentFiles` 동기화, 워크스페이스 외부 단독 `.md` 파일 이미지 붙여넣기·미리보기 지원, 프로젝트 검색에서 파일 내 검색 전환 시 분석 모드 및 검색 옵션 초기화, `scrollToHeadingInArticle` 앵커 일치, 커스텀 검색 단축키 중복 실행 방지를 수정했습니다.
+- **Markdown 파서 코어 · 건강 점검 · 내보내기**:
+  - `MarkdownHealthModal`에서 대상 `.md` 파일이 300개를 초과하거나 읽기에 실패한 경우 고아 애셋 일괄 삭제를 비활성화하고, 일반 링크 `[보기](./img.png)`로 참조된 이미지도 보호 대상에 포함했습니다.
+  - `markdownCore.ts`에 GFM 각주 정의(`[^1]:`) 4칸 컨테이너 지원, 목록/인용 지연 연속의 거짓 Setext 제목·들여쓰기 코드 판별, 여러 줄 인라인 코드 보호, HTML 블록/GFM 표/중첩 펜스 중단을 보강했습니다. Frontmatter 블록 스칼라 내 `- bullet`, 체크박스 이어쓰기, GFM 표 헤더 백틱·파이프 없는 본문 행, `pangu.ts` 여러 줄 링크 대상 보호를 수정했습니다.
+  - `![[Note]]`의 깨진 `<img>` 오변환, `[[Doc|Alias\]]` 끝 백슬래시, `./`/`/` 상대 WikiLink, TOC 쌍 `$` 및 마크다운 기호 이스케이프, `exportDoc.ts` 다크 인쇄 리셋·빈 `id=""` 중복 제거, 리치 텍스트 Callout/Frontmatter 인라인 스타일, `MermaidBlock.tsx` `namespaceSvgIds` 선형화를 적용했습니다.
+- **JSON / Schema / YAML / JSONPath / Godot**:
+  - `position` 정보가 없는 최신 V8 구문 오류용 오프셋 스캐너와 1:1 열 너비 JSONC 주석 제거를 추가하고, 내용 감지 JSONL 구문 진단 및 줄 이동을 활성화했습니다.
+  - JSON Schema 불리언 스키마(`true`/`false`, `$ref`·조합·자동완성 제외·4개 국어 메시지)를 지원하고 `extractDeclaredSchemaRef`를 스트리밍 주석 인식 스캐너로 개선했습니다.
+  - `yamlToJson`의 탭 들여쓰기, 여러 줄 플로우 컬렉션, 앵커/별칭/병합 키(`&`/`*`/`<<:`), 여러 줄 일반 스칼라 및 경로에 `=`가 포함된 URL `queryStringToJson`을 수정했습니다. JSONPath `$..[...]`·`===`/`!==`, Worker 타임아웃 영구 비활성화 방지, `JsonTableView` BigInt 보존 및 빈 표 Undo, Godot `replies`·인라인 `{ zh, en }`·LF 보존, TypeScript 내장 예약 타입명 충돌 회피를 수정했습니다.
+- **CSV / Excel (.xlsx) / 일반 텍스트 분석 · Diff**:
+  - `excelWorkbook.ts`/`csv.ts`에 ECMA-376 `ST_Xstring`(`_x000D_`/`_x005F_`) 왕복 처리, 내장 `numFmtId` 재정의 감지, 불리언 `<v>true</v>`, 이모지 시트 이름 코드포인트 안전 절단을 구현하고, CSV 원본 줄바꿈 보존·AG Grid 열 드래그 재정렬 차단·공용 `stripGodotBbcodeToPlainText`(`Shift`/`E`/`[lb]`/`[rb]` 보존)을 적용했습니다.
+  - 로그 심각도 분류에서 본문 키워드보다 구조화 레벨 필드를 우선하고, `.properties`/`.env` 백슬래시 연속 행·`export `·콜론/등호 구분을 개선했습니다. 텍스트 Diff를 예산 제한 Myers `O((M+N)D)` 알고리즘으로 업그레이드하고 Rainbow CSV 상태를 CM6 `StateField`로 승격하며 `csvHasHeader`를 연동했습니다.
+
+---
+
 ## v0.13.11 (2026-12-15)
 
 ### 🎨 사용성 개선 및 최적화
