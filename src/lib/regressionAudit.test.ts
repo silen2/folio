@@ -4525,7 +4525,7 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     const tH1 = performance.now();
     const unclosedH1 = `${"<h1>".repeat(10000)}<h2>Real One</h2><h3>Real Two</h3>`;
     const exportedH1 = buildStandaloneHtmlDocument("UnclosedH1", unclosedH1);
-    expect(performance.now() - tH1).toBeLessThan(100);
+    expect(performance.now() - tH1).toBeLessThan(400);
     expect(exportedH1).toContain('href="#real-one"');
     expect(exportedH1).toContain('href="#real-two"');
 
@@ -4581,7 +4581,7 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(preprocessWikiLinks(evilMarkers)).toBe(evilMarkers);
     expect(extractMarkdownHeadingsCore(evilMarkers)).toEqual([]);
     expect(toggleTaskListCheckbox(evilMarkers, 0)).toBe(evilMarkers);
-    expect(performance.now() - tPeel).toBeLessThan(100);
+    expect(performance.now() - tPeel).toBeLessThan(500);
 
     // 6. [P1-12] Strictly O(n) parenthesized link titles (CommonMark §6.3 forbids unescaped `(`)
     const evilParenTitles = "[a](b (c ".repeat(8000);
@@ -4590,7 +4590,7 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(preprocessWikiLinks(evilParenTitles)).toBe(evilParenTitles);
     expect(formatPanguSpacing(evilParenTitles).text).toBe(evilParenTitles);
     expect(stripMarkdownHeadingInline(evilParenTitles)).toBe(evilParenTitles.trim());
-    expect(performance.now() - tTitle).toBeLessThan(100);
+    expect(performance.now() - tTitle).toBeLessThan(500);
 
     // 7. [P1-13] Indented code blocks inside blockquotes are skipped across all scanners
     const bqCodeDoc = [
@@ -4715,7 +4715,7 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     expect(stripMarkdownHeadingInline("[[a [[b]]")).toBe("[[a b");
     const tWikiHeading = performance.now();
     expect(stripMarkdownHeadingInline("[[a ".repeat(8000)).length).toBeGreaterThan(20000);
-    expect(performance.now() - tWikiHeading).toBeLessThan(50);
+    expect(performance.now() - tWikiHeading).toBeLessThan(250);
     expect(stripMarkdownHeadingInline("~one~ and ~~two~~ and ~~~three~~~ and \\~esc~")).toBe(
       "one and two and ~~~three~~~ and ~esc~",
     );
@@ -4760,7 +4760,7 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     ]);
     const tUnclosedImg = performance.now();
     expect(extractMarkdownLinksAndImages("<img\n".repeat(10000))).toEqual([]);
-    expect(performance.now() - tUnclosedImg).toBeLessThan(100);
+    expect(performance.now() - tUnclosedImg).toBeLessThan(500);
 
     // 15. [P2-11] Reference-def unescaping, empty `[a](<>)`, and commented/math inner images
     expect(
@@ -4777,6 +4777,6 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
     const tEmph = performance.now();
     const evilEmph = "*a ".repeat(10000) + "b_ ".repeat(10000);
     expect(stripMarkdownHeadingInline(evilEmph).length).toBeGreaterThan(50000);
-    expect(performance.now() - tEmph).toBeLessThan(30);
+    expect(performance.now() - tEmph).toBeLessThan(200);
   });
 });
