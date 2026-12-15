@@ -6,6 +6,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { isolateHistory } from "@codemirror/commands";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import {
   EditorView,
@@ -58,6 +59,7 @@ import {
   clearAllBookmarks,
   dispatchWholeDocWithBookmarks,
   getBookmarkedLineNumbers,
+  getBookmarkedLines,
   jumpBookmark,
   toggleBookmarkAtPos,
   type WholeDocBookmarkStrategy,
@@ -78,6 +80,14 @@ import {
 import { computeMinimalTextDiff } from "../../lib/markdownHelpers";
 
 const LARGE_TEXT_HIGHLIGHT_THRESHOLD = 2 * 1024 * 1024;
+
+function countNewlines(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) count += 1;
+  }
+  return count;
+}
 
 export interface PlainTextEditorProps {
   value: string;
@@ -271,12 +281,13 @@ export function PlainTextEditor({
       feedback?: string,
       bookmarkStrategy: WholeDocBookmarkStrategy = "clear",
     ) => {
-      if (nextText === value) {
+      const nextLf = nextText.replace(/\r\n/g, "\n");
+      const view = resolvedRef.current?.view;
+      const currentLf = view ? view.state.doc.toString() : lfValue;
+      if (nextText === value || nextLf === currentLf) {
         if (feedback) onNotify?.(feedback, "info");
         return;
       }
-      const nextLf = nextText.replace(/\r\n/g, "\n");
-      const view = resolvedRef.current?.view;
       if (view) {
         dispatchWholeDocWithBookmarks(view, nextLf, bookmarkStrategy);
         view.focus();
@@ -285,7 +296,7 @@ export function PlainTextEditor({
       }
       if (feedback) onNotify?.(feedback, "success");
     },
-    [onChange, onNotify, resolvedRef, value],
+    [lfValue, onChange, onNotify, resolvedRef, value],
   );
 
   const applyCaseTransform = useCallback(
@@ -295,16 +306,33 @@ export function PlainTextEditor({
       if (view) {
         const hasNonEmptySelection = view.state.selection.ranges.some((r) => !r.empty);
         if (hasNonEmptySelection) {
-          const changes = view.state.selection.ranges
-            .filter((r) => !r.empty)
-            .map((r) => ({
-              from: r.from,
-              to: r.to,
-              insert: transformTextCase(view.state.doc.sliceString(r.from, r.to), mode),
-            }));
-          view.dispatch({ changes });
+          // Split multi-line selections into per-line changes so line-start '\n' boundaries
+          // stay untouched and line bookmarks survive both the transform and Ctrl+Z / Ctrl+Y.
+          const changes: Array<{ from: number; to: number; insert: string }> = [];
+          for (const range of view.state.selection.ranges) {
+            if (range.empty) continue;
+            const startLine = view.state.doc.lineAt(range.from).number;
+            const endLine = view.state.doc.lineAt(range.to).number;
+            for (let lineNum = startLine; lineNum <= endLine; lineNum += 1) {
+              const line = view.state.doc.line(lineNum);
+              const segFrom = Math.max(range.from, line.from);
+              const segTo = Math.min(range.to, line.to);
+              if (segFrom >= segTo) continue;
+              const original = view.state.doc.sliceString(segFrom, segTo);
+              const converted = transformTextCase(original, mode);
+              if (converted !== original) {
+                changes.push({ from: segFrom, to: segTo, insert: converted });
+              }
+            }
+          }
+          if (changes.length > 0) {
+            view.dispatch({
+              changes,
+              annotations: isolateHistory.of("full"),
+            });
+          }
           view.focus();
-          onNotify?.(t("已转换所选文本格式"), "success");
+          onNotify?.(t("已转换所选文本格式"), changes.length > 0 ? "success" : "info");
           return;
         }
       }
@@ -317,12 +345,14 @@ export function PlainTextEditor({
     (mode: LineSortMode) => {
       setOpenMenu(null);
       const next = sortLines(value, mode);
+      const nextLf = next.replace(/\r\n/g, "\n");
+      const currentLf = resolvedRef.current?.view?.state.doc.toString() ?? lfValue;
       commitWholeDocTransform(
         next,
-        next === value ? t("行顺序未发生变化") : t("已完成行排序"),
+        next === value || nextLf === currentLf ? t("行顺序未发生变化") : t("已完成行排序"),
       );
     },
-    [commitWholeDocTransform, t, value],
+    [commitWholeDocTransform, lfValue, resolvedRef, t, value],
   );
 
   const handleMultiCursorNext = useCallback(() => {
@@ -510,12 +540,96 @@ export function PlainTextEditor({
     const currentDoc = view.state.doc.toString();
     if (lfValue !== currentDoc && lfValue !== lastLocalDocRef.current) {
       lastLocalDocRef.current = lfValue;
+      const prevMarks = getBookmarkedLines(view.state);
       const diff = computeMinimalTextDiff(currentDoc, lfValue);
       suppressExternalEmitRef.current = true;
       try {
-        view.dispatch({
-          changes: { from: diff.start, to: diff.end, insert: diff.inserted },
-        });
+        if (prevMarks.length === 0) {
+          view.dispatch({
+            changes: { from: diff.start, to: diff.end, insert: diff.inserted },
+          });
+        } else {
+          const removedNewlines = countNewlines(currentDoc.slice(diff.start, diff.end));
+          const insertedNewlines = countNewlines(diff.inserted);
+          if (removedNewlines === 0 && insertedNewlines === 0) {
+            view.dispatch({
+              changes: { from: diff.start, to: diff.end, insert: diff.inserted },
+              annotations: isolateHistory.of("full"),
+            });
+          } else if (removedNewlines > 0 && removedNewlines === insertedNewlines) {
+            // Same-line-count multi-line edit (e.g. Find & Replace "Replace All"):
+            // dispatch per-line minimal changes so '\n' boundaries stay untouched and
+            // bookmarks on lines 1..N survive both the edit and Ctrl+Z / Ctrl+Y.
+            const startLineObj = view.state.doc.lineAt(diff.start);
+            const endLineObj = view.state.doc.lineAt(diff.end);
+            const lenDelta = lfValue.length - currentDoc.length;
+            const nextSpan = lfValue.slice(startLineObj.from, endLineObj.to + lenDelta);
+            const nextSpanLines = nextSpan.split("\n");
+            const expectedLineCount = endLineObj.number - startLineObj.number + 1;
+            if (nextSpanLines.length === expectedLineCount) {
+              const changes: Array<{ from: number; to: number; insert: string }> = [];
+              for (let i = 0; i < expectedLineCount; i += 1) {
+                const line = view.state.doc.line(startLineObj.number + i);
+                const nextLineText = nextSpanLines[i];
+                if (line.text !== nextLineText) {
+                  const lineDiff = computeMinimalTextDiff(line.text, nextLineText);
+                  changes.push({
+                    from: line.from + lineDiff.start,
+                    to: line.from + lineDiff.end,
+                    insert: lineDiff.inserted,
+                  });
+                }
+              }
+              if (changes.length > 0) {
+                view.dispatch({
+                  changes,
+                  annotations: isolateHistory.of("full"),
+                });
+              }
+            } else {
+              dispatchWholeDocWithBookmarks(view, lfValue, prevMarks);
+            }
+          } else if (diff.start === diff.end && removedNewlines === 0) {
+            // Pure insertion (e.g. Tail -f appending lines): never drops existing bookmarks.
+            view.dispatch({
+              changes: { from: diff.start, to: diff.end, insert: diff.inserted },
+              annotations: isolateHistory.of("full"),
+            });
+          } else {
+            // Multi-line replacement/deletion that alters line count: remap surviving
+            // 1-based bookmark line numbers atomically so Ctrl+Z restores prevMarks.
+            const lineDelta = insertedNewlines - removedNewlines;
+            const nextLineCount = view.state.doc.lines + lineDelta;
+            const startLineObj = view.state.doc.lineAt(diff.start);
+            const rawEndLineObj = view.state.doc.lineAt(diff.end);
+            const diffStartLine = startLineObj.number;
+            const endsAtUntouchedLineBoundary =
+              diff.end > diff.start &&
+              diff.end === rawEndLineObj.from &&
+              rawEndLineObj.number > diffStartLine &&
+              (diff.inserted === ""
+                ? diff.start === startLineObj.from
+                : diff.inserted.endsWith("\n"));
+            const diffEndLine = endsAtUntouchedLineBoundary
+              ? rawEndLineObj.number - 1
+              : rawEndLineObj.number;
+            const newDiffEndLine = diffEndLine + lineDelta;
+            const nextMarks: number[] = [];
+            for (const lineNum of prevMarks) {
+              if (lineNum < diffStartLine) {
+                nextMarks.push(lineNum);
+              } else if (lineNum > diffEndLine) {
+                const shifted = lineNum + lineDelta;
+                if (shifted >= 1 && shifted <= nextLineCount) {
+                  nextMarks.push(shifted);
+                }
+              } else if (lineNum <= newDiffEndLine && lineNum >= 1 && lineNum <= nextLineCount) {
+                nextMarks.push(lineNum);
+              }
+            }
+            dispatchWholeDocWithBookmarks(view, lfValue, nextMarks);
+          }
+        }
       } finally {
         suppressExternalEmitRef.current = false;
       }

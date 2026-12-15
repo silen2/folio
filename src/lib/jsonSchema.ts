@@ -1449,7 +1449,14 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
             let k = j + 1;
             while (k < rawJson.length && /\s/.test(rawJson[k])) k += 1;
             if (rawJson[k] === ":") {
-              existingKeys.add(rawJson.slice(scanStart + 1, j));
+              const rawKeySlice = rawJson.slice(scanStart, j + 1);
+              let decodedKey = rawJson.slice(scanStart + 1, j);
+              try {
+                decodedKey = JSON.parse(rawKeySlice) as string;
+              } catch {
+                // Keep raw slice fallback for incomplete/invalid escape
+              }
+              existingKeys.add(decodedKey);
             }
           }
         }

@@ -165,6 +165,12 @@ export function EditorHeader({
   }, [zenMode]);
 
   useEffect(() => {
+    const onDismiss = () => setDocMenuOpen(false);
+    window.addEventListener("folio:dismiss-popovers", onDismiss);
+    return () => window.removeEventListener("folio:dismiss-popovers", onDismiss);
+  }, []);
+
+  useEffect(() => {
     if (!docMenuOpen) return;
     const onPointerDown = (event: globalThis.MouseEvent) => {
       if (docMenuRef.current && !docMenuRef.current.contains(event.target as Node)) {
@@ -172,6 +178,7 @@ export function EditorHeader({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();

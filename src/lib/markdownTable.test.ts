@@ -125,5 +125,15 @@ describe("Markdown CJK-aware table formatter & structural editor", () => {
       "</pre>",
     ].join("\n");
     expect(formatAllMarkdownTables(skipDoc)).toEqual({ text: skipDoc, formattedCount: 0 });
+
+    // P1-16: reject bullet-list interrupting delimiter rows (`- | -`, `- |-`) while allowing valid delimiters
+    expect(findMarkdownTableAtOffset("a | b\n- | -", 0)).toBeNull();
+    expect(formatAllMarkdownTables("a | b\n- | -")).toEqual({
+      text: "a | b\n- | -",
+      formattedCount: 0,
+    });
+    expect(findMarkdownTableAtOffset("a | b\n-|-", 0)?.table.headers).toEqual(["a", "b"]);
+    expect(findMarkdownTableAtOffset("a | b\n-- | --", 0)?.table.headers).toEqual(["a", "b"]);
+    expect(findMarkdownTableAtOffset("| a | b |\n| - | - |", 0)?.table.headers).toEqual(["a", "b"]);
   });
 });

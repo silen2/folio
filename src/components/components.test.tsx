@@ -1,5 +1,5 @@
 import { createRef, useState } from "react";
-import { redo, undo } from "@codemirror/commands";
+import { redo, undo, undoDepth } from "@codemirror/commands";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -2987,4 +2987,249 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
 
     wsView.unmount();
   }, 15_000);
+
+  it("drops CsvEditor GroupBy trimming/caseSensitive when editing a GroupBy-filtered column in place without clearing to null (P2-8)", async () => {
+    const wsGridRef = createRef<AgGridReact<CsvGridRow>>();
+    const wsCsv = [
+      "id,name",
+      "1,  Alice",
+      "2, Alice ",
+      "3,Alice",
+      "4,alice",
+      "5,   ",
+      "6, NULL ",
+      "7, \\N ",
+      "8,",
+    ].join("\n");
+    const wsTable = parseCsvTable(wsCsv, true, "zh-CN");
+    const wsView = render(
+      <CsvEditor
+        table={wsTable}
+        fileName="groupby-inplace.csv"
+        resolvedTheme="light"
+        fontFamily="JetBrains Mono"
+        fontSize={13}
+        hasHeader={true}
+        gridRef={wsGridRef}
+        onRowsChange={vi.fn()}
+        onChangeTable={vi.fn()}
+        onToggleHeader={vi.fn()}
+        onFormatCsv={vi.fn()}
+        onAddRow={vi.fn()}
+        onDeleteRows={vi.fn()}
+        t={t}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(wsGridRef.current?.api.getDisplayedRowCount()).toBe(8);
+    });
+
+    // Activate GroupBy filter on column_1 ("Alice" -> trimmed & caseSensitive: 3 rows)
+    fireEvent.change(wsView.getByLabelText("统计列"), { target: { value: "column_1" } });
+    fireEvent.click(wsView.getByRole("button", { name: "分组统计" }));
+    const gbDialog1 = await wsView.findByRole("dialog", { name: "按列分组聚合统计" });
+    const aliceRow = Array.from(gbDialog1.querySelectorAll("tbody tr")).find((tr) =>
+      tr.textContent?.includes("Alice"),
+    );
+    expect(aliceRow).toBeTruthy();
+    fireEvent.click(aliceRow!);
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(3);
+    });
+
+    // Edit column_1's filter directly IN PLACE (without clearing to null first!):
+    // 1. startsWith " " MUST match 5 whitespace-leading rows (not 0 from stuck trimming)
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "startsWith", filter: " " },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(5);
+      expect(wsGridRef.current!.api.getColumn("column_1")?.getColDef().filterValueGetter).toBeUndefined();
+    });
+
+    // 2. contains "alice" MUST match 4 rows case-insensitively (not 1 from stuck caseSensitive)
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "contains", filter: "alice" },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(4);
+    });
+
+    // 3. equals "  Alice" MUST match only row 1 (exact raw value with leading spaces)
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "equals", filter: "  Alice" },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(1);
+    });
+    expect(wsGridRef.current!.api.getDisplayedRowAtIndex(0)?.data?.column_0).toBe("1");
+
+    // 4. Also verify editing in place directly after GroupBy empty/NULL multi-condition filter
+    wsGridRef.current!.api.setFilterModel(null);
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(8);
+    });
+    fireEvent.click(wsView.getByRole("button", { name: "分组统计" }));
+    const gbDialog2 = await wsView.findByRole("dialog", { name: "按列分组聚合统计" });
+    const emptyRow = Array.from(gbDialog2.querySelectorAll("tbody tr")).find((tr) =>
+      tr.textContent?.includes("∅ (NULL / Empty)"),
+    );
+    expect(emptyRow).toBeTruthy();
+    fireEvent.click(emptyRow!);
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(4);
+    });
+    wsGridRef.current!.api.setFilterModel({
+      column_1: { filterType: "text", type: "equals", filter: "   " },
+    });
+    await waitFor(() => {
+      expect(wsGridRef.current!.api.getDisplayedRowCount()).toBe(1);
+    });
+    expect(wsGridRef.current!.api.getDisplayedRowAtIndex(0)?.data?.column_0).toBe("5");
+
+    wsView.unmount();
+  }, 15_000);
+
+  it("preserves PlainTextEditor bookmarks across external multi-line Replace All, multi-line selection UPPER, and Ctrl+Z Undo (P1-6)", async () => {
+    const cmRef = createRef<ReactCodeMirrorRef>();
+    let setExternalDoc!: (next: string) => void;
+    function PlainTextReplaceHarness() {
+      const [doc, setDoc] = useState("foo 1\nkeep 2\nfoo 3\nfoo 4");
+      setExternalDoc = setDoc;
+      return (
+        <PlainTextEditor
+          value={doc}
+          filePath="D:\\ws\\replace-bookmarks.txt"
+          editorRef={cmRef}
+          onChange={setDoc}
+          t={t}
+        />
+      );
+    }
+
+    const ptView = render(<PlainTextReplaceHarness />);
+    await waitFor(() => {
+      expect(cmRef.current?.view).toBeTruthy();
+    });
+    const view = cmRef.current!.view!;
+    toggleBookmarkAtPos(view, view.state.doc.line(1).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(2).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(3).from);
+    toggleBookmarkAtPos(view, view.state.doc.line(4).from);
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 4]);
+
+    // 1. External multi-line Replace All ("foo" -> "bar") preserves ALL bookmarks [1, 2, 3, 4]
+    setExternalDoc("bar 1\nkeep 2\nbar 3\nbar 4");
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("bar 1\nkeep 2\nbar 3\nbar 4");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 4]);
+    await waitFor(() => {
+      expect(ptView.container.querySelector(".text-menu-count")?.textContent).toBe("4");
+    });
+
+    // Undo restores original text AND keeps ALL bookmarks [1, 2, 3, 4]
+    expect(undo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("foo 1\nkeep 2\nfoo 3\nfoo 4");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 4]);
+
+    // Redo reapplies Replace All AND keeps ALL bookmarks [1, 2, 3, 4]
+    expect(redo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("bar 1\nkeep 2\nbar 3\nbar 4");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 4]);
+
+    // 2. External multi-line Replace All that changes line count shifts trailing bookmarks & restores on Undo
+    setExternalDoc("x\ny 1\nkeep 2\nx\ny 3\nbar 4");
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("x\ny 1\nkeep 2\nx\ny 3\nbar 4");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 6]);
+    expect(undo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("bar 1\nkeep 2\nbar 3\nbar 4");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 4]);
+
+    // 3. Multi-line Ctrl+A selection -> UPPER preserves ALL bookmarks [1, 2, 3, 4] across transform & Undo/Redo
+    view.dispatch({
+      selection: { anchor: 0, head: view.state.doc.length },
+    });
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    fireEvent.click(ptView.getByRole("button", { name: "UPPER" }));
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("BAR 1\nKEEP 2\nBAR 3\nBAR 4");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 4]);
+
+    expect(undo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("bar 1\nkeep 2\nbar 3\nbar 4");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 4]);
+
+    expect(redo(view)).toBe(true);
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("BAR 1\nKEEP 2\nBAR 3\nBAR 4");
+    });
+    expect(getBookmarkedLineNumbers(view)).toEqual([1, 2, 3, 4]);
+    ptView.unmount();
+  });
+
+  it("treats no-op line transforms on mixed LF/CRLF files as true no-ops without wiping bookmarks or pushing bogus Undo entries (P2-9)", async () => {
+    const cmRef = createRef<ReactCodeMirrorRef>();
+    const onNotify = vi.fn();
+    function MixedEolHarness() {
+      const [doc, setDoc] = useState("alpha\nbeta\r\ngamma");
+      return (
+        <>
+          <pre data-testid="mixed-raw-doc">{JSON.stringify(doc)}</pre>
+          <PlainTextEditor
+            value={doc}
+            filePath="D:\\ws\\mixed-eol.txt"
+            editorRef={cmRef}
+            onChange={setDoc}
+            onNotify={onNotify}
+            t={t}
+          />
+        </>
+      );
+    }
+
+    const ptView = render(<MixedEolHarness />);
+    await waitFor(() => {
+      expect(cmRef.current?.view).toBeTruthy();
+    });
+    const view = cmRef.current!.view!;
+    toggleBookmarkAtPos(view, view.state.doc.line(2).from);
+    expect(getBookmarkedLineNumbers(view)).toEqual([2]);
+    expect(undoDepth(view.state)).toBe(0);
+    await waitFor(() => {
+      expect(ptView.container.querySelector(".text-menu-count")?.textContent).toBe("1");
+    });
+
+    // Clicking "移除全部空行" on mixed LF/CRLF with no blank lines must NOT wipe bookmark or push Undo
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    fireEvent.click(ptView.getByRole("menuitem", { name: "移除全部空行" }));
+    expect(getBookmarkedLineNumbers(view)).toEqual([2]);
+    expect(undoDepth(view.state)).toBe(0);
+    expect(ptView.container.querySelector(".text-menu-count")?.textContent).toBe("1");
+    expect(JSON.parse(ptView.getByTestId("mixed-raw-doc").textContent || '""')).toBe(
+      "alpha\nbeta\r\ngamma",
+    );
+    expect(onNotify).toHaveBeenLastCalledWith("没有可移除的空行", "info");
+
+    // Clicking "字典升序 (A → Z)" on already-sorted mixed LF/CRLF is also a true no-op
+    fireEvent.click(ptView.getByRole("button", { name: "行操作" }));
+    fireEvent.click(ptView.getByRole("menuitem", { name: "字典升序 (A → Z)" }));
+    expect(getBookmarkedLineNumbers(view)).toEqual([2]);
+    expect(undoDepth(view.state)).toBe(0);
+    expect(onNotify).toHaveBeenLastCalledWith("行顺序未发生变化", "info");
+
+    ptView.unmount();
+  });
 });

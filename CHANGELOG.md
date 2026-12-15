@@ -2,6 +2,33 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.13.10 (2026-12-15)
+
+### 🎨 体验与视觉优化
+- **统一浮层快捷键收口、IME 输入法守卫与打印/导出 PDF 样式完善**：
+  - 统一工作区快捷键（`Ctrl+F`/`Ctrl+H`/`Ctrl+P`/切签/禅模式等）与右键菜单打开时的浮层收口逻辑，通过 `folio:dismiss-popovers` 事件同步关闭文档菜单、侧边栏筛选浮层与状态栏缩放/编码浮层，彻底消除 `.doc-menu-popover` 遮挡刚打开查找栏的问题；为主菜单、文档菜单与侧边栏筛选浮层的捕获阶段 `Escape` 监听补齐 IME 组合态守卫。
+  - 修复 `@media print` 样式表中残留的过期类名，正确重置 `.canvas-frame` 排版并隐藏 `.md-mermaid-toggle`、`.large-file-banner`、`.zen-exit-pill`、`.mermaid-lightbox-backdrop` 及各类浮动菜单，使打印与导出 PDF 版面干净无冗余控件。
+
+### 🐛 Bug 修复
+- **Rust 后端路径安全与虚拟工作区加固**：
+  - 加固 `reject_symlink_or_parent_traversal` 回退遍历分支：跟踪 `entered_root` 状态，彻底拦截工作区内指向上级目录的软链/联接点（如经由符号别名或 Windows 设备路径 `\\.\D:\...` 访问 `up_link -> root/..`）。
+  - 加固 `resolve_writable_workspace_file`：拒绝尾随分隔符写入、统一执行 `reject_symlink_or_parent_traversal` 并在返回前二次校验目标 `symlink_metadata`，彻底阻断 `root/link.md/` 或 `root\link.md\` 绕过文本/二进制软链覆盖保护。
+  - 在 `sampleSandbox` 与 `demoWorkspace` 的 `writeFile` 补齐文件类型白名单校验（拦截 `.xlsx` 纯文本写入与不受支持扩展名）；`normalizePathKey` 及虚拟工作区统一折叠重复内部分隔符（保留前导 UNC `//`），消除 `D:\ws\\a.md` 等路径身份漂移与重复条目。
+- **Godot 对话图谱、YAML 与 JSON Schema**：
+  - 重构 Godot `buildDialogueNodeGraph` 结构容器识别为带记忆化的递归 `containsNestedDialogueNodes`，修复 `v0.13.9` 回归导致的深层嵌套容器（`chapters[].scenes[].dialogue[]`）、自定义容器键（`quests[].steps[]`）及含元信息章节包装节点被误剪枝的问题，同时保持对叶节点内 `events`/`choices` 的孤立隔离与 Pass 1 对 `entryNode` 的起始节点识别。
+  - 为 `stripYamlInlineComment` 补齐流式括号深度跟踪并限制 `findYamlKeyColon` 仅在词首开启流式深度，修复块级普通标量中 `,`/`}` 后引号阻塞注释（`say: Yes, 'tis true # note`）及词中 `[`/`{`（`interval_[a,b): true`）静默截断键值的问题；修复 YAML `|+`/`>+` 文件尾换行 ±1 偏移，并对含 `\r\n` 字符串走 JSON 转义以保真往返。
+  - 修复 `jsonSchema.ts` 前向键扫描未用 `JSON.parse` 解码转义属性键（如 `"a\"b"`）导致光标后已存在键被重复补全的问题。
+- **Excel (.xlsx) 多段格式、纯文本书签与 CSV 原地筛选**：
+  - 以统一的 ECMA-376 §18.8.31 多段评估模型重构 `excelWorkbook.ts` 的 `parseExcelTemporalRule`，全面支持 `[>0]yyyy-mm-dd;[<=0]"N/A"`、`[<0]"ERR";[>0]yyyy-mm-dd;"ZERO"`、`yyyy-mm-dd;;""`、`[>0]yyyy-mm-dd;0` 等多段条件与标准零值隐藏日期格式，彻底消除 `0`/负数误渲染为 `1899-12-30` 的问题。
+  - 修复 `PlainTextEditor` 外部跨行「全部替换」与多行选区大小写变换（`Ctrl+A` → `UPPER` 等）静默擦除第 2..N 行书签且 `Ctrl+Z` 无法恢复的问题（改为逐行变更或原子书签事务）；修复混合 `LF`/`CRLF` 文档执行 0 变更行操作误清书签并压入空撤销步的问题。
+  - 为 `CsvEditor` 的分组统计精确筛选增加规范签名跟踪（`exactFilterSignaturesRef`），原地修改已筛选列条件（无需先清空）即可立即释放 `.trim()` 与 `caseSensitive: true`，恢复常规空白与大小写不敏感筛选。
+- **Markdown CommonMark、`remark-math` v6 兼容、性能线性化与 HTML 导出**：
+  - 修复 `exportDoc.ts` 未闭合 `<h1..h6>` 标签的 $O(n^2)$ 扫描、列表标记剥离循环的 $O(n^2)$ 后缀重扫、括号链接标题 `\((?:\\.|[^()\\\r\n])*\)` 的 $O(n^2)$ 回溯，以及 `stripCommonMarkEmphasis` 的 CommonMark §6.2 `openersBottom` 优化，确保大文档及极端输入均严格线性完成。
+  - 重构行内/块级数学公式扫描器全面对齐 `remark-math` v6：修复 `\$$...$` 后接 `$$` 跳步回归、支持首尾含空格的单 `$` 公式（`$ a [[Note]] b $`）以及 `$$ meta` / `$$$` 展示公式围栏（同时保留 `$$x$$\n===` 作为 Setext H1）；修复引用块内列表嵌套 HTML/注释/展示公式的 `innerMinIndent` 退缩闭合与引用块内 4+ 空格缩进代码块跳过。
+  - 严格对齐 CommonMark §5.2 禁止段落后的 `2.` 与空列表标记打断段落或误计任务；支持引用内 ≥2 层嵌套列表的换行拆分任务切换；禁止 `a | b\n- | -`（段落+无序列表）被误判为 GFM 表格；修复 `formatPanguSpacing` 对非 HTTP 自动链接（`<file://...>`）、GFM `www.` 与二层括号/圆括号 URL 的保护；修复 `stripMarkdownHeadingInline` 数学优先保护、单波浪 `~text~` 删除线、WikiLink 嵌套与 TOC 尾随反斜杠转义；修复 Type-6/7 HTML 块跳过多行注释/`<script>` 并支持跨行 `<img>` 提取，以及引用定义目标反转义、空 `[a](<>)` 与链接标签内注释图片过滤。
+
+---
+
 ## v0.13.9 (2026-12-15)
 
 ### 🎨 体验与视觉优化

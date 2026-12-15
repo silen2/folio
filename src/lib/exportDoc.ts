@@ -175,6 +175,7 @@ function injectHtmlHeadingIdsAndToc(articleHtml: string): {
   let mermaidTagName = "";
   let mermaidDepth = 0;
   const noMoreCommentClose = { value: false };
+  const noMoreClose = new Set<string>();
 
   while (cursor < articleHtml.length) {
     const ltIdx = articleHtml.indexOf("<", cursor);
@@ -225,7 +226,8 @@ function injectHtmlHeadingIdsAndToc(articleHtml: string): {
       name.length === 2 &&
       name[0] === "h" &&
       name[1] >= "1" &&
-      name[1] <= "6"
+      name[1] <= "6" &&
+      !noMoreClose.has(name)
     ) {
       let scan = tag.end;
       let closeStart = -1;
@@ -260,6 +262,7 @@ function injectHtmlHeadingIdsAndToc(articleHtml: string): {
         cursor = closeEnd;
         continue;
       }
+      noMoreClose.add(name);
     }
 
     cursor = tag.end;

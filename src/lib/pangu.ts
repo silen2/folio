@@ -10,8 +10,10 @@ import {
   createHtmlCommentBlockState,
   createIndentedCodeState,
   createInlineHtmlCommentState,
+  createInlineMathScanner,
   findFrontmatterEndLine,
   findInlineCodeSpans,
+  findInlineMathSpanEnd,
   isEscapedAt,
   markReferenceLinkDefConsumed,
   normalizeMarkdownRefLabel,
@@ -84,17 +86,24 @@ function protectExactCodeSpans(line: string): {
   };
 }
 
-const PANGU_LABEL_INNER = "(?:\\\\.|\\[(?:\\\\.|[^\\[\\]\\\\\\n])*\\]|[^\\[\\]\\\\\\n])*";
+const PANGU_BRACKET_L1 = "\\[(?:\\\\.|[^\\[\\]\\\\\\n])*\\]";
+const PANGU_BRACKET_L2 = `\\[(?:\\\\.|${PANGU_BRACKET_L1}|[^\\[\\]\\\\\\n])*\\]`;
+const PANGU_LABEL_INNER = `(?:\\\\.|${PANGU_BRACKET_L2}|[^\\[\\]\\\\\\n])*`;
 const PANGU_LINK_TITLE_OPT =
-  "(?:\\s+(?:\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|\\((?:\\\\.|[^)\\\\\\n])*\\)))?";
+  "(?:\\s+(?:\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|\\((?:\\\\.|[^()\\\\\\n])*\\)))?";
+const PANGU_PAREN_L1 = "\\((?:\\\\.|[^()\\\\\\s])*\\)";
+const PANGU_PAREN_L2 = `\\((?:\\\\.|${PANGU_PAREN_L1}|[^()\\\\\\s])*\\)`;
 const PANGU_URL_INNER =
-  `\\s*(?:<(?:\\\\.|[^<>\\\\\\n])+>|(?:\\\\.|[^()\\\\\\s]|\\((?:\\\\.|[^()\\\\\\s])*\\))+)${PANGU_LINK_TITLE_OPT}\\s*`;
+  `\\s*(?:<(?:\\\\.|[^<>\\\\\\n])*>|(?:\\\\.|${PANGU_PAREN_L2}|[^()\\\\\\s])+)${PANGU_LINK_TITLE_OPT}\\s*`;
 // Stop bare URLs before whitespace, quotes, emphasis/code delimiters, sentinels, or CJK/fullwidth punctuation (keep CJK ideographs valid in IRIs)
 const PANGU_BARE_URL_STOP = "\\s)>\\]\"'`*~$<\\uE000-\\uE00F\\u3000-\\u303f\\uff00-\\uffef";
 const PANGU_BARE_HTTP_RE = `https?:\\/\\/(?:\\([^()${PANGU_BARE_URL_STOP}]*\\)|[^(${PANGU_BARE_URL_STOP}])+`;
+const PANGU_BARE_WWW_RE =
+  `(?<![A-Za-z0-9_.-])www\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+(?:\\([^()${PANGU_BARE_URL_STOP}]*\\)|[^(${PANGU_BARE_URL_STOP}])*`;
 const PANGU_BARE_MAILTO_RE = `mailto:[^${PANGU_BARE_URL_STOP}]+`;
-const PANGU_INLINE_MATH_RE =
-  "\\$\\$[^\\n]+?\\$\\$|\\$(?!\\s)(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)\\$";
+const PANGU_AUTOLINK_RE =
+  "<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\\s<>\\r\\n]*>" +
+  "|<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*>";
 const PANGU_INLINE_COMMENT_START = "<!--";
 
 function findPanguInlineCommentEnd(
@@ -115,10 +124,11 @@ function findPanguInlineCommentEnd(
 
 // Non-recursive protected tokens inside simple image alt text (inline math, URLs, HTML comments/tags)
 const INLINE_SIMPLE_LABEL_RE = new RegExp(
-  `${PANGU_INLINE_MATH_RE}` +
+  "\\$" +
     `|${PANGU_INLINE_COMMENT_START}` +
-    "|<https?:\\/\\/[^>\\s]+>" +
+    `|${PANGU_AUTOLINK_RE}` +
     `|${PANGU_BARE_HTTP_RE}` +
+    `|${PANGU_BARE_WWW_RE}` +
     `|${PANGU_BARE_MAILTO_RE}` +
     "|<(?=[A-Za-z/])",
   "g",
@@ -129,16 +139,29 @@ function spaceSimpleLabel(label: string): { text: string; changes: number } {
   let totalChanges = 0;
   let cursor = 0;
   const noMoreCommentClose = { value: false };
+  const mathScanner = createInlineMathScanner();
 
   INLINE_SIMPLE_LABEL_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = INLINE_SIMPLE_LABEL_RE.exec(label)) !== null) {
-    if (
-      (match[0][0] === "$" || match[0] === "<!--" || match[0] === "<") &&
-      isEscapedAt(label, match.index)
-    ) {
-      INLINE_SIMPLE_LABEL_RE.lastIndex =
-        match.index + (match[0].startsWith("$$") ? 2 : 1);
+    if (match[0] === "$") {
+      const mathRes = findInlineMathSpanEnd(label, match.index, mathScanner);
+      if (mathRes.end < 0) {
+        INLINE_SIMPLE_LABEL_RE.lastIndex = mathRes.advance;
+        continue;
+      }
+      if (match.index > cursor) {
+        const spaced = spacePlainSegment(label.slice(cursor, match.index));
+        result += spaced.text;
+        totalChanges += spaced.changes;
+      }
+      result += label.slice(match.index, mathRes.end);
+      cursor = mathRes.end;
+      INLINE_SIMPLE_LABEL_RE.lastIndex = mathRes.end;
+      continue;
+    }
+    if (match[0][0] === "<" && isEscapedAt(label, match.index)) {
+      INLINE_SIMPLE_LABEL_RE.lastIndex = match.index + 1;
       continue;
     }
     if (match[0] === "<!--") {
@@ -193,13 +216,14 @@ function spaceSimpleLabel(label: string): { text: string; changes: number } {
 
 // Inline protected constructs inside link labels: nested inline/ref/shortcut images, math, URLs, HTML comments/tags
 const INLINE_LABEL_RE = new RegExp(
-  `${PANGU_INLINE_MATH_RE}` +
+  "\\$" +
     `|${PANGU_INLINE_COMMENT_START}` +
     `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\((${PANGU_URL_INNER})\\)` +
     `|!\\[((?:\\\\.|[^\\]\\\\\\n])*)\\]\\[((?:\\\\.|[^\\[\\]\\\\\\n])*)\\](?!\\()` +
     `|!\\[((?:\\\\.|[^\\[\\]\\\\\\n])+)\\](?![(\\[])` +
-    "|<https?:\\/\\/[^>\\s]+>" +
+    `|${PANGU_AUTOLINK_RE}` +
     `|${PANGU_BARE_HTTP_RE}` +
+    `|${PANGU_BARE_WWW_RE}` +
     `|${PANGU_BARE_MAILTO_RE}` +
     "|<(?=[A-Za-z/])",
   "g",
@@ -214,16 +238,29 @@ function spaceLabelSegment(
   let totalChanges = 0;
   let cursor = 0;
   const noMoreCommentClose = { value: false };
+  const mathScanner = createInlineMathScanner();
 
   INLINE_LABEL_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = INLINE_LABEL_RE.exec(label)) !== null) {
-    if (
-      (match[0][0] === "$" || match[0] === "<!--" || match[0] === "<") &&
-      isEscapedAt(label, match.index)
-    ) {
-      INLINE_LABEL_RE.lastIndex =
-        match.index + (match[0].startsWith("$$") ? 2 : 1);
+    if (match[0] === "$") {
+      const mathRes = findInlineMathSpanEnd(label, match.index, mathScanner);
+      if (mathRes.end < 0) {
+        INLINE_LABEL_RE.lastIndex = mathRes.advance;
+        continue;
+      }
+      if (match.index > cursor) {
+        const spaced = spacePlainSegment(label.slice(cursor, match.index));
+        result += spaced.text;
+        totalChanges += spaced.changes;
+      }
+      result += label.slice(match.index, mathRes.end);
+      cursor = mathRes.end;
+      INLINE_LABEL_RE.lastIndex = mathRes.end;
+      continue;
+    }
+    if (match[0][0] === "<" && isEscapedAt(label, match.index)) {
+      INLINE_LABEL_RE.lastIndex = match.index + 1;
       continue;
     }
     if (match[0] === "<!--") {
@@ -323,7 +360,7 @@ function spaceLabelSegment(
 // 7. Autolinks & bare URLs / emails
 // 8. Raw HTML tags (<tag ...>, parsed linearly via parseCommonMarkHtmlTagAt)
 const INLINE_TOKEN_RE = new RegExp(
-  `${PANGU_INLINE_MATH_RE}` +
+  "\\$" +
     `|${PANGU_INLINE_COMMENT_START}` +
     "|\\[\\[[^[\\]\\n]+\\]\\](?!\\()" +
     "|\\[\\^[^\\]\\s]+\\]" +
@@ -331,8 +368,9 @@ const INLINE_TOKEN_RE = new RegExp(
     `|(!?)\\[(${PANGU_LABEL_INNER})\\]\\((${PANGU_URL_INNER})\\)` +
     `|(!?)\\[(${PANGU_LABEL_INNER})\\]\\[((?:\\\\.|[^\\[\\]\\\\\\n])*)\\](?!\\()` +
     `|(!?)\\[((?:\\\\.|[^\\[\\]\\\\\\n])+)\\](?![(\\[])` +
-    "|<https?:\\/\\/[^>\\s]+>" +
+    `|${PANGU_AUTOLINK_RE}` +
     `|${PANGU_BARE_HTTP_RE}` +
+    `|${PANGU_BARE_WWW_RE}` +
     `|${PANGU_BARE_MAILTO_RE}` +
     "|<(?=[A-Za-z/])",
   "g",
@@ -347,17 +385,30 @@ function spaceMarkdownLine(
   let totalChanges = 0;
   let cursor = 0;
   const noMoreCommentClose = { value: false };
+  const mathScanner = createInlineMathScanner();
 
   INLINE_TOKEN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
 
   while ((match = INLINE_TOKEN_RE.exec(masked)) !== null) {
-    if (
-      (match[0][0] === "$" || match[0] === "<!--" || match[0] === "<") &&
-      isEscapedAt(masked, match.index)
-    ) {
-      INLINE_TOKEN_RE.lastIndex =
-        match.index + (match[0].startsWith("$$") ? 2 : 1);
+    if (match[0] === "$") {
+      const mathRes = findInlineMathSpanEnd(masked, match.index, mathScanner);
+      if (mathRes.end < 0) {
+        INLINE_TOKEN_RE.lastIndex = mathRes.advance;
+        continue;
+      }
+      if (match.index > cursor) {
+        const spaced = spacePlainSegment(masked.slice(cursor, match.index));
+        result += spaced.text;
+        totalChanges += spaced.changes;
+      }
+      result += masked.slice(match.index, mathRes.end);
+      cursor = mathRes.end;
+      INLINE_TOKEN_RE.lastIndex = mathRes.end;
+      continue;
+    }
+    if (match[0][0] === "<" && isEscapedAt(masked, match.index)) {
+      INLINE_TOKEN_RE.lastIndex = match.index + 1;
       continue;
     }
     if (match[0] === "<!--") {

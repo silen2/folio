@@ -771,6 +771,20 @@ export function App() {
     };
   }, [flushCsvAndCheckAnyDirty]);
 
+  const dismissAllFloatingMenus = useCallback(() => {
+    setMenuOpen(false);
+    setContextMenu(undefined);
+    setTabMenu(undefined);
+    window.dispatchEvent(new CustomEvent("folio:dismiss-popovers"));
+  }, []);
+
+  const handleToggleMenu = useCallback(() => {
+    setContextMenu(undefined);
+    setTabMenu(undefined);
+    window.dispatchEvent(new CustomEvent("folio:dismiss-popovers"));
+    setMenuOpen((open) => !open);
+  }, []);
+
   useEffect(() => {
     if (!menuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
@@ -784,6 +798,7 @@ export function App() {
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();
@@ -2130,9 +2145,7 @@ export function App() {
       zenModeRef.current = target;
       setZenMode(target);
       if (target) {
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
       }
       void setDesktopFullscreen(target);
       showToolFeedback(
@@ -2141,7 +2154,7 @@ export function App() {
         "zen",
       );
     },
-    [showToolFeedback, t],
+    [dismissAllFloatingMenus, showToolFeedback, t],
   );
 
   const viewMode: ViewMode = activeTab?.viewMode ?? prefs.textTypes.markdownView;
@@ -2233,9 +2246,7 @@ export function App() {
 
       if (root && key === "Ctrl+P") {
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         setProjectSearchOpen(false);
         setFindBarOpen(false);
         setCsvSearchCell(undefined);
@@ -2250,9 +2261,7 @@ export function App() {
         (event.key === "/" || event.code === "Slash")
       ) {
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         setProjectSearchOpen(false);
         setQuickOpenVisible(false);
         setShortcutsOpen((open) => !open);
@@ -2261,9 +2270,7 @@ export function App() {
 
       if (key === "Ctrl+," || key === "Ctrl+Alt+S") {
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         setProjectSearchOpen(false);
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
@@ -2274,9 +2281,7 @@ export function App() {
 
       if (root && prefs.shortcuts.projectFind && key === prefs.shortcuts.projectFind) {
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         setFindBarOpen(false);
         setCsvSearchCell(undefined);
         setQuickOpenVisible(false);
@@ -2292,6 +2297,7 @@ export function App() {
 
       if (root && event.key === "F11" && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
+        dismissAllFloatingMenus();
         toggleZenMode();
         return;
       }
@@ -2304,18 +2310,14 @@ export function App() {
 
       if (activeTabPath && key === "Ctrl+W") {
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         requestCloseTab(activeTabPath);
         return;
       }
 
       if (root && key === "Ctrl+Shift+T") {
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         void reopenLastClosedTab();
         return;
       }
@@ -2331,9 +2333,7 @@ export function App() {
         const list = tabsRef.current;
         if (list.length > 0) {
           event.preventDefault();
-          setMenuOpen(false);
-          setContextMenu(undefined);
-          setTabMenu(undefined);
+          dismissAllFloatingMenus();
           const digit = Number(event.key);
           const target = digit === 9 ? list[list.length - 1] : list[digit - 1];
           if (target) {
@@ -2349,9 +2349,7 @@ export function App() {
 
       if (tabsRef.current.length > 1 && (key === "Ctrl+Tab" || key === "Ctrl+Shift+Tab")) {
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         const list = tabsRef.current;
         const currIdx = list.findIndex((tab) => samePath(tab.node.path, activeTabPath));
         const step = key === "Ctrl+Shift+Tab" ? -1 : 1;
@@ -2375,9 +2373,7 @@ export function App() {
           return;
         }
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         setSidebarVisible((prev) => !prev);
         return;
       }
@@ -2417,9 +2413,7 @@ export function App() {
 
       if (root && prefs.shortcuts.find && key === prefs.shortcuts.find) {
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
         if (current) {
@@ -2487,9 +2481,7 @@ export function App() {
         ) {
           updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
         }
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
         setProjectSearchOpen(false);
@@ -2501,9 +2493,7 @@ export function App() {
 
       if (root && current && key === "Ctrl+G" && !isComparingActive) {
         event.preventDefault();
-        setMenuOpen(false);
-        setContextMenu(undefined);
-        setTabMenu(undefined);
+        dismissAllFloatingMenus();
         setQuickOpenVisible(false);
         setShortcutsOpen(false);
         setProjectSearchOpen(false);
@@ -2521,6 +2511,7 @@ export function App() {
     contextMenu,
     current,
     deleteTarget,
+    dismissAllFloatingMenus,
     entryModal,
     errorMessage,
     findBarOpen,
@@ -4019,6 +4010,7 @@ export function App() {
   };
 
   const openProjectSearchModal = () => {
+    dismissAllFloatingMenus();
     setFindBarOpen(false);
     setCsvSearchCell(undefined);
     setProjectSearchOpen(true);
@@ -4409,11 +4401,11 @@ export function App() {
             updater.status === "available" ? updater.version : undefined
           }
           onOpenUpdateSettings={() => {
-            setMenuOpen(false);
+            dismissAllFloatingMenus();
             setSettingsInitialTab("general");
             setSettingsOpen(true);
           }}
-          onToggleMenu={() => setMenuOpen((open) => !open)}
+          onToggleMenu={handleToggleMenu}
           onChooseFolder={() => void chooseFolder(false)}
           onChooseFile={() => void chooseSingleFile()}
           onOpenRecent={(folder) => void requestSwitchWorkspace(folder)}
@@ -4426,7 +4418,7 @@ export function App() {
           onOpenSample={handleOpenSample}
           onSelectTheme={prefs.setTheme}
           onOpenSettings={() => {
-            setMenuOpen(false);
+            dismissAllFloatingMenus();
             setSettingsOpen(true);
           }}
           onCloseWindow={requestCloseWindow}
@@ -4460,7 +4452,7 @@ export function App() {
               findShortcut={prefs.shortcuts.projectFind}
               themePreference={prefs.appearance.theme}
               locale={prefs.locale}
-              onToggleMenu={() => setMenuOpen((open) => !open)}
+              onToggleMenu={handleToggleMenu}
               onCollapseSidebar={() => setSidebarVisible(false)}
               onOpenSearch={openProjectSearchModal}
               onHistory={(direction) => {
@@ -4495,8 +4487,7 @@ export function App() {
               onOpenFile={(node) => void openFileInTab(node)}
               onToggleFavorite={(node) => handleToggleFavoritePath(node.path)}
               onOpenContextMenu={(node, x, y) => {
-                setTabMenu(undefined);
-                setMenuOpen(false);
+                dismissAllFloatingMenus();
                 setContextMenu({ node, x, y });
               }}
               onRenameNode={(node) => setEntryModal({ mode: "rename", node })}
@@ -4504,7 +4495,7 @@ export function App() {
               onSelectTheme={prefs.setTheme}
               onToggleLocale={toggleLocale}
               onOpenSettings={() => {
-                setMenuOpen(false);
+                dismissAllFloatingMenus();
                 setSettingsOpen(true);
               }}
               t={t}
@@ -4545,7 +4536,7 @@ export function App() {
                   updater.status === "available" ? updater.version : undefined
                 }
                 onOpenUpdateSettings={() => {
-                  setMenuOpen(false);
+                  dismissAllFloatingMenus();
                   setSettingsInitialTab("general");
                   setSettingsOpen(true);
                 }}
@@ -4576,10 +4567,10 @@ export function App() {
                 onInsertMdToc={current?.extension === "md" ? handleInsertOrUpdateMdToc : undefined}
                 onOpenMdHealth={current?.extension === "md" ? () => setMdHealthOpen(true) : undefined}
                 onExpandSidebar={() => setSidebarVisible(true)}
-                onToggleMenu={() => setMenuOpen((open) => !open)}
+                onToggleMenu={handleToggleMenu}
                 onOpenSearch={openProjectSearchModal}
                 onOpenSettings={() => {
-                  setMenuOpen(false);
+                  dismissAllFloatingMenus();
                   setSettingsOpen(true);
                 }}
                 onSave={() => void saveCurrent()}
@@ -4623,8 +4614,7 @@ export function App() {
                 onReorderTabs={handleReorderTabs}
                 onTogglePinTab={handleTogglePinTab}
                 onOpenTabMenu={(path, x, y) => {
-                  setContextMenu(undefined);
-                  setMenuOpen(false);
+                  dismissAllFloatingMenus();
                   setTabMenu({ path, x, y });
                 }}
                 t={t}
@@ -5449,7 +5439,7 @@ export function App() {
             openUserManual();
           }}
           onOpenSettings={() => {
-            setMenuOpen(false);
+            dismissAllFloatingMenus();
             setSettingsOpen(true);
           }}
           t={t}

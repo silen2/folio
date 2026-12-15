@@ -567,5 +567,24 @@ describe("tab split compare helpers", () => {
     expect(formatPanguSpacing('[中文1](https://example.com/a\\)b "中文2 ) 结束")').text).toBe(
       '[中文 1](https://example.com/a\\)b "中文2 ) 结束")',
     );
+
+    // Round-16: non-HTTP autolinks, GFM www., nested brackets/parens, \$$...$, spaced $ ... $, blockquote indented code
+    expect(formatPanguSpacing("见<ftp://a.com/中文1>与<user@example.com>中文2").text).toBe(
+      "见<ftp://a.com/中文1>与<user@example.com>中文 2",
+    );
+    expect(formatPanguSpacing("访问www.example.com/文档v2测试").text).toBe(
+      "访问www.example.com/文档v2测试",
+    );
+    expect(formatPanguSpacing("[see [[文档v2]]](./目标v2.md)").text).toBe(
+      "[see [[文档 v2]]](./目标v2.md)",
+    );
+    expect(formatPanguSpacing("[中文123](./文档(a(b))v2.md)").text).toBe(
+      "[中文 123](./文档(a(b))v2.md)",
+    );
+    expect(formatPanguSpacing("Text \\$$中文123$ and $$y$$").text).toBe(
+      "Text \\$$中文123$ and $$y$$",
+    );
+    expect(formatPanguSpacing("中文$ a + 中文b $测试").text).toBe("中文$ a + 中文b $测试");
+    expect(formatPanguSpacing(">     中文123").text).toBe(">     中文123");
   });
 });

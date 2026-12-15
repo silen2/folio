@@ -144,15 +144,21 @@ function parseSharedStrings(xml: string): string[] {
 export type ExcelTemporalKind = "date" | "time" | "duration";
 export type ExcelGuardOp = "=" | "<=" | "<" | ">=" | ">" | "<>";
 
-export interface ExcelTemporalGuard {
+export type ExcelSectionOutcome =
+  | { type: "temporal"; kind: ExcelTemporalKind }
+  | { type: "literal"; value: string }
+  | { type: "numeric" };
+
+export interface ExcelTemporalBranch {
   op: ExcelGuardOp;
   threshold: number;
-  literal: string;
+  outcome: ExcelSectionOutcome;
 }
 
 export interface ExcelTemporalRule {
   kind: ExcelTemporalKind;
-  guards?: ExcelTemporalGuard[];
+  branches?: ExcelTemporalBranch[];
+  fallback?: ExcelSectionOutcome;
 }
 
 const EXCEL_CONDITIONAL_BRACKET_RE =
@@ -293,56 +299,60 @@ function extractExcelGuardLiteral(section: string): string {
   return out;
 }
 
-function parseExcelConditionalGuard(
+interface ParsedExcelValueSection {
+  condition: { op: ExcelGuardOp; threshold: number } | null;
+  outcome: ExcelSectionOutcome;
+}
+
+function classifyExcelSectionOutcome(
   rawSection: string,
   withoutQuoted: string,
-): ExcelTemporalGuard | null {
-  const condMatch = EXCEL_CONDITIONAL_BRACKET_RE.exec(withoutQuoted);
-  if (!condMatch) return null;
-  const threshold = Number(condMatch[2]);
-  if (!Number.isFinite(threshold)) return null;
+): ExcelSectionOutcome {
+  // Sections containing an unquoted `@` text placeholder are never temporal or static literals.
+  if (withoutQuoted.includes("@")) {
+    return { type: "numeric" };
+  }
+  const temporalKind = classifyExcelTemporalSection(withoutQuoted);
+  if (temporalKind !== null) {
+    return { type: "temporal", kind: temporalKind };
+  }
   const bare = withoutQuoted.replace(/\[[^\]]*\]/g, " ").replace(/[_*]./g, " ");
   if (/[0#?@]/.test(bare) || /\b(?:general|standard)\b/i.test(bare)) {
-    return null;
+    return { type: "numeric" };
+  }
+  return { type: "literal", value: extractExcelGuardLiteral(rawSection) };
+}
+
+function parseExcelValueSection(rawSection: string): ParsedExcelValueSection {
+  const withoutQuoted = stripExcelQuotedAndEscaped(rawSection);
+  const condMatch = EXCEL_CONDITIONAL_BRACKET_RE.exec(withoutQuoted);
+  let condition: { op: ExcelGuardOp; threshold: number } | null = null;
+  if (condMatch) {
+    const threshold = Number(condMatch[2]);
+    if (Number.isFinite(threshold)) {
+      condition = { op: condMatch[1] as ExcelGuardOp, threshold };
+    }
   }
   return {
-    op: condMatch[1] as ExcelGuardOp,
-    threshold,
-    literal: extractExcelGuardLiteral(rawSection),
+    condition,
+    outcome: classifyExcelSectionOutcome(rawSection, withoutQuoted),
   };
 }
 
-function invertExcelGuardOp(op: ExcelGuardOp): ExcelGuardOp {
+function matchesExcelCondition(num: number, op: ExcelGuardOp, threshold: number): boolean {
   switch (op) {
     case "=":
-      return "<>";
-    case "<>":
-      return "=";
-    case "<":
-      return ">=";
+      return num === threshold;
     case "<=":
-      return ">";
-    case ">":
-      return "<=";
-    case ">=":
-      return "<";
-  }
-}
-
-function matchesExcelGuard(num: number, guard: ExcelTemporalGuard): boolean {
-  switch (guard.op) {
-    case "=":
-      return num === guard.threshold;
-    case "<=":
-      return num <= guard.threshold;
+      return num <= threshold;
     case "<":
-      return num < guard.threshold;
+      return num < threshold;
     case ">=":
-      return num >= guard.threshold;
+      return num >= threshold;
     case ">":
-      return num > guard.threshold;
+      return num > threshold;
     case "<>":
-      return num !== guard.threshold;
+      return num !== threshold;
   }
 }
 
@@ -350,68 +360,64 @@ export function parseExcelTemporalRule(rawCode: string): ExcelTemporalRule | nul
   const sections = splitExcelFormatSections(rawCode);
   if (sections.length === 0) return null;
 
-  const firstWithoutQuoted = stripExcelQuotedAndEscaped(sections[0]);
-  const firstKind = classifyExcelTemporalSection(firstWithoutQuoted);
-  if (firstKind) {
-    // If section 1 is a conditional temporal section followed by a static literal else section
-    // (e.g. `[>0]yyyy-mm-dd;""` or `[>0]yyyy-mm-dd;"N/A"`), capture the inverted guard so
-    // non-matching numbers render the literal instead of fabricating 1899-12-30.
-    if (sections.length >= 2) {
-      const firstCond = EXCEL_CONDITIONAL_BRACKET_RE.exec(firstWithoutQuoted);
-      if (firstCond) {
-        const threshold = Number(firstCond[2]);
-        const sec2WithoutQuoted = stripExcelQuotedAndEscaped(sections[1]);
-        const sec2HasCond = EXCEL_CONDITIONAL_BRACKET_RE.test(sec2WithoutQuoted);
-        const sec2Bare = sec2WithoutQuoted.replace(/\[[^\]]*\]/g, " ").replace(/[_*]./g, " ");
-        if (
-          Number.isFinite(threshold) &&
-          !sec2HasCond &&
-          !/[0#?@]/.test(sec2Bare) &&
-          !/\b(?:general|standard)\b/i.test(sec2Bare) &&
-          classifyExcelTemporalSection(sec2WithoutQuoted) === null
-        ) {
-          return {
-            kind: firstKind,
-            guards: [
-              {
-                op: invertExcelGuardOp(firstCond[1] as ExcelGuardOp),
-                threshold,
-                literal: extractExcelGuardLiteral(sections[1]),
-              },
-            ],
-          };
-        }
+  // Per ECMA-376 §18.8.31, at most the first 3 sections govern numeric values;
+  // section 4 (index 3) applies exclusively to text values.
+  const valueSections = sections.slice(0, 3).map(parseExcelValueSection);
+  const hasCondition = valueSections.some((sec) => sec.condition !== null);
+
+  let branches: ExcelTemporalBranch[] | undefined;
+  let fallback: ExcelSectionOutcome;
+
+  if (hasCondition) {
+    branches = [];
+    let firstUnconditioned: ExcelSectionOutcome | null = null;
+    for (const sec of valueSections) {
+      if (sec.condition) {
+        branches.push({
+          op: sec.condition.op,
+          threshold: sec.condition.threshold,
+          outcome: sec.outcome,
+        });
+      } else if (firstUnconditioned === null) {
+        firstUnconditioned = sec.outcome;
       }
     }
-    return { kind: firstKind };
+    fallback = firstUnconditioned ?? { type: "numeric" };
+  } else if (valueSections.length === 1) {
+    fallback = valueSections[0].outcome;
+  } else if (valueSections.length === 2) {
+    // 2 unconditional sections: section 1 = positive & zero (>= 0), section 2 = negative (< 0).
+    branches = [{ op: ">=", threshold: 0, outcome: valueSections[0].outcome }];
+    fallback = valueSections[1].outcome;
+  } else {
+    // 3+ unconditional sections: section 1 = positive (> 0), section 2 = negative (< 0), section 3 = zero (= 0).
+    branches = [
+      { op: ">", threshold: 0, outcome: valueSections[0].outcome },
+      { op: "<", threshold: 0, outcome: valueSections[1].outcome },
+    ];
+    fallback = valueSections[2].outcome;
   }
 
-  // If section 1 is a conditional zero/negative suppression guard (e.g. `[=0]"";yyyy-mm-dd`,
-  // `[<=0]"N/A";yyyy/mm/dd`, `[<0]"";[=0]"-";hh:mm:ss;@`), collect each preceding conditional
-  // guard section and inspect subsequent non-text value sections (2..3) for the temporal format.
-  const firstGuard = parseExcelConditionalGuard(sections[0], firstWithoutQuoted);
-  if (!firstGuard) {
+  let primaryKind: ExcelTemporalKind | null = null;
+  if (branches) {
+    for (const branch of branches) {
+      if (branch.outcome.type === "temporal") {
+        primaryKind = branch.outcome.kind;
+        break;
+      }
+    }
+  }
+  if (primaryKind === null && fallback.type === "temporal") {
+    primaryKind = fallback.kind;
+  }
+  if (primaryKind === null) {
     return null;
   }
 
-  const guards: ExcelTemporalGuard[] = [firstGuard];
-  const maxSections = Math.min(sections.length, 3);
-  for (let i = 1; i < maxSections; i += 1) {
-    const secWithoutQuoted = stripExcelQuotedAndEscaped(sections[i]);
-    // Skip text sections containing unquoted `@`
-    if (secWithoutQuoted.includes("@")) continue;
-    const kind = classifyExcelTemporalSection(secWithoutQuoted);
-    if (kind) {
-      return { kind, guards };
-    }
-    const nextGuard = parseExcelConditionalGuard(sections[i], secWithoutQuoted);
-    if (nextGuard) {
-      guards.push(nextGuard);
-      continue;
-    }
-    return null;
+  if (!branches || branches.length === 0) {
+    return { kind: primaryKind };
   }
-  return null;
+  return { kind: primaryKind, branches, fallback };
 }
 
 export function classifyExcelTemporalFormat(rawCode: string): ExcelTemporalKind | null {
@@ -522,17 +528,30 @@ function formatExcelTemporalValue(
   return formatExcelSerialDate(serial, date1904);
 }
 
+function formatExcelSectionOutcome(
+  serial: number,
+  outcome: ExcelSectionOutcome,
+  date1904 = false,
+): string {
+  if (outcome.type === "literal") return outcome.value;
+  if (outcome.type === "numeric") return String(serial);
+  return formatExcelTemporalValue(serial, outcome.kind, date1904);
+}
+
 function formatExcelTemporalWithRule(
   serial: number,
   rule: ExcelTemporalRule,
   date1904 = false,
 ): string {
-  if (rule.guards) {
-    for (const guard of rule.guards) {
-      if (matchesExcelGuard(serial, guard)) {
-        return guard.literal;
+  if (rule.branches) {
+    for (const branch of rule.branches) {
+      if (matchesExcelCondition(serial, branch.op, branch.threshold)) {
+        return formatExcelSectionOutcome(serial, branch.outcome, date1904);
       }
     }
+  }
+  if (rule.fallback) {
+    return formatExcelSectionOutcome(serial, rule.fallback, date1904);
   }
   return formatExcelTemporalValue(serial, rule.kind, date1904);
 }

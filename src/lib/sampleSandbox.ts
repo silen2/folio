@@ -518,8 +518,17 @@ function hasSandboxDir(dirPath: string): boolean {
   return false;
 }
 
+function normalizeSandboxPath(path: string): string {
+  const unified = path.replaceAll("\\", "/");
+  const hasUncPrefix = unified.startsWith("//") && !unified.startsWith("///");
+  const collapsed = hasUncPrefix
+    ? `//${unified.slice(2).replace(/\/+/g, "/")}`
+    : unified.replace(/\/+/g, "/");
+  return collapsed.replace(/\/+$/, "");
+}
+
 function validateVirtualRelativeSegments(path: string, rootPrefix: string): boolean {
-  const norm = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  const norm = normalizeSandboxPath(path);
   if (!isPathInsideWorkspace(rootPrefix, norm)) return false;
   const rel = relativePath(rootPrefix, norm);
   if (!rel) return false;
@@ -544,12 +553,12 @@ function hasSandboxFileAncestor(normalizedPath: string): boolean {
 export function sandboxScanWorkspace(extensions: FileKind[]): FileNode[] {
   const allowed = new Set(extensions);
   const buildDir = (dirPath: string): FileNode[] => {
-    const normDir = dirPath.replace(/[\\/]+$/, "").replaceAll("\\", "/");
+    const normDir = normalizeSandboxPath(dirPath);
     const childDirsByKey = new Map<string, string>();
     const files: FileNode[] = [];
 
     for (const d of sandboxDirs) {
-      const normD = d.replace(/[\\/]+$/, "").replaceAll("\\", "/");
+      const normD = normalizeSandboxPath(d);
       if (!isPathInsideWorkspace(normDir, normD)) continue;
       const rest = relativePath(normDir, normD);
       if (!rest) continue;
@@ -560,7 +569,7 @@ export function sandboxScanWorkspace(extensions: FileKind[]): FileNode[] {
     }
 
     for (const filePath of sandboxFiles.keys()) {
-      const normF = filePath.replaceAll("\\", "/");
+      const normF = normalizeSandboxPath(filePath);
       if (!isPathInsideWorkspace(normDir, normF)) continue;
       const rest = relativePath(normDir, normF);
       if (!rest) continue;
@@ -622,7 +631,7 @@ export function sandboxReadFile(path: string): string {
 }
 
 export function sandboxWriteFile(path: string, content: string): void {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  const normalized = normalizeSandboxPath(path);
   if (
     samePath(normalized, SANDBOX_WORKSPACE_ROOT) ||
     !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized)
@@ -637,6 +646,9 @@ export function sandboxWriteFile(path: string, content: string): void {
   }
   if (hasSandboxFileAncestor(normalized)) {
     throw new Error("Cannot write a file inside an existing file.");
+  }
+  if (isXlsxPath(normalized) || !supportedFileKind(normalized)) {
+    throw new Error("Unsupported file format in sample sandbox.");
   }
   const existingKey = findSandboxKey(normalized) ?? normalized;
   sandboxFiles.set(existingKey, content);
@@ -661,7 +673,7 @@ function isValidSandboxEntryName(name: string): boolean {
 }
 
 export function sandboxCreateEntry(path: string, isDir: boolean): void {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  const normalized = normalizeSandboxPath(path);
   if (!validateVirtualRelativeSegments(normalized, SANDBOX_WORKSPACE_ROOT)) {
     throw new Error("The name must not contain a path or invalid characters.");
   }
@@ -687,7 +699,7 @@ export function sandboxRenameEntry(path: string, newName: string): string {
   if (!isValidSandboxEntryName(newName)) {
     throw new Error("The new name must not contain a path or invalid characters.");
   }
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  const normalized = normalizeSandboxPath(path);
   if (
     samePath(normalized, SANDBOX_WORKSPACE_ROOT) ||
     !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized)
@@ -755,7 +767,7 @@ export function sandboxRenameEntry(path: string, newName: string): string {
 }
 
 export function sandboxDeleteEntry(path: string): void {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
+  const normalized = normalizeSandboxPath(path);
   if (
     samePath(normalized, SANDBOX_WORKSPACE_ROOT) ||
     !isPathInsideWorkspace(SANDBOX_WORKSPACE_ROOT, normalized)
@@ -799,6 +811,7 @@ export function sandboxSearchWorkspace(
   );
   for (const [path, content] of sortedEntries) {
     if (matches.length >= MAX_SANDBOX_SEARCH_RESULTS) break;
+    if (isXlsxPath(path)) continue;
     const kind = supportedFileKind(path);
     if (!kind || !allowed.has(kind)) continue;
     const lines = content.split(/\r?\n/);

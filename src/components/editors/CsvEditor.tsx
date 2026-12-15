@@ -86,6 +86,19 @@ import {
   CsvGroupByModal,
 } from "./CsvWorkbenchOverlays";
 
+function serializeFilterModel(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => serializeFilterModel(item)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${serializeFilterModel(v)}`).join(",")}}`;
+}
+
 export interface CsvEditorProps {
   table: CsvTable;
   fileName?: string;
@@ -247,6 +260,9 @@ export function CsvEditor({
   const [renamingSheet, setRenamingSheet] = useState<string | null>(null);
   const [renameSheetDraft, setRenameSheetDraft] = useState("");
   const [exactFilterCols, setExactFilterCols] = useState<Set<string>>(() => new Set());
+  const exactFilterSignaturesRef = useRef<Map<string, string>>(new Map());
+  const pendingExactFilterRef = useRef<Map<string, number>>(new Map());
+  const exactFilterSeqRef = useRef(0);
   const [cellEditorTarget, setCellEditorTarget] = useState<{
     rowId: string;
     rowNumber: number;
@@ -308,6 +324,8 @@ export function CsvEditor({
     setHistoryVersion((v) => v + 1);
     setHiddenColKeys(new Set());
     setExactFilterCols(new Set());
+    exactFilterSignaturesRef.current.clear();
+    pendingExactFilterRef.current.clear();
     setQuickFilter("");
     setFreezeCount(0);
     setQaEnabled(false);
@@ -383,6 +401,21 @@ export function CsvEditor({
     }
   }, [gridRef, table]);
 
+  // Re-evaluate active column filters after exactFilterCols updates columnDefs
+  // (e.g. when a GroupBy column filter is edited in place and trimming/caseSensitive are removed).
+  const prevExactFilterColsRef = useRef(exactFilterCols);
+  useEffect(() => {
+    if (prevExactFilterColsRef.current === exactFilterCols) return;
+    prevExactFilterColsRef.current = exactFilterCols;
+    const api = gridRef.current?.api;
+    if (!api || api.isDestroyed?.()) return;
+    if (pendingGridRemapRef.current !== null) return;
+    const model = api.getFilterModel?.() ?? {};
+    if (Object.keys(model).length > 0) {
+      api.onFilterChanged();
+    }
+  }, [exactFilterCols, gridRef]);
+
   // Reset sheet-rename commit guard whenever rename mode starts/stops
   useEffect(() => {
     committedSheetRenameRef.current = false;
@@ -410,6 +443,18 @@ export function CsvEditor({
 
   const queueColumnStateRemap = useCallback(
     (keyMap: Map<string, string>) => {
+      const nextSigs = new Map<string, string>();
+      for (const [oldKey, sig] of exactFilterSignaturesRef.current.entries()) {
+        const mapped = keyMap.get(oldKey);
+        if (mapped) nextSigs.set(mapped, sig);
+      }
+      exactFilterSignaturesRef.current = nextSigs;
+      const nextPending = new Map<string, number>();
+      for (const [oldKey, tok] of pendingExactFilterRef.current.entries()) {
+        const mapped = keyMap.get(oldKey);
+        if (mapped) nextPending.set(mapped, tok);
+      }
+      pendingExactFilterRef.current = nextPending;
       setExactFilterCols((prev) => {
         if (prev.size === 0) return prev;
         const next = new Set<string>();
@@ -2182,15 +2227,29 @@ export function CsvEditor({
           onFilterChanged={() => {
             syncDisplayedRows();
             if (pendingGridRemapRef.current !== null) return;
-            const model = gridRef.current?.api?.getFilterModel?.() ?? {};
+            const model = (gridRef.current?.api?.getFilterModel?.() ?? {}) as Record<
+              string,
+              unknown
+            >;
             setExactFilterCols((prev) => {
               if (prev.size === 0) return prev;
               let changed = false;
               const next = new Set<string>();
               for (const k of prev) {
-                if (model[k]) {
+                if (pendingExactFilterRef.current.has(k)) {
+                  next.add(k);
+                  continue;
+                }
+                const currentColModel = model[k];
+                const expectedSig = exactFilterSignaturesRef.current.get(k);
+                if (
+                  currentColModel &&
+                  expectedSig !== undefined &&
+                  serializeFilterModel(currentColModel) === expectedSig
+                ) {
                   next.add(k);
                 } else {
+                  exactFilterSignaturesRef.current.delete(k);
                   changed = true;
                 }
               }
@@ -2723,36 +2782,53 @@ export function CsvEditor({
               return next;
             });
             api?.setColumnsVisible?.([colKey], true);
-            setExactFilterCols((prev) => {
-              if (prev.has(colKey)) return prev;
-              const next = new Set(prev);
-              next.add(colKey);
-              return next;
-            });
             if (api && typeof api.setColumnFilterModel === "function") {
+              const targetModel = isEmpty
+                ? {
+                    filterType: "text",
+                    operator: "OR",
+                    conditions: [
+                      { filterType: "text", type: "blank" },
+                      { filterType: "text", type: "equals", filter: "NULL" },
+                      { filterType: "text", type: "equals", filter: "\\N" },
+                    ],
+                  }
+                : { filterType: "text", type: "equals", filter: val };
+              exactFilterSignaturesRef.current.set(colKey, serializeFilterModel(targetModel));
+              const token = (exactFilterSeqRef.current += 1);
+              pendingExactFilterRef.current.set(colKey, token);
+              setExactFilterCols((prev) => {
+                if (prev.has(colKey)) return prev;
+                const next = new Set(prev);
+                next.add(colKey);
+                return next;
+              });
               void api
-                .setColumnFilterModel(
-                  colKey,
-                  isEmpty
-                    ? {
-                        filterType: "text",
-                        operator: "OR",
-                        conditions: [
-                          { filterType: "text", type: "blank" },
-                          { filterType: "text", type: "equals", filter: "NULL" },
-                          { filterType: "text", type: "equals", filter: "\\N" },
-                        ],
-                      }
-                    : { filterType: "text", type: "equals", filter: val },
-                )
+                .setColumnFilterModel(colKey, targetModel)
                 .then(() => {
-                  if (!api.isDestroyed?.()) {
-                    api.onFilterChanged();
-                    requestAnimationFrame(() => {
-                      if (!api.isDestroyed?.()) {
-                        api.onFilterChanged();
-                      }
-                    });
+                  if (api.isDestroyed?.()) return;
+                  if (pendingExactFilterRef.current.get(colKey) === token) {
+                    const appliedModel = (
+                      api.getFilterModel?.() as Record<string, unknown> | undefined
+                    )?.[colKey];
+                    if (appliedModel) {
+                      exactFilterSignaturesRef.current.set(
+                        colKey,
+                        serializeFilterModel(appliedModel),
+                      );
+                    }
+                    pendingExactFilterRef.current.delete(colKey);
+                  }
+                  api.onFilterChanged();
+                  requestAnimationFrame(() => {
+                    if (!api.isDestroyed?.()) {
+                      api.onFilterChanged();
+                    }
+                  });
+                })
+                .catch(() => {
+                  if (pendingExactFilterRef.current.get(colKey) === token) {
+                    pendingExactFilterRef.current.delete(colKey);
                   }
                 });
             } else if (!isEmpty) {

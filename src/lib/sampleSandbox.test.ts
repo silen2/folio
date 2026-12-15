@@ -13,6 +13,7 @@ import {
   sandboxReadFile,
   sandboxRenameEntry,
   sandboxScanWorkspace,
+  sandboxSearchWorkspace,
   sandboxWriteFile,
 } from "./sampleSandbox";
 import {
@@ -22,6 +23,7 @@ import {
   demoReadFile,
   demoRenameEntry,
   demoScanWorkspace,
+  demoSearchWorkspace,
   demoWriteFile,
 } from "./demoWorkspace";
 import { parseCsvTable } from "./csv";
@@ -315,6 +317,109 @@ describe("Virtual Sample Sandbox (4-language showcase)", () => {
         } catch {
           // ignore if already removed
         }
+      }
+    }
+  });
+
+  it("enforces file-format allowlists on writes and collapses repeated separators in sandbox & demo workspaces", () => {
+    initSandboxWorkspace("en-US", { forceReset: true });
+
+    // 1. P2-1: sandboxWriteFile rejects .xlsx and unsupported extensions
+    for (const badPath of [
+      `${SANDBOX_WORKSPACE_ROOT}/book.xlsx`,
+      `${SANDBOX_WORKSPACE_ROOT}/REPORT.XLSX`,
+      `${SANDBOX_WORKSPACE_ROOT}/evil.exe`,
+      `${SANDBOX_WORKSPACE_ROOT}/image.png`,
+      `${SANDBOX_WORKSPACE_ROOT}/.env.bat`,
+      `${SANDBOX_WORKSPACE_ROOT}/Makefile`,
+    ]) {
+      expect(() => sandboxWriteFile(badPath, "BLOCKED_TOKEN_R16")).toThrow();
+    }
+    expect(sandboxSearchWorkspace(ALL_FILE_KINDS, "BLOCKED_TOKEN_R16")).toEqual([]);
+    expect(
+      sandboxScanWorkspace(ALL_FILE_KINDS).some((n) =>
+        ["book.xlsx", "REPORT.XLSX", "evil.exe", "image.png", ".env.bat", "Makefile"].includes(
+          n.name,
+        ),
+      ),
+    ).toBe(false);
+
+    // 2. P2-2: sandbox collapses repeated internal separators and prevents duplicate entries
+    expect(() => sandboxCreateEntry(`${SANDBOX_WORKSPACE_ROOT}//welcome.md`, false)).toThrow();
+    expect(() => sandboxCreateEntry(`${SANDBOX_WORKSPACE_ROOT}\\\\welcome.md`, false)).toThrow();
+
+    sandboxWriteFile(`${SANDBOX_WORKSPACE_ROOT}//welcome.md`, "# Updated via double slash");
+    expect(sandboxReadFile(`${SANDBOX_WORKSPACE_ROOT}/welcome.md`)).toBe(
+      "# Updated via double slash",
+    );
+    expect(sandboxReadFile(`${SANDBOX_WORKSPACE_ROOT}//welcome.md`)).toBe(
+      "# Updated via double slash",
+    );
+    const welcomeNodes = sandboxScanWorkspace(ALL_FILE_KINDS).filter(
+      (n) => n.name === "welcome.md",
+    );
+    expect(welcomeNodes).toHaveLength(1);
+
+    sandboxWriteFile(`${SANDBOX_WORKSPACE_ROOT}//r16_sub///draft.md`, "R16_NESTED_TOKEN");
+    expect(() =>
+      sandboxCreateEntry(`${SANDBOX_WORKSPACE_ROOT}/r16_sub/draft.md`, false),
+    ).toThrow();
+    const renamedSandbox = sandboxRenameEntry(
+      `${SANDBOX_WORKSPACE_ROOT}//r16_sub///draft.md`,
+      "final.md",
+    );
+    expect(renamedSandbox).toBe(`${SANDBOX_WORKSPACE_ROOT}/r16_sub/final.md`);
+    expect(sandboxReadFile(`${SANDBOX_WORKSPACE_ROOT}//r16_sub//final.md`)).toBe(
+      "R16_NESTED_TOKEN",
+    );
+    expect(sandboxSearchWorkspace(ALL_FILE_KINDS, "R16_NESTED_TOKEN")).toHaveLength(1);
+    sandboxDeleteEntry(`${SANDBOX_WORKSPACE_ROOT}//r16_sub//final.md`);
+    expect(() => sandboxReadFile(`${SANDBOX_WORKSPACE_ROOT}/r16_sub/final.md`)).toThrow();
+
+    initSandboxWorkspace("en-US", { forceReset: true });
+
+    // 3. P2-1 & P2-2 in demoWorkspace
+    const originalReadme = demoReadFile(`${DEMO_WORKSPACE_ROOT}\\README.md`);
+    const demoSubDir = `${DEMO_WORKSPACE_ROOT}\\r16_demo_sub`;
+    try {
+      for (const badPath of [
+        `${DEMO_WORKSPACE_ROOT}\\book.xlsx`,
+        `${DEMO_WORKSPACE_ROOT}\\REPORT.XLSX`,
+        `${DEMO_WORKSPACE_ROOT}\\evil.exe`,
+        `${DEMO_WORKSPACE_ROOT}\\shot.png`,
+        `${DEMO_WORKSPACE_ROOT}\\.env.bat`,
+        `${DEMO_WORKSPACE_ROOT}\\Makefile`,
+      ]) {
+        expect(() => demoWriteFile(badPath, "DEMO_BLOCKED_R16")).toThrow();
+      }
+      expect(demoSearchWorkspace(ALL_FILE_KINDS, "DEMO_BLOCKED_R16")).toEqual([]);
+
+      // Duplicate detection & in-place update with repeated backslashes
+      expect(() => demoCreateEntry(`${DEMO_WORKSPACE_ROOT}\\\\README.md`, false)).toThrow();
+      expect(() => demoCreateEntry(`${DEMO_WORKSPACE_ROOT}//README.md`, false)).toThrow();
+      demoWriteFile(`${DEMO_WORKSPACE_ROOT}\\\\README.md`, "X");
+      expect(demoReadFile(`${DEMO_WORKSPACE_ROOT}\\README.md`)).toBe("X");
+      expect(demoReadFile(`${DEMO_WORKSPACE_ROOT}\\\\README.md`)).toBe("X");
+      const readmeNodes = demoScanWorkspace(ALL_FILE_KINDS).filter((n) => n.name === "README.md");
+      expect(readmeNodes).toHaveLength(1);
+
+      demoWriteFile(`${DEMO_WORKSPACE_ROOT}\\\\r16_demo_sub\\\\\\note.md`, "DEMO_R16_NESTED");
+      expect(() => demoCreateEntry(`${demoSubDir}\\note.md`, false)).toThrow();
+      const renamedDemo = demoRenameEntry(
+        `${DEMO_WORKSPACE_ROOT}\\\\r16_demo_sub\\\\\\note.md`,
+        "moved.md",
+      );
+      expect(renamedDemo).toBe(`${demoSubDir}\\moved.md`);
+      expect(demoReadFile(`${DEMO_WORKSPACE_ROOT}\\\\r16_demo_sub\\\\moved.md`)).toBe(
+        "DEMO_R16_NESTED",
+      );
+      expect(demoSearchWorkspace(ALL_FILE_KINDS, "DEMO_R16_NESTED")).toHaveLength(1);
+    } finally {
+      demoWriteFile(`${DEMO_WORKSPACE_ROOT}\\README.md`, originalReadme);
+      try {
+        demoDeleteEntry(demoSubDir);
+      } catch {
+        // ignore if already removed
       }
     }
   });

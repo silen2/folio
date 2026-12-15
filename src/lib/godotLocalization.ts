@@ -471,26 +471,142 @@ function toDialogueIdString(value: unknown): string {
   return "";
 }
 
+const CHOICE_OPTION_KEYS = new Set([
+  "choices",
+  "options",
+  "answers",
+  "responses",
+  "replies",
+]);
+
+const AMBIGUOUS_OPTION_KEYS = new Set(["branches", "branch"]);
+
+const EXPLICIT_CONTAINER_KEYS = new Set([
+  "dialogue",
+  "dialogues",
+  "dialog",
+  "dialogs",
+  "nodes",
+  "lines",
+  "chapters",
+  "scenes",
+  "acts",
+  "quests",
+  "conversations",
+  "steps",
+  "entries",
+  "sections",
+  "sequences",
+  "beats",
+  "episodes",
+  "segments",
+  "parts",
+  "stages",
+  "pages",
+]);
+
+const LEAF_PROSE_SCALAR_KEYS = new Set([
+  "speaker",
+  "character",
+  "actor",
+  "npc",
+  "text",
+  "text_code",
+  "text_key",
+  "code",
+  "content",
+  "message",
+  "line",
+]);
+
+const STRONG_JUMP_KEYS = new Set([
+  "next",
+  "next_id",
+  "nextid",
+  "next_node",
+  "nextnode",
+  "goto",
+  "jump",
+  "jump_to",
+  "jumpto",
+  "target_id",
+  "targetid",
+  "target_node",
+  "next_ids",
+  "nextids",
+  "target_ids",
+  "targetids",
+  "goto_ids",
+]);
+
+const START_REF_KEYS = new Set(["start_node", "startnode", "entry_node", "entrynode"]);
+
+function isScalarOrLocalizedText(v: unknown): boolean {
+  if (typeof v === "string" || typeof v === "number") return true;
+  if (isPlainObject(v)) {
+    const vals = Object.values(v);
+    return vals.length > 0 && vals.every((x) => typeof x === "string");
+  }
+  return false;
+}
+
+function isStringArray(v: unknown): boolean {
+  return Array.isArray(v) && v.length > 0 && v.every((el) => typeof el === "string");
+}
+
+function hasOwnLeafProseFields(obj: Record<string, unknown>): boolean {
+  return Object.entries(obj).some(([k, v]) => {
+    const lower = k.toLowerCase();
+    if (LEAF_PROSE_SCALAR_KEYS.has(lower)) {
+      return isScalarOrLocalizedText(v);
+    }
+    if (lower === "dialog" || lower === "dialogue" || lower === "lines") {
+      return typeof v === "string" || isStringArray(v);
+    }
+    if (CHOICE_OPTION_KEYS.has(lower)) {
+      return Array.isArray(v) || isPlainObject(v);
+    }
+    return false;
+  });
+}
+
+function hasStrongJumpFields(obj: Record<string, unknown>): boolean {
+  return Object.entries(obj).some(([k, v]) => {
+    const lower = k.toLowerCase();
+    if (STRONG_JUMP_KEYS.has(lower)) {
+      return typeof v === "string" || typeof v === "number" || isStringArray(v);
+    }
+    return false;
+  });
+}
+
+function hasOwnLeafDialogueFields(obj: Record<string, unknown>): boolean {
+  if (hasOwnLeafProseFields(obj) || hasStrongJumpFields(obj)) return true;
+  return Object.entries(obj).some(([k, v]) => {
+    const lower = k.toLowerCase();
+    return lower === "target" && (typeof v === "string" || typeof v === "number");
+  });
+}
+
+function hasCandidateDialogueLeafFields(obj: Record<string, unknown>): boolean {
+  return hasOwnLeafProseFields(obj) || hasStrongJumpFields(obj);
+}
+
+function hasOwnNodeId(obj: Record<string, unknown>): boolean {
+  for (const [k, v] of Object.entries(obj)) {
+    if (NODE_ID_FIELDS.has(k.toLowerCase())) {
+      if (toDialogueIdString(v)) return true;
+    }
+  }
+  return false;
+}
+
 function looksLikeDialogueNode(obj: Record<string, unknown>): boolean {
-  const keys = Object.keys(obj).map((k) => k.toLowerCase());
-  return keys.some(
-    (k) =>
-      k === "next" ||
-      k === "next_id" ||
-      k === "nextid" ||
-      k === "speaker" ||
-      k === "text" ||
-      k === "text_code" ||
-      k === "code" ||
-      k === "choices" ||
-      k === "options" ||
-      k === "branches" ||
-      k === "lines" ||
-      k === "dialogue" ||
-      k === "goto" ||
-      k === "target_id" ||
-      k === "target",
-  );
+  if (hasOwnLeafDialogueFields(obj)) return true;
+  return Object.keys(obj).some((k) => {
+    const lower = k.toLowerCase();
+    return lower === "branches" || lower === "branch";
+  });
 }
 
 export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
@@ -513,53 +629,86 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
     pathToNodeId.set(path, id);
   };
 
-  const AMBIGUOUS_CONTAINER_KEYS = new Set(["branches", "items"]);
+  const containerCache = new WeakMap<object, boolean>();
+  const valueCache = new WeakMap<object, boolean>();
+  const containerVisiting = new Set<object>();
+  const valueVisiting = new Set<object>();
 
-  const hasNestedDialogueCollection = (obj: Record<string, unknown>): boolean => {
-    for (const [k, child] of Object.entries(obj)) {
-      const lower = k.toLowerCase();
-      if (
-        lower === "nodes" ||
-        lower === "dialogues" ||
-        lower === "dialogue" ||
-        lower === "lines" ||
-        AMBIGUOUS_CONTAINER_KEYS.has(lower)
-      ) {
-        if (Array.isArray(child) && child.some((el) => isPlainObject(el) && looksLikeDialogueNode(el))) {
-          return true;
-        }
-        if (isPlainObject(child)) {
-          const vals = Object.values(child).filter(isPlainObject);
-          if (vals.length >= 2 && vals.filter(looksLikeDialogueNode).length >= Math.ceil(vals.length * 0.5)) {
-            return true;
+  const valueContainsDialogueNodes = (val: unknown): boolean => {
+    if (!val || typeof val !== "object") return false;
+    const cached = valueCache.get(val);
+    if (cached !== undefined) return cached;
+    if (valueVisiting.has(val)) return false;
+    valueVisiting.add(val);
+    let result = false;
+    try {
+      if (Array.isArray(val)) {
+        result = val.some((el) => {
+          if (Array.isArray(el)) return valueContainsDialogueNodes(el);
+          if (!isPlainObject(el)) return false;
+          return (
+            (hasOwnNodeId(el) && hasCandidateDialogueLeafFields(el)) ||
+            containsNestedDialogueNodes(el)
+          );
+        });
+      } else if (isPlainObject(val)) {
+        const childObjs = Object.values(val).filter(isPlainObject);
+        if (childObjs.length > 0) {
+          const nonContainers = childObjs.filter((c) => !containsNestedDialogueNodes(c));
+          if (
+            nonContainers.length >= 2 &&
+            nonContainers.filter((c) => hasCandidateDialogueLeafFields(c)).length >=
+              Math.ceil(nonContainers.length * 0.5)
+          ) {
+            result = true;
           }
         }
+        if (!result) {
+          result = containsNestedDialogueNodes(val);
+        }
       }
+    } finally {
+      valueVisiting.delete(val);
     }
-    return false;
+    valueCache.set(val, result);
+    return result;
   };
 
-  const hasOwnLeafDialogueFields = (obj: Record<string, unknown>): boolean =>
-    Object.keys(obj).some((k) => {
-      const lower = k.toLowerCase();
-      return (
-        lower === "text" ||
-        lower === "text_code" ||
-        lower === "speaker" ||
-        lower === "code" ||
-        lower === "next" ||
-        lower === "next_id" ||
-        lower === "nextid" ||
-        lower === "goto" ||
-        lower === "target" ||
-        lower === "target_id" ||
-        lower === "choices" ||
-        lower === "options"
-      );
-    });
+  const containsNestedDialogueNodes = (obj: Record<string, unknown>): boolean => {
+    const cached = containerCache.get(obj);
+    if (cached !== undefined) return cached;
+    if (containerVisiting.has(obj)) return false;
+    containerVisiting.add(obj);
+    let result = false;
+    try {
+      const hasLeafProse = hasOwnLeafProseFields(obj);
+      const hasLeafAny = hasLeafProse || hasOwnLeafDialogueFields(obj);
+      for (const [k, child] of Object.entries(obj)) {
+        if (!child || typeof child !== "object") continue;
+        const lower = k.toLowerCase();
+        // Unambiguous choice/option arrays on a dialogue node are never structural containers
+        if (CHOICE_OPTION_KEYS.has(lower)) continue;
+        // `branches`/`branch` are option arrays when the owner itself has own leaf dialogue fields,
+        // and structural containers when the owner is a bare wrapper ({ ch1: { branches: [...] } }).
+        if (AMBIGUOUS_OPTION_KEYS.has(lower) && hasLeafAny) continue;
+        // When an object already carries own prose/speaker fields, only explicit dialogue-container
+        // keys (dialogue/nodes/lines/scenes/chapters/steps/entries/...) turn it into a structural
+        // wrapper; arbitrary side-effect/attachment arrays (`events`, `commands`, `fx.cues`) do not.
+        if (hasLeafProse && !EXPLICIT_CONTAINER_KEYS.has(lower)) continue;
+        if (valueContainsDialogueNodes(child)) {
+          result = true;
+          break;
+        }
+      }
+    } finally {
+      containerVisiting.delete(obj);
+    }
+    containerCache.set(obj, result);
+    return result;
+  };
 
   const isStructuralContainer = (obj: Record<string, unknown>): boolean =>
-    !hasOwnLeafDialogueFields(obj) && hasNestedDialogueCollection(obj);
+    containsNestedDialogueNodes(obj);
 
   const collectNodes = (
     val: unknown,
@@ -579,8 +728,8 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
       const containerIndices = new Set<number>();
       val.forEach((item, idx) => {
         if (!isPlainObject(item)) return;
-        // Chapter/section wrappers ({ id: "ch1", branches: [...] } / { id: "ch1", dialogue: [...] } / ...)
-        // without leaf dialogue fields are structural containers, not leaf dialogue nodes.
+        // Structural wrappers (chapters/scenes/quests/conversations at any depth, even with
+        // metadata like `id`, `title`, `next`, or `text`) are containers, not leaf dialogue nodes.
         if (isStructuralContainer(item)) {
           containerIndices.add(idx);
           return;
@@ -632,7 +781,13 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
 
       for (const [k, child] of entries) {
         const lower = k.toLowerCase();
-        if (lower === "start_node" || lower === "startnode" || lower === "entry_node" || lower === "entry") {
+        if (
+          lower === "start_node" ||
+          lower === "startnode" ||
+          lower === "entry_node" ||
+          lower === "entrynode" ||
+          lower === "entry"
+        ) {
           const idStr = toDialogueIdString(child);
           if (idStr) {
             explicitStartCandidates.push({
@@ -701,7 +856,11 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
                 refsByFieldPath.set(childPath, info);
                 referencedIds.add(targetId);
               }
-            } else if (isExplicitRefKey && !END_SENTINELS.has(targetId.toLowerCase())) {
+            } else if (
+              isExplicitRefKey &&
+              (currentNodeId !== undefined || START_REF_KEYS.has(lowerKey)) &&
+              !END_SENTINELS.has(targetId.toLowerCase())
+            ) {
               const info: DialogueRefInfo = {
                 fromPath: childPath,
                 fromPathSegments: childSegments,
@@ -727,7 +886,10 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
                   };
                   refsByFieldPath.set(itemPath, info);
                   referencedIds.add(targetId);
-                } else if (!END_SENTINELS.has(targetId.toLowerCase())) {
+                } else if (
+                  (currentNodeId !== undefined || START_REF_KEYS.has(lowerKey)) &&
+                  !END_SENTINELS.has(targetId.toLowerCase())
+                ) {
                   const info: DialogueRefInfo = {
                     fromPath: itemPath,
                     fromPathSegments: itemSegments,

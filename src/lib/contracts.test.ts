@@ -3,7 +3,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  isPathAffectedByChanges,
   isPathInsideWorkspace,
+  normalizePathKey,
   relativePath,
   relativePosixPath,
   resolveWorkspaceAssetPath,
@@ -644,5 +646,37 @@ describe("Path normalization, Unicode relativePath, and UNC safety regressions",
     const single = replaceSingleOccurrence("😀x", "a*", found.matches[1], "|", opts);
     expect(single).toBe("😀|x");
     expect(isWellFormedUtf16(single)).toBe(true);
+  });
+
+  it("collapses repeated internal path separators in normalizePathKey while preserving leading UNC prefixes", () => {
+    expect(normalizePathKey("D:\\ws\\\\a.md")).toBe("d:/ws/a.md");
+    expect(normalizePathKey("D:\\\\ws\\sub\\\\\\a.md\\")).toBe("d:/ws/sub/a.md");
+    expect(normalizePathKey("\\\\?\\D:\\ws\\\\a.md")).toBe("d:/ws/a.md");
+    expect(normalizePathKey("/Users//alice///notes//a.md/")).toBe("/users/alice/notes/a.md");
+    expect(normalizePathKey("///Users//alice//a.md")).toBe("/users/alice/a.md");
+
+    // Preserve leading UNC `//` prefix while collapsing internal repeated separators
+    expect(normalizePathKey("\\\\server\\share\\\\docs\\\\\\a.md")).toBe(
+      "//server/share/docs/a.md",
+    );
+    expect(normalizePathKey("//server//share///docs//a.md/")).toBe("//server/share/docs/a.md");
+    expect(normalizePathKey("\\\\?\\UNC\\server\\share\\\\docs\\\\a.md")).toBe(
+      "//server/share/docs/a.md",
+    );
+    expect(normalizePathKey("/")).toBe("");
+    expect(normalizePathKey("//")).toBe("");
+
+    // Identity & containment consistency across repeated separators
+    expect(samePath("D:\\ws\\a.md", "D:\\ws\\\\a.md")).toBe(true);
+    expect(samePath("/ws/a.md", "/ws///a.md")).toBe(true);
+    expect(samePath("\\\\server\\share\\a.md", "\\\\server\\share\\\\a.md")).toBe(true);
+    expect(samePath("\\\\?\\UNC\\server\\share\\\\a.md", "//server/share/a.md")).toBe(true);
+    expect(samePath("//server/share/a.md", "/server/share/a.md")).toBe(false);
+
+    expect(isPathInsideWorkspace("D:\\ws", "D:\\ws\\\\sub\\\\a.md")).toBe(true);
+    expect(isPathInsideWorkspace("D:\\ws\\\\", "D:\\ws\\a.md")).toBe(true);
+    expect(isPathInsideWorkspace("/", "///Users//alice//a.md")).toBe(true);
+    expect(isPathInsideWorkspace("/", "//server/share/a.md")).toBe(false);
+    expect(isPathAffectedByChanges("D:\\ws\\sub\\a.md", ["D:\\ws\\\\sub\\\\a.md"])).toBe(true);
   });
 });

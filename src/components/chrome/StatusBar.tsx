@@ -243,6 +243,15 @@ export function StatusBar({
   }, [zenMode]);
 
   useEffect(() => {
+    const onDismiss = () => {
+      setZoomPopoverOpen(false);
+      setEncodingMenuOpen(false);
+    };
+    window.addEventListener("folio:dismiss-popovers", onDismiss);
+    return () => window.removeEventListener("folio:dismiss-popovers", onDismiss);
+  }, []);
+
+  useEffect(() => {
     if (!zoomPopoverOpen && !encodingMenuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (!zoomWrapRef.current || !zoomWrapRef.current.contains(event.target as Node)) {

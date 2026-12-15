@@ -214,4 +214,34 @@ describe("JSON Schema validation, AST indexing, autocomplete & hover", () => {
     expect(compBKey!.items.map((i) => i.label)).toContain("priority");
     expect(compBKey!.items.map((i) => i.label)).not.toContain("id");
   });
+
+  it("JSON-decodes escaped property keys during forward scan so already-declared keys are not duplicated", () => {
+    const escapedKeySchema: JsonSchemaObject = {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        'a"b': { type: "number" },
+        "line\nbreak": { type: "boolean" },
+        remaining: { type: "string" },
+      },
+    };
+
+    const doc = [
+      "{",
+      '  "",',
+      '  "\\u0069d": "DLG_001",',
+      '  "a\\"b": 42,',
+      '  "line\\nbreak": true,',
+      '  "bad\\q": 0',
+      "}",
+    ].join("\n");
+    const cursor = doc.indexOf('""') + 1;
+    const comp = getJsonSchemaCompletions(doc, cursor, escapedKeySchema);
+    expect(comp).not.toBeNull();
+    const labels = comp!.items.map((item) => item.label);
+    expect(labels).toEqual(["remaining"]);
+    expect(labels).not.toContain("id");
+    expect(labels).not.toContain('a"b');
+    expect(labels).not.toContain("line\nbreak");
+  });
 });

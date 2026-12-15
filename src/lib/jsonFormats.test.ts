@@ -201,4 +201,75 @@ describe("JSONL / NDJSON / JSONC formats & full JSONPath query engine", () => {
       flow_map_quoted: { "a:b": "c, d", "e'f": "g, h", note: "don't", ok: true },
     });
   });
+
+  it("does not apply flow-collection syntax inside block plain scalars or plain mapping keys", () => {
+    // Block plain scalars containing `,`, `}`, quotes, or `:'` still strip trailing `# comment`
+    expect(yamlToJson("say: Yes, 'tis true # author note")).toEqual({
+      say: "Yes, 'tis true",
+    });
+    expect(yamlToJson('note: Hello, "world # comment')).toEqual({
+      note: 'Hello, "world',
+    });
+    expect(yamlToJson("note: a} :'b # comment")).toEqual({
+      note: "a} :'b",
+    });
+
+    // Mid-word `[` or `{` in plain block keys do not enter flow collection depth or drop siblings
+    expect(yamlToJson("interval_[a,b): true\nother: 2")).toEqual({
+      "interval_[a,b)": true,
+      other: 2,
+    });
+    expect(yamlToJson("tpl_{x: 1\nother: 2")).toEqual({
+      "tpl_{x": 1,
+      other: 2,
+    });
+
+    // Real flow collections still protect `#` inside quoted items while stripping trailing comments
+    expect(yamlToJson("a: [x, 'y # keep'] # comment\nb: {\"k\":\"v # keep\"} # comment")).toEqual({
+      a: ["x", "y # keep"],
+      b: { k: "v # keep" },
+    });
+  });
+
+  it("handles YAML keep-chomping (|+ / >+) EOF newlines accurately and preserves \\r and trailing newlines on roundtrip", () => {
+    // Keep-chomping block scalars at EOF and before sibling keys
+    expect(yamlToJson("text: |+\n  hi\n")).toEqual({ text: "hi\n" });
+    expect(yamlToJson("text: |+\n  hi\n\n")).toEqual({ text: "hi\n\n" });
+    expect(yamlToJson("text: |+\n  hi\n\n\n")).toEqual({ text: "hi\n\n\n" });
+    expect(yamlToJson("text: |+\n")).toEqual({ text: "" });
+    expect(yamlToJson("text: |+\n\n")).toEqual({ text: "\n" });
+    expect(yamlToJson("text: |+\n  hi\nnext: 1\n")).toEqual({ text: "hi\n", next: 1 });
+    expect(yamlToJson("text: |+\n  hi\n\nnext: 1\n")).toEqual({ text: "hi\n\n", next: 1 });
+    expect(yamlToJson("text: >+\n  hello\n  world\n")).toEqual({ text: "hello world\n" });
+    expect(yamlToJson("text: >+\n  hello\n  world\n\n")).toEqual({ text: "hello world\n\n" });
+    expect(yamlToJson("text: >+\n")).toEqual({ text: "" });
+    expect(yamlToJson("")).toEqual({});
+
+    // Strings containing `\r` / `\r\n` serialize via double-quoted escapes so `\r` is never silently lost
+    const crlfObj = { a: "a\r\nb", bareCr: "x\ry", onlyCrlf: "\r\n" };
+    const crlfYaml = jsonToYaml(crlfObj);
+    expect(crlfYaml).toContain('a: "a\\r\\nb"');
+    expect(yamlToJson(crlfYaml)).toEqual(crlfObj);
+
+    // `|+` round-trips 2+ trailing newlines identically both with and without an EOF newline
+    const twoNl = { a: "hi\n\n" };
+    const twoNlYaml = jsonToYaml(twoNl);
+    expect(twoNlYaml).toContain("a: |+");
+    expect(yamlToJson(twoNlYaml)).toEqual(twoNl);
+    expect(yamlToJson(`${twoNlYaml}\n`)).toEqual(twoNl);
+
+    const threeNl = { a: "hi\n\n\n" };
+    const threeNlYaml = jsonToYaml(threeNl);
+    expect(yamlToJson(threeNlYaml)).toEqual(threeNl);
+    expect(yamlToJson(`${threeNlYaml}\n`)).toEqual(threeNl);
+
+    const twoNlWithSibling = { a: "hi\n\n", next: 1 };
+    const twoNlSiblingYaml = jsonToYaml(twoNlWithSibling);
+    expect(yamlToJson(twoNlSiblingYaml)).toEqual(twoNlWithSibling);
+    expect(yamlToJson(`${twoNlSiblingYaml}\n`)).toEqual(twoNlWithSibling);
+
+    const rootTwoNlYaml = jsonToYaml("hi\n\n");
+    expect(yamlToJson(rootTwoNlYaml)).toBe("hi\n\n");
+    expect(yamlToJson(`${rootTwoNlYaml}\n`)).toBe("hi\n\n");
+  });
 });

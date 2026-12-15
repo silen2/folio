@@ -2905,6 +2905,7 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
       "-     [ ] code in list",
       "-\t\t[ ] tab code in list",
       "1234567890. [ ] ten digits not a list",
+      "",
       "123456789. [ ] nine digits valid",
       ">    - [ ] quote 3 spaces valid",
       "-    [ ] list 4 spaces valid",
@@ -4517,5 +4518,265 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
       "warning",
     );
     hardbreakAlert.unmount();
+  });
+
+  it("hardens Round-16 Markdown/CommonMark/Pangu/Table/Export audit (16 linear-time & remark-parity fixes)", () => {
+    // 1. [P1-7] exportDoc injectHtmlHeadingIdsAndToc strictly O(n) on unclosed heading tags
+    const tH1 = performance.now();
+    const unclosedH1 = `${"<h1>".repeat(10000)}<h2>Real One</h2><h3>Real Two</h3>`;
+    const exportedH1 = buildStandaloneHtmlDocument("UnclosedH1", unclosedH1);
+    expect(performance.now() - tH1).toBeLessThan(100);
+    expect(exportedH1).toContain('href="#real-one"');
+    expect(exportedH1).toContain('href="#real-two"');
+
+    // 2. [P1-8] Escaped `\$$` advances by +1 (not +2), matching remark-math v6
+    expect(preprocessWikiLinks("\\$$[[RealWiki]]$$")).toBe(
+      "\\$$[RealWiki](folio-wikilink://RealWiki)$$",
+    );
+    expect(extractMarkdownLinksAndImages("\\$$[[RealWiki]]$$").map((r) => r.target)).toEqual([
+      "RealWiki",
+    ]);
+    expect(preprocessWikiLinks("Text \\$$[[Note]]$ and $$y$$")).toBe(
+      "Text \\$$[[Note]]$ and $$y$$",
+    );
+    expect(extractMarkdownLinksAndImages("Text \\$$[[Note]]$ and $$y$$")).toEqual([]);
+    expect(formatPanguSpacing("Text \\$$中文123$ and $$y$$").text).toBe(
+      "Text \\$$中文123$ and $$y$$",
+    );
+    expect(formatPanguSpacing("Text \\$$中文123$ 和中文456 and $$y$$").text).toBe(
+      "Text \\$$中文123$ 和中文 456 and $$y$$",
+    );
+
+    // 3. [P1-9] advanceDisplayMathState supports remark-math v6 `$$ meta`, `$$$` fences, and `$$x$$\n===` Setext H1
+    const metaMathDoc = "$$ eq1\n# Not heading\n...\n$$\n# Real heading";
+    expect(extractMarkdownHeadingsCore(metaMathDoc).map((h) => [h.level, h.text])).toEqual([
+      [1, "Real heading"],
+    ]);
+    const tripleMathDoc = "$$$\n# Inside\n$$\n# Still inside\n$$$\n# Real";
+    expect(extractMarkdownHeadingsCore(tripleMathDoc).map((h) => [h.level, h.text])).toEqual([
+      [1, "Real"],
+    ]);
+    const inlineMathSetextDoc = "$$x$$\n===";
+    expect(extractMarkdownHeadingsCore(inlineMathSetextDoc).map((h) => [h.level, h.text])).toEqual([
+      [1, "$$x$$"],
+    ]);
+
+    // 4. [P1-10] List-nested HTML blocks/comments/display-math inside blockquotes track innerMinIndent
+    const bqListHtml1 = "> - <div>\n>   inside\n> [real](./a.md)";
+    expect(extractMarkdownLinksAndImages(bqListHtml1).map((r) => r.target)).toEqual(["./a.md"]);
+    const bqListComment = "> - <!--\n>   inside\n> [real](./a.md)";
+    expect(extractMarkdownLinksAndImages(bqListComment).map((r) => r.target)).toEqual(["./a.md"]);
+    const bqListHtml2 = "> - l1\n>   <div>\n>   [fake](./f.md)\n> [real](./r.md)";
+    expect(extractMarkdownLinksAndImages(bqListHtml2).map((r) => r.target)).toEqual(["./r.md"]);
+    const bqListMath = "> - l1\n>   $$\n>   [fake](./f.md)\n> [real](./r.md)";
+    expect(extractMarkdownLinksAndImages(bqListMath).map((r) => r.target)).toEqual(["./r.md"]);
+    const bqDeepListHtml = "> - l1\n>   - l2\n>     <div>\n>     [fake](./f.md)\n>   [real](./r.md)";
+    expect(extractMarkdownLinksAndImages(bqDeepListHtml).map((r) => r.target)).toEqual(["./r.md"]);
+
+    // 5. [P1-11] Strictly O(n) list-marker peeling on adversarial repeated markers
+    const evilMarkers = `${"- ".repeat(8000)}x`;
+    const tPeel = performance.now();
+    expect(formatPanguSpacing(evilMarkers).text).toBe(evilMarkers);
+    expect(extractMarkdownLinksAndImages(evilMarkers)).toEqual([]);
+    expect(preprocessWikiLinks(evilMarkers)).toBe(evilMarkers);
+    expect(extractMarkdownHeadingsCore(evilMarkers)).toEqual([]);
+    expect(toggleTaskListCheckbox(evilMarkers, 0)).toBe(evilMarkers);
+    expect(performance.now() - tPeel).toBeLessThan(100);
+
+    // 6. [P1-12] Strictly O(n) parenthesized link titles (CommonMark §6.3 forbids unescaped `(`)
+    const evilParenTitles = "[a](b (c ".repeat(8000);
+    const tTitle = performance.now();
+    expect(extractMarkdownLinksAndImages(evilParenTitles)).toEqual([]);
+    expect(preprocessWikiLinks(evilParenTitles)).toBe(evilParenTitles);
+    expect(formatPanguSpacing(evilParenTitles).text).toBe(evilParenTitles);
+    expect(stripMarkdownHeadingInline(evilParenTitles)).toBe(evilParenTitles.trim());
+    expect(performance.now() - tTitle).toBeLessThan(100);
+
+    // 7. [P1-13] Indented code blocks inside blockquotes are skipped across all scanners
+    const bqCodeDoc = [
+      ">     中文123 [fake](./f.md) [[FakeWiki]]",
+      ">     - [ ] fake task",
+      "",
+      "> para",
+      ">",
+      ">     中文456 [fake2](./f2.md) [[FakeWiki2]]",
+      "",
+      "- >     中文789 [fake3](./f3.md) [[FakeWiki3]]",
+      "",
+      "> - item",
+      ">",
+      ">       中文000 [fake4](./f4.md) [[FakeWiki4]]",
+      "",
+      "> [real](./real.md) [[RealWiki]] 中文999",
+      "> - [ ] real task",
+    ].join("\n");
+    expect(extractMarkdownLinksAndImages(bqCodeDoc).map((r) => r.target)).toEqual([
+      "./real.md",
+      "RealWiki",
+    ]);
+    const bqCodeWiki = preprocessWikiLinks(bqCodeDoc);
+    expect(bqCodeWiki).toContain("[[FakeWiki]]");
+    expect(bqCodeWiki).toContain("[[FakeWiki2]]");
+    expect(bqCodeWiki).toContain("[[FakeWiki3]]");
+    expect(bqCodeWiki).toContain("[[FakeWiki4]]");
+    expect(bqCodeWiki).toContain("[RealWiki](folio-wikilink://RealWiki)");
+    const bqCodePangu = formatPanguSpacing(bqCodeDoc).text;
+    expect(bqCodePangu).toContain(">     中文123");
+    expect(bqCodePangu).toContain(">     中文456");
+    expect(bqCodePangu).toContain("- >     中文789");
+    expect(bqCodePangu).toContain(">       中文000");
+    expect(bqCodePangu).toContain("中文 999");
+    const bqCodeTask = toggleTaskListCheckbox(bqCodeDoc, 0);
+    expect(bqCodeTask).toContain(">     - [ ] fake task");
+    expect(bqCodeTask).toContain("> - [x] real task");
+
+    // 8. [P1-14] CommonMark §5.2: `2.` and empty list markers cannot interrupt paragraphs
+    const nonIntOrdered = "Para\n2. not a list\n\n    中文123 [fake](./a.md) [[Fake]]\n    - [ ] fake task";
+    expect(extractMarkdownLinksAndImages(nonIntOrdered)).toEqual([]);
+    expect(preprocessWikiLinks(nonIntOrdered)).toContain("[[Fake]]");
+    expect(formatPanguSpacing(nonIntOrdered).text).toContain("    中文123");
+    expect(toggleTaskListCheckbox(nonIntOrdered, 0)).toBe(nonIntOrdered);
+
+    const nonIntEmptyStar = "Para\n*\n\n    中文123";
+    expect(formatPanguSpacing(nonIntEmptyStar).text).toBe("Para\n*\n\n    中文123");
+
+    expect(toggleTaskListCheckbox("Para\n2. [ ] not a task", 0)).toBe("Para\n2. [ ] not a task");
+    expect(toggleTaskListCheckbox("Para\n-\n  [ ] not a task\n- [ ] real task", 0)).toBe(
+      "Para\n-\n  [ ] not a task\n- [x] real task",
+    );
+    expect(toggleTaskListCheckbox("1. item\n2. [ ] sibling real task", 0)).toBe(
+      "1. item\n2. [x] sibling real task",
+    );
+
+    // 9. [P1-15] formatPanguSpacing protects non-HTTP autolinks, GFM `www.`, nested brackets & parens
+    expect(
+      formatPanguSpacing(
+        "参考<ftp://example.com/文档v2>和<mailto:user@example.com>与<tel:+86-123>及<user@example.com>中文123",
+      ).text,
+    ).toBe(
+      "参考<ftp://example.com/文档v2>和<mailto:user@example.com>与<tel:+86-123>及<user@example.com>中文 123",
+    );
+    expect(formatPanguSpacing("访问www.example.com/文档v2测试").text).toBe(
+      "访问www.example.com/文档v2测试",
+    );
+    expect(formatPanguSpacing("访问 www.example.com/文档v2测试 和中文123").text).toBe(
+      "访问 www.example.com/文档v2测试 和中文 123",
+    );
+    expect(formatPanguSpacing("[see [[文档v2]]](./目标v2.md)").text).toBe(
+      "[see [[文档 v2]]](./目标v2.md)",
+    );
+    expect(formatPanguSpacing("[中文123](./文档(a(b))v2.md)").text).toBe(
+      "[中文 123](./文档(a(b))v2.md)",
+    );
+
+    // 10. [P1-16] `a | b\n- | -` is paragraph + bullet list, NOT a GFM table
+    expect(findMarkdownTableAtOffset("a | b\n- | -", 0)).toBeNull();
+    expect(formatAllMarkdownTables("a | b\n- | -")).toEqual({
+      text: "a | b\n- | -",
+      formattedCount: 0,
+    });
+    expect(findMarkdownTableAtOffset("a | b\n- |-", 0)).toBeNull();
+    expect(findMarkdownTableAtOffset("a | b\n-|-", 0)).not.toBeNull();
+    expect(findMarkdownTableAtOffset("a | b\n-- | --", 0)).not.toBeNull();
+    expect(findMarkdownTableAtOffset("a | b\n:- | -", 0)).not.toBeNull();
+    expect(findMarkdownTableAtOffset("| a | b |\n| - | - |", 0)).not.toBeNull();
+
+    // 11. [P1-17] Newline-split tasks nested >=2 list levels inside a blockquote
+    const deepBqSplit = [
+      "> - l1",
+      ">",
+      ">   - l2",
+      ">",
+      ">     -",
+      ">       [ ] deep real split task",
+    ].join("\n");
+    expect(toggleTaskListCheckbox(deepBqSplit, 0)).toContain(">       [x] deep real split task");
+    expect(toggleTaskListCheckboxAtLine(deepBqSplit, 5)).toContain(">       [x] deep real split task");
+    expect(toggleTaskListCheckboxAtLine(deepBqSplit, 6)).toContain(">       [x] deep real split task");
+
+    const veryDeepSplit = [
+      "- > - l1",
+      "  >",
+      "  >   - l2",
+      "  >",
+      "  >     -",
+      "  >       [ ] very deep split",
+    ].join("\n");
+    expect(toggleTaskListCheckbox(veryDeepSplit, 0)).toContain("  >       [x] very deep split");
+    expect(toggleTaskListCheckboxAtLine(veryDeepSplit, 5)).toContain("  >       [x] very deep split");
+    expect(toggleTaskListCheckboxAtLine(veryDeepSplit, 6)).toContain("  >       [x] very deep split");
+
+    // 12. [P1-18] stripMarkdownHeadingInline & insertOrUpdateMarkdownToc (5 fixes)
+    expect(stripMarkdownHeadingInline("$[a](b)$ $f[i][j]$ $![alt](img.png)$")).toBe(
+      "$[a](b)$ $f[i][j]$ $![alt](img.png)$",
+    );
+    expect(stripMarkdownHeadingInline("[see [[Note]]][id]", new Set(["id"]))).toBe("see Note");
+    expect(insertOrUpdateMarkdownToc("## Path `C:\\`").text).toContain("- [Path C:\\\\](#path-c)");
+    expect(stripMarkdownHeadingInline("[[a [[b]]")).toBe("[[a b");
+    const tWikiHeading = performance.now();
+    expect(stripMarkdownHeadingInline("[[a ".repeat(8000)).length).toBeGreaterThan(20000);
+    expect(performance.now() - tWikiHeading).toBeLessThan(50);
+    expect(stripMarkdownHeadingInline("~one~ and ~~two~~ and ~~~three~~~ and \\~esc~")).toBe(
+      "one and two and ~~~three~~~ and ~esc~",
+    );
+
+    // 13. [P1-19] Single-dollar inline math with boundary spaces (`$ x + y $`) per remark-math v6
+    expect(preprocessWikiLinks("See $ a [[Note]] b $ end")).toBe("See $ a [[Note]] b $ end");
+    expect(extractMarkdownLinksAndImages("See $ a [[Note]] b $ end")).toEqual([]);
+    expect(formatPanguSpacing("中文$ a + 中文b $测试").text).toBe("中文$ a + 中文b $测试");
+    expect(stripMarkdownHeadingInline("Math $ [a](b) $ end")).toBe("Math $ [a](b) $ end");
+    expect(
+      extractMarkdownLinksAndImages("Text $ a <!-- b $\n[[Visible]]\n-->").map((r) => r.target),
+    ).toEqual(["Visible"]);
+
+    // 14. [P2-10] Type-6/7 HTML blocks skip multiline comments/<script>/<style> & extract multiline <img> (both inside <figure> & standalone)
+    const multilineImgDoc = [
+      "<figure>",
+      "<!--",
+      '<img src="./commented.png">',
+      "-->",
+      "<script>",
+      'const s = \'<img src="./scripted.png">\';',
+      "</script>",
+      "<style>",
+      '/* <img src="./styled.png"> */',
+      "</style>",
+      "<img",
+      '  src="./multiline.png"',
+      '  alt="hi">',
+      "</figure>",
+      "",
+      "<img",
+      '  src="./standalone.png"',
+      '  alt="see [[NotWiki]]">',
+      "",
+      "[[AfterImg]]",
+    ].join("\n");
+    const extractedMulti = extractMarkdownLinksAndImages(multilineImgDoc);
+    expect(extractedMulti.map((r) => [r.kind, r.target, r.line])).toEqual([
+      ["image", "./multiline.png", 11],
+      ["image", "./standalone.png", 16],
+      ["wikilink", "AfterImg", 20],
+    ]);
+    const tUnclosedImg = performance.now();
+    expect(extractMarkdownLinksAndImages("<img\n".repeat(10000))).toEqual([]);
+    expect(performance.now() - tUnclosedImg).toBeLessThan(100);
+
+    // 15. [P2-11] Reference-def unescaping, empty `[a](<>)`, and commented/math inner images
+    expect(
+      extractMarkdownLinksAndImages("[a]: ./doc\\)1.md\n\n[a]").map((r) => r.target),
+    ).toEqual(["./doc)1.md"]);
+    expect(extractMarkdownLinksAndImages("[a](<>)")).toEqual([]);
+    expect(
+      extractMarkdownLinksAndImages(
+        "[hi <!-- ![fake](./fake.png) --> $![fake2](./fake2.png)$](./real.md)",
+      ).map((r) => r.target),
+    ).toEqual(["./real.md"]);
+
+    // 16. [P2-12] stripCommonMarkEmphasis strictly O(n) via CommonMark §6.2 openersBottom
+    const tEmph = performance.now();
+    const evilEmph = "*a ".repeat(10000) + "b_ ".repeat(10000);
+    expect(stripMarkdownHeadingInline(evilEmph).length).toBeGreaterThan(50000);
+    expect(performance.now() - tEmph).toBeLessThan(30);
   });
 });

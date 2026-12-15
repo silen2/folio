@@ -732,12 +732,23 @@ fn resolve_writable_workspace_file(
     path: &Path,
     allow_xlsx: bool,
 ) -> Result<PathBuf, String> {
+    let raw_str = path.to_string_lossy();
+    if raw_str.ends_with('/') || raw_str.ends_with('\\') {
+        return Err("Target file path must not end with a path separator.".into());
+    }
+    let normalized_path = reject_symlink_or_parent_traversal(
+        root,
+        path,
+        "Refusing to overwrite a symbolic link.",
+    )?;
     let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
-    if let Ok(meta) = path.symlink_metadata() {
-        if meta.file_type().is_symlink() {
+    if let Ok(meta) = normalized_path.symlink_metadata() {
+        if meta.file_type().is_symlink() || is_symlink_or_junction(&normalized_path) {
             return Err("Refusing to overwrite a symbolic link.".into());
         }
-        let target = path.canonicalize().map_err(|error| error.to_string())?;
+        let target = normalized_path
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
         if !target.starts_with(&canonical_root) {
             return Err("The file must belong to the current workspace.".into());
         }
@@ -765,7 +776,7 @@ fn resolve_writable_workspace_file(
     }
 
     // Re-create a file that was externally deleted while kept open ("Keep Content")
-    let file_name = path
+    let file_name = normalized_path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("The file has no valid file name.")?;
@@ -773,11 +784,11 @@ fn resolve_writable_workspace_file(
         return Err("Invalid file name.".into());
     }
     let valid_kind = if allow_xlsx {
-        is_xlsx_file(path)
+        is_xlsx_file(&normalized_path)
     } else {
-        !is_xlsx_file(path)
+        !is_xlsx_file(&normalized_path)
             && supported(
-                path,
+                &normalized_path,
                 &["md".into(), "json".into(), "text".into(), "csv".into()],
             )
             .is_some()
@@ -791,7 +802,7 @@ fn resolve_writable_workspace_file(
     }
 
     let mut missing_dirs: Vec<String> = Vec::new();
-    let mut cursor = path
+    let mut cursor = normalized_path
         .parent()
         .ok_or("The file has no parent directory.")?;
     while cursor.symlink_metadata().is_err() {
@@ -811,6 +822,9 @@ fn resolve_writable_workspace_file(
     if !canonical_ancestor.starts_with(&canonical_root) {
         return Err("The file must belong to the current workspace.".into());
     }
+    if !canonical_ancestor.is_dir() {
+        return Err("Target parent path is not a directory.".into());
+    }
     let mut target_parent = canonical_ancestor;
     for seg in missing_dirs.into_iter().rev() {
         target_parent.push(seg);
@@ -818,7 +832,16 @@ fn resolve_writable_workspace_file(
     if !target_parent.exists() {
         fs::create_dir_all(&target_parent).map_err(|error| error.to_string())?;
     }
-    Ok(target_parent.join(file_name))
+    let target = target_parent.join(file_name);
+    if let Ok(meta) = target.symlink_metadata() {
+        if meta.file_type().is_symlink() || is_symlink_or_junction(&target) {
+            return Err("Refusing to overwrite a symbolic link.".into());
+        }
+        if !meta.is_file() {
+            return Err("Target path is not a regular file.".into());
+        }
+    }
+    Ok(target)
 }
 
 pub fn write_binary_file_in_workspace(
@@ -1403,16 +1426,48 @@ fn reject_symlink_or_parent_traversal(
     if input_comps.iter().any(is_parent_dir_component) {
         return Err("Refusing path containing parent directory traversal ('..').".into());
     }
+    let has_root_or_prefix = matches!(
+        input_comps.first(),
+        Some(Component::Prefix(_) | Component::RootDir)
+    );
+    let mut entered_root = !has_root_or_prefix
+        && Path::new(".")
+            .canonicalize()
+            .ok()
+            .is_some_and(|cwd| cwd.starts_with(&canon_root));
     let mut cursor = PathBuf::new();
-    for comp in &input_comps {
+    for (idx, comp) in input_comps.iter().enumerate() {
         cursor.push(comp.as_os_str());
-        if matches!(comp, Component::Normal(_)) && is_symlink_or_junction(&cursor) {
-            let is_strict_root_ancestor = cursor
-                .canonicalize()
-                .ok()
-                .is_some_and(|canon_p| canon_root != canon_p && canon_root.starts_with(&canon_p));
-            if !is_strict_root_ancestor {
-                return Err(symlink_err.into());
+        if matches!(comp, Component::Normal(_)) {
+            if is_symlink_or_junction(&cursor) {
+                if entered_root {
+                    return Err(symlink_err.into());
+                }
+                let is_strict_root_ancestor = cursor.canonicalize().ok().is_some_and(|canon_p| {
+                    canon_root != canon_p && canon_root.starts_with(&canon_p)
+                });
+                if !is_strict_root_ancestor {
+                    return Err(symlink_err.into());
+                }
+            } else if !entered_root
+                && cursor
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|canon_p| canon_p.starts_with(&canon_root))
+            {
+                entered_root = true;
+            }
+        } else if !entered_root {
+            let is_complete_anchor = matches!(comp, Component::RootDir)
+                || (matches!(comp, Component::Prefix(_))
+                    && !matches!(input_comps.get(idx + 1), Some(Component::RootDir)));
+            if is_complete_anchor
+                && cursor
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|canon_p| canon_p.starts_with(&canon_root))
+            {
+                entered_root = true;
             }
         }
     }
@@ -3225,6 +3280,319 @@ mod tests {
         }
 
         let _ = fs::remove_dir(&link_dir).or_else(|_| fs::remove_file(&link_dir));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn round16_blocks_intra_workspace_ancestor_symlink_via_alias_and_device_namespace() {
+        let suffix = next_temp_suffix();
+        let parent_dir = env::temp_dir().join(format!("bettermd-r16-parent-{suffix}"));
+        let ws = parent_dir.join("ws");
+        let sub = ws.join("sub");
+        fs::create_dir_all(&sub).expect("mkdir parent/ws/sub");
+        let important = ws.join("important.md");
+        fs::write(&important, "protected content").expect("write important");
+
+        // Intra-workspace symlink/junction targeting strict ancestor `parent_dir`
+        let up_link = ws.join("up_link");
+        let deep_up_link = sub.join("deep_up_link");
+        // External alias pointing to `parent_dir` (simulating symlinked parent like macOS `/var -> /private/var`)
+        let parent_alias = env::temp_dir().join(format!("bettermd-r16-palias-{suffix}"));
+
+        #[cfg(unix)]
+        let links_ready = std::os::unix::fs::symlink(&parent_dir, &up_link).is_ok()
+            && std::os::unix::fs::symlink(&parent_dir, &deep_up_link).is_ok()
+            && std::os::unix::fs::symlink(&parent_dir, &parent_alias).is_ok();
+        #[cfg(windows)]
+        let links_ready = [
+            (&up_link, &parent_dir),
+            (&deep_up_link, &parent_dir),
+            (&parent_alias, &parent_dir),
+        ]
+        .iter()
+        .all(|(link, target)| {
+            Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
+                .output()
+                .is_ok_and(|out| out.status.success())
+        });
+
+        assert!(
+            links_ready,
+            "expected directory symlink (Unix) or NTFS junction (Windows) creation to succeed"
+        );
+
+        let mut attack_paths = vec![
+            ws.join("up_link").join("ws").join("important.md"),
+            parent_alias
+                .join("ws")
+                .join("up_link")
+                .join("ws")
+                .join("important.md"),
+            parent_alias
+                .join("ws")
+                .join("sub")
+                .join("deep_up_link")
+                .join("ws")
+                .join("important.md"),
+        ];
+
+        #[cfg(windows)]
+        {
+            let ws_clean = strip_verbatim_prefix(&ws.canonicalize().expect("canon ws"));
+            let ws_str = ws_clean.to_string_lossy().into_owned();
+            attack_paths.push(PathBuf::from(format!(
+                r"\\.\{ws_str}\up_link\ws\important.md"
+            )));
+            let ws_fwd = ws_str.replace('\\', "/");
+            attack_paths.push(PathBuf::from(format!(
+                "//./{ws_fwd}/up_link/ws/important.md"
+            )));
+        }
+
+        for attack in &attack_paths {
+            assert!(
+                rename_workspace_entry_in_workspace(&ws, attack, "hijacked.md").is_err(),
+                "rename must reject intra-workspace ancestor symlink path: {}",
+                attack.display()
+            );
+            assert!(
+                delete_workspace_entry_with(&ws, attack, |_| Ok(())).is_err(),
+                "delete must reject intra-workspace ancestor symlink path: {}",
+                attack.display()
+            );
+            assert!(
+                write_text_file_in_workspace(&ws, attack, "pwned").is_err(),
+                "write must reject intra-workspace ancestor symlink path: {}",
+                attack.display()
+            );
+        }
+
+        assert_eq!(
+            fs::read_to_string(&important).expect("read important"),
+            "protected content"
+        );
+        assert!(!ws.join("hijacked.md").exists());
+
+        // Legitimate file accessed through external strict-ancestor alias (no intra-workspace symlink) still works
+        let normal_via_alias = parent_alias.join("ws").join("ok.md");
+        write_text_file_in_workspace(&ws, &normal_via_alias, "safe write")
+            .expect("normal file under external strict-ancestor alias should write");
+        assert_eq!(
+            fs::read_to_string(ws.join("ok.md")).expect("read ok"),
+            "safe write"
+        );
+        let renamed_ok = rename_workspace_entry_in_workspace(&ws, &normal_via_alias, "ok2.md")
+            .expect("normal file under external strict-ancestor alias should rename");
+        assert!(renamed_ok.exists());
+        delete_workspace_entry_with(&ws, &parent_alias.join("ws").join("ok2.md"), |p| {
+            fs::remove_file(p).map_err(|e| e.to_string())
+        })
+        .expect("normal file under external strict-ancestor alias should delete");
+        assert!(!ws.join("ok2.md").exists());
+
+        let _ = fs::remove_dir(&up_link).or_else(|_| fs::remove_file(&up_link));
+        let _ = fs::remove_dir(&deep_up_link).or_else(|_| fs::remove_file(&deep_up_link));
+        let _ = fs::remove_dir(&parent_alias).or_else(|_| fs::remove_file(&parent_alias));
+        fs::remove_dir_all(parent_dir).expect("cleanup parent_dir");
+    }
+
+    #[test]
+    fn round16_blocks_trailing_separator_symlink_overwrite_in_text_and_binary_writes() {
+        let root = fixture();
+        let outside = fixture();
+        let outside_md = outside.join("secret.md");
+        let outside_xlsx = outside.join("secret.xlsx");
+        fs::write(&outside_md, "outside secret md").expect("write outside md");
+        fs::write(&outside_xlsx, b"PK\x03\x04secret").expect("write outside xlsx");
+
+        // 1. Trailing path separators on regular files and existing directories are rejected
+        let readme = root.join("README.md");
+        let readme_str = readme.to_string_lossy().into_owned();
+        let docs_str = root.join("docs").to_string_lossy().into_owned();
+        for bad_target in [
+            PathBuf::from(format!("{readme_str}/")),
+            PathBuf::from(format!(r"{readme_str}\")),
+            PathBuf::from(format!("{docs_str}/")),
+            PathBuf::from(format!("{docs_str}/.")),
+            readme.join("child.md"),
+        ] {
+            assert!(
+                write_text_file_in_workspace(&root, &bad_target, "overwrite").is_err(),
+                "text write must reject trailing separator / dir / file-parent path: {}",
+                bad_target.display()
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(&readme).expect("read readme"),
+            "BetterMD\nwelcome"
+        );
+
+        // 2. Directory symlinks / NTFS junctions named like `.md` / `.xlsx` or acting as ancestor dirs
+        let junc_md = root.join("junc.md");
+        let junc_xlsx = root.join("junc.xlsx");
+        let link_dir = root.join("link_dir");
+        #[cfg(unix)]
+        let dir_links_ready = std::os::unix::fs::symlink(&outside, &junc_md).is_ok()
+            && std::os::unix::fs::symlink(&outside, &junc_xlsx).is_ok()
+            && std::os::unix::fs::symlink(&outside, &link_dir).is_ok();
+        #[cfg(windows)]
+        let dir_links_ready = [(&junc_md, &outside), (&junc_xlsx, &outside), (&link_dir, &outside)]
+            .iter()
+            .all(|(link, target)| {
+                Command::new("cmd")
+                    .args([
+                        "/C",
+                        "mklink",
+                        "/J",
+                        &link.to_string_lossy(),
+                        &target.to_string_lossy(),
+                    ])
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            });
+        assert!(
+            dir_links_ready,
+            "expected directory symlink / NTFS junction creation to succeed"
+        );
+
+        let junc_md_str = junc_md.to_string_lossy().into_owned();
+        for variant in [
+            junc_md.clone(),
+            PathBuf::from(format!("{junc_md_str}/")),
+            PathBuf::from(format!(r"{junc_md_str}\")),
+            PathBuf::from(format!("{junc_md_str}/.")),
+            PathBuf::from(format!(r"{junc_md_str}\.")),
+        ] {
+            assert!(
+                write_text_file_in_workspace(&root, &variant, "pwned").is_err(),
+                "text write must refuse junction/symlink variant: {}",
+                variant.display()
+            );
+        }
+        let junc_xlsx_str = junc_xlsx.to_string_lossy().into_owned();
+        let fake_xlsx_b64 = encode_base64(b"PK\x03\x04pwned");
+        for variant in [
+            junc_xlsx.clone(),
+            PathBuf::from(format!("{junc_xlsx_str}/")),
+            PathBuf::from(format!(r"{junc_xlsx_str}\")),
+            PathBuf::from(format!("{junc_xlsx_str}/.")),
+            PathBuf::from(format!(r"{junc_xlsx_str}\.")),
+        ] {
+            assert!(
+                write_binary_file_in_workspace(&root, &variant, &fake_xlsx_b64).is_err(),
+                "binary write must refuse junction/symlink variant: {}",
+                variant.display()
+            );
+        }
+        assert!(write_text_file_in_workspace(&root, &link_dir.join("escape.md"), "pwned").is_err());
+        assert!(
+            write_text_file_in_workspace(&root, &link_dir.join("missing").join("escape.md"), "pwned")
+                .is_err()
+        );
+        assert!(
+            write_binary_file_in_workspace(&root, &link_dir.join("escape.xlsx"), &fake_xlsx_b64)
+                .is_err()
+        );
+        assert!(!outside.join("escape.md").exists());
+        assert!(!outside.join("missing").exists());
+        assert!(!outside.join("escape.xlsx").exists());
+
+        // 3. Live & broken FILE symlinks (both text `.md` and binary `.xlsx`) with trailing `/` / `\` / `/.`
+        let live_md_link = root.join("live_link.md");
+        let broken_md_link = root.join("broken_link.md");
+        let live_xlsx_link = root.join("live_link.xlsx");
+        let broken_xlsx_link = root.join("broken_link.xlsx");
+        let missing_md = outside.join("does_not_exist.md");
+        let missing_xlsx = outside.join("does_not_exist.xlsx");
+
+        #[cfg(unix)]
+        let file_links_ready = std::os::unix::fs::symlink(&outside_md, &live_md_link).is_ok()
+            && std::os::unix::fs::symlink(&missing_md, &broken_md_link).is_ok()
+            && std::os::unix::fs::symlink(&outside_xlsx, &live_xlsx_link).is_ok()
+            && std::os::unix::fs::symlink(&missing_xlsx, &broken_xlsx_link).is_ok();
+        #[cfg(windows)]
+        let file_links_ready = std::os::windows::fs::symlink_file(&outside_md, &live_md_link).is_ok()
+            && std::os::windows::fs::symlink_file(&missing_md, &broken_md_link).is_ok()
+            && std::os::windows::fs::symlink_file(&outside_xlsx, &live_xlsx_link).is_ok()
+            && std::os::windows::fs::symlink_file(&missing_xlsx, &broken_xlsx_link).is_ok();
+
+        if file_links_ready {
+            for link in [&live_md_link, &broken_md_link] {
+                let s = link.to_string_lossy().into_owned();
+                for variant in [
+                    link.clone(),
+                    PathBuf::from(format!("{s}/")),
+                    PathBuf::from(format!(r"{s}\")),
+                    PathBuf::from(format!("{s}/.")),
+                    PathBuf::from(format!(r"{s}\.")),
+                ] {
+                    assert!(
+                        write_text_file_in_workspace(&root, &variant, "pwned").is_err(),
+                        "text write must refuse file symlink variant: {}",
+                        variant.display()
+                    );
+                }
+                assert!(
+                    link.symlink_metadata()
+                        .expect("md symlink preserved")
+                        .file_type()
+                        .is_symlink(),
+                    "file symlink must not be replaced by a regular file: {}",
+                    link.display()
+                );
+            }
+            for link in [&live_xlsx_link, &broken_xlsx_link] {
+                let s = link.to_string_lossy().into_owned();
+                for variant in [
+                    link.clone(),
+                    PathBuf::from(format!("{s}/")),
+                    PathBuf::from(format!(r"{s}\")),
+                    PathBuf::from(format!("{s}/.")),
+                    PathBuf::from(format!(r"{s}\.")),
+                ] {
+                    assert!(
+                        write_binary_file_in_workspace(&root, &variant, &fake_xlsx_b64).is_err(),
+                        "binary write must refuse file symlink variant: {}",
+                        variant.display()
+                    );
+                }
+                assert!(
+                    link.symlink_metadata()
+                        .expect("xlsx symlink preserved")
+                        .file_type()
+                        .is_symlink(),
+                    "xlsx file symlink must not be replaced by a regular file: {}",
+                    link.display()
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(&outside_md).expect("outside md intact"),
+                "outside secret md"
+            );
+            assert_eq!(
+                fs::read(&outside_xlsx).expect("outside xlsx intact"),
+                b"PK\x03\x04secret"
+            );
+            assert!(!missing_md.exists());
+            assert!(!missing_xlsx.exists());
+
+            let _ = fs::remove_file(&live_md_link);
+            let _ = fs::remove_file(&broken_md_link);
+            let _ = fs::remove_file(&live_xlsx_link);
+            let _ = fs::remove_file(&broken_xlsx_link);
+        }
+
+        let _ = fs::remove_dir(&junc_md).or_else(|_| fs::remove_file(&junc_md));
+        let _ = fs::remove_dir(&junc_xlsx).or_else(|_| fs::remove_file(&junc_xlsx));
+        let _ = fs::remove_dir(&link_dir).or_else(|_| fs::remove_file(&link_dir));
+        fs::remove_dir_all(outside).expect("cleanup outside");
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

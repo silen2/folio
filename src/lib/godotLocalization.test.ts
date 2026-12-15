@@ -424,4 +424,168 @@ describe("JSON Module 3: Godot localization CSV, BBCode & dialogue graph", () =>
     };
     expect(buildDialogueNodeGraph(withoutRootStart).startNodeId).toBe("n1");
   });
+
+  it("collects dialogue nodes across multi-level, custom-key, metadata-bearing, and mixed-dict structural wrappers", () => {
+    // 1. Multi-level wrappers: chapters[].scenes[].dialogue[]
+    const multiLevel = {
+      chapters: [
+        {
+          id: "ch1",
+          title: "Act 1",
+          scenes: [
+            {
+              id: "sc1",
+              title: "Opening",
+              dialogue: [
+                {
+                  id: "n1",
+                  speaker: "Hero",
+                  text: "Enter the tavern.",
+                  next: "n2",
+                  events: [{ id: "n2", type: "sfx_cue" }],
+                  choices: [{ id: "opt_1", text: "Proceed", next: "n2" }],
+                },
+                { id: "n2", speaker: "Keeper", text: "Welcome!", next: "end" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const multiGraph = buildDialogueNodeGraph(multiLevel);
+    expect([...multiGraph.nodesById.keys()]).toEqual(["n1", "n2"]);
+    expect(multiGraph.nodesById.has("ch1")).toBe(false);
+    expect(multiGraph.nodesById.has("sc1")).toBe(false);
+    expect(multiGraph.nodesById.has("opt_1")).toBe(false);
+    expect(multiGraph.nodesById.get("n2")?.path).toBe("$.chapters[0].scenes[0].dialogue[1]");
+    expect(multiGraph.startNodeId).toBe("n1");
+    expect(multiGraph.orphanNodeIds.size).toBe(0);
+    expect(multiGraph.deadLinks).toEqual([]);
+
+    // 2. Custom container keys: quests[].steps[], conversations[].entries[], and arbitrary custom keys
+    const questSteps = {
+      quests: [
+        {
+          id: "q1",
+          title: "Main Quest",
+          steps: [
+            { id: "s1", speaker: "Guide", text: "Find the relic.", next: "s2" },
+            { id: "s2", speaker: "Guide", text: "Return to camp.", next: "end" },
+          ],
+        },
+      ],
+    };
+    const questGraph = buildDialogueNodeGraph(questSteps);
+    expect([...questGraph.nodesById.keys()]).toEqual(["s1", "s2"]);
+    expect(questGraph.nodesById.has("q1")).toBe(false);
+    expect(questGraph.startNodeId).toBe("s1");
+    expect(questGraph.orphanNodeIds.size).toBe(0);
+    expect(questGraph.deadLinks).toEqual([]);
+
+    const conversationEntries = {
+      conversations: [
+        {
+          id: "conv1",
+          entries: [
+            { id: "e1", speaker: "Alice", text: "Hey!", next: "e2" },
+            { id: "e2", speaker: "Bob", text: "Hello!", next: "end" },
+          ],
+        },
+      ],
+    };
+    const convGraph = buildDialogueNodeGraph(conversationEntries);
+    expect([...convGraph.nodesById.keys()]).toEqual(["e1", "e2"]);
+    expect(convGraph.nodesById.has("conv1")).toBe(false);
+    expect(convGraph.deadLinks).toEqual([]);
+
+    const arbitraryCustom = {
+      storylines: [
+        {
+          id: "arc_1",
+          utterances: [
+            { id: "u1", speaker: "A", text: "First", next: "u2" },
+            { id: "u2", speaker: "B", text: "Second", next: "end" },
+          ],
+        },
+      ],
+    };
+    const customGraph = buildDialogueNodeGraph(arbitraryCustom);
+    expect([...customGraph.nodesById.keys()]).toEqual(["u1", "u2"]);
+    expect(customGraph.nodesById.has("arc_1")).toBe(false);
+
+    // 3. Chapter wrappers carrying `next` and/or `text` alongside `dialogue[]`
+    const metadataChapters = {
+      chapters: [
+        {
+          id: "ch1",
+          next: "ch2",
+          text: "Chapter 1 summary",
+          dialogue: [
+            { id: "n1", speaker: "Hero", text: "Hello", next: "n2" },
+            { id: "n2", speaker: "NPC", text: "Hi", next: "n3" },
+          ],
+        },
+        {
+          id: "ch2",
+          text: "Chapter 2 summary",
+          dialogue: [{ id: "n3", speaker: "Hero", text: "Bye", next: "end" }],
+        },
+      ],
+    };
+    const metaGraph = buildDialogueNodeGraph(metadataChapters);
+    expect([...metaGraph.nodesById.keys()]).toEqual(["n1", "n2", "n3"]);
+    expect(metaGraph.nodesById.has("ch1")).toBe(false);
+    expect(metaGraph.nodesById.has("ch2")).toBe(false);
+    expect(metaGraph.startNodeId).toBe("n1");
+    expect(metaGraph.orphanNodeIds.size).toBe(0);
+    expect(metaGraph.deadLinks).toEqual([]);
+
+    // 4. Mixed dict containing nested `scenes` wrapper alongside sibling leaf nodes
+    const mixedDictWithScenes = {
+      start_node: "n1",
+      ch1: {
+        scenes: [
+          {
+            id: "s1",
+            dialogue: [{ id: "n1", speaker: "Hero", text: "Intro", next: "n2" }],
+          },
+        ],
+      },
+      n2: { speaker: "NPC", text: "Middle", next: "n3" },
+      n3: { speaker: "NPC", text: "Outro", next: "end" },
+    };
+    const mixedGraph = buildDialogueNodeGraph(mixedDictWithScenes);
+    expect([...mixedGraph.nodesById.keys()].sort()).toEqual(["n1", "n2", "n3"]);
+    expect(mixedGraph.nodesById.has("ch1")).toBe(false);
+    expect(mixedGraph.nodesById.has("s1")).toBe(false);
+    expect(mixedGraph.startNodeId).toBe("n1");
+    expect(mixedGraph.orphanNodeIds.size).toBe(0);
+    expect(mixedGraph.deadLinks).toEqual([]);
+  });
+
+  it("recognizes camelCase entryNode in Pass 1 as the explicit dialogue start node", () => {
+    const withEntryNode = {
+      entryNode: "welcome",
+      codex: { entry: "epilogue" },
+      nodes: [
+        { id: "epilogue", speaker: "Guide", text: "The end.", next: "end" },
+        { id: "welcome", speaker: "Guide", text: "Welcome!", next: "epilogue" },
+      ],
+    };
+    const graph = buildDialogueNodeGraph(withEntryNode);
+    expect(graph.startNodeId).toBe("welcome");
+    expect(graph.refsByFieldPath.get("$.entryNode")?.valid).toBe(true);
+    expect(graph.orphanNodeIds.size).toBe(0);
+    expect(graph.deadLinks).toEqual([]);
+
+    const brokenEntryNode = {
+      entryNode: "missing_start",
+      nodes: [
+        { id: "n1", text: "One", next: "n2" },
+        { id: "n2", text: "Two", next: "end" },
+      ],
+    };
+    const brokenGraph = buildDialogueNodeGraph(brokenEntryNode);
+    expect(brokenGraph.deadLinks.some((d) => d.targetId === "missing_start")).toBe(true);
+  });
 });

@@ -2,6 +2,32 @@
 
 이 문서에는 **Folio**의 모든 버전별 새 기능, 사용성·시각 개선 및 버그 수정 내역이 기록되어 있습니다. 새 버전이 배포되면 GitHub Releases 페이지와 앱 내 변경 기록에도 동일한 내용이 동기화됩니다.
 
+## v0.13.10 (2026-12-15)
+
+### 🎨 사용성 개선 및 최적화
+- **팝오버 일괄 정리 · IME 조합 가드 · 인쇄/PDF 스타일시트 정비**:
+  - 전역 단축키(`Ctrl+F`/`Ctrl+H`/`Ctrl+P`/탭 전환/선 모드 등) 및 컨텍스트 메뉴 열기 시 `folio:dismiss-popovers` 신호로 문서 메뉴·사이드바 필터·상태 바 팝오버를 일괄 닫아 찾기 바와 겹치는 현상을 제거하고, 메인 메뉴·문서 메뉴·사이드바 캡처 단계 `Escape` 리스너에 IME 조합 가드를 추가했습니다.
+  - `base.css` `@media print`에서 구형 클래스를 교체해 `.canvas-frame` 레이아웃을 초기화하고 `.md-mermaid-toggle`·`.large-file-banner`·`.zen-exit-pill`·`.mermaid-lightbox-backdrop` 및 부유 메뉴를 숨겨 깔끔한 인쇄/PDF 출력을 보장합니다.
+
+### 🐛 버그 수정
+- **Rust 워크스페이스 보안 및 가상 샌드박스 보강**:
+  - `reject_symlink_or_parent_traversal` 폴백 루프에 `entered_root` 추적을 추가해 별칭이나 Windows `\\.\` 장치 경로를 통해 워크스페이스 내부 상위 지향 심볼릭 링크/정션(`up_link -> root/..`)으로 우회하는 경로를 전면 차단했습니다.
+  - `resolve_writable_workspace_file`에서 끝 슬래시 경로를 거부하고 `reject_symlink_or_parent_traversal` 및 최종 대상 `symlink_metadata` 재검증을 추가해 텍스트/바이너리 저장 시 `root/link.md/` 우회 덮어쓰기를 차단했습니다.
+  - `sandboxWriteFile` / `demoWriteFile`에 허용 확장자 검증(`.xlsx` 및 미지원 확장자 차단)을 추가하고, `normalizePathKey`(선두 UNC `//` 보존) 및 가상 워크스페이스에서 중복 내부 구분자를 통합해 중복 항목 생성을 방지했습니다.
+- **Godot 대화 그래프 · YAML · JSON Schema**:
+  - `godotLocalization.ts`의 구조 컨테이너 판별을 메모이제이션 재귀 `containsNestedDialogueNodes`로 재구성해 `v0.13.9` 회귀였던 다중 중첩(`chapters[].scenes[].dialogue[]`), 커스텀 키(`quests[].steps[]`), 메타데이터 포함 챕터 래퍼의 노드 누락을 해결하고 Pass 1 `entryNode` 인식을 추가했습니다.
+  - `stripYamlInlineComment`에 플로우 괄호 깊이를 추적하고 `findYamlKeyColon`의 `[`/`{` 깊이 증가를 토큰 시작으로 한정해 블록 일반 스칼라의 `,`/`}` 뒤 따옴표 주석 오류와 단어 내 `[`/`{` 키 절단을 해결했으며, YAML `|+`/`>+` EOF 줄바꿈 오차 및 `\r\n` 문자열 JSON 이스케이프 왕복을 수정했습니다.
+  - `jsonSchema.ts` 전방 키 스캔에 `JSON.parse` 디코딩을 적용해 커서 뒤 이스케이프 키의 중복 자동완성을 제거했습니다.
+- **Excel (.xlsx) 다중 섹션 규칙 · 일반 텍스트 북마크 · CSV 제자리 필터**:
+  - `excelWorkbook.ts`의 `parseExcelTemporalRule`을 ECMA-376 §18.8.31 통합 다중 섹션 모델로 재작성해 `[>0]yyyy-mm-dd;[<=0]"N/A"`, `[<0]"ERR";[>0]yyyy-mm-dd;"ZERO"`, `yyyy-mm-dd;;""`, `[>0]yyyy-mm-dd;0` 등에서 `0`/음수가 `1899-12-30`으로 변질되던 문제를 해결했습니다.
+  - `PlainTextEditor`의 여러 줄 「모두 바꾸기」 및 다중 행 선택 대소문자 변환(및 `Ctrl+Z`/`Ctrl+Y`)에서 2..N행 북마크를 보존하고, 혼합 LF/CRLF 문서의 무변경 행 작업이 북마크를 지우고 빈 Undo를 쌓던 문제를 수정했습니다.
+  - `CsvEditor`에 그룹 통계 필터 정규 서명 추적(`exactFilterSignaturesRef`)을 도입해 필터를 비우지 않고 제자리 수정해도 `.trim()`과 `caseSensitive: true`가 즉시 해제되도록 개선했습니다.
+- **Markdown CommonMark · `remark-math` v6 정합성 · 선형 성능 · HTML 내보내기**:
+  - `exportDoc.ts`(미닫힘 `<h1..h6>` `noMoreClose` 캐시), 목록 기호 제거 루프, 괄호 링크 제목(`[^()\\\r\n]`), `stripCommonMarkEmphasis`(CommonMark §6.2 `openersBottom`) 4곳의 $O(n^2)$ 병목을 완전 선형화했습니다.
+  - `remark-math` v6 호환 선형 수식 스캐너를 도입해 `\$$...$` 뒤 `$$` 회귀, 앞뒤 공백 단일 `$` 수식(`$ a [[Note]] b $`), `$$ meta`/`$$$` 디스플레이 수식(`$$x$$\n===`는 Setext H1 유지)을 수정하고, 인용 내 중첩 목록 `innerMinIndent` 및 인용 내 4공백 코드 블록 스킵, CommonMark §5.2 단락 중단 규칙, 인용 내 다단계 중첩 줄바꿈 작업, `a | b\n- | -` 비표 판별, 판구 공백 비-HTTP 자동 링크/`www.`/2단계 괄호 URL 보호, 제목 수식 우선 보호·단일 `~text~`·TOC 끝 `\` 이스케이프, Type-6/7 HTML 블록의 여러 줄 `<img>` 및 주석/`<script>` 제외, 참조 정의 언이스케이프·빈 `[a](<>)`·링크 내 주석 이미지 필터링을 모두 수정했습니다.
+
+---
+
 ## v0.13.9 (2026-12-15)
 
 ### 🎨 사용성 개선 및 최적화

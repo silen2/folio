@@ -123,6 +123,12 @@ export function Sidebar({
   }, [visible]);
 
   useEffect(() => {
+    const onDismiss = () => setFiltersOpen(false);
+    window.addEventListener("folio:dismiss-popovers", onDismiss);
+    return () => window.removeEventListener("folio:dismiss-popovers", onDismiss);
+  }, []);
+
+  useEffect(() => {
     if (!filtersOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node;
@@ -136,6 +142,7 @@ export function Sidebar({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         if (document.querySelector(".modal-backdrop")) return;
         event.preventDefault();

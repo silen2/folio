@@ -200,4 +200,47 @@ describe("Markdown knowledge-base tools (WikiLinks, Backlinks, TOC, Health Audit
     expect(tocSlice).not.toContain("Mermaid Node");
     expect(exported).toContain("<h2>Mermaid Node</h2>");
   });
+
+  it("handles Round-16 multiline HTML <img>, escaped \\$$...$, empty angle links, TOC backslash escape, and linear unclosed headings", () => {
+    // Multiline <img> in <figure> (ignoring commented/scripted <img>) and standalone
+    const md = [
+      "<figure>",
+      "<!--",
+      '<img src="./hidden.png">',
+      "-->",
+      "<img",
+      '  src="./fig.png"',
+      '  alt="fig">',
+      "</figure>",
+      "",
+      "<img",
+      '  src="./alone.png"',
+      '  alt="alone">',
+      "",
+      "[a](<>) [ref] [lbl <!-- ![no](./no.png) -->](./yes.md)",
+      "",
+      "[ref]: ./doc\\)1.md",
+    ].join("\n");
+    expect(extractMarkdownLinksAndImages(md).map((r) => [r.kind, r.target, r.line])).toEqual([
+      ["image", "./fig.png", 5],
+      ["image", "./alone.png", 10],
+      ["link", "./doc)1.md", 14],
+      ["link", "./yes.md", 14],
+    ]);
+
+    // Escaped \$$...$ & spaced single-dollar inline math
+    expect(preprocessWikiLinks("Text \\$$[[Note]]$ and $$y$$")).toBe(
+      "Text \\$$[[Note]]$ and $$y$$",
+    );
+    expect(preprocessWikiLinks("See $ a [[Note]] b $ end")).toBe("See $ a [[Note]] b $ end");
+
+    // TOC escaping backslash before brackets
+    expect(insertOrUpdateMarkdownToc("## Path `C:\\`").text).toContain("- [Path C:\\\\](#path-c)");
+
+    // Linear unclosed <h1> timing in exportDoc
+    const t0 = performance.now();
+    const out = buildStandaloneHtmlDocument("H1", `${"<h1>".repeat(10000)}<h2>A</h2><h2>B</h2>`);
+    expect(performance.now() - t0).toBeLessThan(100);
+    expect(out).toContain('href="#a"');
+  });
 });

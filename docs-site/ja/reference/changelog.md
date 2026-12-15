@@ -2,6 +2,32 @@
 
 このページでは、**Folio** の各バージョンにおけるすべての新機能、体験・ビジュアル改善、およびバグ修正を記録しています。新しいリリースが公開されると、GitHub Releases ページにも同じ変更内容が自動反映されます。
 
+## v0.13.10 (2026-12-15)
+
+### 🎨 体験改善と最適化
+- **ポップオーバー一括終了・IME 変換ガード・印刷／PDF スタイル刷新**：
+  - グローバルショートカット（`Ctrl+F`/`Ctrl+H`/`Ctrl+P`/タブ切替/禅モード等）およびコンテキストメニュー表示時に `folio:dismiss-popovers` で文書メニュー・サイドバーフィルタ・ステータスバーのポップオーバーを一括終了し、検索バーとの重なりを解消。メインメニュー／文書メニュー／サイドバーのキャプチャフェーズ `Escape` に IME 変換中ガードを追加しました。
+  - `base.css` の `@media print` から廃止セレクタを刷新し、`.canvas-frame` のレイアウト初期化および `.md-mermaid-toggle`・`.large-file-banner`・`.zen-exit-pill`・`.mermaid-lightbox-backdrop`・各種浮層の非表示化で印刷／PDF 出力を整えました。
+
+### 🐛 バグ修正
+- **Rust セキュリティ・パス正規化・仮想ワークスペース強化**：
+  - `reject_symlink_or_parent_traversal` のフォールバック探索に `entered_root` 追跡を追加し、ワークスペース内から上位ディレクトリを指すシンボリックリンク／ジャンクション（別名や `\\.\` デバイスパス経由を含む）を無条件拒否するよう強化しました。
+  - `resolve_writable_workspace_file` で末尾スラッシュ付きパスを拒否し、`reject_symlink_or_parent_traversal` と最終ターゲット `symlink_metadata` 検証を追加してテキスト／バイナリ書き込み時のシンボリックリンク上書き回避を完全に遮断しました。
+  - `sandboxWriteFile` / `demoWriteFile` へ拡張子許可リスト検証（`.xlsx`・非対応拡張子遮断）を追加し、`normalizePathKey`（先頭 UNC `//` 保持）と仮想ワークスペースで重複区切り文字を正規化しました。
+- **Godot 会話グラフ・YAML・JSON Schema**：
+  - `godotLocalization.ts` の構造コンテナ判定を再帰メモ化関数 `containsNestedDialogueNodes` へ刷新し、`v0.13.9` 回帰であった多層ラッパー（`chapters[].scenes[].dialogue[]`）・カスタムキー（`quests[].steps[]`）・メタ情報付き章ノードの脱落を修正。あわせて Pass 1 の `entryNode` 認識を追加しました。
+  - `stripYamlInlineComment` にフロー括弧深度を導入し、`findYamlKeyColon` の `[`/`{` 深度加算をトークン先頭に限定することでブロックプレーンスカラー中の `,`/`}` 後クォートや語中 `[`/`{` キーの切り捨てを解消。YAML `|+`/`>+` の末尾改行 ±1 誤差と `\r\n` 文字列の JSON エスケープ往復を修正しました。
+  - `jsonSchema.ts` の前方キースキャンで `JSON.parse` デコードを行い、カーソル後方のエスケープ済みキー重複補完を解消しました。
+- **Excel (.xlsx) 複数セクション・テキストブックマーク・CSV フィルタ**：
+  - `excelWorkbook.ts` の `parseExcelTemporalRule` を ECMA-376 §18.8.31 準拠の統一複数セクションモデルへ刷新し、`[>0]yyyy-mm-dd;[<=0]"N/A"`・`[<0]"ERR";[>0]yyyy-mm-dd;"ZERO"`・`yyyy-mm-dd;;""`・`[>0]yyyy-mm-dd;0` 等で `0`/負値が `1899-12-30` に化ける問題を解消しました。
+  - `PlainTextEditor` の複数行「すべて置換」・複数行選択の大文字小文字変換（および `Ctrl+Z`/`Ctrl+Y`）で 2 行目以降のブックマークを維持するよう修正し、LF/CRLF 混在文書の無変更行操作によるブックマーク消失と空 Undo を防止しました。
+  - `CsvEditor` にグループ集計フィルタの正規署名追跡（`exactFilterSignaturesRef`）を導入し、フィルタをクリアせず直接編集した際も `.trim()` と `caseSensitive: true` を即時解除するよう改善しました。
+- **Markdown CommonMark・`remark-math` v6 準拠・線形化・HTML 書き出し**：
+  - `exportDoc.ts`（未閉鎖 `<h1..h6>` の `noMoreClose` キャッシュ）、リスト記号剥離ループ、括弧タイトル正規表現（`[^()\\\r\n]`）、`stripCommonMarkEmphasis`（CommonMark §6.2 `openersBottom`）の 4 箇所の $O(n^2)$ 退化を完全線形化しました。
+  - `remark-math` v6 準拠の線形数式スキャナを導入し、`\$$...$` 後続 `$$` 回帰、空白境界単 `$` 数式（`$ a [[Note]] b $`）、`$$ meta`/`$$$` ブロック数式（`$$x$$\n===` は Setext H1 維持）を修正。引用内リストネストの `innerMinIndent`・引用内 4 空白インデントコード除外、CommonMark §5.2 段落中断規則、引用内多段ネスト改行タスク、`a | b\n- | -` 非テーブル判定、盤古スペースの非 HTTP 自動リンク／`www.`／多段括弧 URL 保護、見出し数式保護・単チルダ `~text~`・TOC 末尾 `\` エスケープ、Type-6/7 HTML ブロックの複数行 `<img>` とコメント/`<script>` 除外、参照定義アンエスケープ・空 `[a](<>)`・リンク内コメント画像除外をすべて修正しました。
+
+---
+
 ## v0.13.9 (2026-12-15)
 
 ### 🎨 体験改善と最適化

@@ -140,8 +140,25 @@ function hasDemoDirOrImplicit(dirPath: string): boolean {
   return false;
 }
 
+function normalizeDemoPath(path: string): string {
+  const unified = path.replaceAll("/", "\\");
+  if (/^\\\\\?\\UNC\\/i.test(unified)) {
+    const rest = unified.slice(8).replace(/\\+/g, "\\").replace(/\\+$/, "");
+    return `\\\\?\\UNC\\${rest}`;
+  }
+  if (unified.startsWith("\\\\?\\")) {
+    const rest = unified.slice(4).replace(/\\+/g, "\\").replace(/\\+$/, "");
+    return `\\\\?\\${rest}`;
+  }
+  const hasUncPrefix = unified.startsWith("\\\\") && !unified.startsWith("\\\\\\");
+  const collapsed = hasUncPrefix
+    ? `\\\\${unified.slice(2).replace(/\\+/g, "\\")}`
+    : unified.replace(/\\+/g, "\\");
+  return collapsed.replace(/\\+$/, "");
+}
+
 function validateDemoRelativeSegments(path: string): boolean {
-  const norm = path.replaceAll("/", "\\").replace(/\\+$/, "");
+  const norm = normalizeDemoPath(path);
   if (!isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, norm)) return false;
   const rel = relativePath(DEMO_WORKSPACE_ROOT, norm);
   if (!rel) return false;
@@ -166,12 +183,12 @@ function hasDemoFileAncestor(normalizedPath: string): boolean {
 export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
   const allowed = new Set(extensions);
   const buildDir = (dirPath: string): FileNode[] => {
-    const normDir = dirPath.replace(/[\\/]+$/, "").replaceAll("/", "\\");
+    const normDir = normalizeDemoPath(dirPath);
     const childDirsByKey = new Map<string, string>();
     const files: FileNode[] = [];
 
     for (const d of demoDirs) {
-      const normD = d.replace(/[\\/]+$/, "").replaceAll("/", "\\");
+      const normD = normalizeDemoPath(d);
       if (!isPathInsideWorkspace(normDir, normD)) continue;
       const rest = relativePath(normDir, normD);
       if (!rest) continue;
@@ -182,7 +199,7 @@ export function demoScanWorkspace(extensions: FileKind[]): FileNode[] {
     }
 
     for (const filePath of demoFiles.keys()) {
-      const normF = filePath.replaceAll("/", "\\");
+      const normF = normalizeDemoPath(filePath);
       if (!isPathInsideWorkspace(normDir, normF)) continue;
       const rest = relativePath(normDir, normF);
       if (!rest) continue;
@@ -229,7 +246,7 @@ export function demoReadFile(path: string): string {
 }
 
 export function demoWriteFile(path: string, content: string): void {
-  const normalized = path.replaceAll("/", "\\").replace(/\\+$/, "");
+  const normalized = normalizeDemoPath(path);
   if (
     samePath(normalized, DEMO_WORKSPACE_ROOT) ||
     !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, normalized)
@@ -245,12 +262,15 @@ export function demoWriteFile(path: string, content: string): void {
   if (hasDemoFileAncestor(normalized)) {
     throw new Error("Cannot write a file inside an existing file.");
   }
+  if (isXlsxPath(normalized) || !supportedFileKind(normalized)) {
+    throw new Error("Unsupported file format in demo workspace.");
+  }
   const existingKey = findDemoFileKey(normalized);
   demoFiles.set(existingKey ?? normalized, content);
 }
 
 export function demoCreateEntry(path: string, isDir: boolean): void {
-  const normalized = path.replaceAll("/", "\\").replace(/\\+$/, "");
+  const normalized = normalizeDemoPath(path);
   if (!validateDemoRelativeSegments(normalized)) {
     throw new Error("The name must not contain a path or invalid characters.");
   }
@@ -274,15 +294,16 @@ export function demoRenameEntry(path: string, newName: string): string {
   if (!isValidDemoEntryName(newName)) {
     throw new Error("The new name must not contain a path or invalid characters.");
   }
-  const trimmedPath = path.replace(/[\\/]+$/, "");
+  const sep = path.includes("/") && !path.includes("\\") ? "/" : "\\";
+  const normalized = normalizeDemoPath(path);
+  const trimmedPath = sep === "/" ? normalized.replaceAll("\\", "/") : normalized;
   if (
     samePath(trimmedPath, DEMO_WORKSPACE_ROOT) ||
     !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, trimmedPath)
   ) {
     throw new Error("Cannot rename the workspace root or paths outside the demo workspace.");
   }
-  const sep = trimmedPath.includes("/") && !trimmedPath.includes("\\") ? "/" : "\\";
-  const parent = trimmedPath.split(/[\\/]/).slice(0, -1).join(sep);
+  const parent = trimmedPath.split(sep).slice(0, -1).join(sep);
   const nextPath = parent ? `${parent}${sep}${newName}` : newName;
   const isCaseOnly = samePath(trimmedPath, nextPath);
   const matchedFileKey = findDemoFileKey(trimmedPath);
@@ -330,7 +351,7 @@ export function demoRenameEntry(path: string, newName: string): string {
 }
 
 export function demoDeleteEntry(path: string): void {
-  const normalized = path.replace(/[\\/]+$/, "");
+  const normalized = normalizeDemoPath(path);
   if (
     samePath(normalized, DEMO_WORKSPACE_ROOT) ||
     !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, normalized)
@@ -372,6 +393,7 @@ export function demoSearchWorkspace(
   );
   for (const [path, content] of sortedEntries) {
     if (matches.length >= MAX_DEMO_SEARCH_RESULTS) break;
+    if (isXlsxPath(path)) continue;
     const kind = supportedFileKind(path);
     if (!kind || !allowed.has(kind)) continue;
     const lines = content.split(/\r?\n/);

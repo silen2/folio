@@ -121,6 +121,9 @@ function splitMdTableRow(line: string): string[] {
 
 function isSeparatorLine(line: string, headerCellCount?: number, headerLine?: string): boolean {
   const trimmed = line.trim();
+  // Per GFM §4.10 / CommonMark §5.2, a line starting with `- ` + non-whitespace (e.g. `- | -`)
+  // interrupts the preceding paragraph as a bullet list item rather than a table delimiter row.
+  if (/^-[ \t]+\S/.test(trimmed)) return false;
   const hasPipe = trimmed.includes("|");
   if (!hasPipe && !/^:?-{1,}:?$/.test(trimmed)) return false;
   const cells = splitMdTableRow(trimmed);
@@ -272,14 +275,8 @@ function getLineSpans(doc: string): LineSpan[] {
 
 function isDisplayMathLine(line: string): boolean {
   if (countLeadingIndentColumns(line) > 3) return false;
-  const trimmed = line.trim();
-  if (trimmed === "$$") return true;
-  return (
-    trimmed.startsWith("$$") &&
-    trimmed.endsWith("$$") &&
-    trimmed.length > 4 &&
-    !trimmed.slice(2, -2).includes("$$")
-  );
+  // Matches remark-math v6 flow math opening fence (`$$`, `$$$`, `$$ meta` with no `$` in meta)
+  return /^ {0,3}\${2,}[^$]*$/.test(line);
 }
 
 function isBlockInterruptingLine(line: string, stripCols = 0): boolean {

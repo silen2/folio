@@ -13,20 +13,22 @@ const YAML_SPECIAL_SCALAR =
 
 function formatYamlString(str: string, indent: number): string {
   if (str.length === 0) return '""';
+  if (str.includes("\r")) {
+    return JSON.stringify(str);
+  }
   if (str.includes("\n")) {
-    const normalized = str.replace(/\r\n/g, "\n");
-    if (/^\n+$/.test(normalized) || /[\x00-\x08\x0b-\x1f\x7f]/.test(normalized)) {
-      return JSON.stringify(normalized);
+    if (/^\n+$/.test(str) || /[\x00-\x08\x0b-\x1f\x7f]/.test(str)) {
+      return JSON.stringify(str);
     }
     const pad = " ".repeat(indent + 2);
     let chomp = "-";
-    let body = normalized;
-    if (normalized.endsWith("\n\n")) {
+    let body = str;
+    if (str.endsWith("\n\n")) {
       chomp = "+";
-      body = normalized.slice(0, -1);
-    } else if (normalized.endsWith("\n")) {
+      body = str.slice(0, -1);
+    } else if (str.endsWith("\n")) {
       chomp = "";
-      body = normalized.slice(0, -1);
+      body = str.slice(0, -1);
     }
     const lines = body.split("\n");
     const firstNonEmpty = lines.find((l) => l.length > 0);
@@ -102,7 +104,11 @@ function serializeYamlNode(value: unknown, indent: number): string {
 }
 
 export function jsonToYaml(value: unknown): string {
-  return serializeYamlNode(value, 0);
+  const out = serializeYamlNode(value, 0);
+  // A trailing `\n` occurs iff the final emitted node is a keep-chomping (`|+`) block
+  // scalar ending with 2+ newlines; terminate with the YAML 1.2 document-end marker `...`
+  // so trailing blank lines round-trip identically both with and without an EOF newline.
+  return out.endsWith("\n") ? `${out}\n...` : out;
 }
 
 function stripYamlInlineComment(raw: string): string {
@@ -111,6 +117,8 @@ function stripYamlInlineComment(raw: string): string {
   let escaped = false;
   let atTokenStart = true;
   let afterFlowOrQuoted = false;
+  let bracketDepth = 0;
+  let braceDepth = 0;
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
     if (inDouble) {
@@ -146,19 +154,37 @@ function stripYamlInlineComment(raw: string): string {
       afterFlowOrQuoted = false;
     } else if (ch === " " || ch === "\t") {
       // Whitespace preserves atTokenStart and afterFlowOrQuoted
-    } else if (ch === "[" || ch === "{" || ch === ",") {
+    } else if (atTokenStart && ch === "[") {
+      bracketDepth += 1;
       atTokenStart = true;
       afterFlowOrQuoted = false;
-    } else if (ch === "]" || ch === "}") {
+    } else if (atTokenStart && ch === "{") {
+      braceDepth += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (ch === "]" && bracketDepth > 0) {
+      bracketDepth -= 1;
       atTokenStart = false;
       afterFlowOrQuoted = true;
+    } else if (ch === "}" && braceDepth > 0) {
+      braceDepth -= 1;
+      atTokenStart = false;
+      afterFlowOrQuoted = true;
+    } else if (ch === "," && (bracketDepth > 0 || braceDepth > 0)) {
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
     } else if (
       ch === ":" &&
-      (i + 1 === raw.length || raw[i + 1] === " " || raw[i + 1] === "\t" || afterFlowOrQuoted)
+      (i + 1 === raw.length ||
+        raw[i + 1] === " " ||
+        raw[i + 1] === "\t" ||
+        (afterFlowOrQuoted && (bracketDepth > 0 || braceDepth > 0)))
     ) {
       atTokenStart = true;
       afterFlowOrQuoted = false;
     } else if (
+      bracketDepth === 0 &&
+      braceDepth === 0 &&
       atTokenStart &&
       (ch === "-" || ch === "?") &&
       (i + 1 === raw.length || raw[i + 1] === " " || raw[i + 1] === "\t")
@@ -216,20 +242,20 @@ function splitYamlFlowItems(inner: string): string[] {
       afterFlowOrQuoted = false;
     } else if (ch === " " || ch === "\t") {
       // Whitespace preserves atTokenStart and afterFlowOrQuoted
-    } else if (ch === "[") {
+    } else if (atTokenStart && ch === "[") {
       bracketDepth += 1;
       atTokenStart = true;
       afterFlowOrQuoted = false;
-    } else if (ch === "]") {
-      bracketDepth = Math.max(0, bracketDepth - 1);
+    } else if (ch === "]" && bracketDepth > 0) {
+      bracketDepth -= 1;
       atTokenStart = false;
       afterFlowOrQuoted = true;
-    } else if (ch === "{") {
+    } else if (atTokenStart && ch === "{") {
       braceDepth += 1;
       atTokenStart = true;
       afterFlowOrQuoted = false;
-    } else if (ch === "}") {
-      braceDepth = Math.max(0, braceDepth - 1);
+    } else if (ch === "}" && braceDepth > 0) {
+      braceDepth -= 1;
       atTokenStart = false;
       afterFlowOrQuoted = true;
     } else if (ch === ",") {
@@ -379,20 +405,20 @@ function findYamlKeyColon(text: string, flowMode = false): number {
       afterFlowOrQuoted = false;
     } else if (ch === " " || ch === "\t") {
       // Whitespace preserves atTokenStart and afterFlowOrQuoted
-    } else if (ch === "[") {
+    } else if (atTokenStart && ch === "[") {
       bracketDepth += 1;
       atTokenStart = true;
       afterFlowOrQuoted = false;
-    } else if (ch === "]") {
-      bracketDepth = Math.max(0, bracketDepth - 1);
+    } else if (ch === "]" && bracketDepth > 0) {
+      bracketDepth -= 1;
       atTokenStart = false;
       afterFlowOrQuoted = true;
-    } else if (ch === "{") {
+    } else if (atTokenStart && ch === "{") {
       braceDepth += 1;
       atTokenStart = true;
       afterFlowOrQuoted = false;
-    } else if (ch === "}") {
-      braceDepth = Math.max(0, braceDepth - 1);
+    } else if (ch === "}" && braceDepth > 0) {
+      braceDepth -= 1;
       atTokenStart = false;
       afterFlowOrQuoted = true;
     } else if (ch === "," && (bracketDepth > 0 || braceDepth > 0)) {
@@ -472,7 +498,9 @@ function parseBlockScalarHeader(val: string): BlockScalarHeader | null {
 
 export function yamlToJson(yamlText: string): unknown {
   const withoutBom = yamlText.startsWith("\uFEFF") ? yamlText.slice(1) : yamlText;
-  const rawLines = withoutBom.replace(/\r\n/g, "\n").split("\n");
+  const normalized = withoutBom.replace(/\r\n/g, "\n");
+  const withoutFinalNewline = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  const rawLines = withoutFinalNewline.length === 0 ? [] : withoutFinalNewline.split("\n");
   const lines: YamlRawLine[] = rawLines.map((raw) => {
     const indentMatch = /^[ \t]*/.exec(raw);
     const indent = indentMatch ? indentMatch[0].length : 0;

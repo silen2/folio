@@ -2687,4 +2687,219 @@ describe("App end-to-end workspace flows", () => {
     expect(screen.getByText("Bug Fixes & Improvements")).toBeInTheDocument();
     unmount();
   }, 20_000);
+
+  it("R16 P2-3: workspace shortcuts and context menus dismiss component popovers, and capture-phase Escape guards IME composition", async () => {
+    render(<App />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByLabelText("文件编辑器")).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+
+    // Open a second tab so Ctrl+Tab switches tabs
+    fireEvent.click(screen.getByRole("button", { name: "data" }));
+    fireEvent.click(screen.getByRole("button", { name: "settings.json" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "settings.json" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    // 1. Opening .doc-menu-popover and pressing Ctrl+F closes .doc-menu-popover while opening FindReplaceBar
+    fireEvent.click(screen.getByRole("button", { name: "文档菜单" }));
+    expect(document.querySelector(".doc-menu-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    await waitFor(() => {
+      expect(document.querySelector(".doc-menu-popover")).toBeNull();
+      expect(screen.getByRole("search", { name: "文件内搜索" })).toBeInTheDocument();
+    });
+    // Close FindReplaceBar
+    fireEvent.keyDown(screen.getByPlaceholderText("查找…"), { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("search", { name: "文件内搜索" })).not.toBeInTheDocument();
+    });
+
+    // Opening a tab context menu while .doc-menu-popover is open also dismisses .doc-menu-popover
+    fireEvent.click(screen.getByRole("button", { name: "文档菜单" }));
+    expect(document.querySelector(".doc-menu-popover")).toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByRole("tab", { name: "README.md" }));
+    await waitFor(() => {
+      expect(document.querySelector(".doc-menu-popover")).toBeNull();
+      expect(document.querySelector(".tab-context-menu")).toBeInTheDocument();
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(document.querySelector(".tab-context-menu")).toBeNull();
+    });
+
+    // 2. Opening .filter-popover and pressing Ctrl+P dismisses .filter-popover and opens Quick Open
+    fireEvent.click(screen.getByRole("button", { name: "筛选文件类型" }));
+    expect(document.querySelector(".filter-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+    await waitFor(() => {
+      expect(document.querySelector(".filter-popover")).toBeNull();
+    });
+    await screen.findByRole("dialog", { name: "快速切换文件" }, { timeout: 5000 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "快速切换文件" })).not.toBeInTheDocument();
+    });
+
+    // Opening .filter-popover and pressing Ctrl+Tab dismisses .filter-popover and switches tab
+    fireEvent.click(screen.getByRole("button", { name: "筛选文件类型" }));
+    expect(document.querySelector(".filter-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+    await waitFor(() => {
+      expect(document.querySelector(".filter-popover")).toBeNull();
+      expect(screen.getByRole("tab", { name: "README.md" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    // Opening .zoom-popover and pressing Ctrl+Tab / Ctrl+B dismisses .zoom-popover cleanly
+    const zoomBtn = document.querySelector(".statusbar-button.is-zoom[aria-haspopup='dialog']") as HTMLButtonElement;
+    expect(zoomBtn).toBeInTheDocument();
+
+    fireEvent.click(zoomBtn);
+    expect(document.querySelector(".zoom-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+    await waitFor(() => {
+      expect(document.querySelector(".zoom-popover")).toBeNull();
+      expect(screen.getByRole("tab", { name: "settings.json" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    fireEvent.click(zoomBtn);
+    expect(document.querySelector(".zoom-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    await waitFor(() => {
+      expect(document.querySelector(".zoom-popover")).toBeNull();
+    });
+    // Restore sidebar for filter-popover IME test below
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "筛选文件类型" })).toBeVisible();
+    });
+
+    // Opening .encoding-popover and pressing Ctrl+F dismisses it cleanly
+    fireEvent.click(screen.getByRole("button", { name: "文件编码" }));
+    expect(document.querySelector(".encoding-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    await waitFor(() => {
+      expect(document.querySelector(".encoding-popover")).toBeNull();
+      expect(screen.getByRole("search", { name: "文件内搜索" })).toBeInTheDocument();
+    });
+    fireEvent.keyDown(screen.getByPlaceholderText("查找…"), { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("search", { name: "文件内搜索" })).not.toBeInTheDocument();
+    });
+
+    // 3. Capture-phase Escape with IME composition (isComposing: true or keyCode: 229) must NOT close popovers
+    // 3a. .doc-menu-popover
+    fireEvent.click(screen.getByRole("button", { name: "文档菜单" }));
+    expect(document.querySelector(".doc-menu-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(document.querySelector(".doc-menu-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(document.querySelector(".doc-menu-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(document.querySelector(".doc-menu-popover")).toBeNull();
+    });
+
+    // 3b. .filter-popover
+    fireEvent.click(screen.getByRole("button", { name: "筛选文件类型" }));
+    expect(document.querySelector(".filter-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(document.querySelector(".filter-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(document.querySelector(".filter-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(document.querySelector(".filter-popover")).toBeNull();
+    });
+
+    // 3c. .menu-popover
+    fireEvent.click(screen.getByRole("button", { name: "主菜单" }));
+    expect(document.querySelector(".menu-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(document.querySelector(".menu-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(document.querySelector(".menu-popover")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(document.querySelector(".menu-popover")).toBeNull();
+    });
+  }, 20_000);
+
+  it("R16 P2-4: @media print CSS resets .canvas-frame and hides live chrome/overlay classes without dead selectors", () => {
+    const baseCss = readFileSync(path.resolve(process.cwd(), "src/styles/base.css"), "utf8");
+    const printIdx = baseCss.indexOf("@media print");
+    expect(printIdx).toBeGreaterThan(-1);
+
+    const openBraceIdx = baseCss.indexOf("{", printIdx);
+    let depth = 0;
+    let endIdx = -1;
+    for (let i = openBraceIdx; i < baseCss.length; i += 1) {
+      if (baseCss[i] === "{") depth += 1;
+      else if (baseCss[i] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+    expect(endIdx).toBeGreaterThan(openBraceIdx);
+    const printBlock = baseCss.slice(openBraceIdx + 1, endIdx);
+
+    // Must NOT contain dead selectors
+    expect(printBlock).not.toMatch(/\.workspace-main\b/);
+    expect(printBlock).not.toMatch(/\.mermaid-toolbar\b/);
+
+    // Layout reset rule must target .canvas-frame with required print resets
+    const layoutResetMatch = /([^{}@]+)\{([^{}]*overflow:\s*visible\s*!important[^{}]*)\}/.exec(
+      printBlock,
+    );
+    expect(layoutResetMatch).not.toBeNull();
+    const layoutSelectors = layoutResetMatch![1]
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const layoutDecls = layoutResetMatch![2];
+    expect(layoutSelectors).toContain(".canvas-frame");
+    expect(layoutDecls).toMatch(/display:\s*block\s*!important/);
+    expect(layoutDecls).toMatch(/padding:\s*0\s*!important/);
+    expect(layoutDecls).toMatch(/min-height:\s*0\s*!important/);
+    expect(layoutDecls).toMatch(/height:\s*auto\s*!important/);
+    expect(layoutDecls).toMatch(/overflow:\s*visible\s*!important/);
+
+    // Hide rule must target live chrome, banners, popovers, lightbox & mermaid toggle without duplicates
+    const hideMatch = /([^{}@]+)\{\s*display:\s*none\s*!important;\s*\}/.exec(printBlock);
+    expect(hideMatch).not.toBeNull();
+    const hiddenSelectors = hideMatch![1]
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    expect(new Set(hiddenSelectors).size).toBe(hiddenSelectors.length);
+    for (const required of [
+      ".md-mermaid-toggle",
+      ".large-file-banner",
+      ".zen-exit-pill",
+      ".mermaid-lightbox-backdrop",
+      ".lightbox-backdrop",
+      ".toast-stack",
+      ".drop-overlay",
+      ".context-menu",
+      ".find-bar",
+    ]) {
+      expect(hiddenSelectors).toContain(required);
+    }
+  });
 });

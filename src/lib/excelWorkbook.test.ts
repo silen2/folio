@@ -250,10 +250,140 @@ describe("Excel .xlsx multi-sheet OOXML codec & Godot CSV reverse ref scanner", 
     expect(classifyExcelTemporalFormat('[=0]"";yyyy-mm-dd')).toBe("date");
     expect(parseExcelTemporalRule('[<0]"";[=0]"-";hh:mm:ss;@')).toEqual({
       kind: "time",
-      guards: [
-        { op: "<", threshold: 0, literal: "" },
-        { op: "=", threshold: 0, literal: "-" },
+      branches: [
+        { op: "<", threshold: 0, outcome: { type: "literal", value: "" } },
+        { op: "=", threshold: 0, outcome: { type: "literal", value: "-" } },
       ],
+      fallback: { type: "temporal", kind: "time" },
     });
+  });
+
+  it("evaluates multi-section conditional & unconditional ECMA-376 §18.8.31 temporal formats without fabricating 1899 dates (P1-5)", () => {
+    const escapeXmlAttr = (s: string) =>
+      s
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+    const buildMultiRowStyledXlsx = (formatCode: string, values: number[]): string => {
+      const dataRows = values
+        .map(
+          (val, idx) =>
+            `<row r="${idx + 2}"><c r="A${idx + 2}" t="inlineStr"><is><t>R${idx + 1}</t></is></c><c r="B${idx + 2}" s="1"><v>${val}</v></c></row>`,
+        )
+        .join("");
+      const archive = zipSync({
+        "xl/workbook.xml": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ` +
+            `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+            `<sheets><sheet name="MultiSec" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+        ),
+        "xl/_rels/workbook.xml.rels": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+            `<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+        ),
+        "xl/styles.xml": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+            `<numFmts count="1"><numFmt numFmtId="164" formatCode="${escapeXmlAttr(formatCode)}"/></numFmts>` +
+            `<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs>` +
+            `</styleSheet>`,
+        ),
+        "xl/worksheets/sheet1.xml": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?>` +
+            `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+            `<sheetData>` +
+            `<row r="1"><c r="A1" t="inlineStr"><is><t>label</t></is></c><c r="B1" t="inlineStr"><is><t>val</t></is></c></row>` +
+            dataRows +
+            `</sheetData></worksheet>`,
+        ),
+      });
+      let bin = "";
+      for (let i = 0; i < archive.length; i += 1) bin += String.fromCharCode(archive[i]);
+      return btoa(bin);
+    };
+
+    const parseColValues = (formatCode: string, values: number[]): string[] => {
+      const parsed = parseXlsxBase64(buildMultiRowStyledXlsx(formatCode, values));
+      const tbl = parseCsvTable(parsed.sheets[0].csv, true, "zh-CN");
+      return tbl.rows.map((r) => r.column_1);
+    };
+
+    // 1. Two conditional sections (temporal in section 1, conditional guard in section 2, optional 3rd else)
+    expect(parseColValues('[>0]yyyy-mm-dd;[<=0]"N/A"', [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "N/A",
+      "N/A",
+    ]);
+    expect(parseColValues('[>0]yyyy-mm-dd;[=0]""', [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "",
+      "-5",
+    ]);
+    expect(parseColValues('[>0]yyyy-mm-dd;[=0]"-";""', [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "-",
+      "",
+    ]);
+    expect(parseColValues('[>=1]yyyy-mm-dd;[<1]"N/A"', [45658, 1, 0, -5])).toEqual([
+      "2025-01-01",
+      "1900-01-01",
+      "N/A",
+      "N/A",
+    ]);
+
+    // 2. Conditional guard in section 1 + conditional temporal in section 2 + literal else in section 3
+    expect(parseColValues('[<0]"ERR";[>0]yyyy-mm-dd;"ZERO"', [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "ZERO",
+      "ERR",
+    ]);
+    expect(parseColValues('[=0]"-";[>0]yyyy-mm-dd;"NEG"', [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "-",
+      "NEG",
+    ]);
+
+    // 3. Unconditional multi-section ECMA-376 §18.8.31 formats (pos;neg;zero;text and pos_or_zero;neg)
+    expect(parseColValues('yyyy-mm-dd;;""', [45658, 0, -5])).toEqual(["2025-01-01", "", ""]);
+    expect(parseColValues('yyyy-mm-dd;yyyy-mm-dd;""', [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "",
+      "1899-12-25",
+    ]);
+    expect(parseColValues('yyyy-mm-dd;;"N/A";@', [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "N/A",
+      "",
+    ]);
+    expect(parseColValues('yyyy-mm-dd;"NEG"', [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "1899-12-30",
+      "NEG",
+    ]);
+
+    // 4. Conditional temporal + numeric passthrough fallback
+    expect(parseColValues("[>0]yyyy-mm-dd;0", [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "0",
+      "-5",
+    ]);
+    expect(parseColValues("[>=1]yyyy-mm-dd;General", [45658, 0, -5])).toEqual([
+      "2025-01-01",
+      "0",
+      "-5",
+    ]);
+
+    // 5. Negative checks: non-temporal formats and unreachable trailing sections still return null
+    expect(classifyExcelTemporalFormat('0.00;"N/A"')).toBeNull();
+    expect(classifyExcelTemporalFormat('[=0]"";0.00;yyyy-mm-dd')).toBeNull();
+    expect(classifyExcelTemporalFormat('[=0]"";;;yyyy-mm-dd')).toBeNull();
+    expect(classifyExcelTemporalFormat('[=0]"";@"yyyy"')).toBeNull();
+    expect(classifyExcelTemporalFormat('[>0]yyyy-mm-dd;[<=0]"N/A"')).toBe("date");
+    expect(classifyExcelTemporalFormat('[<0]"ERR";[>0]yyyy-mm-dd;"ZERO"')).toBe("date");
+    expect(classifyExcelTemporalFormat('yyyy-mm-dd;;"N/A";@')).toBe("date");
   });
 });

@@ -2,6 +2,33 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.10 (2026-12-15)
+
+### 🎨 Experience & Polish
+- **Unified Popover Dismissal, IME Escape Guards & Print/PDF Stylesheet**:
+  - Added a unified `folio:dismiss-popovers` signal dispatched across global shortcuts (`Ctrl+F`, `Ctrl+H`, `Ctrl+P`, tab switches, Zen Mode) and context menu opens so `.doc-menu-popover`, `.filter-popover`, and StatusBar popovers never overlap newly opened Find bars or modals; added IME composition guards (`isComposing` / `keyCode === 229`) to capture-phase `Escape` listeners in `App`, `EditorHeader`, and `Sidebar`.
+  - Updated `@media print` in `base.css` to reset `.canvas-frame` and hide `.md-mermaid-toggle`, `.large-file-banner`, `.zen-exit-pill`, `.mermaid-lightbox-backdrop`, and floating menus (replacing dead `.workspace-main`/`.mermaid-toolbar` selectors) for clean printing and PDF export.
+
+### 🐛 Bug Fixes
+- **Rust Workspace Security & Virtual Sandbox Hardening**:
+  - Tracked `entered_root` in `reject_symlink_or_parent_traversal`'s fallback loop so intra-workspace symlinks/junctions pointing to a strict ancestor of `root` (via aliases or Windows `\\.\` device paths) are unconditionally blocked.
+  - Hardened `resolve_writable_workspace_file` to reject trailing separators, run `reject_symlink_or_parent_traversal`, and re-check `symlink_metadata()` on the final reconstructed target so `root/link.md/` cannot bypass text/binary symlink overwrite protection.
+  - Added file-format allowlist validation (`.xlsx` / unsupported extensions) to `sandboxWriteFile` and `demoWriteFile`, and collapsed repeated internal separators in `normalizePathKey` (preserving leading UNC `//`) and virtual workspaces to prevent duplicate entries.
+- **Godot Dialogue Graph, YAML & JSON Schema**:
+  - Replaced shallow structural-container checks in `godotLocalization.ts` with memoized, cycle-safe recursive `containsNestedDialogueNodes`, fixing the `v0.13.9` regression on multi-level (`chapters[].scenes[].dialogue[]`), custom-key (`quests[].steps[]`), and metadata-bearing wrappers while keeping leaf `events`/`choices` isolation and adding Pass 1 `entryNode` recognition.
+  - Tracked flow-collection depth in `stripYamlInlineComment` and gated `[`/`{` depth increments on `atTokenStart` in `findYamlKeyColon` so block plain-scalar quotes after `,`/`}` (`say: Yes, 'tis true # note`) and mid-word `[`/`{` keys (`interval_[a,b): true`) parse cleanly; fixed `|+`/`>+` EOF newline off-by-one and preserved `\r\n` strings via JSON escaping on `jsonToYaml`.
+  - JSON-decoded forward-scanned property keys in `jsonSchema.ts` so escaped keys (`"a\"b"`) after the cursor are properly deduplicated from completions.
+- **Excel (.xlsx) Multi-Section Rules, Plain-Text Bookmarks & In-Place CSV Filters**:
+  - Rebuilt `parseExcelTemporalRule` in `excelWorkbook.ts` on a unified ECMA-376 §18.8.31 multi-section model covering `[>0]yyyy-mm-dd;[<=0]"N/A"`, `[<0]"ERR";[>0]yyyy-mm-dd;"ZERO"`, `yyyy-mm-dd;;""`, and `[>0]yyyy-mm-dd;0` so `0`/negative values never fabricate `1899-12-30`.
+  - Preserved bookmarks across external multi-line Find & Replace ("Replace All"), multi-line selection Case Transforms (`Ctrl+A` → `UPPER`), and Undo/Redo in `PlainTextEditor`, and compared LF-normalized text in `commitWholeDocTransform` so mixed LF/CRLF no-op transforms never wipe bookmarks or push empty Undo entries.
+  - Added canonical filter-model signature tracking (`exactFilterSignaturesRef`) in `CsvEditor` so editing a GroupBy-filtered column in place immediately releases `.trim()` and `caseSensitive: true`.
+- **Markdown CommonMark, `remark-math` v6 Parity, Linear Performance & HTML Export**:
+  - Eliminated $O(n^2)$ blowups in `exportDoc.ts` (unclosed `<h1..h6>` `noMoreClose` cache), list-marker peeling loops, parenthesized link titles (`[^()\\\r\n]`), and `stripCommonMarkEmphasis` (CommonMark §6.2 `openersBottom`).
+  - Aligned inline & flow math scanning with `remark-math` v6: fixed `\$$...$` followed by `$$`, supported boundary-spaced single-`$` math (`$ a [[Note]] b $`) and `$$ meta` / `$$$` display fences (keeping `$$x$$\n===` as Setext H1); tracked `innerMinIndent` for blockquote-nested list HTML/comment/math blocks and skipped indented code inside blockquotes (`>     code`).
+  - Enforced CommonMark §5.2 paragraph-interruption rules for `2.` and empty markers, supported newline-split tasks nested ≥2 list levels inside blockquotes, prevented `a | b\n- | -` from misclassifying as a GFM table, protected non-HTTP autolinks/`www.`/nested-bracket & paren URLs in `pangu.ts`, ordered math protection before link stripping + single-tilde `~text~` + TOC trailing `\` escaping in headings/TOC, and handled multiline `<img>` & comment/`<script>` filtering in Type-6/7 HTML blocks alongside ref-def unescaping, empty `[a](<>)`, and commented inner images.
+
+---
+
 ## v0.13.9 (2026-12-15)
 
 ### 🎨 Experience & Polish

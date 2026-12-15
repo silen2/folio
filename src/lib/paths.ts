@@ -235,12 +235,15 @@ export function relativePath(root: string | undefined, target: string): string {
 }
 
 export function normalizePathKey(path: string): string {
-  return path
+  const unified = path
     .replace(/^\\\\\?\\UNC\\/i, "//")
     .replace(/^\\\\\?\\/, "")
-    .replace(/\\/g, "/")
-    .replace(/\/+$/, "")
-    .toLowerCase();
+    .replace(/\\/g, "/");
+  const hasUncPrefix = unified.startsWith("//") && !unified.startsWith("///");
+  const collapsed = hasUncPrefix
+    ? `//${unified.slice(2).replace(/\/+/g, "/")}`
+    : unified.replace(/\/+/g, "/");
+  return collapsed.replace(/\/+$/, "").toLowerCase();
 }
 
 export function samePath(a: string | undefined, b: string | undefined): boolean {
