@@ -37,6 +37,7 @@ export function ShortcutsModal({
         { label: "恢复已关闭标签页", keys: ["Ctrl+Shift+T"] },
         { label: "轮换切换标签页", keys: ["Ctrl+Tab", "Ctrl+Shift+Tab"] },
         { label: "直达第 1–9 个标签页", keys: ["Ctrl+1–9"] },
+        { label: "开启 / 退出分页对比", keys: ["Ctrl+\\"] },
         { label: "中键快速关闭标签页", keys: [t("鼠标中键")] },
       ],
     },

@@ -81,7 +81,7 @@ Tauri v2 + React + TypeScript 製 · 高速起動 · 洗練された組版 · 10
 ## ダウンロードとインストール
 
 - **最新リリースページ（推奨）**：https://github.com/silen2/folio/releases/latest
-- **Windows x64 インストーラー（v0.13.14）**：[`Folio_0.13.14_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.14/Folio_0.13.14_x64-setup.exe)
+- **Windows x64 インストーラー（v0.13.15）**：[`Folio_0.13.15_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.15/Folio_0.13.15_x64-setup.exe)
 - 管理者権限不要の `currentUser` インストール方式を採用し、`.md`・`.json`・`.csv`・`.txt` のファイル関連付けと単一インスタンス新タブ起動に対応します。
 
 > GitHub Releases への接続にプロキシが必要な場合は、アプリ内の **環境設定（`Ctrl+,`）→ 一般 → アプリのアップデート** で「更新プロキシ（任意）」（例：`http://127.0.0.1:7890`）を設定してください。

@@ -3760,5 +3760,56 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     expect(onMergeCompareTabs).not.toHaveBeenCalled();
 
     view.unmount();
+
+    // 3. Two-tab merged split group: drag past capsule edge -> detach; drag down -> detach; click split badge -> exit
+    const twoTabs = [makeTab("a.json", "json"), makeTab("b.json", "json")];
+    const onDetachCompareTab = vi.fn();
+    const onExitCompare = vi.fn();
+    const splitView = render(
+      <TabBar
+        tabs={twoTabs}
+        activePath={"D:\\ws\\a.json"}
+        comparePair={["D:\\ws\\a.json", "D:\\ws\\b.json"]}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onReorderTabs={vi.fn()}
+        onMergeCompareTabs={vi.fn()}
+        onSwapComparePanes={onSwapComparePanes}
+        onDetachCompareTab={onDetachCompareTab}
+        onExitCompare={onExitCompare}
+        t={t}
+      />,
+    );
+
+    const splitBar = splitView.getByRole("tablist");
+    const splitGroup = splitView.getByTestId("tab-split-group");
+    const splitA = splitView.container.querySelector<HTMLElement>('[data-tab-path="D:\\\\ws\\\\a.json"]')!;
+    const splitB = splitView.container.querySelector<HTMLElement>('[data-tab-path="D:\\\\ws\\\\b.json"]')!;
+    vi.spyOn(splitBar, "getBoundingClientRect").mockReturnValue(makeRect(0, 480));
+    vi.spyOn(splitGroup, "getBoundingClientRect").mockReturnValue(makeRect(8, 224));
+    vi.spyOn(splitA, "getBoundingClientRect").mockReturnValue(makeRect(28, 100));
+    vi.spyOn(splitB, "getBoundingClientRect").mockReturnValue(makeRect(130, 100));
+
+    // Drag left tab past right boundary of the 2-tab capsule -> detach to right side
+    dispatchPtr(splitA, "pointerdown", { button: 0, clientX: 60, clientY: 16 });
+    dispatchPtr(window, "pointermove", { clientX: 290, clientY: 16 });
+    expect(splitGroup).toHaveClass("is-detaching");
+    expect(splitView.getByTestId("tab-drag-ghost")).toHaveTextContent("拆分标签");
+    dispatchPtr(window, "pointerup", { clientX: 290, clientY: 16 });
+    expect(onDetachCompareTab).toHaveBeenCalledWith("D:\\ws\\a.json", "right");
+
+    // Drag right tab straight down out of capsule -> detach
+    onDetachCompareTab.mockClear();
+    dispatchPtr(splitB, "pointerdown", { button: 0, clientX: 160, clientY: 16 });
+    dispatchPtr(window, "pointermove", { clientX: 160, clientY: 70 });
+    expect(splitView.getByTestId("tab-drag-ghost")).toHaveTextContent("拆分标签");
+    dispatchPtr(window, "pointerup", { clientX: 160, clientY: 70 });
+    expect(onDetachCompareTab).toHaveBeenCalledWith("D:\\ws\\b.json", "right");
+
+    // Click the split badge button on the left of the capsule -> instant exit compare
+    fireEvent.click(splitView.getByRole("button", { name: "取消分页对比" }));
+    expect(onExitCompare).toHaveBeenCalledTimes(1);
+
+    splitView.unmount();
   });
 });

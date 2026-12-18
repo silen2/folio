@@ -1104,6 +1104,39 @@ export function App() {
     [flushActiveCsvEdit],
   );
 
+  const handleDetachCompareTab = useCallback(
+    (sourcePath: string, side?: "left" | "right") => {
+      flushActiveCsvEdit();
+      setCsvSearchCell(undefined);
+      const prev = comparePairRef.current;
+      if (prev && side) {
+        const partnerPath = samePath(prev[0], sourcePath)
+          ? prev[1]
+          : samePath(prev[1], sourcePath)
+            ? prev[0]
+            : null;
+        if (partnerPath) {
+          const currTabs = tabsRef.current;
+          const srcTab = currTabs.find((tab) => samePath(tab.node.path, sourcePath));
+          const partnerTab = currTabs.find((tab) => samePath(tab.node.path, partnerPath));
+          if (srcTab && partnerTab && Boolean(srcTab.pinned) === Boolean(partnerTab.pinned)) {
+            const next = reorderTabs(
+              currTabs,
+              srcTab.node.path,
+              partnerTab.node.path,
+              side === "left" ? "before" : "after",
+            );
+            tabsRef.current = next;
+            setTabs(next);
+          }
+        }
+      }
+      setComparePair(null);
+      setActiveTabPath(sourcePath);
+    },
+    [flushActiveCsvEdit],
+  );
+
   const handleTogglePinTab = useCallback((targetPath: string) => {
     const next = toggleTabPinned(tabsRef.current, targetPath);
     tabsRef.current = next;
@@ -2368,6 +2401,32 @@ export function App() {
         event.preventDefault();
         dismissAllFloatingMenus();
         void reopenLastClosedTab();
+        return;
+      }
+
+      if (
+        root &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        (event.key === "\\" || event.code === "Backslash")
+      ) {
+        event.preventDefault();
+        dismissAllFloatingMenus();
+        flushActiveCsvEdit();
+        setCsvSearchCell(undefined);
+        if (comparePairRef.current) {
+          setComparePair(null);
+          return;
+        }
+        const list = tabsRef.current;
+        if (activeTabPath && list.length >= 2) {
+          const pair = resolveComparePair(list, activeTabPath);
+          if (pair) {
+            setComparePair(pair);
+            setOutlineOpen(false);
+          }
+        }
         return;
       }
 
@@ -4713,6 +4772,8 @@ export function App() {
                 onReorderTabs={handleReorderTabs}
                 onMergeCompareTabs={handleMergeCompareTabs}
                 onSwapComparePanes={handleSwapComparePanes}
+                onDetachCompareTab={handleDetachCompareTab}
+                onExitCompare={() => setComparePair(null)}
                 onTogglePinTab={handleTogglePinTab}
                 onOpenTabMenu={(path, x, y) => {
                   dismissAllFloatingMenus();

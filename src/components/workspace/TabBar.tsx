@@ -15,6 +15,7 @@ import {
   FileText,
   Pin,
   Table,
+  Unlink2,
   X,
 } from "lucide-react";
 import type { ComparePair, FileKind, OpenTab } from "../../types/workspace";
@@ -32,16 +33,19 @@ export interface TabBarProps {
   onReorderTabs?: (fromPath: string, toPath: string, placement?: TabDropPlacement) => void;
   onMergeCompareTabs?: (targetPath: string, draggedPath: string) => void;
   onSwapComparePanes?: () => void;
+  onDetachCompareTab?: (path: string, side?: "left" | "right") => void;
+  onExitCompare?: () => void;
   onTogglePinTab?: (path: string) => void;
   onOpenTabMenu?: (path: string, x: number, y: number) => void;
   t: Translator;
 }
 
-type TabDropMode = "before" | "after" | "merge" | "swap";
+type TabDropMode = "before" | "after" | "merge" | "swap" | "detach";
 
 interface TabDropTarget {
   targetPath: string;
   mode: TabDropMode;
+  detachSide?: "left" | "right";
 }
 
 interface ActiveTabDrag {
@@ -77,6 +81,10 @@ function isSameComparePair(
   return (pair[0] === a && pair[1] === b) || (pair[0] === b && pair[1] === a);
 }
 
+function isPathInPair(pair: ComparePair | null, path: string): boolean {
+  return Boolean(pair && (pair[0] === path || pair[1] === path));
+}
+
 export function TabBar({
   tabs,
   activePath,
@@ -86,6 +94,8 @@ export function TabBar({
   onReorderTabs,
   onMergeCompareTabs,
   onSwapComparePanes,
+  onDetachCompareTab,
+  onExitCompare,
   onTogglePinTab,
   onOpenTabMenu,
   t,
@@ -93,6 +103,7 @@ export function TabBar({
   const [dragState, setDragState] = useState<ActiveTabDrag | null>(null);
   const tabBarRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const splitGroupRef = useRef<HTMLDivElement | null>(null);
   const tabElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const sessionRef = useRef<PendingDragSession | null>(null);
   const suppressClickUntilRef = useRef<number>(0);
@@ -106,6 +117,7 @@ export function TabBar({
     onReorderTabs,
     onMergeCompareTabs,
     onSwapComparePanes,
+    onDetachCompareTab,
   });
   latestRef.current = {
     tabs,
@@ -114,6 +126,7 @@ export function TabBar({
     onReorderTabs,
     onMergeCompareTabs,
     onSwapComparePanes,
+    onDetachCompareTab,
   };
 
   const endDragSession = useCallback(() => {
@@ -139,10 +152,14 @@ export function TabBar({
         comparePair: currComparePair,
         onMergeCompareTabs: mergeCb,
         onSwapComparePanes: swapCb,
+        onDetachCompareTab: detachCb,
       } = latestRef.current;
 
       const sourceIdx = currentTabs.findIndex((item) => item.node.path === sourcePath);
       if (sourceIdx < 0) return null;
+
+      const sourceInCompare = isPathInPair(currComparePair, sourcePath);
+      const groupRect = sourceInCompare ? splitGroupRef.current?.getBoundingClientRect() : null;
 
       const isNoOpReorder = (targetPath: string, mode: "before" | "after"): boolean => {
         const targetIdx = currentTabs.findIndex((item) => item.node.path === targetPath);
@@ -150,6 +167,19 @@ export function TabBar({
         if (mode === "before" && targetIdx === sourceIdx + 1) return true;
         if (mode === "after" && targetIdx === sourceIdx - 1) return true;
         return false;
+      };
+
+      const makeDetachTarget = (): TabDropTarget | null => {
+        if (!sourceInCompare || !detachCb || !groupRect) return null;
+        const outsideX = clientX < groupRect.left - 8 || clientX > groupRect.right + 8;
+        const outsideY = clientY < groupRect.top - 14 || clientY > groupRect.bottom + 14;
+        if (!outsideX && !outsideY) return null;
+        const midX = (groupRect.left + groupRect.right) / 2;
+        return {
+          targetPath: sourcePath,
+          mode: "detach",
+          detachSide: clientX < midX ? "left" : "right",
+        };
       };
 
       const barRect = tabBarRef.current?.getBoundingClientRect();
@@ -167,6 +197,17 @@ export function TabBar({
           }
         }
         entries.sort((a, b) => a.rect.left - b.rect.left);
+
+        // If dragged tab belongs to a split group and cursor moved vertically clear of the tab strip,
+        // prefer detaching cleanly instead of accidentally snapping back onto a tab horizontally.
+        if (
+          sourceInCompare &&
+          detachCb &&
+          groupRect &&
+          (clientY > groupRect.bottom + 18 || clientY < groupRect.top - 18)
+        ) {
+          return makeDetachTarget();
+        }
 
         for (const entry of entries) {
           if (clientX >= entry.rect.left && clientX <= entry.rect.right) {
@@ -189,18 +230,32 @@ export function TabBar({
         // Pointer is in a gap or beyond the first/last tab inside the tab bar band
         const firstRight = entries.find((e) => e.rect.left > clientX);
         if (firstRight) {
-          if (firstRight.path !== sourcePath && !isNoOpReorder(firstRight.path, "before")) {
+          if (
+            firstRight.path !== sourcePath &&
+            !isSameComparePair(currComparePair, sourcePath, firstRight.path) &&
+            !isNoOpReorder(firstRight.path, "before")
+          ) {
             return { targetPath: firstRight.path, mode: "before" };
           }
-          return null;
+          return makeDetachTarget();
         }
         const lastEntry = entries[entries.length - 1];
         if (lastEntry && clientX > lastEntry.rect.right) {
-          if (lastEntry.path !== sourcePath && !isNoOpReorder(lastEntry.path, "after")) {
+          if (
+            lastEntry.path !== sourcePath &&
+            !isSameComparePair(currComparePair, sourcePath, lastEntry.path) &&
+            !isNoOpReorder(lastEntry.path, "after")
+          ) {
             return { targetPath: lastEntry.path, mode: "after" };
           }
+          return makeDetachTarget();
         }
-        return null;
+        return makeDetachTarget();
+      }
+
+      // Dragging a tab out of a split group downward into the canvas detaches it cleanly
+      if (sourceInCompare && detachCb) {
+        return makeDetachTarget();
       }
 
       // Dragging an inactive tab directly down onto the active editor viewport merges it into Split Compare
@@ -226,13 +281,13 @@ export function TabBar({
     [],
   );
 
-  const canDragTabs = Boolean(onReorderTabs || onMergeCompareTabs);
+  const canDragTabs = Boolean(onReorderTabs || onMergeCompareTabs || onDetachCompareTab);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>, path: string) => {
     if (!canDragTabs) return;
     if (event.button !== 0) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest(".tab-close, .tab-pin-btn")) return;
+    if (target?.closest(".tab-close, .tab-pin-btn, .tab-split-badge")) return;
 
     endDragSession();
 
@@ -301,12 +356,15 @@ export function TabBar({
         onReorderTabs: reorderCb,
         onMergeCompareTabs: mergeCb,
         onSwapComparePanes: swapCb,
+        onDetachCompareTab: detachCb,
       } = latestRef.current;
 
       if (dropTarget.mode === "merge") {
         mergeCb?.(dropTarget.targetPath, sourcePath);
       } else if (dropTarget.mode === "swap") {
         swapCb?.();
+      } else if (dropTarget.mode === "detach") {
+        detachCb?.(sourcePath, dropTarget.detachSide);
       } else {
         reorderCb?.(sourcePath, dropTarget.targetPath, dropTarget.mode);
       }
@@ -371,6 +429,7 @@ export function TabBar({
 
   const draggingPath = dragState?.sourcePath ?? null;
   const activeDrop = dragState?.dropTarget ?? null;
+  const isDetachingSplit = activeDrop?.mode === "detach";
   const draggingTab = draggingPath
     ? tabs.find((tab) => tab.node.path === draggingPath) ?? null
     : null;
@@ -483,12 +542,24 @@ export function TabBar({
       items.push(
         <div
           key={`split:${tab.node.path}|${next.node.path}`}
-          className={`tab-split-group ${groupActive ? "is-active" : ""}`}
+          ref={splitGroupRef}
+          className={`tab-split-group ${groupActive ? "is-active" : ""} ${isDetachingSplit ? "is-detaching" : ""}`}
           data-testid="tab-split-group"
         >
-          <span className="tab-split-badge" aria-hidden="true" title={t("分页对比")}>
-            <Columns2 size={11.5} strokeWidth={2} />
-          </span>
+          <button
+            type="button"
+            className="tab-split-badge"
+            title={`${t("取消分页对比")} (Ctrl+\\)`}
+            aria-label={t("取消分页对比")}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              onExitCompare?.();
+            }}
+          >
+            <Columns2 size={11.5} strokeWidth={2} className="tab-split-badge-default" />
+            <Unlink2 size={11.5} strokeWidth={2.1} className="tab-split-badge-unlink" />
+          </button>
           {renderTabInner(tab, leftActive, true)}
           <span className="tab-split-divider" aria-hidden="true" />
           {renderTabInner(next, rightActive, true)}
@@ -515,7 +586,7 @@ export function TabBar({
 
       {dragState && draggingTab && (
         <div
-          className={`tab-drag-ghost ${activeDrop?.mode === "merge" || activeDrop?.mode === "swap" ? "is-merge-hint" : ""}`}
+          className={`tab-drag-ghost ${activeDrop?.mode === "merge" || activeDrop?.mode === "swap" ? "is-merge-hint" : ""} ${activeDrop?.mode === "detach" ? "is-detach-hint" : ""}`}
           style={{ left: dragState.x, top: dragState.y }}
           aria-hidden="true"
           data-testid="tab-drag-ghost"
@@ -534,6 +605,12 @@ export function TabBar({
             <span className="tab-drag-ghost-badge">
               <ArrowLeftRight size={11} strokeWidth={2.1} />
               <span>{t("交换左右栏")}</span>
+            </span>
+          )}
+          {activeDrop?.mode === "detach" && (
+            <span className="tab-drag-ghost-badge is-detach">
+              <Unlink2 size={11} strokeWidth={2.1} />
+              <span>{t("拆分标签")}</span>
             </span>
           )}
         </div>

@@ -81,7 +81,7 @@ It includes a **live desktop simulator**, an **interactive 43-shortcut explorer*
 ## Download & Installation
 
 - **Latest Release (Recommended)**: https://github.com/silen2/folio/releases/latest
-- **Windows x64 Installer (v0.13.14)**: [`Folio_0.13.14_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.14/Folio_0.13.14_x64-setup.exe)
+- **Windows x64 Installer (v0.13.15)**: [`Folio_0.13.15_x64-setup.exe`](https://github.com/silen2/folio/releases/download/app-v0.13.15/Folio_0.13.15_x64-setup.exe)
 - Uses `currentUser` installation (no admin UAC prompt), automatically registers `.md`, `.json`, `.csv`, and `.txt` file associations, and opens associated files straight into new tabs inside your existing window via single-instance routing.
 
 > Need a proxy to reach GitHub Releases? Set an optional proxy URL (e.g. `http://127.0.0.1:7890`) under **Preferences (`Ctrl+,`) → General → App Updates**.

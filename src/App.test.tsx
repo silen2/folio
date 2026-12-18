@@ -3314,6 +3314,17 @@ describe("App end-to-end workspace flows", () => {
         expect(screen.getByRole("search", { name: "文件内搜索" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "源码" })).toHaveClass("is-selected");
       });
+
+      // Ctrl+\ toggles Split Compare ON and OFF cleanly with 2 open tabs
+      fireEvent.keyDown(window, { key: "\\", code: "Backslash", ctrlKey: true });
+      expect(await screen.findByTestId("split-compare-view")).toBeInTheDocument();
+      expect(screen.getByTestId("tab-split-group")).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "\\", code: "Backslash", ctrlKey: true });
+      await waitFor(() => {
+        expect(screen.queryByTestId("split-compare-view")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("tab-split-group")).not.toBeInTheDocument();
+      });
     } finally {
       runtimeSpy.mockRestore();
       nativeSpy.mockRestore();

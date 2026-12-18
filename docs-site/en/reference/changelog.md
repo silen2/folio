@@ -2,6 +2,16 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.15 (2026-12-18)
+
+### 🎨 Experience & Polish
+- **Drag-to-Unsplit for 2-Tab Pairs, Clickable Split Badge & `Ctrl+\` Shortcut**:
+  - **Drag out to unsplit with any tab count**: Dragging either tab in a merged split capsule past the capsule's left/right empty space or downward out of the tab bar now highlights the capsule in dashed detach mode and displays the `"Unsplit Tab"` badge—releasing cleanly exits Split Compare even when only 2 tabs are open.
+  - **Clickable split-group badge**: Upgraded the split icon on the left of the merged tab capsule into a button that morphs into an unlink icon on hover for one-click unsplitting.
+  - **New `Ctrl+\` shortcut**: Instantly toggles Split View Compare on or off for the active tab (reserved in shortcut settings and added to both the in-app Shortcuts modal and the 4-locale Shortcut Explorer).
+
+---
+
 ## v0.13.14 (2026-12-18)
 
 ### 🎨 Experience & Polish

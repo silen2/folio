@@ -174,6 +174,7 @@ export function SettingsModal({
       "Ctrl+B",
       "Ctrl+,",
       "Ctrl+/",
+      "Ctrl+\\",
       "Ctrl+G",
       "Ctrl+H",
       "Ctrl+N",

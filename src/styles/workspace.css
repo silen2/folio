@@ -946,6 +946,11 @@
   box-shadow: 0 0 0 1px var(--accent-soft), var(--shadow-lg);
 }
 
+.tab-drag-ghost.is-detach-hint {
+  border-color: var(--warning);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 24%, transparent), var(--shadow-lg);
+}
+
 .tab-drag-ghost-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -964,6 +969,11 @@
   font-weight: 600;
   line-height: 1.1;
   flex-shrink: 0;
+}
+
+.tab-drag-ghost-badge.is-detach {
+  background: var(--warning);
+  color: #ffffff;
 }
 
 .tab-pin-btn {
@@ -1083,13 +1093,40 @@
   box-shadow: 0 0 0 1px var(--accent-soft), var(--shadow-xs);
 }
 
+.tab-split-group.is-detaching {
+  border-style: dashed;
+  border-color: var(--warning);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 22%, transparent);
+}
+
 .tab-split-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   color: var(--accent);
-  margin-right: 2px;
+  margin-right: 1px;
   flex-shrink: 0;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.tab-split-badge:hover {
+  background: var(--bg-hover);
+  color: var(--danger);
+}
+
+.tab-split-badge .tab-split-badge-unlink {
+  display: none;
+}
+
+.tab-split-badge:hover .tab-split-badge-default {
+  display: none;
+}
+
+.tab-split-badge:hover .tab-split-badge-unlink {
+  display: block;
 }
 
 .tab-split-half {

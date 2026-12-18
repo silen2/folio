@@ -142,6 +142,24 @@ const ITEMS: ShortcutDef[] = [
     tags: ["数字", "jump", "tab", "番号", "번호"],
   },
   {
+    id: "toggle-split-compare",
+    category: "tabs",
+    label: {
+      zh: "开启 / 退出分页对比",
+      en: "Toggle Split View Compare",
+      ja: "並べて比較のオン／オフ",
+      ko: "분할 비교 전환 / 해제",
+    },
+    keys: ["Ctrl+\\"],
+    note: {
+      zh: "一键将当前标签与相邻标签进入或退出分页对比；也可直接拖动标签合并或拖出胶囊外拆分。",
+      en: "Instantly split or unsplit the active tab with its neighbor; you can also drag tabs onto each other to merge or drag out to unsplit.",
+      ja: "現在のタブと隣接タブの並べて比較をワンキーで切り替え。タブ中央へのドラッグ結合や外へのドラッグ解除にも対応します。",
+      ko: "현재 탭과 인접 탭의 분할 비교를 한 번에 켜거나 끕니다. 탭 중앙 드래그 병합 및 바깥 드래그 해제도 지원합니다.",
+    },
+    tags: ["分页对比", "拆分", "合并", "split", "compare", "unsplit", "比較", "비교"],
+  },
+  {
     id: "middle-close",
     category: "tabs",
     label: { zh: "中键快速关闭标签页", en: "Middle-click to close tab", ja: "中クリックでタブを閉じる", ko: "휠 클릭으로 탭 닫기" },
