@@ -876,4 +876,40 @@ describe("Path normalization, Unicode relativePath, and UNC safety regressions",
     expect(dirHan.dirMatches).toEqual([1, 2]);
     expect(dirHan.nameMatches).toEqual([0, 1]);
   });
+
+  it("constrains every CodeMirror wrapper (.cm-theme-*) with height: 100% and min-height: 0 so scrollbars and wheel scrolling always work", () => {
+    const componentFiles = walkSourceFiles(path.join(SRC_DIR, "components"), [".tsx"]);
+    const allCss = walkSourceFiles(path.join(SRC_DIR, "styles"), [".css"])
+      .map((f) => fs.readFileSync(f, "utf8"))
+      .join("\n");
+
+    let mountCount = 0;
+    for (const file of componentFiles) {
+      const src = fs.readFileSync(file, "utf8");
+      const re = /<CodeMirror\b([\s\S]*?)\/>/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(src)) !== null) {
+        mountCount += 1;
+        const propsBlock = m[1];
+        const clsMatch = /className\s*=\s*(?:"([^"]+)"|\{`([^`$]+))/.exec(propsBlock);
+        const primaryClass = (clsMatch?.[1] ?? clsMatch?.[2] ?? "").trim().split(/\s+/)[0];
+        expect(
+          primaryClass,
+          `${path.relative(REPO_ROOT, file)} mounts <CodeMirror> without a sizing className on its .cm-theme wrapper`,
+        ).toBeTruthy();
+
+        const ruleRe = new RegExp(
+          `\\.${primaryClass.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^{]*\\{([^}]*)\\}`,
+        );
+        const ruleMatch = ruleRe.exec(allCss);
+        expect(
+          ruleMatch,
+          `Missing CSS rule for CodeMirror wrapper class .${primaryClass}`,
+        ).toBeTruthy();
+        expect(ruleMatch![1]).toMatch(/height\s*:\s*100%/);
+        expect(ruleMatch![1]).toMatch(/min-height\s*:\s*0/);
+      }
+    }
+    expect(mountCount).toBeGreaterThanOrEqual(3);
+  });
 });

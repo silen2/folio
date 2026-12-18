@@ -1613,6 +1613,7 @@ export function JsonEditor({
         <CodeMirror
           key={filePath ?? "json-doc"}
           ref={editorRef}
+          className="json-cm-editor"
           value={initialCmDoc}
           height="100%"
           theme="none"

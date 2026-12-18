@@ -2,6 +2,15 @@
 
 이 문서에는 **Folio**의 모든 버전별 새 기능, 사용성·시각 개선 및 버그 수정 내역이 기록되어 있습니다. 새 버전이 배포되면 GitHub Releases 페이지와 앱 내 변경 기록에도 동일한 내용이 동기화됩니다.
 
+## v0.13.13 (2026-12-18)
+
+### 🐛 버그 수정
+- **JSON 소스 편집 화면에서 스크롤바가 보이지 않고 마우스 휠이 동작하지 않던 문제 수정**:
+  - `JsonEditor.tsx`의 `<CodeMirror>`에 `json-cm-editor` 클래스를 추가하고 `editor-json.css`의 `.json-stage`(`display: flex; flex-direction: column;`) 및 `.cm-theme-*` 래퍼에 `height: 100%; min-height: 0; overflow: hidden;` 제약을 적용해 `.cm-scroller`가 문서 전체 높이로 늘어나 내부 스크롤이 발생하지 않던 문제를 해결했습니다. JSON 툴바·브레드크럼·진단 바·`.csv-filter-bar`에도 `flex-shrink: 0`을 추가했습니다.
+  - `contracts.test.ts`에 모든 `<CodeMirror>` 마운트 지점이 `height: 100%` 및 `min-height: 0` CSS 규칙을 바인딩하도록 검증하는 계약 테스트를 추가했습니다.
+
+---
+
 ## v0.13.12 (2026-12-15)
 
 ### 🎨 사용성 개선 및 최적화

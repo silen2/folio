@@ -2,6 +2,15 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.13.13 (2026-12-18)
+
+### 🐛 Bug 修复
+- **修复 JSON 源码编辑页缺少滚动条且鼠标滚轮无法滚动的问题**：
+  - 为 `JsonEditor.tsx` 的 `<CodeMirror>` 补齐 `json-cm-editor` 容器类，并在 `editor-json.css` 中为 `.json-stage` 与 `.cm-theme-*` 补齐 `display: flex; flex-direction: column;` 与 `height: 100%; min-height: 0; overflow: hidden;` 高度约束，解决 CodeMirror 内部 `.cm-scroller` 被内容撑开而不触发内部滚动、导致右侧/底部滚动条消失且鼠标滚轮失效的问题；同步为 JSON 工具栏、面包屑栏、诊断条与 `.csv-filter-bar` 补充 `flex-shrink: 0`。
+  - 在 `contracts.test.ts` 新增跨层静态契约测试，确保全仓所有 `<CodeMirror>` 挂载点均显式绑定带 `height: 100%` 与 `min-height: 0` 的 CSS 规则，杜绝同类布局回归。
+
+---
+
 ## v0.13.12 (2026-12-15)
 
 ### 🎨 体验与视觉优化

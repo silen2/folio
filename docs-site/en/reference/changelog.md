@@ -2,6 +2,15 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.13 (2026-12-18)
+
+### 🐛 Bug Fixes
+- **Fixed Missing Scrollbar & Non-Working Mouse Wheel in JSON Source View**:
+  - Added the `json-cm-editor` wrapper class to `<CodeMirror>` in `JsonEditor.tsx` and constrained `.json-stage` (`display: flex; flex-direction: column;`) and its `.cm-theme-*` child (`height: 100%; min-height: 0; overflow: hidden;`) in `editor-json.css` so `.cm-scroller` stays bound to the viewport height instead of expanding to full document height—restoring both vertical/horizontal scrollbars and mouse wheel scrolling; also added `flex-shrink: 0` to JSON toolbars, breadcrumbs, diagnostic bars, and `.csv-filter-bar`.
+  - Added a cross-layer contract test in `contracts.test.ts` verifying every `<CodeMirror>` mount binds a CSS sizing class with `height: 100%` and `min-height: 0`.
+
+---
+
 ## v0.13.12 (2026-12-15)
 
 ### 🎨 Experience & Polish

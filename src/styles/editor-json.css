@@ -5,8 +5,20 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   background: var(--bg-canvas);
+}
+
+.json-cm-editor,
+.json-stage > .cm-theme-none,
+.json-stage > .cm-theme {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
 }
 
 .json-stage .cm-editor {
@@ -324,6 +336,7 @@
   overflow: visible;
   position: relative;
   z-index: 6;
+  flex-shrink: 0;
 }
 
 .json-tools-dropdown-wrap {
@@ -395,6 +408,7 @@
   background: var(--bg-canvas);
   border-bottom: 1px solid var(--border-subtle);
   font-size: 11.5px;
+  flex-shrink: 0;
 }
 
 .json-breadcrumb-trail {
@@ -477,6 +491,7 @@
   padding: 7px 14px;
   font-size: 12px;
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .json-diagnostic-bar.is-error {
