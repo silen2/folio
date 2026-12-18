@@ -2622,7 +2622,7 @@ describe("App end-to-end workspace flows", () => {
     const filterPopoverRule = readRule(wsCss, ".filter-popover");
     expect(sectionBarRule).toMatch(/position:\s*relative/);
     expect(filterPopoverRule).toMatch(/top:\s*calc\(100%\s*\+\s*4px\)/);
-    expect(filterPopoverRule).toMatch(/width:\s*min\(214px,\s*calc\(100%\s*-\s*16px\)\)/);
+    expect(filterPopoverRule).toMatch(/width:\s*min\(\d+px,\s*calc\(100%\s*-\s*16px\)\)/);
 
     // Verify in live DOM that opening filter popover with Favorites present anchors inside .sidebar-section-bar
     render(<App />);

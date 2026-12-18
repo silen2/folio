@@ -2,6 +2,16 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.16 (2026-12-18)
+
+### 🎨 Experience & Polish
+- **Expandable Sub-Extension File Filter in Sidebar (Tri-State Checkboxes & Select All)**:
+  - Upgraded the left sidebar file-type filter into an expandable 4-category / 17-extension tree filter: collapses cleanly to **Markdown**, **JSON**, **Text & Logs**, and **Tables & Excel** by default, and expands on click into a compact 2-column sub-extension grid so you can toggle individual extensions (e.g. hide `.log` while keeping `.txt`/`.properties`, or view only `.xlsx` without `.csv`).
+  - Added tri-state (`checked` / `indeterminate` / `unchecked`) parent checkboxes with per-category selected counters (`7/8`), a total counter (`17/17 selected`), and a one-click **Select All** reset button whenever any filter is active.
+  - Added a cross-layer contract test verifying 100% parity between `ALL_FILE_SUB_EXTENSIONS` and Rust's `workspace.rs::supported()`, with full 4-locale translations.
+
+---
+
 ## v0.13.15 (2026-12-18)
 
 ### 🎨 Experience & Polish

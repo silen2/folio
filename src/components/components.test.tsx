@@ -61,6 +61,7 @@ import { clearLocalSnapshots, recordLocalSnapshot } from "../lib/localHistory";
 import { MainMenu } from "./chrome/MainMenu";
 import { StatusBar } from "./chrome/StatusBar";
 import { parseCsvTable } from "../lib/csv";
+import { ALL_FILE_SUB_EXTENSIONS, filterFileTreeByExtensions } from "../lib/paths";
 import { arrangeTabsForCompare, reorderTabs } from "../lib/tabs";
 import { getBookmarkedLineNumbers, toggleBookmarkAtPos } from "../lib/plainTextBookmarks";
 import type { AgGridReact } from "ag-grid-react";
@@ -208,7 +209,7 @@ describe("Sidebar and ContextMenu", () => {
     expect(onOpenFile).toHaveBeenCalledWith(nodes[0].children[0]);
 
     fireEvent.click(screen.getByLabelText("筛选文件类型"));
-    fireEvent.click(screen.getByLabelText("JSON (.json)"));
+    fireEvent.click(screen.getByLabelText(/^JSON\b/));
     expect(onToggleKind).toHaveBeenCalledWith("json");
 
     fireEvent.click(screen.getByLabelText("readme.md 更多操作"));
@@ -1907,7 +1908,7 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
       />,
     );
     fireEvent.click(sidebarView.getByLabelText("筛选文件类型"));
-    expect(sidebarView.getByLabelText("JSON (.json)")).toBeInTheDocument();
+    expect(sidebarView.getByLabelText(/^JSON\b/)).toBeInTheDocument();
     sidebarView.rerender(
       <Sidebar
         workspaceName="ws"
@@ -1938,7 +1939,7 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
         t={t}
       />,
     );
-    expect(sidebarView.queryByLabelText("JSON (.json)")).toBeNull();
+    expect(sidebarView.queryByLabelText(/^JSON\b/)).toBeNull();
     sidebarView.unmount();
 
     const headerView = render(
@@ -3811,5 +3812,104 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     expect(onExitCompare).toHaveBeenCalledTimes(1);
 
     splitView.unmount();
+  });
+
+  it("supports expandable Sidebar sub-extension filters, tri-state indeterminate parent checkboxes, and Select All reset", () => {
+    const treeNodes = [
+      { name: "readme.md", path: "D:\\ws\\readme.md", is_dir: false, extension: "md" as const },
+      { name: "server.log", path: "D:\\ws\\server.log", is_dir: false, extension: "text" as const },
+      { name: "app.properties", path: "D:\\ws\\app.properties", is_dir: false, extension: "text" as const },
+      { name: ".env.local", path: "D:\\ws\\.env.local", is_dir: false, extension: "text" as const },
+      { name: "data.csv", path: "D:\\ws\\data.csv", is_dir: false, extension: "csv" as const },
+      { name: "book.xlsx", path: "D:\\ws\\book.xlsx", is_dir: false, extension: "csv" as const },
+    ];
+
+    // 1. Pure filterFileTreeByExtensions filters by granular extension (including .env.* -> env)
+    const noLogOrCsv = new Set(ALL_FILE_SUB_EXTENSIONS.filter((ext) => ext !== "log" && ext !== "csv"));
+    expect(filterFileTreeByExtensions(treeNodes, noLogOrCsv).map((n) => n.name)).toEqual([
+      "readme.md",
+      "app.properties",
+      ".env.local",
+      "book.xlsx",
+    ]);
+    const noEnv = new Set(ALL_FILE_SUB_EXTENSIONS.filter((ext) => ext !== "env"));
+    expect(filterFileTreeByExtensions(treeNodes, noEnv).some((n) => n.name === ".env.local")).toBe(
+      false,
+    );
+
+    // 2. Sidebar UI: click category row to expand sub-extensions, partial state sets parent indeterminate, reset restores all
+    const onToggleKind = vi.fn();
+    const onToggleExtension = vi.fn();
+    const onResetFilters = vi.fn();
+
+    const view = render(
+      <Sidebar
+        workspaceName="ws"
+        width={264}
+        visible={true}
+        nodes={treeNodes}
+        expanded={new Set()}
+        kinds={new Set(["md", "json", "text", "csv"])}
+        selectedExtensions={noLogOrCsv}
+        canGoBack={false}
+        canGoForward={false}
+        menuOpen={false}
+        findShortcut="Ctrl+Shift+F"
+        themePreference="light"
+        locale="zh-CN"
+        onToggleMenu={vi.fn()}
+        onCollapseSidebar={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onHistory={vi.fn()}
+        onToggleKind={onToggleKind}
+        onToggleExtension={onToggleExtension}
+        onResetFilters={onResetFilters}
+        onLocateActive={vi.fn()}
+        onNewEntry={vi.fn()}
+        onToggleDir={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenContextMenu={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onToggleLocale={vi.fn()}
+        onOpenSettings={vi.fn()}
+        t={t}
+      />,
+    );
+
+    fireEvent.click(view.getByLabelText("筛选文件类型"));
+
+    // Parent checkboxes reflect partial (indeterminate) vs full selection
+    const textParentCb = view.getByLabelText("文本与日志") as HTMLInputElement;
+    const csvParentCb = view.getByLabelText("表格与 Excel") as HTMLInputElement;
+    const mdParentCb = view.getByLabelText("Markdown") as HTMLInputElement;
+    expect(textParentCb.checked).toBe(false);
+    expect(textParentCb.indeterminate).toBe(true);
+    expect(csvParentCb.checked).toBe(false);
+    expect(csvParentCb.indeterminate).toBe(true);
+    expect(mdParentCb.checked).toBe(true);
+    expect(mdParentCb.indeterminate).toBe(false);
+
+    // Sub-extensions are collapsed by default; clicking category toggle expands them
+    expect(view.queryByLabelText(".log")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: /文本与日志/ }));
+    const logCb = view.getByLabelText(".log") as HTMLInputElement;
+    const txtCb = view.getByLabelText(".txt") as HTMLInputElement;
+    expect(logCb.checked).toBe(false);
+    expect(txtCb.checked).toBe(true);
+
+    // Toggling individual sub-extension invokes onToggleExtension
+    fireEvent.click(logCb);
+    expect(onToggleExtension).toHaveBeenCalledWith("log");
+
+    // Clicking parent checkbox invokes onToggleKind
+    fireEvent.click(textParentCb);
+    expect(onToggleKind).toHaveBeenCalledWith("text");
+
+    // Footer shows total selected count & Select All button resets filters
+    expect(view.getByText(`已选 ${noLogOrCsv.size}/${ALL_FILE_SUB_EXTENSIONS.length}`)).toBeInTheDocument();
+    fireEvent.click(view.getByRole("button", { name: "全选" }));
+    expect(onResetFilters).toHaveBeenCalledTimes(1);
+
+    view.unmount();
   });
 });

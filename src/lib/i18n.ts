@@ -103,6 +103,8 @@ const enUS: Record<string, string> = {
   "显示文件类型": "Visible File Types",
   "定位当前文件": "Locate active file",
   "已选 {count}/4": "{count}/4 selected",
+  "已选 {count}/{total}": "{count}/{total} selected",
+  "全选": "Select All",
   "此工作区中暂无符合筛选条件的文档。": "No documents match the current filters in this workspace.",
   "更多操作": "More actions",
   "在此新建…": "New inside…",
@@ -118,10 +120,10 @@ const enUS: Record<string, string> = {
   "无法在资源管理器中打开：{reason}": "Unable to reveal in File Explorer: {reason}",
 
   // File kinds
-  "Markdown (.md)": "Markdown (.md)",
-  "JSON (.json)": "JSON (.json)",
-  "文本 (.txt)": "Text (.txt)",
-  "CSV (.csv)": "CSV (.csv)",
+  "Markdown": "Markdown",
+  "JSON": "JSON",
+  "文本与日志": "Text & Logs",
+  "表格与 Excel": "Tables & Excel",
   "文件夹": "Folder",
 
   // Editor Header & Tools

@@ -33,9 +33,11 @@ import type {
 } from "./types/workspace";
 import {
   ALL_FILE_KINDS,
+  ALL_FILE_SUB_EXTENSIONS,
+  FILE_KIND_EXTENSIONS,
   baseName,
   expandedPathsForFile,
-  filterFileTreeByKinds,
+  filterFileTreeByExtensions,
   findNodeByPath,
   isImageFilePath,
   isPathInsideWorkspace,
@@ -299,7 +301,18 @@ export function App() {
   const isSandboxWorkspace = isVirtualSandboxPath(root);
 
   const [tree, setTree] = useState<FileNode[]>([]);
-  const [kinds, setKinds] = useState<Set<FileKind>>(() => new Set(ALL_FILE_KINDS));
+  const [selectedExtensions, setSelectedExtensions] = useState<Set<string>>(
+    () => new Set(ALL_FILE_SUB_EXTENSIONS),
+  );
+  const kinds = useMemo(() => {
+    const next = new Set<FileKind>();
+    for (const kind of ALL_FILE_KINDS) {
+      if (FILE_KIND_EXTENSIONS[kind].some((ext) => selectedExtensions.has(ext))) {
+        next.add(kind);
+      }
+    }
+    return next;
+  }, [selectedExtensions]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [draggingSidebar, setDraggingSidebar] = useState(false);
@@ -670,8 +683,8 @@ export function App() {
   );
 
   const sidebarTree = useMemo(
-    () => filterFileTreeByKinds(tree, kinds),
-    [kinds, tree],
+    () => filterFileTreeByExtensions(tree, selectedExtensions),
+    [selectedExtensions, tree],
   );
 
   useEffect(() => {
@@ -4604,6 +4617,7 @@ export function App() {
               activePath={current?.path}
               contextNodePath={contextMenu?.node.path}
               kinds={kinds}
+              selectedExtensions={selectedExtensions}
               canGoBack={fileHistoryIndex > 0}
               canGoForward={fileHistoryIndex < fileHistory.length - 1}
               menuOpen={menuOpen}
@@ -4619,13 +4633,26 @@ export function App() {
                 if (target) void openFileInTab(target, false, nextIdx);
               }}
               onToggleKind={(kind) =>
-                setKinds((prev) => {
+                setSelectedExtensions((prev) => {
                   const next = new Set(prev);
-                  if (next.has(kind)) next.delete(kind);
-                  else next.add(kind);
+                  const subExts = FILE_KIND_EXTENSIONS[kind];
+                  const allChecked = subExts.every((ext) => next.has(ext));
+                  for (const ext of subExts) {
+                    if (allChecked) next.delete(ext);
+                    else next.add(ext);
+                  }
                   return next;
                 })
               }
+              onToggleExtension={(ext) =>
+                setSelectedExtensions((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(ext)) next.delete(ext);
+                  else next.add(ext);
+                  return next;
+                })
+              }
+              onResetFilters={() => setSelectedExtensions(new Set(ALL_FILE_SUB_EXTENSIONS))}
               onLocateActive={() => {
                 if (current) {
                   setExpanded(

@@ -64,6 +64,8 @@ export const koKR: Record<string, string> = {
   "显示文件类型": "표시할 파일 유형",
   "定位当前文件": "현재 파일 위치 표시",
   "已选 {count}/4": "{count}/4개 선택됨",
+  "已选 {count}/{total}": "{count}/{total}개 선택됨",
+  "全选": "모두 선택",
   "此工作区中暂无符合筛选条件的文档。": "현재 필터 조건에 맞는 문서가 없습니다.",
   "更多操作": "더 보기",
   "在此新建…": "여기에 새로 만들기…",
@@ -79,10 +81,10 @@ export const koKR: Record<string, string> = {
   "无法在资源管理器中打开：{reason}": "파일 탐색기에서 열 수 없습니다: {reason}",
 
   // File kinds
-  "Markdown (.md)": "Markdown (.md)",
-  "JSON (.json)": "JSON (.json)",
-  "文本 (.txt)": "텍스트 (.txt)",
-  "CSV (.csv)": "CSV (.csv)",
+  "Markdown": "Markdown",
+  "JSON": "JSON",
+  "文本与日志": "텍스트 및 로그",
+  "表格与 Excel": "표 및 Excel",
   "文件夹": "폴더",
 
   // Editor Header & Tools

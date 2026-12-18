@@ -30,7 +30,7 @@ Press <kbd>Ctrl+B</kbd> (or click the sidebar button in the top bar) to smoothly
 ### Toolbar & Format Filters
 - **Back / Forward**: Step backward and forward through recently viewed files just like a web browser.
 - **Locate active file**: Click the locate icon to expand parent folders and scroll directly to the active tab's file in the tree.
-- **Visible File Types**: Filter the sidebar by `All / MD / JSON / CSV / TXT` to stay focused on the task at hand.
+- **Visible File Types**: Toggle any of the 4 categories (**Markdown / JSON / Text & Logs / Tables & Excel**) at once, or click a category row to expand and pick individual extensions across all 17 supported formats (with tri-state parent checkboxes and a one-click **Select all** reset).
 
 ### Starred Documents
 Keep daily index pages, weekly report templates, or key config files pinned to the top:

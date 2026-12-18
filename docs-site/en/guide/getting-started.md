@@ -39,7 +39,7 @@ When you launch Folio, the Welcome screen gives you **4 ways** to start reading 
 | Area | Location | Primary Purpose |
 | --- | --- | --- |
 | **Top Tab Bar** | Top of the window | Switch across multiple open files; supports middle-click close, right-click **Split View Compare**, batch close actions, and the left **Main menu** button |
-| **Left Sidebar** | Left of canvas (drag to resize / <kbd>Ctrl+B</kbd> smooth drawer toggle) | Houses the collapsible **Starred** section, format filters (`All / MD / JSON / CSV / TXT`), **Back / Forward** history, **Locate active file**, and the full directory tree |
+| **Left Sidebar** | Left of canvas (drag to resize / <kbd>Ctrl+B</kbd> smooth drawer toggle) | Houses the collapsible **Starred** section, expandable file type filters (Markdown / JSON / Text & Logs / Tables & Excel across 17 extensions), **Back / Forward** history, **Locate active file**, and the full directory tree |
 | **Document Header** | Above the editor canvas | Displays breadcrumb path, unsaved indicator dot, liquid view-mode switcher (e.g., Editor / Split / Preview), **Outline** toggle, and the **`⋯` Document Menu** |
 | **Reading / Editing Canvas** | Center workspace | Adapts automatically to each file format (Markdown typography, syntax highlighting, Mermaid & KaTeX; JSON Source/Tree; CSV Table/Raw; Plain Text) |
 | **Right Outline Panel** | Right of Markdown Preview / Split view | Extracts `H1–H6` headings automatically, highlights the active section as you scroll (**Scroll Spy**), and collapses smoothly |

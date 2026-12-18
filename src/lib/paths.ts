@@ -2,16 +2,25 @@ import type { EntryKind, FileKind, FileNode } from "../types/workspace";
 
 export const ALL_FILE_KINDS: FileKind[] = ["md", "json", "text", "csv"];
 
-export const TEXT_FILE_EXTENSIONS = [
-  "txt",
-  "log",
-  "ini",
-  "cfg",
-  "conf",
-  "properties",
-  "env",
-  "sql",
-] as const;
+export const FILE_KIND_EXTENSIONS = {
+  md: ["md", "markdown"],
+  json: ["json", "jsonc", "jsonl", "ndjson"],
+  text: ["txt", "log", "ini", "cfg", "conf", "properties", "env", "sql"],
+  csv: ["csv", "tsv", "xlsx"],
+} as const;
+
+export type FileSubExtension = (typeof FILE_KIND_EXTENSIONS)[FileKind][number];
+
+export const ALL_FILE_SUB_EXTENSIONS: readonly FileSubExtension[] = [
+  ...FILE_KIND_EXTENSIONS.md,
+  ...FILE_KIND_EXTENSIONS.json,
+  ...FILE_KIND_EXTENSIONS.text,
+  ...FILE_KIND_EXTENSIONS.csv,
+];
+
+const ALL_SUB_EXTENSION_SET = new Set<string>(ALL_FILE_SUB_EXTENSIONS);
+
+export const TEXT_FILE_EXTENSIONS = FILE_KIND_EXTENSIONS.text;
 
 export type TextSyntaxFlavor = "auto" | "plain" | "log" | "ini" | "sql";
 
@@ -75,6 +84,13 @@ export function fileExtension(path: string): string {
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return "";
   return name.slice(dot + 1).toLowerCase();
+}
+
+export function supportedFileSubExtension(path: string): FileSubExtension | undefined {
+  const name = baseName(path);
+  if (isEnvFileName(name)) return "env";
+  const ext = fileExtension(path);
+  return ALL_SUB_EXTENSION_SET.has(ext) ? (ext as FileSubExtension) : undefined;
 }
 
 export function supportedFileKind(path: string): FileKind | undefined {
@@ -577,6 +593,38 @@ export function filterFileTreeByKinds(
       });
     } else if (node.extension && kinds.has(node.extension)) {
       filtered.push(node);
+    }
+  }
+  return filtered;
+}
+
+export function filterFileTreeByExtensions(
+  nodes: FileNode[],
+  selectedExts: ReadonlySet<string>,
+): FileNode[] {
+  if (
+    selectedExts.size >= ALL_FILE_SUB_EXTENSIONS.length &&
+    ALL_FILE_SUB_EXTENSIONS.every((ext) => selectedExts.has(ext))
+  ) {
+    return nodes;
+  }
+  const filtered: FileNode[] = [];
+  for (const node of nodes) {
+    if (node.is_dir) {
+      filtered.push({
+        ...node,
+        children: node.children ? filterFileTreeByExtensions(node.children, selectedExts) : [],
+      });
+    } else {
+      const subExt = supportedFileSubExtension(node.path);
+      if (subExt) {
+        if (selectedExts.has(subExt)) filtered.push(node);
+      } else if (
+        node.extension &&
+        FILE_KIND_EXTENSIONS[node.extension].some((ext) => selectedExts.has(ext))
+      ) {
+        filtered.push(node);
+      }
     }
   }
   return filtered;

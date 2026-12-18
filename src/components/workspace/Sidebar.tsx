@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   ChevronDown,
@@ -24,7 +24,12 @@ import type {
   ThemePreference,
 } from "../../types/workspace";
 import { localeShortLabel, type Translator } from "../../lib/i18n";
-import { ALL_FILE_KINDS, samePath } from "../../lib/paths";
+import {
+  ALL_FILE_KINDS,
+  ALL_FILE_SUB_EXTENSIONS,
+  FILE_KIND_EXTENSIONS,
+  samePath,
+} from "../../lib/paths";
 import { SegmentedTrack } from "../chrome/SegmentedTrack";
 import { FileTree } from "./FileTree";
 
@@ -38,6 +43,7 @@ export interface SidebarProps {
   activePath?: string;
   contextNodePath?: string;
   kinds: Set<FileKind>;
+  selectedExtensions?: ReadonlySet<string>;
   canGoBack: boolean;
   canGoForward: boolean;
   menuOpen: boolean;
@@ -49,6 +55,8 @@ export interface SidebarProps {
   onOpenSearch: () => void;
   onHistory: (direction: -1 | 1) => void;
   onToggleKind: (kind: FileKind) => void;
+  onToggleExtension?: (ext: string) => void;
+  onResetFilters?: () => void;
   onLocateActive: () => void;
   onNewEntry: () => void;
   onToggleDir: (path: string) => void;
@@ -63,11 +71,23 @@ export interface SidebarProps {
   t: Translator;
 }
 
-const KIND_LABELS: Record<FileKind, string> = {
-  md: "Markdown (.md)",
-  json: "JSON (.json)",
-  text: "文本 (.txt)",
-  csv: "CSV (.csv)",
+const KIND_META: Record<FileKind, { label: string; fullExts: string }> = {
+  md: {
+    label: "Markdown",
+    fullExts: ".md, .markdown",
+  },
+  json: {
+    label: "JSON",
+    fullExts: ".json, .jsonc, .jsonl, .ndjson",
+  },
+  text: {
+    label: "文本与日志",
+    fullExts: ".txt, .log, .ini, .cfg, .conf, .properties, .env, .sql",
+  },
+  csv: {
+    label: "表格与 Excel",
+    fullExts: ".csv, .tsv, .xlsx",
+  },
 };
 
 const THEME_BUTTONS: { id: ThemePreference; label: string; icon: typeof Sun }[] = [
@@ -87,6 +107,7 @@ export function Sidebar({
   activePath,
   contextNodePath,
   kinds,
+  selectedExtensions,
   canGoBack,
   canGoForward,
   menuOpen,
@@ -98,6 +119,8 @@ export function Sidebar({
   onOpenSearch,
   onHistory,
   onToggleKind,
+  onToggleExtension,
+  onResetFilters,
   onLocateActive,
   onNewEntry,
   onToggleDir,
@@ -112,6 +135,7 @@ export function Sidebar({
   t,
 }: SidebarProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [expandedFilterKinds, setExpandedFilterKinds] = useState<Set<FileKind>>(() => new Set());
   const [favoritesExpanded, setFavoritesExpanded] = useState(true);
   const filterRef = useRef<HTMLDivElement>(null);
   const filterBtnRef = useRef<HTMLButtonElement>(null);
@@ -158,7 +182,27 @@ export function Sidebar({
     };
   }, [filtersOpen]);
 
-  const isFiltered = kinds.size < ALL_FILE_KINDS.length;
+  const effectiveExts = useMemo(() => {
+    if (selectedExtensions) return selectedExtensions;
+    const derived = new Set<string>();
+    for (const kind of ALL_FILE_KINDS) {
+      if (kinds.has(kind)) {
+        for (const ext of FILE_KIND_EXTENSIONS[kind]) derived.add(ext);
+      }
+    }
+    return derived;
+  }, [kinds, selectedExtensions]);
+
+  const isFiltered = effectiveExts.size < ALL_FILE_SUB_EXTENSIONS.length;
+
+  const toggleExpandFilterKind = (kind: FileKind) => {
+    setExpandedFilterKinds((prev) => {
+      const next = new Set(prev);
+      if (next.has(kind)) next.delete(kind);
+      else next.add(kind);
+      return next;
+    });
+  };
 
   return (
     <aside className="sidebar" style={{ width }}>
@@ -323,19 +367,88 @@ export function Sidebar({
             aria-label={t("显示文件类型")}
           >
             <div className="filter-popover-title">{t("显示文件类型")}</div>
-            {ALL_FILE_KINDS.map((kind) => (
-              <label key={kind} className="filter-option">
-                <input
-                  type="checkbox"
-                  checked={kinds.has(kind)}
-                  onChange={() => onToggleKind(kind)}
-                />
-                <span className={`format-dot kind-${kind}`} />
-                <span>{t(KIND_LABELS[kind])}</span>
-              </label>
-            ))}
+            <div className="filter-groups">
+              {ALL_FILE_KINDS.map((kind) => {
+                const meta = KIND_META[kind];
+                const subExts = FILE_KIND_EXTENSIONS[kind];
+                const selectedCount = subExts.filter((ext) => effectiveExts.has(ext)).length;
+                const allSelected = selectedCount === subExts.length;
+                const isPartial = selectedCount > 0 && !allSelected;
+                const isExpanded = expandedFilterKinds.has(kind);
+
+                return (
+                  <div key={kind} className="filter-group">
+                    <div className="filter-group-row">
+                      <input
+                        type="checkbox"
+                        className="filter-group-checkbox"
+                        aria-label={t(meta.label)}
+                        checked={allSelected}
+                        ref={(el) => {
+                          if (el) el.indeterminate = isPartial;
+                        }}
+                        onChange={() => onToggleKind(kind)}
+                      />
+                      <button
+                        type="button"
+                        className="filter-group-toggle"
+                        aria-expanded={isExpanded}
+                        title={`${t(meta.label)} (${meta.fullExts})`}
+                        onClick={() => toggleExpandFilterKind(kind)}
+                      >
+                        <span className={`format-dot kind-${kind}`} />
+                        <span className="filter-group-name">{t(meta.label)}</span>
+                        <span
+                          className={`filter-group-count ${isPartial ? "is-partial" : selectedCount === 0 ? "is-empty" : ""}`}
+                        >
+                          {selectedCount}/{subExts.length}
+                        </span>
+                        <ChevronRight
+                          size={12}
+                          strokeWidth={2}
+                          className={`filter-group-chevron ${isExpanded ? "is-open" : ""}`}
+                        />
+                      </button>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="filter-sublist" role="group" aria-label={t(meta.label)}>
+                        {subExts.map((ext) => (
+                          <label
+                            key={ext}
+                            className="filter-sub-option"
+                            title={
+                              ext === "env" ? ".env, .env.local, .env.production…" : `.${ext}`
+                            }
+                          >
+                            <input
+                              type="checkbox"
+                              checked={effectiveExts.has(ext)}
+                              onChange={() =>
+                                onToggleExtension ? onToggleExtension(ext) : onToggleKind(kind)
+                              }
+                            />
+                            <span className="filter-sub-ext">.{ext}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
             <div className="filter-summary">
-              {t("已选 {count}/4", { count: kinds.size })}
+              <span>
+                {t("已选 {count}/{total}", {
+                  count: effectiveExts.size,
+                  total: ALL_FILE_SUB_EXTENSIONS.length,
+                })}
+              </span>
+              {isFiltered && onResetFilters && (
+                <button type="button" className="filter-reset-btn" onClick={onResetFilters}>
+                  {t("全选")}
+                </button>
+              )}
             </div>
           </div>
         )}

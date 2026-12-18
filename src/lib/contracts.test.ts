@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  ALL_FILE_SUB_EXTENSIONS,
   expandedPathsForFile,
   isPathAffectedByChanges,
   isPathInsideWorkspace,
@@ -911,5 +912,12 @@ describe("Path normalization, Unicode relativePath, and UNC safety regressions",
       }
     }
     expect(mountCount).toBeGreaterThanOrEqual(3);
+  });
+
+  it("keeps Sidebar sub-extension filter list (ALL_FILE_SUB_EXTENSIONS) 100% aligned with Rust workspace.rs supported()", () => {
+    const rsSource = fs.readFileSync(WORKSPACE_RS_PATH, "utf8");
+    const rustExts = extractSupportedRustExtensions(rsSource);
+    const uiExts = new Set<string>(ALL_FILE_SUB_EXTENSIONS);
+    expect([...uiExts].sort()).toEqual([...rustExts].sort());
   });
 });
