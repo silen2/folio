@@ -2,6 +2,19 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.13.14 (2026-12-18)
+
+### 🎨 Experience & Polish
+- **Pointer-Based Tab Reordering & Drag-to-Merge Split Compare**:
+  - Replaced HTML5 drag-and-drop in `TabBar.tsx` with smooth Pointer Events featuring a floating drag ghost pill, edge insertion indicators, horizontal auto-scroll on overflow, and `Esc` cancel—fully compatible with Tauri v2's native OS file drop on Windows.
+  - **Drag-to-Merge Split Compare**: Drag any tab onto the center of another tab (displaying the `"Merge to Compare"` badge) or drag an inactive tab down into the editor viewport to automatically pair them side-by-side in Split Compare (even across pinned/unpinned boundaries); drag one half onto the other to swap panes, or drag it out to detach cleanly.
+
+### 🐛 Bug Fixes
+- **Fixed Top Tabs Not Draggable on Windows Desktop**:
+  - Eliminated reliance on HTML5 `draggable` in `TabBar.tsx`, fixing Tauri v2 WebView2's native `IDropTarget` (`dragDropEnabled: true`) blocking all in-page tab dragging on Windows; added `arrangeTabsForCompare`, explicit `"before"`/`"after"` placement in `reorderTabs`, and 4-locale translations.
+
+---
+
 ## v0.13.13 (2026-12-18)
 
 ### 🐛 Bug Fixes

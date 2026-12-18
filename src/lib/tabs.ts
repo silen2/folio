@@ -104,6 +104,7 @@ export function reorderTabs(
   tabs: OpenTab[],
   fromPath: string,
   toPath: string,
+  placement?: "before" | "after",
 ): OpenTab[] {
   if (fromPath === toPath) return tabs;
   const fromIdx = tabs.findIndex((tab) => tab.node.path === fromPath);
@@ -118,7 +119,7 @@ export function reorderTabs(
   const pinnedCount = next.filter((tab) => tab.pinned).length;
   let insertAt = next.findIndex((tab) => tab.node.path === toPath);
   if (insertAt < 0) return tabs;
-  if (fromIdx < toIdx) {
+  if (placement === "after" || (placement === undefined && fromIdx < toIdx)) {
     insertAt += 1;
   }
 
@@ -131,6 +132,60 @@ export function reorderTabs(
 
   next.splice(insertAt, 0, moving);
   return next;
+}
+
+/**
+ * Arranges two tabs so they sit strictly adjacent in the tab strip (respecting pinned-left grouping)
+ * and returns the ordered ComparePair matching their visual left-to-right positions.
+ */
+export function arrangeTabsForCompare(
+  tabs: OpenTab[],
+  targetPath: string,
+  draggedPath: string,
+): { tabs: OpenTab[]; pair: ComparePair } | null {
+  if (!targetPath || !draggedPath || targetPath === draggedPath) return null;
+  const targetTab = tabs.find((tab) => tab.node.path === targetPath);
+  const draggedTab = tabs.find((tab) => tab.node.path === draggedPath);
+  if (!targetTab || !draggedTab) return null;
+
+  const targetPinned = Boolean(targetTab.pinned);
+  const draggedPinned = Boolean(draggedTab.pinned);
+
+  if (targetPinned === draggedPinned) {
+    const rest = tabs.filter(
+      (tab) => tab.node.path !== targetPath && tab.node.path !== draggedPath,
+    );
+    const targetIdxInOrig = tabs.findIndex((tab) => tab.node.path === targetPath);
+    const pinnedRestCount = rest.filter((tab) => tab.pinned).length;
+    // Count how many remaining tabs appeared before targetTab
+    let insertAt = 0;
+    for (let i = 0; i < targetIdxInOrig; i += 1) {
+      const p = tabs[i].node.path;
+      if (p !== targetPath && p !== draggedPath) insertAt += 1;
+    }
+    if (targetPinned) {
+      insertAt = Math.max(0, Math.min(insertAt, pinnedRestCount));
+    } else {
+      insertAt = Math.max(pinnedRestCount, Math.min(insertAt, rest.length));
+    }
+    const next = rest.slice();
+    next.splice(insertAt, 0, targetTab, draggedTab);
+    return { tabs: next, pair: [targetPath, draggedPath] };
+  }
+
+  // One pinned, one unpinned: place them back-to-back across the pinned/unpinned boundary
+  const pinnedTab = targetPinned ? targetTab : draggedTab;
+  const unpinnedTab = targetPinned ? draggedTab : targetTab;
+  const otherPinned = tabs.filter(
+    (tab) => Boolean(tab.pinned) && tab.node.path !== pinnedTab.node.path,
+  );
+  const otherUnpinned = tabs.filter(
+    (tab) => !tab.pinned && tab.node.path !== unpinnedTab.node.path,
+  );
+  return {
+    tabs: [...otherPinned, pinnedTab, unpinnedTab, ...otherUnpinned],
+    pair: [pinnedTab.node.path, unpinnedTab.node.path],
+  };
 }
 
 /**

@@ -166,6 +166,7 @@ const enUS: Record<string, string> = {
   "关闭全部页": "Close All Tabs",
   "关闭其他标签页": "Close other tabs",
   "分页对比": "Split View Compare",
+  "合并对比": "Merge to Compare",
   "取消分页对比": "Exit Split View",
   "退出对比": "Exit Compare",
   "仅在阅读模式下可用": "Available only in Reading mode",

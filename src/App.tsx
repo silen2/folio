@@ -84,6 +84,7 @@ import {
   type TextMatch,
 } from "./lib/search";
 import {
+  arrangeTabsForCompare,
   canStartCompare,
   getClosableAllTabPaths,
   getClosableOtherTabPaths,
@@ -1065,11 +1066,43 @@ export function App() {
     requestCloseTabs(closable);
   }, [requestCloseTabs]);
 
-  const handleReorderTabs = useCallback((fromPath: string, toPath: string) => {
-    const next = reorderTabs(tabsRef.current, fromPath, toPath);
-    tabsRef.current = next;
-    setTabs(next);
-  }, []);
+  const handleReorderTabs = useCallback(
+    (fromPath: string, toPath: string, placement?: "before" | "after") => {
+      const next = reorderTabs(tabsRef.current, fromPath, toPath, placement);
+      tabsRef.current = next;
+      setTabs(next);
+
+      const activePair = comparePairRef.current;
+      if (activePair) {
+        const idx0 = next.findIndex((tab) => samePath(tab.node.path, activePair[0]));
+        const idx1 = next.findIndex((tab) => samePath(tab.node.path, activePair[1]));
+        if (idx0 < 0 || idx1 < 0 || Math.abs(idx0 - idx1) !== 1) {
+          // Detach split compare if user dragged one half away from its partner
+          setComparePair(null);
+        } else if (idx0 > idx1) {
+          // Keep SplitCompareView left/right aligned with visual tab order
+          setComparePair([activePair[1], activePair[0]]);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleMergeCompareTabs = useCallback(
+    (targetPath: string, draggedPath: string) => {
+      if (!targetPath || !draggedPath || samePath(targetPath, draggedPath)) return;
+      flushActiveCsvEdit();
+      setCsvSearchCell(undefined);
+      const arranged = arrangeTabsForCompare(tabsRef.current, targetPath, draggedPath);
+      if (!arranged) return;
+      tabsRef.current = arranged.tabs;
+      setTabs(arranged.tabs);
+      setComparePair(arranged.pair);
+      setActiveTabPath(draggedPath);
+      setOutlineOpen(false);
+    },
+    [flushActiveCsvEdit],
+  );
 
   const handleTogglePinTab = useCallback((targetPath: string) => {
     const next = toggleTabPinned(tabsRef.current, targetPath);
@@ -4678,6 +4711,8 @@ export function App() {
                 }}
                 onCloseTab={requestCloseTab}
                 onReorderTabs={handleReorderTabs}
+                onMergeCompareTabs={handleMergeCompareTabs}
+                onSwapComparePanes={handleSwapComparePanes}
                 onTogglePinTab={handleTogglePinTab}
                 onOpenTabMenu={(path, x, y) => {
                   dismissAllFloatingMenus();

@@ -1,8 +1,27 @@
-import { useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
-import { AlignLeft, Braces, Columns2, FileText, Pin, Table, X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import {
+  AlignLeft,
+  ArrowLeftRight,
+  Braces,
+  Columns2,
+  FileText,
+  Pin,
+  Table,
+  X,
+} from "lucide-react";
 import type { ComparePair, FileKind, OpenTab } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { isTabDirty } from "../../lib/tabs";
+
+export type TabDropPlacement = "before" | "after";
 
 export interface TabBarProps {
   tabs: OpenTab[];
@@ -10,17 +29,52 @@ export interface TabBarProps {
   comparePair?: ComparePair | null;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
-  onReorderTabs?: (fromPath: string, toPath: string) => void;
+  onReorderTabs?: (fromPath: string, toPath: string, placement?: TabDropPlacement) => void;
+  onMergeCompareTabs?: (targetPath: string, draggedPath: string) => void;
+  onSwapComparePanes?: () => void;
   onTogglePinTab?: (path: string) => void;
   onOpenTabMenu?: (path: string, x: number, y: number) => void;
   t: Translator;
 }
+
+type TabDropMode = "before" | "after" | "merge" | "swap";
+
+interface TabDropTarget {
+  targetPath: string;
+  mode: TabDropMode;
+}
+
+interface ActiveTabDrag {
+  sourcePath: string;
+  x: number;
+  y: number;
+  dropTarget: TabDropTarget | null;
+}
+
+interface PendingDragSession {
+  sourcePath: string;
+  startX: number;
+  startY: number;
+  active: boolean;
+  dropTarget: TabDropTarget | null;
+}
+
+const DRAG_THRESHOLD_PX = 5;
 
 function TabKindIcon({ kind }: { kind?: FileKind }) {
   if (kind === "md") return <FileText size={13} strokeWidth={1.9} />;
   if (kind === "json") return <Braces size={13} strokeWidth={1.9} />;
   if (kind === "csv") return <Table size={13} strokeWidth={1.9} />;
   return <AlignLeft size={13} strokeWidth={1.9} />;
+}
+
+function isSameComparePair(
+  pair: ComparePair | null,
+  a: string,
+  b: string,
+): boolean {
+  if (!pair) return false;
+  return (pair[0] === a && pair[1] === b) || (pair[0] === b && pair[1] === a);
 }
 
 export function TabBar({
@@ -30,12 +84,264 @@ export function TabBar({
   onSelectTab,
   onCloseTab,
   onReorderTabs,
+  onMergeCompareTabs,
+  onSwapComparePanes,
   onTogglePinTab,
   onOpenTabMenu,
   t,
 }: TabBarProps) {
-  const [draggingPath, setDraggingPath] = useState<string | null>(null);
-  const [dragOverPath, setDragOverPath] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<ActiveTabDrag | null>(null);
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const tabElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const sessionRef = useRef<PendingDragSession | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+
+  // Keep latest props accessible to window pointer listeners without stale closures
+  const latestRef = useRef({
+    tabs,
+    activePath,
+    comparePair,
+    onReorderTabs,
+    onMergeCompareTabs,
+    onSwapComparePanes,
+  });
+  latestRef.current = {
+    tabs,
+    activePath,
+    comparePair,
+    onReorderTabs,
+    onMergeCompareTabs,
+    onSwapComparePanes,
+  };
+
+  const endDragSession = useCallback(() => {
+    cleanupListenersRef.current?.();
+    cleanupListenersRef.current = null;
+    sessionRef.current = null;
+    document.body.style.userSelect = "";
+    document.body.style.cursor = "";
+    setDragState(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      endDragSession();
+    };
+  }, [endDragSession]);
+
+  const computeDropTarget = useCallback(
+    (clientX: number, clientY: number, sourcePath: string): TabDropTarget | null => {
+      const {
+        tabs: currentTabs,
+        activePath: currActivePath,
+        comparePair: currComparePair,
+        onMergeCompareTabs: mergeCb,
+        onSwapComparePanes: swapCb,
+      } = latestRef.current;
+
+      const sourceIdx = currentTabs.findIndex((item) => item.node.path === sourcePath);
+      if (sourceIdx < 0) return null;
+
+      const isNoOpReorder = (targetPath: string, mode: "before" | "after"): boolean => {
+        const targetIdx = currentTabs.findIndex((item) => item.node.path === targetPath);
+        if (targetIdx < 0 || targetIdx === sourceIdx) return true;
+        if (mode === "before" && targetIdx === sourceIdx + 1) return true;
+        if (mode === "after" && targetIdx === sourceIdx - 1) return true;
+        return false;
+      };
+
+      const barRect = tabBarRef.current?.getBoundingClientRect();
+      const inTabBand =
+        barRect &&
+        clientY >= barRect.top - 48 &&
+        clientY <= barRect.bottom + 84;
+
+      if (inTabBand) {
+        const entries: Array<{ path: string; rect: DOMRect }> = [];
+        for (const tab of currentTabs) {
+          const el = tabElMapRef.current.get(tab.node.path);
+          if (el) {
+            entries.push({ path: tab.node.path, rect: el.getBoundingClientRect() });
+          }
+        }
+        entries.sort((a, b) => a.rect.left - b.rect.left);
+
+        for (const entry of entries) {
+          if (clientX >= entry.rect.left && clientX <= entry.rect.right) {
+            if (entry.path === sourcePath) return null;
+            const width = Math.max(1, entry.rect.width);
+            const ratio = (clientX - entry.rect.left) / width;
+            const inCenterZone = ratio >= 0.26 && ratio <= 0.74;
+            if (inCenterZone) {
+              if (isSameComparePair(currComparePair, sourcePath, entry.path)) {
+                if (swapCb) return { targetPath: entry.path, mode: "swap" };
+              } else if (mergeCb) {
+                return { targetPath: entry.path, mode: "merge" };
+              }
+            }
+            const mode: "before" | "after" = ratio < 0.5 ? "before" : "after";
+            return isNoOpReorder(entry.path, mode) ? null : { targetPath: entry.path, mode };
+          }
+        }
+
+        // Pointer is in a gap or beyond the first/last tab inside the tab bar band
+        const firstRight = entries.find((e) => e.rect.left > clientX);
+        if (firstRight) {
+          if (firstRight.path !== sourcePath && !isNoOpReorder(firstRight.path, "before")) {
+            return { targetPath: firstRight.path, mode: "before" };
+          }
+          return null;
+        }
+        const lastEntry = entries[entries.length - 1];
+        if (lastEntry && clientX > lastEntry.rect.right) {
+          if (lastEntry.path !== sourcePath && !isNoOpReorder(lastEntry.path, "after")) {
+            return { targetPath: lastEntry.path, mode: "after" };
+          }
+        }
+        return null;
+      }
+
+      // Dragging an inactive tab directly down onto the active editor viewport merges it into Split Compare
+      if (mergeCb && currActivePath && currActivePath !== sourcePath) {
+        const viewportEl = document.querySelector<HTMLElement>(".editor-content-viewport");
+        const vpRect = viewportEl?.getBoundingClientRect();
+        if (
+          vpRect &&
+          clientX >= vpRect.left &&
+          clientX <= vpRect.right &&
+          clientY >= vpRect.top &&
+          clientY <= vpRect.bottom
+        ) {
+          if (isSameComparePair(currComparePair, sourcePath, currActivePath)) {
+            return swapCb ? { targetPath: currActivePath, mode: "swap" } : null;
+          }
+          return { targetPath: currActivePath, mode: "merge" };
+        }
+      }
+
+      return null;
+    },
+    [],
+  );
+
+  const canDragTabs = Boolean(onReorderTabs || onMergeCompareTabs);
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>, path: string) => {
+    if (!canDragTabs) return;
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest(".tab-close, .tab-pin-btn")) return;
+
+    endDragSession();
+
+    const session: PendingDragSession = {
+      sourcePath: path,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+      dropTarget: null,
+    };
+    sessionRef.current = session;
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const curr = sessionRef.current;
+      if (!curr) return;
+      const dx = moveEvent.clientX - curr.startX;
+      const dy = moveEvent.clientY - curr.startY;
+      if (!curr.active) {
+        if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+        curr.active = true;
+        document.body.style.userSelect = "none";
+        document.body.style.cursor = "grabbing";
+      }
+
+      // Auto-scroll overflowed tab bar near horizontal edges
+      const scroller = scrollRef.current;
+      if (scroller) {
+        const sRect = scroller.getBoundingClientRect();
+        if (moveEvent.clientX < sRect.left + 28) {
+          scroller.scrollLeft -= 12;
+        } else if (moveEvent.clientX > sRect.right - 28) {
+          scroller.scrollLeft += 12;
+        }
+      }
+
+      const dropTarget = computeDropTarget(
+        moveEvent.clientX,
+        moveEvent.clientY,
+        curr.sourcePath,
+      );
+      curr.dropTarget = dropTarget;
+      setDragState({
+        sourcePath: curr.sourcePath,
+        x: moveEvent.clientX,
+        y: moveEvent.clientY,
+        dropTarget,
+      });
+    };
+
+    const handlePointerUp = () => {
+      const curr = sessionRef.current;
+      if (!curr) {
+        endDragSession();
+        return;
+      }
+      const wasActive = curr.active;
+      const sourcePath = curr.sourcePath;
+      const dropTarget = curr.dropTarget;
+      endDragSession();
+
+      if (!wasActive) return;
+      suppressClickUntilRef.current = Date.now() + 250;
+
+      if (!dropTarget) return;
+      const {
+        onReorderTabs: reorderCb,
+        onMergeCompareTabs: mergeCb,
+        onSwapComparePanes: swapCb,
+      } = latestRef.current;
+
+      if (dropTarget.mode === "merge") {
+        mergeCb?.(dropTarget.targetPath, sourcePath);
+      } else if (dropTarget.mode === "swap") {
+        swapCb?.();
+      } else {
+        reorderCb?.(sourcePath, dropTarget.targetPath, dropTarget.mode);
+      }
+    };
+
+    const handleKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === "Escape" && sessionRef.current?.active) {
+        keyEvent.preventDefault();
+        keyEvent.stopPropagation();
+        suppressClickUntilRef.current = Date.now() + 250;
+        endDragSession();
+      }
+    };
+
+    const handleCancel = () => {
+      if (sessionRef.current?.active) {
+        suppressClickUntilRef.current = Date.now() + 250;
+      }
+      endDragSession();
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handleCancel);
+    window.addEventListener("blur", handleCancel);
+    window.addEventListener("keydown", handleKeyDown, true);
+
+    cleanupListenersRef.current = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handleCancel);
+      window.removeEventListener("blur", handleCancel);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  };
 
   if (tabs.length === 0) return null;
 
@@ -63,64 +369,40 @@ export function TabBar({
     onOpenTabMenu(path, event.clientX, event.clientY);
   };
 
-  const handleDragStart = (event: DragEvent<HTMLDivElement>, path: string) => {
-    if (!onReorderTabs) return;
-    setDraggingPath(path);
-    event.dataTransfer.effectAllowed = "move";
-    try {
-      event.dataTransfer.setData("text/plain", path);
-    } catch {
-      // Ignore synthetic drag event dataTransfer limitations
-    }
-  };
-
-  const handleDragOver = (event: DragEvent<HTMLDivElement>, path: string) => {
-    if (!onReorderTabs || !draggingPath || draggingPath === path) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    if (dragOverPath !== path) {
-      setDragOverPath(path);
-    }
-  };
-
-  const handleDrop = (event: DragEvent<HTMLDivElement>, targetPath: string) => {
-    if (!onReorderTabs) return;
-    event.preventDefault();
-    const sourcePath = draggingPath || event.dataTransfer.getData("text/plain");
-    setDraggingPath(null);
-    setDragOverPath(null);
-    if (sourcePath && sourcePath !== targetPath) {
-      onReorderTabs(sourcePath, targetPath);
-    }
-  };
-
-  const handleDragEnd = () => {
-    setDraggingPath(null);
-    setDragOverPath(null);
-  };
+  const draggingPath = dragState?.sourcePath ?? null;
+  const activeDrop = dragState?.dropTarget ?? null;
+  const draggingTab = draggingPath
+    ? tabs.find((tab) => tab.node.path === draggingPath) ?? null
+    : null;
 
   const renderTabInner = (tab: OpenTab, isActive: boolean, inSplitGroup = false) => {
     const isDirty = isTabDirty(tab);
     const isPinned = Boolean(tab.pinned);
     const isDragging = draggingPath === tab.node.path;
-    const isDragOver = dragOverPath === tab.node.path && draggingPath !== tab.node.path;
+    const isDropBefore =
+      activeDrop?.targetPath === tab.node.path && activeDrop.mode === "before";
+    const isDropAfter =
+      activeDrop?.targetPath === tab.node.path && activeDrop.mode === "after";
+    const isMergeTarget =
+      activeDrop?.targetPath === tab.node.path &&
+      (activeDrop.mode === "merge" || activeDrop.mode === "swap");
 
     return (
       <div
         key={tab.node.path}
-        draggable={Boolean(onReorderTabs)}
-        className={`${inSplitGroup ? "tab-split-half" : "tab-item"} ${isActive ? "is-active" : ""} ${isDirty ? "is-dirty" : ""} ${isPinned ? "is-pinned" : ""} ${isDragging ? "is-dragging" : ""} ${isDragOver ? "is-drag-over" : ""}`}
+        ref={(el) => {
+          if (el) {
+            tabElMapRef.current.set(tab.node.path, el);
+          } else {
+            tabElMapRef.current.delete(tab.node.path);
+          }
+        }}
+        data-tab-path={tab.node.path}
+        className={`${inSplitGroup ? "tab-split-half" : "tab-item"} ${isActive ? "is-active" : ""} ${isDirty ? "is-dirty" : ""} ${isPinned ? "is-pinned" : ""} ${isDragging ? "is-dragging" : ""} ${isDropBefore ? "is-drop-before" : ""} ${isDropAfter ? "is-drop-after" : ""} ${isMergeTarget ? "is-merge-target" : ""}`}
+        onPointerDown={(event) => handlePointerDown(event, tab.node.path)}
         onMouseDown={handleMouseDown}
         onAuxClick={(event) => handleAuxClick(event, tab)}
         onContextMenu={(event) => handleContextMenu(event, tab.node.path)}
-        onDragStart={(event) => handleDragStart(event, tab.node.path)}
-        onDragOver={(event) => handleDragOver(event, tab.node.path)}
-        onDragLeave={(event) => {
-          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-          if (dragOverPath === tab.node.path) setDragOverPath(null);
-        }}
-        onDrop={(event) => handleDrop(event, tab.node.path)}
-        onDragEnd={handleDragEnd}
       >
         <button
           type="button"
@@ -128,7 +410,15 @@ export function TabBar({
           aria-selected={isActive}
           className="tab-trigger"
           title={tab.node.path}
-          onClick={() => onSelectTab(tab.node.path)}
+          onClick={(event) => {
+            if (Date.now() < suppressClickUntilRef.current) {
+              event.preventDefault();
+              event.stopPropagation();
+              suppressClickUntilRef.current = 0;
+              return;
+            }
+            onSelectTab(tab.node.path);
+          }}
         >
           <span className={`tree-icon kind-${tab.node.extension ?? "text"}`}>
             <TabKindIcon kind={tab.node.extension} />
@@ -213,8 +503,41 @@ export function TabBar({
   }
 
   return (
-    <div className="tab-bar" role="tablist" aria-label={t("文件")}>
-      <div className="tab-bar-scroll">{items}</div>
+    <div
+      ref={tabBarRef}
+      className={`tab-bar ${dragState ? "is-dragging-tabs" : ""}`}
+      role="tablist"
+      aria-label={t("文件")}
+    >
+      <div ref={scrollRef} className="tab-bar-scroll">
+        {items}
+      </div>
+
+      {dragState && draggingTab && (
+        <div
+          className={`tab-drag-ghost ${activeDrop?.mode === "merge" || activeDrop?.mode === "swap" ? "is-merge-hint" : ""}`}
+          style={{ left: dragState.x, top: dragState.y }}
+          aria-hidden="true"
+          data-testid="tab-drag-ghost"
+        >
+          <span className={`tree-icon kind-${draggingTab.node.extension ?? "text"}`}>
+            <TabKindIcon kind={draggingTab.node.extension} />
+          </span>
+          <span className="tab-drag-ghost-label">{draggingTab.node.name}</span>
+          {activeDrop?.mode === "merge" && (
+            <span className="tab-drag-ghost-badge">
+              <Columns2 size={11} strokeWidth={2.1} />
+              <span>{t("合并对比")}</span>
+            </span>
+          )}
+          {activeDrop?.mode === "swap" && (
+            <span className="tab-drag-ghost-badge">
+              <ArrowLeftRight size={11} strokeWidth={2.1} />
+              <span>{t("交换左右栏")}</span>
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

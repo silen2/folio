@@ -61,9 +61,10 @@ import { clearLocalSnapshots, recordLocalSnapshot } from "../lib/localHistory";
 import { MainMenu } from "./chrome/MainMenu";
 import { StatusBar } from "./chrome/StatusBar";
 import { parseCsvTable } from "../lib/csv";
+import { arrangeTabsForCompare, reorderTabs } from "../lib/tabs";
 import { getBookmarkedLineNumbers, toggleBookmarkAtPos } from "../lib/plainTextBookmarks";
 import type { AgGridReact } from "ag-grid-react";
-import type { CsvGridRow } from "../types/workspace";
+import type { CsvGridRow, OpenTab } from "../types/workspace";
 import type { ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import { SettingsModal } from "./overlays/SettingsModal";
 import { SearchModal } from "./overlays/SearchModal";
@@ -3611,5 +3612,153 @@ describe("Overlays (Settings, Search, Entry, Confirm)", () => {
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(onChangeShortcut).toHaveBeenCalledWith("find", "Ctrl+K");
     settingsView.unmount();
+  });
+
+  it("supports pointer-based TabBar drag reorder, center-drop merge-to-compare, and Escape cancel without HTML5 draggable", () => {
+    const makeTab = (name: string, ext: "md" | "json" | "csv", pinned = false): OpenTab => ({
+      node: { name, path: `D:\\ws\\${name}`, is_dir: false, extension: ext },
+      content: name,
+      savedContent: name,
+      viewMode: "split",
+      jsonViewMode: "code",
+      csvViewMode: "table",
+      csvHasHeader: true,
+      pinned,
+    });
+
+    // 1. Pure helpers: explicit placement reorder & cross-boundary arrangeTabsForCompare
+    const sampleTabs = [
+      makeTab("p1.md", "md", true),
+      makeTab("p2.md", "md", true),
+      makeTab("a.json", "json"),
+      makeTab("b.json", "json"),
+      makeTab("c.json", "json"),
+    ];
+    expect(
+      reorderTabs(sampleTabs, "D:\\ws\\c.json", "D:\\ws\\a.json", "before").map((x) => x.node.name),
+    ).toEqual(["p1.md", "p2.md", "c.json", "a.json", "b.json"]);
+    expect(
+      reorderTabs(sampleTabs, "D:\\ws\\a.json", "D:\\ws\\c.json", "after").map((x) => x.node.name),
+    ).toEqual(["p1.md", "p2.md", "b.json", "c.json", "a.json"]);
+
+    const mergedNonAdj = arrangeTabsForCompare(sampleTabs, "D:\\ws\\a.json", "D:\\ws\\c.json");
+    expect(mergedNonAdj?.tabs.map((x) => x.node.name)).toEqual([
+      "p1.md",
+      "p2.md",
+      "a.json",
+      "c.json",
+      "b.json",
+    ]);
+    expect(mergedNonAdj?.pair).toEqual(["D:\\ws\\a.json", "D:\\ws\\c.json"]);
+
+    const mergedCrossPin = arrangeTabsForCompare(sampleTabs, "D:\\ws\\p1.md", "D:\\ws\\c.json");
+    expect(mergedCrossPin?.tabs.map((x) => x.node.name)).toEqual([
+      "p2.md",
+      "p1.md",
+      "c.json",
+      "a.json",
+      "b.json",
+    ]);
+    expect(mergedCrossPin?.pair).toEqual(["D:\\ws\\p1.md", "D:\\ws\\c.json"]);
+
+    // 2. Pointer-event TabBar drag interactions (works in Tauri WebView2 with dragDropEnabled: true)
+    const tabs = [makeTab("a.json", "json"), makeTab("b.json", "json"), makeTab("c.json", "json")];
+    const onSelectTab = vi.fn();
+    const onReorderTabs = vi.fn();
+    const onMergeCompareTabs = vi.fn();
+    const onSwapComparePanes = vi.fn();
+
+    const view = render(
+      <TabBar
+        tabs={tabs}
+        activePath={"D:\\ws\\a.json"}
+        onSelectTab={onSelectTab}
+        onCloseTab={vi.fn()}
+        onReorderTabs={onReorderTabs}
+        onMergeCompareTabs={onMergeCompareTabs}
+        onSwapComparePanes={onSwapComparePanes}
+        t={t}
+      />,
+    );
+
+    const dispatchPtr = (
+      target: Window | HTMLElement,
+      type: "pointerdown" | "pointermove" | "pointerup",
+      coords: { clientX: number; clientY: number; button?: number },
+    ) => {
+      fireEvent(
+        target,
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          button: coords.button ?? 0,
+          clientX: coords.clientX,
+          clientY: coords.clientY,
+        }),
+      );
+    };
+
+    const tabBarEl = view.getByRole("tablist");
+    const elA = view.container.querySelector<HTMLElement>('[data-tab-path="D:\\\\ws\\\\a.json"]')!;
+    const elB = view.container.querySelector<HTMLElement>('[data-tab-path="D:\\\\ws\\\\b.json"]')!;
+    const elC = view.container.querySelector<HTMLElement>('[data-tab-path="D:\\\\ws\\\\c.json"]')!;
+
+    // Must NOT rely on HTML5 draggable="true" (blocked by Tauri WebView2 native drop handler)
+    expect(elA.getAttribute("draggable")).toBeNull();
+    expect(elA).toHaveClass("is-active");
+
+    const makeRect = (left: number, width: number): DOMRect =>
+      ({
+        left,
+        right: left + width,
+        top: 0,
+        bottom: 35,
+        width,
+        height: 35,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    vi.spyOn(tabBarEl, "getBoundingClientRect").mockReturnValue(makeRect(0, 400));
+    vi.spyOn(elA, "getBoundingClientRect").mockReturnValue(makeRect(0, 100));
+    vi.spyOn(elB, "getBoundingClientRect").mockReturnValue(makeRect(104, 100));
+    vi.spyOn(elC, "getBoundingClientRect").mockReturnValue(makeRect(208, 100));
+
+    // (a) Drag C onto left edge of A (x = 12, ratio = 0.12 < 0.26) -> reorder before A
+    dispatchPtr(elC, "pointerdown", { button: 0, clientX: 250, clientY: 16 });
+    dispatchPtr(window, "pointermove", { clientX: 12, clientY: 16 });
+    expect(elA).toHaveClass("is-drop-before");
+    expect(view.getByTestId("tab-drag-ghost")).toBeInTheDocument();
+    dispatchPtr(window, "pointerup", { clientX: 12, clientY: 16 });
+    expect(onReorderTabs).toHaveBeenCalledWith("D:\\ws\\c.json", "D:\\ws\\a.json", "before");
+
+    // (b) Drag C onto center of A (x = 50, ratio = 0.5) -> merge into Split Compare
+    dispatchPtr(elC, "pointerdown", { button: 0, clientX: 250, clientY: 16 });
+    dispatchPtr(window, "pointermove", { clientX: 50, clientY: 16 });
+    expect(elA).toHaveClass("is-merge-target");
+    expect(view.getByTestId("tab-drag-ghost")).toHaveTextContent("合并对比");
+    dispatchPtr(window, "pointerup", { clientX: 50, clientY: 16 });
+    expect(onMergeCompareTabs).toHaveBeenCalledWith("D:\\ws\\a.json", "D:\\ws\\c.json");
+
+    // (c) Drag A onto right edge of C (x = 296, ratio = 0.88 > 0.74) -> reorder after C
+    onReorderTabs.mockClear();
+    dispatchPtr(elA, "pointerdown", { button: 0, clientX: 40, clientY: 16 });
+    dispatchPtr(window, "pointermove", { clientX: 296, clientY: 16 });
+    expect(elC).toHaveClass("is-drop-after");
+    dispatchPtr(window, "pointerup", { clientX: 296, clientY: 16 });
+    expect(onReorderTabs).toHaveBeenCalledWith("D:\\ws\\a.json", "D:\\ws\\c.json", "after");
+
+    // (d) Pressing Escape mid-drag cancels cleanly without triggering callbacks
+    onMergeCompareTabs.mockClear();
+    dispatchPtr(elC, "pointerdown", { button: 0, clientX: 250, clientY: 16 });
+    dispatchPtr(window, "pointermove", { clientX: 50, clientY: 16 });
+    expect(view.getByTestId("tab-drag-ghost")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(view.queryByTestId("tab-drag-ghost")).not.toBeInTheDocument();
+    dispatchPtr(window, "pointerup", { clientX: 50, clientY: 16 });
+    expect(onMergeCompareTabs).not.toHaveBeenCalled();
+
+    view.unmount();
   });
 });
