@@ -55,7 +55,7 @@ export function CommandPaletteModal({
     onExecute(command);
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -72,6 +72,7 @@ export function CommandPaletteModal({
       return;
     }
     if (event.key === "Enter") {
+      if (event.target instanceof HTMLButtonElement) return;
       event.preventDefault();
       const target = rankedItems[selectedIndex];
       if (target) {
@@ -87,6 +88,7 @@ export function CommandPaletteModal({
         role="dialog"
         aria-modal="true"
         aria-label={t("命令面板")}
+        onKeyDown={handleKeyDown}
       >
         <div className="search-input-bar">
           <Terminal size={16} strokeWidth={2} className="search-input-icon" />
@@ -96,7 +98,6 @@ export function CommandPaletteModal({
             className="search-input"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={handleKeyDown}
             placeholder={t("输入命令名称、英文关键词或拼音首字母…")}
             spellCheck={false}
           />

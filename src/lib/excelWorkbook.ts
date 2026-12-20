@@ -681,6 +681,87 @@ function formatExcelTemporalWithRule(
   return formatExcelTemporalValue(serial, rule.kind, date1904);
 }
 
+/**
+ * Translates relative A1 cell references in an OOXML shared formula by `(dRow, dCol)`,
+ * preserving `$` absolute anchors (`$A$1`, `$A1`, `A$1`), quoted string literals (`"A1"`),
+ * single-quoted sheet prefixes (`'Sheet A1'!B2`), and function names (`LOG10(`, `ATAN2(`).
+ */
+export function translateExcelSharedFormula(
+  formula: string,
+  dRow: number,
+  dCol: number,
+): string {
+  if (dRow === 0 && dCol === 0) return formula;
+  let out = "";
+  let i = 0;
+  const len = formula.length;
+  while (i < len) {
+    const ch = formula[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < len) {
+        if (formula[j] === '"') {
+          if (formula[j + 1] === '"') {
+            j += 2;
+            continue;
+          }
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      out += formula.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < len) {
+        if (formula[j] === "'") {
+          if (formula[j + 1] === "'") {
+            j += 2;
+            continue;
+          }
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      out += formula.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    const prevCh = i > 0 ? formula[i - 1] : "";
+    const validStart = !prevCh || !/[A-Za-z0-9_.]/.test(prevCh);
+    if (validStart && (ch === "$" || /[A-Za-z]/.test(ch))) {
+      const m = /^(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![A-Za-z0-9_(])/.exec(formula.slice(i));
+      if (m) {
+        const colAbs = m[1];
+        const colLetters = m[2];
+        const rowAbs = m[3];
+        const rowNum = Number.parseInt(m[4], 10);
+        const colIdx = colLetterToIndex(colLetters);
+        if (colIdx >= 0 && Number.isFinite(rowNum)) {
+          const nextCol = colAbs === "$" ? colIdx : colIdx + dCol;
+          const nextRow = rowAbs === "$" ? rowNum : rowNum + dRow;
+          if (nextCol >= 0 && nextCol < MAX_EXCEL_COLS && nextRow >= 1) {
+            out += `${colAbs}${colIndexToLetter(nextCol)}${rowAbs}${nextRow}`;
+          } else {
+            out += "#REF!";
+          }
+          i += m[0].length;
+          continue;
+        }
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 function parseWorksheetMatrix(
   sheetXml: string,
   sharedStrings: string[],
@@ -694,6 +775,8 @@ function parseWorksheetMatrix(
 } {
   const rows: string[][] = [];
   const formulas: Record<string, string> = {};
+  const sharedMasters = new Map<string, { formula: string; baseRow: number; baseCol: number }>();
+  const pendingSharedFollowers: Array<{ si: string; rowIdx: number; colIdx: number }> = [];
   let maxCols = 0;
   let hasFormulas = false;
   let hasRichFeatures =
@@ -736,13 +819,41 @@ function parseWorksheetMatrix(
         hasFormulas = true;
         hasRichFeatures = true;
         let formulaText = "";
-        forEachXmlElement(body, "f", (_fAttrs, fBody) => {
-          if (!formulaText && fBody) {
-            formulaText = unescapeXml(fBody).trim();
+        let sharedIndex: string | undefined;
+        let isShared = false;
+        forEachXmlElement(body, "f", (fAttrs, fBody) => {
+          const fType = parseXmlAttr(fAttrs, "t");
+          const si = parseXmlAttr(fAttrs, "si");
+          const bodyTrim = fBody ? unescapeXml(fBody).trim() : "";
+          if (fType === "shared" && si !== undefined) {
+            isShared = true;
+            sharedIndex = si;
+          }
+          if (!formulaText && bodyTrim) {
+            formulaText = bodyTrim;
           }
         });
+        const curRowIdx = rows.length;
         if (formulaText) {
-          formulas[`${rows.length}:${colIdx}`] = formulaText;
+          formulas[`${curRowIdx}:${colIdx}`] = formulaText;
+          if (isShared && sharedIndex !== undefined) {
+            sharedMasters.set(sharedIndex, {
+              formula: formulaText,
+              baseRow: curRowIdx,
+              baseCol: colIdx,
+            });
+          }
+        } else if (isShared && sharedIndex !== undefined) {
+          const master = sharedMasters.get(sharedIndex);
+          if (master) {
+            formulas[`${curRowIdx}:${colIdx}`] = translateExcelSharedFormula(
+              master.formula,
+              curRowIdx - master.baseRow,
+              colIdx - master.baseCol,
+            );
+          } else {
+            pendingSharedFollowers.push({ si: sharedIndex, rowIdx: curRowIdx, colIdx });
+          }
         }
       }
 
@@ -787,6 +898,17 @@ function parseWorksheetMatrix(
     });
     rows.push(rowCells);
   });
+
+  for (const follower of pendingSharedFollowers) {
+    const master = sharedMasters.get(follower.si);
+    if (master) {
+      formulas[`${follower.rowIdx}:${follower.colIdx}`] = translateExcelSharedFormula(
+        master.formula,
+        follower.rowIdx - master.baseRow,
+        follower.colIdx - master.baseCol,
+      );
+    }
+  }
 
   const matrix = rows.map((r) => {
     const padded = [...r];

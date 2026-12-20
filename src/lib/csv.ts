@@ -1,6 +1,58 @@
 import Papa from "papaparse";
 import type { CsvGridRow, CsvTable, Locale } from "../types/workspace";
 
+/**
+ * Reconciles cached `.xlsx` formula coordinates after the active sheet's CSV content changes.
+ * - Drops formulas for individual cells whose displayed value was overwritten.
+ * - Clears all formulas when row/column counts change or multiple headers move (preventing coordinate drift).
+ */
+export function reconcileXlsxSheetFormulas(
+  prevCsv: string,
+  nextCsv: string,
+  prevFormulas: Record<string, string> | undefined,
+  forceClear = false,
+): Record<string, string> | undefined {
+  if (!prevFormulas || Object.keys(prevFormulas).length === 0) return undefined;
+  if (forceClear) return undefined;
+  if (prevCsv === nextCsv) return prevFormulas;
+
+  const parseRaw = (text: string): string[][] => {
+    const normalized = text.replace(/\r?\n$/, "");
+    if (!normalized) return [];
+    const res = Papa.parse<string[]>(normalized, { delimiter: ",", skipEmptyLines: false });
+    return (res.data ?? []).map((row) => (Array.isArray(row) ? row.map((c) => c ?? "") : []));
+  };
+
+  const prevMatrix = parseRaw(prevCsv);
+  const nextMatrix = parseRaw(nextCsv);
+  if (prevMatrix.length !== nextMatrix.length) return undefined;
+  for (let r = 0; r < prevMatrix.length; r += 1) {
+    if (prevMatrix[r].length !== nextMatrix[r].length) return undefined;
+  }
+  if (prevMatrix.length > 0) {
+    let changedHeaderCells = 0;
+    for (let c = 0; c < prevMatrix[0].length; c += 1) {
+      if (prevMatrix[0][c] !== nextMatrix[0][c]) changedHeaderCells += 1;
+    }
+    if (changedHeaderCells >= 2) return undefined;
+  }
+
+  const nextFormulas: Record<string, string> = {};
+  for (const [key, formula] of Object.entries(prevFormulas)) {
+    const [rStr, cStr] = key.split(":");
+    const r = Number.parseInt(rStr, 10);
+    const c = Number.parseInt(cStr, 10);
+    if (
+      Number.isInteger(r) &&
+      Number.isInteger(c) &&
+      prevMatrix[r]?.[c] === nextMatrix[r]?.[c]
+    ) {
+      nextFormulas[key] = formula;
+    }
+  }
+  return Object.keys(nextFormulas).length > 0 ? nextFormulas : undefined;
+}
+
 /** Sanitize an Excel worksheet title per OOXML rules (<=31 chars, no invalid chars or edge apostrophes). */
 export function sanitizeWorksheetTitle(name: string): string {
   const stripEdges = (s: string) => {

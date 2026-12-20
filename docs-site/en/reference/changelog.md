@@ -2,6 +2,35 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.14.1 (2026-12-20)
+
+### 🐛 Bug Fixes
+- **KV Inline Editing & Parser Fixes**:
+  - Fixed P0 blocker where row-level click navigation prevented double-clicking values in KV Config Inspector from entering inline edit mode (clicks on line numbers/keys jump to source; double-clicking values or clicking the edit button edits in place), and cleared stale editing/syntax state across file/mode/decode changes.
+  - Hardened `parseKeyValueConfig` and `updateKvConfigEntryValue` for TOML `[[array.of.tables]]` and multiline values, quoted keys containing `=`, Windows backslash paths (no double-escaping), double-quoted `\uXXXX` re-encoding, and unquoted `#` auto-quoting; `computeKvConfigDiff` now honors the Unicode decode toggle.
+- **YAML / TOML / XML Validation, Formatting & Syntax Highlighting**:
+  - Switched YAML validation/conversion to lossless JSON serialization (preventing >15-digit BigInt sentinel leaks), rejecting tab indentation, unclosed quotes, unbalanced flow brackets, and validating all documents in multi-doc YAML.
+  - Rebuilt XML formatting/minification on a lightweight tree to preserve `xml:space="preserve"`, mixed content, inline inter-tag spaces, leaf whitespace, and CDATA; tightened validation for unquoted/duplicate attributes, `--` inside comments, and top-level CDATA.
+  - Enhanced TOML validation for escaped `\"` and 4/5-quote multiline endings, normalized key/table duplicate detection across sections, and recursive inline-table duplicate checks; improved YAML/TOML/XML CodeMirror 6 stream tokenizers.
+- **Split Compare Diff Layout & Merge Edge Cases**:
+  - Added `<colgroup>` to `.text-diff-table` to stop leading hunk action bars from widening line-number gutters to 25%, and made narrow compare header actions horizontally scrollable while keeping Swap/Exit pinned.
+  - Tightened Config Diff detection (excluding `.xml`/`.log`/`.sql`/`.yaml`), added trailing-comma JSONC support + explicit warning for out-of-order array additions in JSON structural merge, and preserved source CRLF & trailing blank lines in Text Diff merge.
+- **CSV GroupBy SVG Charts, Excel Shared Formulas & Cross-Sheet Diff**:
+  - Supported signed/negative numeric sums with a diverging zero axis in Bar charts, filtered non-positive slices with a clear notice in Pie charts, introduced CJK visual-width label truncation + adaptive donut center sizing, and added hover/title parity to single-slice rings.
+  - Added OOXML shared formula expansion (`<f t="shared" si="..."/>` with `$` anchor handling), reconciled/invalidated stale formula coordinates on edits & structural table mutations, preserved formulas on sheet duplication, and synced watcher reloads + lossy warning state.
+  - Forced comma parsing in `XlsxSheetDiffModal` (fixing semicolon-bearing cells), reconciled active sheet selections on sheet rename/delete, added a >500-row truncation banner, and closed the modal on file/sheet switches.
+- **App Shell, Async Image Paste, Templates & Modal Focus**:
+  - Guarded Markdown async image compression/paste/drop against tab/workspace switches to prevent cross-tab insertion and orphan image writes.
+  - Fixed `EntryModal` resetting selection after saving custom templates, missing `suggestedExt` inheritance, dotted filenames like `app.prod` failing template suffix completion, and `Escape` closing the whole modal from template naming; rescanned cleanly if initial template write fails.
+  - Captured pre-modal focus synchronously in `<Modal>` for reliable focus restoration with `autoFocus` inputs, disabled Tab focus trap while recording shortcuts, enabled dialog-level `↑↓` navigation in Command Palette / Quick Open, aligned Command Palette Compare with `Ctrl+\`, synced word-wrap/whitespace toggles, disabled Outline in source mode, opened Settings on Check Updates, added `event.code === "Comma"` for `Ctrl+,`, and cleared overlays on workspace teardown.
+- **Rust Backend & Localized Changelog Icons**:
+  - Migrated remaining blocking Tauri commands (`save_workspace_image`, `copy_image_to_workspace_assets`, `create_workspace_entry`, `rename_workspace_entry`, `resolve_drop_target`) to `spawn_blocking`, switched pasted image writes to atomic writes, stripped `\\?\` verbatim prefixes on `DropTarget.workspace`, updated extension error messages, trimmed trailing spaces in virtual workspace DOS name checks, and added JA/KO heading detection in `changelog.ts`.
+
+### 🎨 Experience & Polish
+- **4-Locale Online Manual & Architecture Sync**: Updated all Chinese, English, Japanese, and Korean format/user guides plus `docs/architecture.md` to match all 21 formats and `v0.14.x` capabilities.
+
+---
+
 ## v0.14.0 (2026-12-20)
 
 ### ✨ New Features

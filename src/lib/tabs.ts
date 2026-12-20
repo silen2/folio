@@ -15,15 +15,32 @@ export function mergeActiveXlsxSheets(tab: OpenTab): XlsxWorkbookSheet[] {
   );
 }
 
+function areFormulaMapsEqual(
+  a?: Record<string, string>,
+  b?: Record<string, string>,
+): boolean {
+  const keysA = a ? Object.keys(a) : [];
+  const keysB = b ? Object.keys(b) : [];
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (a![k] !== b?.[k]) return false;
+  }
+  return true;
+}
+
 export function areXlsxSheetsEqual(
   a: readonly XlsxWorkbookSheet[],
   b: readonly XlsxWorkbookSheet[],
+  options?: { includeFormulas?: boolean },
 ): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
     const csvA = (a[i]?.csv ?? "").replace(/\r\n/g, "\n");
     const csvB = (b[i]?.csv ?? "").replace(/\r\n/g, "\n");
     if (a[i]?.name !== b[i]?.name || csvA !== csvB) {
+      return false;
+    }
+    if (options?.includeFormulas && !areFormulaMapsEqual(a[i]?.formulas, b[i]?.formulas)) {
       return false;
     }
   }

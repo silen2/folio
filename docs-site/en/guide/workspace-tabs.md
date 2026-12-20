@@ -12,7 +12,7 @@ Folio is built around a focused single-window workspace paired with fast multi-t
 - Both **Recent Workspaces** in the Main menu and **Recently Opened** on the Welcome screen verify paths on disk automatically and prune missing folders so you never hit dead-end errors.
 
 ### Drag-and-Drop Opening
-Drag any folder or supported file (`.md`, `.json`, `.csv`, `.txt`) from Windows File Explorer directly into Folio:
+Drag any folder or any of the 21 supported file formats (`.md`, `.markdown`, `.json`, `.jsonc`, `.jsonl`, `.ndjson`, `.csv`, `.tsv`, `.xlsx`, `.txt`, `.log`, `.yaml`, `.yml`, `.toml`, `.xml`, `.ini`, `.cfg`, `.conf`, `.properties`, `.env`, `.sql`) from Windows File Explorer directly into Folio:
 - **Drop a folder**: Switches to and opens that folder as your workspace.
 - **Drop a single file**: Opens its parent folder as the workspace and displays the file immediately.
 
@@ -43,7 +43,7 @@ Right-click any node in the file tree (or click the hover `⋯` button):
 
 | Action | Description |
 | --- | --- |
-| **New File or Folder** | Safely creates a new document or subfolder inside the current directory (strictly confined to the workspace) |
+| **New File or Folder (with Templates)** | Safely creates a new document or subfolder inside the workspace, with 10+ built-in Markdown / JSON / CSV / YAML / TOML / XML / `.env` templates, automatic extension completion, date placeholders, and **Save Current Document as Template** |
 | **Rename (<kbd>F2</kbd>)** | Renames the file or folder and updates all affected open tabs and starred entries automatically |
 | **Reveal in File Explorer** | Opens Windows File Explorer and highlights the item (fully supports Unicode names and spaces) |
 | **Copy Full Path / Copy Relative Path** | Copies either the absolute disk path or the workspace-relative path for quick references and sharing |
@@ -92,13 +92,14 @@ Folio runs a Rust `notify` watcher in the background with debouncing and atomic 
 - **<kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd>**: Cycle forward or backward through open tabs.
 - **Tab context menu**: Includes **Split View Compare**, **Pin / Unpin Tab**, **Reveal in File Explorer**, **Copy Full Path**, **Copy Relative Path**, **Star Document**, **Close Tab**, **Close Other Tabs**, **Close All Tabs**, and **Reopen Closed Tab**.
 
-### Chrome-Style Split View Compare & Line Diff
-Want to compare two versions of a Markdown spec, two JSON configs, or two data files side by side?
+### Chrome-Style Split View Compare, Drag Merge/Unsplit & 4-Format Diff Merge
+Want to compare two versions of a Markdown spec, two JSON/INI/TOML configs, or two data files side by side?
 
-1. Right-click a second open tab and choose **Split View Compare** (supported from Markdown reading mode as well as `.json / .csv / .txt` tabs).
-2. The canvas splits into side-by-side reading panes with:
-   - **Line Diff Mode (v0.9.0)**: Highlights added, removed, and changed lines side by side across all formats with **Previous / Next Change** hunk jumps and a **Diff Only** filter (plus key-order-insensitive **JSON Diff** for JSON pairs)
-   - **Swap Left & Right** in one click
-   - **Sync Scroll** toggle for aligned comparison of long documents
-   - Full local image rendering and zoom lightbox support inside both panes
+1. **Three ways to start or exit**: Press <kbd>Ctrl+&#92;</kbd> (or run **Toggle Split Compare** in the Command Palette), right-click a tab → **Split View Compare**, or **drag one tab onto another** to merge them into a split pair; press <kbd>Ctrl+&#92;</kbd>, click `×`, or **drag a compared tab out of the group** to unsplit.
+2. The canvas splits into side-by-side panes with:
+   - **Line Diff & Hunk Merge**: Highlights added, removed, and changed lines across all formats with hunk navigation, **Diff Only**, and per-hunk **Use Left →** / **← Use Right** merge actions.
+   - **JSON Structural Diff & Field Merge**: Key-order-insensitive JSONPath diff with per-field bidirectional adoption.
+   - **Table Diff (CSV/TSV/Excel)**: Primary-key or row-number alignment with inline `old → new` highlights.
+   - **Config Diff (`.ini` / `.properties` / `.env` / `.toml`)**: Structured `[section] + key` diff with `\uXXXX` Unicode decode toggle.
+   - **Swap Left & Right**, **Sync Scroll**, and full local image & zoom lightbox support inside both panes.
 3. While Split View Compare is active, Editor and Split editing toggles are disabled with a helpful hint and automatically return to normal once you exit comparison mode.

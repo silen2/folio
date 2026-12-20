@@ -101,11 +101,26 @@ export function PlainTextAnalyzeView({
   const [chaptersOpen, setChaptersOpen] = useState(true);
   const [editingKvLine, setEditingKvLine] = useState<number | null>(null);
   const [editingKvDraft, setEditingKvDraft] = useState("");
+  const [editingKvEncodeUnicode, setEditingKvEncodeUnicode] = useState(false);
+
+  // KV Config state
+  const [kvFilter, setKvFilter] = useState("");
+  const [decodeUnicode, setDecodeUnicode] = useState(true);
+
+  useEffect(() => {
+    setSubMode(defaultSubMode);
+    setEditingKvLine(null);
+  }, [defaultSubMode]);
+
+  useEffect(() => {
+    setEditingKvLine(null);
+  }, [value, subMode, decodeUnicode]);
 
   const startKvEdit = (entry: KvConfigEntry) => {
-    if (!onChange) return;
+    if (!onChange || entry.multiline) return;
     setEditingKvLine(entry.line);
     setEditingKvDraft(decodeUnicode ? entry.decodedValue : entry.rawValue);
+    setEditingKvEncodeUnicode(decodeUnicode && entry.hasUnicodeEscape);
   };
 
   const commitKvEdit = (entry: KvConfigEntry) => {
@@ -114,7 +129,7 @@ export function PlainTextAnalyzeView({
       return;
     }
     const nextContent = updateKvConfigEntryValue(value, entry, editingKvDraft, {
-      encodeUnicode: decodeUnicode && entry.hasUnicodeEscape,
+      encodeUnicode: editingKvEncodeUnicode,
     });
     setEditingKvLine(null);
     if (nextContent !== value) {
@@ -123,10 +138,6 @@ export function PlainTextAnalyzeView({
     }
   };
   const readerScrollRef = useRef<HTMLDivElement>(null);
-
-  // KV Config state
-  const [kvFilter, setKvFilter] = useState("");
-  const [decodeUnicode, setDecodeUnicode] = useState(true);
 
   const logResult = useMemo(() => {
     if (subMode !== "log") return null;
@@ -558,7 +569,13 @@ export function PlainTextAnalyzeView({
                   className="text-kv-section"
                 >
                   <header className="text-kv-section-header">
-                    <span>{section.name ? `[${section.name}]` : t("默认分组")}</span>
+                    <span>
+                      {section.name
+                        ? section.name.startsWith("[")
+                          ? section.name
+                          : `[${section.name}]`
+                        : t("默认分组")}
+                    </span>
                     <span className="text-kv-section-count">{section.entries.length}</span>
                   </header>
                   <table className="text-kv-table">
@@ -568,27 +585,37 @@ export function PlainTextAnalyzeView({
                           ? entry.decodedValue
                           : entry.rawValue;
                         const isEditing = editingKvLine === entry.line;
+                        const jumpTitle = t("点击跳回编辑模式第 {line} 行", { line: entry.line });
                         return (
                           <tr
                             key={`${entry.line}-${entry.key}`}
                             className={isEditing ? "is-editing" : undefined}
-                            onClick={() => {
-                              if (!isEditing) onJumpToEditLine(entry.line);
-                            }}
-                            title={
-                              isEditing
-                                ? undefined
-                                : t("点击跳回编辑模式第 {line} 行，双击值可直接修改", {
-                                    line: entry.line,
-                                  })
-                            }
                           >
-                            <td className="kv-line">L{entry.line}</td>
-                            <td className="kv-key">{entry.key}</td>
+                            <td
+                              className="kv-line"
+                              title={jumpTitle}
+                              onClick={() => onJumpToEditLine(entry.line)}
+                            >
+                              L{entry.line}
+                            </td>
+                            <td
+                              className="kv-key"
+                              title={jumpTitle}
+                              onClick={() => onJumpToEditLine(entry.line)}
+                            >
+                              {entry.key}
+                            </td>
                             <td
                               className="kv-val"
+                              title={
+                                isEditing
+                                  ? undefined
+                                  : onChange && !entry.multiline
+                                    ? t("双击键值可直接行内修改")
+                                    : undefined
+                              }
                               onDoubleClick={(e) => {
-                                if (!onChange) return;
+                                if (!onChange || entry.multiline) return;
                                 e.stopPropagation();
                                 startKvEdit(entry);
                               }}
@@ -648,7 +675,7 @@ export function PlainTextAnalyzeView({
                             </td>
                             <td className="kv-actions">
                               <div className="kv-action-group">
-                                {onChange && !isEditing && (
+                                {onChange && !isEditing && !entry.multiline && (
                                   <button
                                     type="button"
                                     className="icon-btn icon-btn-sm"

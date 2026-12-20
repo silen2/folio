@@ -456,8 +456,15 @@ export function applyTextDiffHunk(
   hunk: TextDiffHunk,
   direction: "left-to-right" | "right-to-left",
 ): string {
+  const sourceText = direction === "left-to-right" ? leftText : rightText;
   const targetText = direction === "left-to-right" ? rightText : leftText;
-  const eol = targetText.includes("\r\n") ? "\r\n" : "\n";
+  const eol = targetText.includes("\r\n")
+    ? "\r\n"
+    : targetText.includes("\n")
+      ? "\n"
+      : sourceText.includes("\r\n")
+        ? "\r\n"
+        : "\n";
   const targetLines = targetText === "" ? [] : targetText.split(/\r?\n/);
 
   if (direction === "left-to-right") {
@@ -466,5 +473,8 @@ export function applyTextDiffHunk(
     targetLines.splice(hunk.leftStart, hunk.leftCount, ...hunk.rightLines);
   }
 
+  if (targetLines.length === 1 && targetLines[0] === "") {
+    return eol;
+  }
   return targetLines.join(eol);
 }

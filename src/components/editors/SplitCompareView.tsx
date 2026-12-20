@@ -31,8 +31,8 @@ import {
 import { hasJsoncCommentOutsideString } from "../../lib/jsonShared";
 import { applyTextDiffHunk, computeSideBySideDiff, type TextDiffHunk } from "../../lib/textDiff";
 import { computeCsvTableDiff } from "../../lib/csvWorkbench";
-import { computeKvConfigDiff, parseKeyValueConfig } from "../../lib/plainTextAnalysis";
-import { detectTextSyntaxFlavor, isJsonlPath, isXlsxPath, relativePath } from "../../lib/paths";
+import { computeKvConfigDiff } from "../../lib/plainTextAnalysis";
+import { detectTextSyntaxFlavor, isXlsxPath, relativePath } from "../../lib/paths";
 import { MarkdownPreviewArticle, type MarkdownSearchHighlight } from "./MarkdownEditor";
 import { JsonTreeView } from "./JsonTreeView";
 
@@ -224,17 +224,15 @@ export function SplitCompareView({
     if (leftTab.node.extension !== "text" || rightTab.node.extension !== "text") return false;
     const lf = detectTextSyntaxFlavor(leftTab.node.path, leftTab.content);
     const rf = detectTextSyntaxFlavor(rightTab.node.path, rightTab.content);
-    if ((lf === "ini" || lf === "toml") && (rf === "ini" || rf === "toml")) return true;
-    return (
-      parseKeyValueConfig(leftTab.content).length > 0 &&
-      parseKeyValueConfig(rightTab.content).length > 0
-    );
+    return (lf === "ini" || lf === "toml") && (rf === "ini" || rf === "toml");
   }, [leftTab.content, leftTab.node.extension, leftTab.node.path, rightTab.content, rightTab.node.extension, rightTab.node.path]);
 
   const kvConfigDiff = useMemo(() => {
     if (!bothConfig || !kvDiffMode) return null;
-    return computeKvConfigDiff(leftTab.content, rightTab.content);
-  }, [bothConfig, kvDiffMode, leftTab.content, rightTab.content]);
+    return computeKvConfigDiff(leftTab.content, rightTab.content, {
+      decodeUnicode: kvDecodeUnicode,
+    });
+  }, [bothConfig, kvDecodeUnicode, kvDiffMode, leftTab.content, rightTab.content]);
 
   // Reset per-pair diff filters, key column, and incompatible diff modes whenever compared files change
   useEffect(() => {
@@ -440,11 +438,11 @@ export function SplitCompareView({
 
   const canMergeLeftJson =
     Boolean(onUpdateTabContent) &&
-    !isJsonlPath(leftTab.node.path) &&
+    Boolean(leftJsonParsed?.ok && leftJsonParsed.dialect !== "jsonl") &&
     !hasJsoncCommentOutsideString(leftTab.content);
   const canMergeRightJson =
     Boolean(onUpdateTabContent) &&
-    !isJsonlPath(rightTab.node.path) &&
+    Boolean(rightJsonParsed?.ok && rightJsonParsed.dialect !== "jsonl") &&
     !hasJsoncCommentOutsideString(rightTab.content);
 
   const handleMergeJsonEntry = (entry: JsonDiffEntry, direction: "left-to-right" | "right-to-left") => {
@@ -452,14 +450,19 @@ export function SplitCompareView({
     const targetTab = direction === "left-to-right" ? rightTab : leftTab;
     try {
       const nextContent = applyJsonDiffEntry(targetTab.content, entry, direction);
+      if (nextContent === targetTab.content) return;
       onUpdateTabContent(targetTab.node.path, nextContent);
       onNotify(
         direction === "left-to-right"
           ? t("已将字段 {path} 合并到右侧", { path: entry.path })
           : t("已将字段 {path} 合并到左侧", { path: entry.path }),
       );
-    } catch {
-      onNotify(t("当前 JSON 格式不支持结构合并"));
+    } catch (err) {
+      if (err instanceof Error && err.message === "OUT_OF_ORDER_ARRAY_INDEX") {
+        onNotify(t("请按从小到大的数组索引顺序依次合并新增元素"));
+      } else {
+        onNotify(t("当前 JSON 格式不支持结构合并"));
+      }
     }
   };
 
@@ -597,7 +600,11 @@ export function SplitCompareView({
                   return (
                     <tr key={entry.id} className={`is-${entry.status}`}>
                       <td className="kv-diff-section-cell">
-                        {entry.section ? `[${entry.section}]` : "—"}
+                        {entry.section
+                          ? entry.section.startsWith("[")
+                            ? entry.section
+                            : `[${entry.section}]`
+                          : "—"}
                       </td>
                       <td className="kv-diff-key-cell">{entry.key}</td>
                       <td className={`kv-diff-val-cell ${entry.status === "changed" ? "is-old" : ""}`}>
@@ -1018,6 +1025,12 @@ export function SplitCompareView({
             </div>
           ) : (
             <table className="text-diff-table" role="table">
+              <colgroup>
+                <col className="text-diff-col-ln" />
+                <col className="text-diff-col-code" />
+                <col className="text-diff-col-ln" />
+                <col className="text-diff-col-code" />
+              </colgroup>
               <tbody>
                 {visibleRows.map((row, idx) => {
                   const isHunkStart =
@@ -1334,79 +1347,81 @@ export function SplitCompareView({
             className="compare-pane-actions"
             onMouseDown={(event) => event.stopPropagation()}
           >
-            {bothCsv && (
+            <div className="compare-pane-action-strip">
+              {bothCsv && (
+                <button
+                  type="button"
+                  className={`compare-action-btn ${csvDiffMode ? "is-active" : ""}`}
+                  aria-pressed={csvDiffMode}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setDiffMode((prev) => (prev === "csv" ? "split" : "csv"));
+                  }}
+                >
+                  <Table size={12.5} strokeWidth={1.9} />
+                  <span>{t("表格 Diff")}</span>
+                </button>
+              )}
+              {bothConfig && (
+                <button
+                  type="button"
+                  className={`compare-action-btn ${kvDiffMode ? "is-active" : ""}`}
+                  aria-pressed={kvDiffMode}
+                  title={t("按配置分组与键名结构化对比两份配置文件差异")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setDiffMode((prev) => (prev === "kv" ? "split" : "kv"));
+                  }}
+                >
+                  <SlidersHorizontal size={12.5} strokeWidth={1.9} />
+                  <span>{t("配置 Diff")}</span>
+                </button>
+              )}
               <button
                 type="button"
-                className={`compare-action-btn ${csvDiffMode ? "is-active" : ""}`}
-                aria-pressed={csvDiffMode}
+                className={`compare-action-btn ${textDiffMode ? "is-active" : ""}`}
+                title={t("开启双栏行级差异高亮与差异跳转")}
+                aria-pressed={textDiffMode}
                 onClick={(event) => {
                   event.stopPropagation();
-                  setDiffMode((prev) => (prev === "csv" ? "split" : "csv"));
+                  setDiffMode((prev) => (prev === "text" ? "split" : "text"));
                 }}
               >
-                <Table size={12.5} strokeWidth={1.9} />
-                <span>{t("表格 Diff")}</span>
+                <GitCompareArrows size={12.5} strokeWidth={1.9} />
+                <span>{t("文本 Diff")}</span>
               </button>
-            )}
-            {bothConfig && (
+              {bothValidJson && (
+                <button
+                  type="button"
+                  className={`compare-action-btn ${jsonDiffMode ? "is-active" : ""}`}
+                  title={t("忽略键顺序与缩进，对比两份 JSON 的结构化字段差异")}
+                  aria-pressed={jsonDiffMode}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setDiffMode((prev) => (prev === "json" ? "split" : "json"));
+                  }}
+                >
+                  <FileDiff size={12.5} strokeWidth={1.9} />
+                  <span>{t("结构 Diff")}</span>
+                </button>
+              )}
               <button
                 type="button"
-                className={`compare-action-btn ${kvDiffMode ? "is-active" : ""}`}
-                aria-pressed={kvDiffMode}
-                title={t("按配置分组与键名结构化对比两份配置文件差异")}
+                className={`compare-action-btn ${syncScroll ? "is-active" : ""}`}
+                title={t("同步滚动")}
+                aria-pressed={syncScroll}
                 onClick={(event) => {
                   event.stopPropagation();
-                  setDiffMode((prev) => (prev === "kv" ? "split" : "kv"));
+                  setSyncScroll((v) => !v);
                 }}
               >
-                <SlidersHorizontal size={12.5} strokeWidth={1.9} />
-                <span>{t("配置 Diff")}</span>
+                <Link2 size={12.5} strokeWidth={1.9} />
+                <span>{t("同步滚动")}</span>
               </button>
-            )}
+            </div>
             <button
               type="button"
-              className={`compare-action-btn ${textDiffMode ? "is-active" : ""}`}
-              title={t("开启双栏行级差异高亮与差异跳转")}
-              aria-pressed={textDiffMode}
-              onClick={(event) => {
-                event.stopPropagation();
-                setDiffMode((prev) => (prev === "text" ? "split" : "text"));
-              }}
-            >
-              <GitCompareArrows size={12.5} strokeWidth={1.9} />
-              <span>{t("文本 Diff")}</span>
-            </button>
-            {bothValidJson && (
-              <button
-                type="button"
-                className={`compare-action-btn ${jsonDiffMode ? "is-active" : ""}`}
-                title={t("忽略键顺序与缩进，对比两份 JSON 的结构化字段差异")}
-                aria-pressed={jsonDiffMode}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setDiffMode((prev) => (prev === "json" ? "split" : "json"));
-                }}
-              >
-                <FileDiff size={12.5} strokeWidth={1.9} />
-                <span>{t("结构 Diff")}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className={`compare-action-btn ${syncScroll ? "is-active" : ""}`}
-              title={t("同步滚动")}
-              aria-pressed={syncScroll}
-              onClick={(event) => {
-                event.stopPropagation();
-                setSyncScroll((v) => !v);
-              }}
-            >
-              <Link2 size={12.5} strokeWidth={1.9} />
-              <span>{t("同步滚动")}</span>
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("交换左右栏")}
               aria-label={t("交换左右栏")}
               onClick={(event) => {
@@ -1418,7 +1433,7 @@ export function SplitCompareView({
             </button>
             <button
               type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("退出对比")}
               aria-label={t("退出对比")}
               onClick={(event) => {

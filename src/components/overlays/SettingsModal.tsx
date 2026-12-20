@@ -237,7 +237,11 @@ export function SettingsModal({
   const activeTitle = navItems.find((item) => item.id === tab)?.label ?? "外观";
 
   return (
-    <Modal onClose={onClose} disableEscape={Boolean(recording || disableEscape)}>
+    <Modal
+      onClose={onClose}
+      disableEscape={Boolean(recording || disableEscape)}
+      disableFocusTrap={Boolean(recording)}
+    >
       <div className="settings-dialog" role="dialog" aria-modal="true" aria-label={t("偏好设置")}>
         <nav className="settings-nav">
           <div className="settings-nav-brand">

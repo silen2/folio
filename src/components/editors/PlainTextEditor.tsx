@@ -367,6 +367,8 @@ export interface PlainTextEditorProps {
   fastMode?: boolean;
   defaultWordWrap?: boolean;
   defaultShowWhitespace?: boolean;
+  onChangeWordWrap?: (next: boolean) => void;
+  onChangeShowWhitespace?: (next: boolean) => void;
   tabSize?: 2 | 4;
   onCursorChange?: (pos: CursorPosition) => void;
   onOpenGoToLine?: () => void;
@@ -388,6 +390,8 @@ export function PlainTextEditor({
   fastMode,
   defaultWordWrap = true,
   defaultShowWhitespace = false,
+  onChangeWordWrap,
+  onChangeShowWhitespace,
   tabSize = 4,
   onCursorChange,
   onOpenGoToLine,
@@ -401,6 +405,10 @@ export function PlainTextEditor({
   const [showLineNumbers, setShowLineNumbers] = useState(true);
   const [wordWrap, setWordWrap] = useState(defaultWordWrap);
   const [showWhitespace, setShowWhitespace] = useState(defaultShowWhitespace);
+  const onChangeWordWrapRef = useRef(onChangeWordWrap);
+  onChangeWordWrapRef.current = onChangeWordWrap;
+  const onChangeShowWhitespaceRef = useRef(onChangeShowWhitespace);
+  onChangeShowWhitespaceRef.current = onChangeShowWhitespace;
   const onCursorChangeRef = useRef(onCursorChange);
   onCursorChangeRef.current = onCursorChange;
 
@@ -438,6 +446,7 @@ export function PlainTextEditor({
   }
   useEffect(() => {
     lineEndingRef.current = value.includes("\r\n") ? "\r\n" : "\n";
+    setSyntaxChoice("auto");
     setOpenMenu(null);
     setMenuPos(null);
     setBatchModalOpen(false);
@@ -544,8 +553,20 @@ export function PlainTextEditor({
   );
 
   const toggleWordWrap = useCallback(() => {
-    setWordWrap((prev) => !prev);
+    setWordWrap((prev) => {
+      const next = !prev;
+      onChangeWordWrapRef.current?.(next);
+      return next;
+    });
     return true;
+  }, []);
+
+  const toggleShowWhitespace = useCallback(() => {
+    setShowWhitespace((prev) => {
+      const next = !prev;
+      onChangeShowWhitespaceRef.current?.(next);
+      return next;
+    });
   }, []);
 
   /**
@@ -971,7 +992,7 @@ export function PlainTextEditor({
               className={`md-fmt-btn ${wordWrap ? "is-active" : ""}`}
               title={`${t("自动换行")} (Alt+Z)`}
               aria-label={t("自动换行")}
-              onClick={() => setWordWrap((v) => !v)}
+              onClick={toggleWordWrap}
             >
               <WrapText size={13.5} strokeWidth={1.9} />
             </button>
@@ -1025,7 +1046,7 @@ export function PlainTextEditor({
               title={`${t("自动换行")} (Alt+Z)`}
               aria-label={t("自动换行")}
               aria-pressed={wordWrap}
-              onClick={() => setWordWrap((v) => !v)}
+              onClick={toggleWordWrap}
             >
               <WrapText size={13.5} strokeWidth={1.9} />
             </button>
@@ -1036,7 +1057,7 @@ export function PlainTextEditor({
               title={t("显示空白字符 (空格/Tab)")}
               aria-label={t("显示空白字符 (空格/Tab)")}
               aria-pressed={showWhitespace}
-              onClick={() => setShowWhitespace((v) => !v)}
+              onClick={toggleShowWhitespace}
             >
               <Pilcrow size={13.5} strokeWidth={1.9} />
             </button>

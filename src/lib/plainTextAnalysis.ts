@@ -399,13 +399,50 @@ function hasUnescapedUnicodeEscape(value: string): boolean {
 
 interface ParsedConfigValueMeta {
   value: string;
+  decodedValue: string;
+  hasUnicodeEscape: boolean;
   quote?: '"' | "'";
   inlineComment: string;
 }
 
+function parseDoubleQuotedInner(inner: string): {
+  value: string;
+  decodedValue: string;
+  hasUnicodeEscape: boolean;
+} {
+  let rawOut = "";
+  let decodedOut = "";
+  let hasUnicode = false;
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === "\\" && i + 1 < inner.length) {
+      const next = inner[i + 1];
+      if (next === "\\" || next === '"') {
+        rawOut += next;
+        decodedOut += next;
+        i += 1;
+        continue;
+      }
+      if (next === "u" && /^[0-9a-fA-F]{4}/.test(inner.slice(i + 2, i + 6))) {
+        const seq = inner.slice(i, i + 6);
+        const hex = inner.slice(i + 2, i + 6);
+        hasUnicode = true;
+        rawOut += seq;
+        decodedOut += String.fromCharCode(Number.parseInt(hex, 16));
+        i += 5;
+        continue;
+      }
+    }
+    rawOut += inner[i];
+    decodedOut += inner[i];
+  }
+  return { value: rawOut, decodedValue: decodedOut, hasUnicodeEscape: hasUnicode };
+}
+
 function parseConfigValueMeta(raw: string): ParsedConfigValueMeta {
   const trimmedStart = raw.trimStart();
-  if (!trimmedStart) return { value: "", inlineComment: "" };
+  if (!trimmedStart) {
+    return { value: "", decodedValue: "", hasUnicodeEscape: false, inlineComment: "" };
+  }
 
   // Quoted value: strip outer quotes ONLY if the closing quote wraps the entire value (followed only by optional inline comment)
   if (trimmedStart[0] === '"' || trimmedStart[0] === "'") {
@@ -427,10 +464,25 @@ function parseConfigValueMeta(raw: string): ParsedConfigValueMeta {
       const trailing = trimmedStart.slice(closeIdx + 1);
       // Only treat `#` or `;` after a closing quote as an inline comment when preceded by whitespace
       if (trailing.trim().length === 0 || /^\s+[#;]/.test(trailing)) {
+        const inner = trimmedStart.slice(1, closeIdx);
+        const inlineComment = /^\s+[#;]/.test(trailing) ? trailing : "";
+        if (q === '"') {
+          const parsed = parseDoubleQuotedInner(inner);
+          return {
+            value: parsed.value,
+            decodedValue: parsed.decodedValue,
+            hasUnicodeEscape: parsed.hasUnicodeEscape,
+            quote: q,
+            inlineComment,
+          };
+        }
+        const hasUnicode = hasUnescapedUnicodeEscape(inner);
         return {
-          value: trimmedStart.slice(1, closeIdx),
+          value: inner,
+          decodedValue: hasUnicode ? decodeUnicodeEscapes(inner) : inner,
+          hasUnicodeEscape: hasUnicode,
           quote: q,
-          inlineComment: /^\s+[#;]/.test(trailing) ? trailing : "",
+          inlineComment,
         };
       }
     }
@@ -454,13 +506,133 @@ function parseConfigValueMeta(raw: string): ParsedConfigValueMeta {
       while (commentStart > 0 && /\s/.test(trimmedStart[commentStart - 1])) {
         commentStart -= 1;
       }
+      const val = trimmedStart.slice(0, commentStart);
+      const hasUnicode = hasUnescapedUnicodeEscape(val);
       return {
-        value: trimmedStart.slice(0, commentStart),
+        value: val,
+        decodedValue: hasUnicode ? decodeUnicodeEscapes(val) : val,
+        hasUnicodeEscape: hasUnicode,
         inlineComment: trimmedStart.slice(commentStart),
       };
     }
   }
-  return { value: trimmedStart.trimEnd(), inlineComment: "" };
+  const val = trimmedStart.trimEnd();
+  const hasUnicode = hasUnescapedUnicodeEscape(val);
+  return {
+    value: val,
+    decodedValue: hasUnicode ? decodeUnicodeEscapes(val) : val,
+    hasUnicodeEscape: hasUnicode,
+    inlineComment: "",
+  };
+}
+
+function findKvSeparator(text: string): number {
+  let eqIdx = -1;
+  let colonIdx = -1;
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') quote = null;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && (i === 0 || /[\s.]/.test(text[i - 1]))) {
+      quote = ch;
+      continue;
+    }
+    if (ch === "=" && eqIdx < 0) {
+      eqIdx = i;
+      if (colonIdx >= 0) break;
+    } else if (ch === ":" && colonIdx < 0) {
+      colonIdx = i;
+      if (eqIdx >= 0) break;
+    }
+  }
+
+  let sepIdx = eqIdx;
+  const isWindowsDrivePrefix = colonIdx === 1 && /^[A-Za-z]:[\\/]/.test(text);
+  const beforeColon = colonIdx > 0 ? text.slice(0, colonIdx) : "";
+  const validColonSep =
+    colonIdx > 0 &&
+    !isWindowsDrivePrefix &&
+    !(/[\s]/.test(beforeColon) && !/^["']/.test(beforeColon.trim())) &&
+    !text.slice(colonIdx).startsWith("://");
+  const beforeEqTrimmed = eqIdx >= 0 ? text.slice(0, eqIdx).trimEnd() : "";
+  const betweenColonAndEq =
+    eqIdx >= 0 && colonIdx >= 0 && colonIdx < eqIdx ? text.slice(colonIdx + 1, eqIdx) : "";
+  const preferColonOverEq =
+    eqIdx >= 0 &&
+    colonIdx >= 0 &&
+    colonIdx < eqIdx &&
+    ((/\s/.test(beforeEqTrimmed) && !/^["']/.test(beforeEqTrimmed)) ||
+      /:\/\/|[/?&]/.test(betweenColonAndEq) ||
+      /^=+(?:\s+[#;].*)?$/.test(text.slice(eqIdx).trim()));
+  if (validColonSep && (eqIdx < 0 || preferColonOverEq)) {
+    sepIdx = colonIdx;
+  }
+  return sepIdx;
+}
+
+function scanTomlMultilineDelimiterEnd(
+  line: string,
+  delim: '"""' | "'''",
+  startPos: number,
+): number {
+  let escaped = false;
+  for (let i = startPos; i < line.length; i += 1) {
+    if (delim === '"""') {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (line[i] === "\\") {
+        escaped = true;
+        continue;
+      }
+    }
+    if (line.startsWith(delim, i)) {
+      let run = 3;
+      while (line[i + run] === delim[0]) run += 1;
+      return i + Math.min(run, 5);
+    }
+  }
+  return -1;
+}
+
+function countTomlContainerDepthDelta(line: string): number {
+  let delta = 0;
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') quote = null;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      break;
+    } else if (ch === "[" || ch === "{") {
+      delta += 1;
+    } else if (ch === "]" || ch === "}") {
+      delta -= 1;
+    }
+  }
+  return delta;
 }
 
 export interface KvConfigEntry {
@@ -473,6 +645,7 @@ export interface KvConfigEntry {
   hasUnicodeEscape: boolean;
   rawQuote?: '"' | "'";
   inlineComment?: string;
+  multiline?: boolean;
 }
 
 export interface KvConfigSection {
@@ -483,6 +656,7 @@ export interface KvConfigSection {
 export function parseKeyValueConfig(text: string): KvConfigSection[] {
   const lines = text ? text.replace(/\r\n/g, "\n").split("\n") : [];
   const sections: KvConfigSection[] = [];
+  const arrayTableCounts = new Map<string, number>();
   let current: KvConfigSection = { name: "", entries: [] };
 
   const pushCurrentIfNonEmpty = () => {
@@ -511,11 +685,84 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
       continue;
     }
 
+    const arrayTableMatch = /^\[\[([^\]\r\n]+)\]\](?:\s*(?:[#;].*)?)?$/.exec(rawLogical.trim());
+    if (arrayTableMatch) {
+      pushCurrentIfNonEmpty();
+      const base = `[[${arrayTableMatch[1].trim()}]]`;
+      const count = (arrayTableCounts.get(base) ?? 0) + 1;
+      arrayTableCounts.set(base, count);
+      current = { name: count === 1 ? base : `${base} #${count}`, entries: [] };
+      continue;
+    }
+
     const sectionMatch = /^\[([^\]\r\n]+)\](?:\s*(?:[#;].*)?)?$/.exec(rawLogical.trim());
     if (sectionMatch) {
       pushCurrentIfNonEmpty();
       current = { name: sectionMatch[1].trim(), entries: [] };
       continue;
+    }
+
+    // Detect TOML multiline triple-quoted strings or multiline arrays/inline tables before `.properties` continuations
+    const firstTrimmed = rawLogical.trim();
+    const firstUnexported = firstTrimmed.replace(/^export\s+(?=[A-Za-z_])/, "");
+    const firstSep = findKvSeparator(firstUnexported);
+    if (firstSep > 0) {
+      const key = firstUnexported.slice(0, firstSep).trim();
+      const rhsRaw = firstUnexported.slice(firstSep + 1).trimStart();
+      if (rhsRaw.startsWith('"""') || rhsRaw.startsWith("'''")) {
+        const delim = rhsRaw.slice(0, 3) as '"""' | "'''";
+        const closeOnFirst = scanTomlMultilineDelimiterEnd(rhsRaw, delim, 3);
+        if (closeOnFirst === -1) {
+          const collected = [rhsRaw.slice(3)];
+          while (i + 1 < lines.length) {
+            i += 1;
+            const nextLine = lines[i];
+            const closeIdx = scanTomlMultilineDelimiterEnd(nextLine, delim, 0);
+            if (closeIdx !== -1) {
+              collected.push(nextLine.slice(0, Math.max(0, closeIdx - 3)));
+              break;
+            }
+            collected.push(nextLine);
+          }
+          const rawValue = collected.join("\n").replace(/^\n/, "");
+          const hasUnicode = hasUnescapedUnicodeEscape(rawValue);
+          current.entries.push({
+            line: startLineNum,
+            endLine: i + 1,
+            section: current.name,
+            key,
+            rawValue,
+            decodedValue: hasUnicode ? decodeUnicodeEscapes(rawValue) : rawValue,
+            hasUnicodeEscape: hasUnicode,
+            multiline: true,
+          });
+          continue;
+        }
+      } else if (rhsRaw.startsWith("[") || rhsRaw.startsWith("{")) {
+        let depth = countTomlContainerDepthDelta(rhsRaw);
+        if (depth > 0) {
+          const collected = [rhsRaw];
+          while (depth > 0 && i + 1 < lines.length) {
+            i += 1;
+            const nextLine = lines[i];
+            collected.push(nextLine.trim());
+            depth += countTomlContainerDepthDelta(nextLine);
+          }
+          const rawValue = collected.join(" ");
+          const hasUnicode = hasUnescapedUnicodeEscape(rawValue);
+          current.entries.push({
+            line: startLineNum,
+            endLine: i + 1,
+            section: current.name,
+            key,
+            rawValue,
+            decodedValue: hasUnicode ? decodeUnicodeEscapes(rawValue) : rawValue,
+            hasUnicodeEscape: hasUnicode,
+            multiline: true,
+          });
+          continue;
+        }
+      }
     }
 
     // Java `.properties` backslash line continuations: strip trailing odd `\` and join next line (trimming leading spaces)
@@ -527,43 +774,19 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
 
     const trimmed = rawLogical.trim();
     const unexported = trimmed.replace(/^export\s+(?=[A-Za-z_])/, "");
-    const eqIdx = unexported.indexOf("=");
-    const colonIdx = unexported.indexOf(":");
-    let sepIdx = eqIdx;
-    const isWindowsDrivePrefix = colonIdx === 1 && /^[A-Za-z]:[\\/]/.test(unexported);
-    const validColonSep =
-      colonIdx > 0 &&
-      !isWindowsDrivePrefix &&
-      !/\s/.test(unexported.slice(0, colonIdx)) &&
-      !unexported.slice(colonIdx).startsWith("://");
-    const beforeEqTrimmed = eqIdx >= 0 ? unexported.slice(0, eqIdx).trimEnd() : "";
-    const betweenColonAndEq =
-      eqIdx >= 0 && colonIdx >= 0 && colonIdx < eqIdx
-        ? unexported.slice(colonIdx + 1, eqIdx)
-        : "";
-    const preferColonOverEq =
-      eqIdx >= 0 &&
-      colonIdx < eqIdx &&
-      (/\s/.test(beforeEqTrimmed) ||
-        /:\/\/|[/?&]/.test(betweenColonAndEq) ||
-        /^=+(?:\s+[#;].*)?$/.test(unexported.slice(eqIdx).trim()));
-    if (validColonSep && (eqIdx < 0 || preferColonOverEq)) {
-      sepIdx = colonIdx;
-    }
+    const sepIdx = findKvSeparator(unexported);
     if (sepIdx <= 0) continue;
 
     const key = unexported.slice(0, sepIdx).trim();
     const meta = parseConfigValueMeta(unexported.slice(sepIdx + 1));
-    const rawValue = meta.value;
-    const hasUnicodeEscape = hasUnescapedUnicodeEscape(rawValue);
     current.entries.push({
       line: startLineNum,
       endLine: endLineNum,
       section: current.name,
       key,
-      rawValue,
-      decodedValue: hasUnicodeEscape ? decodeUnicodeEscapes(rawValue) : rawValue,
-      hasUnicodeEscape,
+      rawValue: meta.value,
+      decodedValue: meta.decodedValue,
+      hasUnicodeEscape: meta.hasUnicodeEscape,
       rawQuote: meta.quote,
       inlineComment: meta.inlineComment || undefined,
     });
@@ -571,6 +794,38 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
   pushCurrentIfNonEmpty();
 
   return sections.filter((s) => s.entries.length > 0);
+}
+
+function escapeDoubleQuotedKvValue(
+  raw: string,
+  options?: { encodeUnicode?: boolean; preserveUnicodeEscapes?: boolean },
+): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === "\r") {
+      if (raw[i + 1] === "\n") i += 1;
+      out += "\\n";
+    } else if (ch === "\n") {
+      out += "\\n";
+    } else if (ch === '"') {
+      out += '\\"';
+    } else if (ch === "\\") {
+      if (
+        !options?.encodeUnicode &&
+        options?.preserveUnicodeEscapes &&
+        /^\\u[0-9a-fA-F]{4}/.test(raw.slice(i, i + 6))
+      ) {
+        out += raw.slice(i, i + 6);
+        i += 5;
+      } else {
+        out += "\\\\";
+      }
+    } else {
+      out += ch;
+    }
+  }
+  return options?.encodeUnicode ? encodeUnicodeEscapes(out) : out;
 }
 
 export function updateKvConfigEntryValue(
@@ -591,27 +846,7 @@ export function updateKvConfigEntryValue(
   const rest = firstLine.slice(leadPrefix.length);
 
   // Locate the exact separator (`=` or `:`) after key on the original line
-  const eqIdx = rest.indexOf("=");
-  const colonIdx = rest.indexOf(":");
-  let sepIdx = eqIdx;
-  const isWindowsDrivePrefix = colonIdx === 1 && /^[A-Za-z]:[\\/]/.test(rest);
-  const validColonSep =
-    colonIdx > 0 &&
-    !isWindowsDrivePrefix &&
-    !/\s/.test(rest.slice(0, colonIdx)) &&
-    !rest.slice(colonIdx).startsWith("://");
-  const beforeEqTrimmed = eqIdx >= 0 ? rest.slice(0, eqIdx).trimEnd() : "";
-  const betweenColonAndEq =
-    eqIdx >= 0 && colonIdx >= 0 && colonIdx < eqIdx ? rest.slice(colonIdx + 1, eqIdx) : "";
-  const preferColonOverEq =
-    eqIdx >= 0 &&
-    colonIdx < eqIdx &&
-    (/\s/.test(beforeEqTrimmed) ||
-      /:\/\/|[/?&]/.test(betweenColonAndEq) ||
-      /^=+(?:\s+[#;].*)?$/.test(rest.slice(eqIdx).trim()));
-  if (validColonSep && (eqIdx < 0 || preferColonOverEq)) {
-    sepIdx = colonIdx;
-  }
+  const sepIdx = findKvSeparator(rest);
   if (sepIdx <= 0) return text;
 
   const afterSepRaw = rest.slice(sepIdx + 1);
@@ -626,20 +861,26 @@ export function updateKvConfigEntryValue(
 
   let formattedVal = encodedVal;
   if (entry.rawQuote === '"') {
-    const escaped = encodedVal.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const escaped = escapeDoubleQuotedKvValue(nextValue, {
+      encodeUnicode: options?.encodeUnicode,
+      preserveUnicodeEscapes: entry.hasUnicodeEscape,
+    });
     formattedVal = `"${escaped}"`;
   } else if (entry.rawQuote === "'") {
     if (encodedVal.includes("'")) {
-      const escaped = encodedVal.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const escaped = escapeDoubleQuotedKvValue(nextValue, {
+        encodeUnicode: options?.encodeUnicode,
+        preserveUnicodeEscapes: entry.hasUnicodeEscape,
+      });
       formattedVal = `"${escaped}"`;
     } else {
       formattedVal = `'${encodedVal}'`;
     }
-  } else if (
-    (entry.inlineComment && /(?:^|\s)[#;]/.test(encodedVal)) ||
-    /^\s|\s$/.test(encodedVal)
-  ) {
-    const escaped = encodedVal.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  } else if (/(?:^|\s)[#;]/.test(encodedVal) || /^\s|\s$/.test(encodedVal)) {
+    const escaped = escapeDoubleQuotedKvValue(nextValue, {
+      encodeUnicode: options?.encodeUnicode,
+      preserveUnicodeEscapes: entry.hasUnicodeEscape,
+    });
     formattedVal = `"${escaped}"`;
   }
 
@@ -672,7 +913,12 @@ export interface KvConfigDiffResult {
   identical: boolean;
 }
 
-export function computeKvConfigDiff(leftText: string, rightText: string): KvConfigDiffResult {
+export function computeKvConfigDiff(
+  leftText: string,
+  rightText: string,
+  options?: { decodeUnicode?: boolean },
+): KvConfigDiffResult {
+  const decodeUnicode = options?.decodeUnicode ?? true;
   const leftSections = parseKeyValueConfig(leftText);
   const rightSections = parseKeyValueConfig(rightText);
 
@@ -743,7 +989,9 @@ export function computeKvConfigDiff(leftText: string, rightText: string): KvConf
         rightDecodedValue: r.decodedValue,
       });
     } else if (l && r) {
-      const isEqual = l.decodedValue === r.decodedValue && l.rawValue === r.rawValue;
+      const isEqual = decodeUnicode
+        ? l.decodedValue === r.decodedValue
+        : l.rawValue === r.rawValue;
       if (isEqual) same += 1;
       else changed += 1;
       entries.push({

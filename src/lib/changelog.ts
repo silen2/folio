@@ -119,9 +119,11 @@ export function compareVersions(a: string, b: string): number {
 }
 
 function detectSectionKind(heading: string): ChangelogSectionKind {
-  if (/新增|功能|feat|feature|new/i.test(heading)) return "features";
-  if (/优化|视觉|体验|improv|polish|perf/i.test(heading)) return "improvements";
-  if (/修复|bug|fix/i.test(heading)) return "fixes";
+  if (/新增|功能|新機能|새\s*기능|feat|feature|new/i.test(heading)) return "features";
+  if (/优化|视觉|体验|体験|改善|最適化|ビジュアル|사용성|개선|최적화|시각|improv|polish|perf/i.test(heading)) {
+    return "improvements";
+  }
+  if (/修复|修正|バグ|수정|버그|bug|fix/i.test(heading)) return "fixes";
   return "other";
 }
 

@@ -1,4 +1,4 @@
-import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
+import { HighlightStyle, StreamLanguage, type StringStream, syntaxHighlighting } from "@codemirror/language";
 import { EditorSelection, type Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
@@ -160,29 +160,41 @@ const sqlStreamLanguage = StreamLanguage.define<SqlState>({
 
 interface YamlState {
   afterColon: boolean;
+  afterSeqDash: boolean;
 }
 
 const yamlStreamLanguage = StreamLanguage.define<YamlState>({
   name: "folio-yaml",
   startState() {
-    return { afterColon: false };
+    return { afterColon: false, afterSeqDash: false };
   },
   token(stream, state) {
     if (stream.sol()) {
       state.afterColon = false;
+      state.afterSeqDash = false;
       stream.eatSpace();
       if (stream.match(/^(?:---|\.\.\.)(?=\s|$)/)) return "meta";
       if (stream.peek() === "#") {
         stream.skipToEnd();
         return "comment";
       }
-      if (stream.match(/^-\s+/)) return "operator";
-      if (stream.match(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^:#\r\n]+?)(?=:(?:\s|$))/)) {
+      if (stream.match(/^-\s+/)) {
+        state.afterSeqDash = true;
+        return "operator";
+      }
+      if (stream.match(/^(?:"(?:[^"\\]|\\.)*"|'(?:''|[^'])*'|[^:#\r\n]+?)(?=:(?:\s|$))/)) {
+        return "propertyName";
+      }
+    }
+    if (state.afterSeqDash) {
+      state.afterSeqDash = false;
+      if (stream.match(/^(?:"(?:[^"\\]|\\.)*"|'(?:''|[^'])*'|[^:#\r\n]+?)(?=:(?:\s|$))/)) {
         return "propertyName";
       }
     }
     if (stream.eatSpace()) return null;
-    if (stream.peek() === "#") {
+    const prevCh = stream.pos > 0 ? stream.string[stream.pos - 1] : "";
+    if (stream.peek() === "#" && (!prevCh || /\s/.test(prevCh))) {
       stream.skipToEnd();
       return "comment";
     }
@@ -196,11 +208,16 @@ const yamlStreamLanguage = StreamLanguage.define<YamlState>({
     if (stream.match(/^"(?:[^"\\]|\\.)*"/) || stream.match(/^'(?:''|[^'])*'/)) {
       return "string";
     }
-    if (stream.match(/^(?:true|false|yes|no|on|off|null|~)\b/i)) return "bool";
-    if (stream.match(/^-?(?:0x[0-9a-fA-F]+|0o[0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b/)) {
-      return "number";
+    const atTokenBoundary = !prevCh || /[\s,:\[{]/.test(prevCh);
+    if (atTokenBoundary) {
+      if (stream.match(/^(?:true|false|yes|no|on|off|null|~)(?=$|\s|[,\]}])/i)) {
+        return "bool";
+      }
+      if (stream.match(/^-?(?:0x[0-9a-fA-F]+|0o[0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=$|\s|[,\]}])/)) {
+        return "number";
+      }
+      if (stream.match(/^https?:\/\/[^\s"'<>]+/)) return "link";
     }
-    if (stream.match(/^https?:\/\/[^\s"'<>]+/)) return "link";
     if (stream.match(/^[[\]{},|>]/)) return "operator";
     stream.next();
     return null;
@@ -212,6 +229,29 @@ interface TomlState {
   afterEq: boolean;
 }
 
+function consumeTomlMultilineChunk(stream: StringStream, state: TomlState): void {
+  const delim = state.multiline;
+  if (!delim) return;
+  const qChar = delim[0];
+  while (!stream.eol()) {
+    if (delim === '"""' && stream.peek() === "\\") {
+      stream.next();
+      if (!stream.eol()) stream.next();
+      continue;
+    }
+    if (stream.match(delim)) {
+      let extra = 0;
+      while (extra < 2 && stream.peek() === qChar) {
+        stream.next();
+        extra += 1;
+      }
+      state.multiline = null;
+      return;
+    }
+    stream.next();
+  }
+}
+
 const tomlStreamLanguage = StreamLanguage.define<TomlState>({
   name: "folio-toml",
   startState() {
@@ -219,11 +259,7 @@ const tomlStreamLanguage = StreamLanguage.define<TomlState>({
   },
   token(stream, state) {
     if (state.multiline) {
-      if (stream.match(state.multiline === '"""' ? /^[\s\S]*?"""/ : /^[\s\S]*?'''/)) {
-        state.multiline = null;
-      } else {
-        stream.skipToEnd();
-      }
+      consumeTomlMultilineChunk(stream, state);
       return "string";
     }
     if (stream.sol()) {
@@ -233,10 +269,17 @@ const tomlStreamLanguage = StreamLanguage.define<TomlState>({
         stream.skipToEnd();
         return "comment";
       }
-      if (stream.match(/^\[\[[^\]\r\n]+\]\]/) || stream.match(/^\[[^\]\r\n]+\]/)) {
+      if (
+        stream.match(/^\[\[(?:[^\]"'\r\n]|"(?:[^"\\]|\\.)*"|'[^']*')+\]\]/) ||
+        stream.match(/^\[(?:[^\]"'\r\n]|"(?:[^"\\]|\\.)*"|'[^']*')+\]/)
+      ) {
         return "heading";
       }
-      if (stream.match(/^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)(?=\s*=)/)) {
+      if (
+        stream.match(
+          /^(?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)(?:\s*\.\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))*)(?=\s*=)/,
+        )
+      ) {
         return "propertyName";
       }
     }
@@ -250,17 +293,13 @@ const tomlStreamLanguage = StreamLanguage.define<TomlState>({
       return "operator";
     }
     if (stream.match(/^"""/)) {
-      if (!stream.match(/^[\s\S]*?"""/)) {
-        state.multiline = '"""';
-        stream.skipToEnd();
-      }
+      state.multiline = '"""';
+      consumeTomlMultilineChunk(stream, state);
       return "string";
     }
     if (stream.match(/^'''/)) {
-      if (!stream.match(/^[\s\S]*?'''/)) {
-        state.multiline = "'''";
-        stream.skipToEnd();
-      }
+      state.multiline = "'''";
+      consumeTomlMultilineChunk(stream, state);
       return "string";
     }
     if (stream.match(/^"(?:[^"\\]|\\.)*"/) || stream.match(/^'[^']*'/)) {
@@ -280,13 +319,15 @@ const tomlStreamLanguage = StreamLanguage.define<TomlState>({
 });
 
 interface XmlState {
-  mode: "text" | "tag" | "comment" | "cdata";
+  mode: "text" | "tag" | "comment" | "cdata" | "doctype";
+  attrQuote: '"' | "'" | null;
+  doctypeDepth: number;
 }
 
 const xmlStreamLanguage = StreamLanguage.define<XmlState>({
   name: "folio-xml",
   startState() {
-    return { mode: "text" };
+    return { mode: "text", attrQuote: null, doctypeDepth: 0 };
   },
   token(stream, state) {
     if (state.mode === "comment") {
@@ -305,13 +346,73 @@ const xmlStreamLanguage = StreamLanguage.define<XmlState>({
       }
       return "string";
     }
+    if (state.mode === "doctype") {
+      if (state.attrQuote) {
+        while (!stream.eol()) {
+          if (stream.next() === state.attrQuote) {
+            state.attrQuote = null;
+            break;
+          }
+        }
+        return "string";
+      }
+      if (stream.eatSpace()) return null;
+      const ch = stream.peek();
+      if (ch === '"' || ch === "'") {
+        state.attrQuote = stream.next() as '"' | "'";
+        while (!stream.eol()) {
+          if (stream.next() === state.attrQuote) {
+            state.attrQuote = null;
+            break;
+          }
+        }
+        return "string";
+      }
+      if (ch === "[") {
+        stream.next();
+        state.doctypeDepth += 1;
+        return "operator";
+      }
+      if (ch === "]") {
+        stream.next();
+        state.doctypeDepth = Math.max(0, state.doctypeDepth - 1);
+        return "operator";
+      }
+      if (ch === ">") {
+        stream.next();
+        if (state.doctypeDepth === 0) {
+          state.mode = "text";
+        }
+        return "operator";
+      }
+      if (stream.match(/^<![A-Za-z]+/)) return "meta";
+      stream.next();
+      return "meta";
+    }
     if (state.mode === "tag") {
+      if (state.attrQuote) {
+        while (!stream.eol()) {
+          if (stream.next() === state.attrQuote) {
+            state.attrQuote = null;
+            break;
+          }
+        }
+        return "string";
+      }
       if (stream.eatSpace()) return null;
       if (stream.match(/^(?:\/>|\?>|>)/)) {
         state.mode = "text";
         return "operator";
       }
-      if (stream.match(/^"(?:[^"]*)"/) || stream.match(/^'(?:[^']*)'/)) {
+      const ch = stream.peek();
+      if (ch === '"' || ch === "'") {
+        state.attrQuote = stream.next() as '"' | "'";
+        while (!stream.eol()) {
+          if (stream.next() === state.attrQuote) {
+            state.attrQuote = null;
+            break;
+          }
+        }
         return "string";
       }
       if (stream.eat("=")) return "operator";
@@ -339,7 +440,8 @@ const xmlStreamLanguage = StreamLanguage.define<XmlState>({
       return "meta";
     }
     if (stream.match(/^<![A-Za-z]+/)) {
-      state.mode = "tag";
+      state.mode = "doctype";
+      state.doctypeDepth = 0;
       return "meta";
     }
     if (stream.match(/^<\/?[A-Za-z_][\w:.-]*/)) {

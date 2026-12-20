@@ -1,7 +1,7 @@
 # JSON 工作台完整指南
 
-<span class="format-pill is-json">.json</span>
-<span class="format-pill is-txt">源码 · 树形 · 表格 · Java & Godot 双栖</span>
+<span class="format-pill is-json">.json / .jsonc / .jsonl / .ndjson</span>
+<span class="format-pill is-txt">源码 · 树形 · 表格 · 结构 Diff 合并 · Java & Godot 双栖</span>
 
 Folio 提供 **「源码 / 树形 / 表格」三视图协同 JSON 工作台**，专门针对 **Java 后端交互（Fastjson / Jackson / Elasticsearch / Redis）** 与 **Godot 游戏配置（对话树 / 本地化 CSV / BBCode）** 深度打磨，零配置开箱即用。
 
@@ -77,11 +77,12 @@ Folio 提供 **「源码 / 树形 / 表格」三视图协同 JSON 工作台**，
 
 ---
 
-## 5. 分页对比：结构化 JSON Diff
+## 5. 分页对比：结构化 JSON Diff 与单字段合并
 
-在标签栏右键任意 `.json` 标签选择 **「与相邻标签分页对比」**，当左右两栏均为合法 JSON 时，对比栏顶部会出现 **「结构 Diff」** 按钮：
+在标签栏右键任意 `.json` 标签选择 **「与相邻标签分页对比」**（或按 <kbd>Ctrl+&#92;</kbd>），当左右两栏均为合法 JSON 时，对比栏顶部会出现 **「结构 Diff」** 按钮：
 
 - **彻底忽略键顺序与缩进空白**，精准定位每一个 **新增 / 删除 / 变更 / 类型变更** 的 JSONPath 字段。
+- **轻量化单字段双向合并**：每条差异行均提供 **「采用左侧 →」** 与 **「← 采用右侧」** 按钮，一键将单个字段修改/新增/删除同步至另一侧并保持原缩进、换行符与大整数精度（含注释 JSONC 与 JSONL 会自动保护跳过）。
 - 支持按差异类型一键筛选，并可快速复制差异字段的 JSONPath。
 
 ---

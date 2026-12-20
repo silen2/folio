@@ -1,7 +1,7 @@
-# CSV Guide (Pro Workbench)
+# CSV & Excel Guide (Pro Workbench)
 
-<span class="format-pill is-csv">.csv</span>
-<span class="format-pill is-txt">Multi-Encoding GBK/BOM · SQL/Excel Wrangling · Godot L10n QA · Table Diff</span>
+<span class="format-pill is-csv">.csv / .tsv / .xlsx</span>
+<span class="format-pill is-txt">Multi-Encoding GBK/BOM · SVG Charts · .xlsx Formulas & Sheet Diff · Table Diff</span>
 
 Folio combines a high-performance **AG Grid** spreadsheet engine, a **Rust multi-encoding backend**, and a **Raw** source editor into a focused CSV Workbench built for **SQL exports, Godot localization sheets, and Excel transcribing**.
 
@@ -60,4 +60,8 @@ When comparing two `.csv` tabs in Split View Compare, toggle **Table Diff** to a
 - **Native `.tsv` & Excel `.xlsx` Multi-Sheet Support**: Opens `.tsv` (Tab-delimited) and native `.xlsx` workbooks with a bottom worksheet tab bar preserving all sheets on save; **Export** now includes native **Excel (`.xlsx`)** with frozen header row, CJK-aware auto widths, and explicit text format (`@`) protecting 16–20 digit Snowflake IDs and leading zeros.
 - **Godot Localization Reverse Reference Check**: Click **Ref Check** in the QA bar to scan workspace dialogue JSON files, show reference counts per key, filter **Unused only**, and jump straight to referencing dialogue nodes.
 - **Large Table Performance & Local History**: Tables over 200 KB parse off the main thread in a Web Worker, cell edits use incremental patch undo, custom column widths persist per file, multi-row selections show live Sum/Avg, and **Local History** snapshots are available in the `⋯` menu.
-- **Rainbow CSV Source View, Formula Bar, Group By & `.xlsx` Sheet Management**: Raw text mode upgrades to CodeMirror 6 with **8-color Rainbow CSV column highlighting** and live cursor column name/index indicator; Table View adds an Excel-style **Formula / Cell Bar** (auto-expanding for multiline text, `Enter` to commit, `Esc` to cancel) and a **Group By** aggregation modal (counts, sum, avg, min/max with 1-click grid filtering); `.xlsx` workbooks support **creating, double-click renaming, and deleting worksheets** from the bottom tab bar.
+- **Rainbow CSV Source View, Formula Bar, Group By SVG Charts & `.xlsx` Sheet Tools**:
+  - Raw text mode upgrades to CodeMirror 6 with **8-color Rainbow CSV column highlighting** and a live cursor column name/index indicator;
+  - Table View includes an Excel-style **Formula / Cell Bar** (auto-expanding for multiline text, `Enter` to commit, `Esc` to cancel) and displays a click-to-copy **`fx =formula`** pill when inspecting `.xlsx` cells backed by regular or shared OOXML `<f>` formulas;
+  - **Group By** adds zero-dependency **SVG Bar Charts** (supporting diverging negative/positive axes) and **Donut Pie Charts** with hover sync, click-to-filter grid drill-down, and **Export SVG**;
+  - `.xlsx` workbooks support **creating, double-click renaming, duplicating, and deleting worksheets**, plus **Cross-Sheet Diff** comparing any two sheets by row number or primary key right inside the workbook.

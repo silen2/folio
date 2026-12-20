@@ -66,7 +66,7 @@ flowchart TB
 | `src/components/chrome/` | 窗口标题控制、主菜单、液态分段控件、底部状态栏与 Toast 栈 | `MainMenu.tsx`、`StatusBar.tsx`、`SegmentedTrack.tsx`、`WindowControls.tsx`、`ToastStack.tsx` |
 | `src/components/workspace/` | 侧边栏、键盘导航文件树、标签栏、右键菜单、文档顶栏、外部变更横幅、查找替换栏 | `Sidebar.tsx`、`FileTree.tsx`、`TabBar.tsx`、`EditorHeader.tsx`、`ExternalChangeBanner.tsx`、`FindReplaceBar.tsx` |
 | `src/components/editors/` | 四大格式编辑器 + Mermaid 灯箱 + Godot 对话试玩/绑定 + 代码生成弹窗 + 分页对比 Diff | `MarkdownEditor.tsx`、`JsonEditor.tsx`、`JsonTreeView.tsx`、`JsonTableView.tsx`、`CsvEditor.tsx`、`CsvWorkbenchOverlays.tsx`、`PlainTextEditor.tsx`、`PlainTextAnalyzeView.tsx`、`SplitCompareView.tsx` |
-| `src/components/overlays/` | 统一 `<Modal>`（顶层 Esc 栈 + Tab 焦点环 + 焦点恢复）驱动的全套弹窗 | `Modal.tsx`、`SearchModal.tsx`、`QuickOpenModal.tsx`、`SettingsModal.tsx`、`ShortcutsModal.tsx`、`LocalHistoryModal.tsx`、`MarkdownHealthModal.tsx`、`GoToLineModal.tsx`、`ImageLightbox.tsx`、`WhatsNewModal.tsx`、`ConfirmDialog.tsx`、`EntryModal.tsx`、`ErrorDialog.tsx` |
+| `src/components/overlays/` | 统一 `<Modal>`（顶层 Esc 栈 + Tab 焦点环 + 焦点恢复）驱动的全套弹窗 | `Modal.tsx`、`CommandPaletteModal.tsx`、`SearchModal.tsx`、`QuickOpenModal.tsx`、`SettingsModal.tsx`、`ShortcutsModal.tsx`、`LocalHistoryModal.tsx`、`MarkdownHealthModal.tsx`、`GoToLineModal.tsx`、`ImageLightbox.tsx`、`WhatsNewModal.tsx`、`ConfirmDialog.tsx`、`EntryModal.tsx`、`ErrorDialog.tsx` |
 | `src/styles/` | 模块化 CSS 设计系统（3 主题 `light`/`paper`/`dark` 语义 Token、打印样式与 z-index 分层） | `tokens.css`、`base.css`、`chrome.css`、`workspace.css`、`overlays.css`、`editors.css` 及各格式子样式 |
 | `src-tauri/src/` | Rust 桌面文件系统与事件内核（54 项单元测试 + Clippy `-D warnings`） | `main.rs`、`workspace.rs`、`watcher.rs`、`ignore_rules.rs` |
 | `docs-site/` | 四语 VitePress 交互式在线操作手册（构建时注入 `package.json` 版本号） | `.vitepress/`、`guide/`、`formats/`、`reference/` 及 `en/`、`ja/`、`ko/` |
@@ -78,14 +78,14 @@ flowchart TB
 
 ### 3.1 文件类型白名单双端对齐（Rust ↔ TypeScript）
 
-前后端共享严格一致的 **4 大 `FileKind`、17 种扩展名 + 44 项 `.env.*` 安全分段白名单**（由 `src/lib/contracts.test.ts` 与 Rust 单元测试双端锁定）：
+前后端共享严格一致的 **4 大 `FileKind`、21 种扩展名 + 44 项 `.env.*` 安全分段白名单**（由 `src/lib/contracts.test.ts` 与 Rust 单元测试双端锁定）：
 
 | `FileKind` | 支持扩展名 / 命名规则 | 默认核心视图 |
 | --- | --- | --- |
 | `md` | `.md`、`.markdown` | 阅读 / 分栏 / CM6 源码 |
 | `json` | `.json`、`.jsonc`、`.jsonl`、`.ndjson` | CM6 源码 / 虚拟树形 / AG Grid 表格 |
-| `csv` | `.csv`、`.tsv`、`.xlsx` | AG Grid 表格（`.xlsx` 多 Sheet） / Rainbow CSV 文本 |
-| `text` | `.txt`、`.log`、`.ini`、`.cfg`、`.conf`、`.properties`、`.sql`、`.env` 及 `.env.<安全分段>` | CM6 源码编辑 / 分析阅读（日志·长文·KV） |
+| `csv` | `.csv`、`.tsv`、`.xlsx` | AG Grid 表格（`.xlsx` 多 Sheet·公式查看·跨表对比） / Rainbow CSV 文本 |
+| `text` | `.txt`、`.log`、`.ini`、`.cfg`、`.conf`、`.properties`、`.sql`、`.yaml`、`.yml`、`.toml`、`.xml`、`.env` 及 `.env.<安全分段>` | CM6 源码编辑（含 YAML/TOML/XML 校验格式化） / 分析阅读（日志·长文·KV 行内编辑） |
 
 ### 3.2 Rust 桌面内核安全边界与 24 个 IPC 命令
 

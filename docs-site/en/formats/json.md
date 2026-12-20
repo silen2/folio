@@ -1,7 +1,7 @@
 # JSON Workbench Guide
 
-<span class="format-pill is-json">.json</span>
-<span class="format-pill is-txt">Code · Tree · Table · Java & Godot Ready</span>
+<span class="format-pill is-json">.json / .jsonc / .jsonl / .ndjson</span>
+<span class="format-pill is-txt">Code · Tree · Table · Structural Diff Merge · Java & Godot Ready</span>
 
 Folio provides a **three-view JSON Workbench (Code, Tree, and Table)** engineered for both **Java backend payloads (Fastjson, Jackson, Elasticsearch, Redis)** and **Godot configuration & dialogue trees (Localization CSV + BBCode)** — zero JSON Schema required.
 
@@ -77,11 +77,12 @@ Switch to **Table** in the document header to edit structured JSON as a spreadsh
 
 ---
 
-## 5. Split Compare: Structured JSON Diff
+## 5. Split Compare: Structured JSON Diff & Per-Field Merge
 
-Right-click a `.json` tab and choose **Compare with Adjacent Tab**. When both panes contain valid JSON, click **JSON Diff** in the compare header:
+Right-click a `.json` tab and choose **Compare with Adjacent Tab** (or press <kbd>Ctrl+&#92;</kbd>). When both panes contain valid JSON, click **JSON Diff** in the compare header:
 
 - **Ignores key ordering and whitespace**, highlighting exact **Added / Removed / Changed / Type-changed** paths.
+- **Bidirectional Per-Field Merge**: Every diff entry offers **Use Left →** and **← Use Right** actions to adopt individual field changes cleanly while preserving indentation, line endings, and BigInt precision (commented JSONC and JSONL are safely protected).
 - Filter by diff kind and copy any differing JSONPath in one click.
 
 ---

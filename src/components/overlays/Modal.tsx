@@ -4,6 +4,7 @@ export interface ModalProps extends PropsWithChildren {
   onClose: () => void;
   alignTop?: boolean;
   disableEscape?: boolean;
+  disableFocusTrap?: boolean;
 }
 
 const FOCUSABLE_SELECTOR =
@@ -21,13 +22,23 @@ export function Modal({
   onClose,
   alignTop = false,
   disableEscape = false,
+  disableFocusTrap = false,
   children,
 }: ModalProps) {
   const backdropRef = useRef<HTMLDivElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const capturedInitialFocusRef = useRef(false);
+
+  // Capture pre-modal focus synchronously before React commits `autoFocus` on dialog inputs
+  if (!capturedInitialFocusRef.current) {
+    capturedInitialFocusRef.current = true;
+    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+      previouslyFocusedRef.current = document.activeElement;
+    }
+  }
 
   useEffect(() => {
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previouslyFocused = previouslyFocusedRef.current;
     const backdrop = backdropRef.current;
     if (backdrop && !backdrop.contains(document.activeElement)) {
       const dialog = backdrop.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
@@ -41,6 +52,7 @@ export function Modal({
       if (
         previouslyFocused &&
         previouslyFocused.isConnected &&
+        (!backdrop || !backdrop.contains(previouslyFocused)) &&
         (!document.activeElement ||
           document.activeElement === document.body ||
           backdrop?.contains(document.activeElement))
@@ -59,7 +71,7 @@ export function Modal({
         return;
       }
 
-      if (event.key === "Tab") {
+      if (event.key === "Tab" && !disableFocusTrap) {
         const focusables = getFocusableElements(backdrop);
         if (focusables.length === 0) {
           event.preventDefault();
@@ -94,7 +106,7 @@ export function Modal({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [disableEscape, onClose]);
+  }, [disableEscape, disableFocusTrap, onClose]);
 
   return (
     <div

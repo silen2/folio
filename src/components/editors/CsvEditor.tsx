@@ -346,6 +346,7 @@ export function CsvEditor({
     setCleaningModalOpen(false);
     setExportModalOpen(false);
     setGroupByModalOpen(false);
+    setSheetDiffModalOpen(false);
     setCellEditorTarget(null);
     setRenamingSheet(null);
     setRenameSheetDraft("");

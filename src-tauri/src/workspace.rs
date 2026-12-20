@@ -621,19 +621,28 @@ pub fn save_workspace_image_in_workspace(
             return Err("Refusing to overwrite a symbolic link.".into());
         }
     }
-    fs::write(&target, &bytes).map_err(|error| error.to_string())?;
+    atomic_write_bytes(&target, ".folio-img-", &bytes)?;
     Ok(rebase_to_logical_root(root, &canonical_root, &target))
 }
 
 #[tauri::command]
-pub fn save_workspace_image(
+pub async fn save_workspace_image(
     root: String,
     dir: String,
     file_name: String,
     base64_data: String,
 ) -> Result<String, String> {
-    save_workspace_image_in_workspace(Path::new(&root), Path::new(&dir), &file_name, &base64_data)
+    tauri::async_runtime::spawn_blocking(move || {
+        save_workspace_image_in_workspace(
+            Path::new(&root),
+            Path::new(&dir),
+            &file_name,
+            &base64_data,
+        )
         .map(|path| path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 pub fn copy_image_to_workspace_assets_in_workspace(
@@ -703,16 +712,20 @@ pub fn copy_image_to_workspace_assets_in_workspace(
 }
 
 #[tauri::command]
-pub fn copy_image_to_workspace_assets(
+pub async fn copy_image_to_workspace_assets(
     root: String,
     source_path: String,
     target_dir: String,
 ) -> Result<String, String> {
-    copy_image_to_workspace_assets_in_workspace(
-        Path::new(&root),
-        Path::new(&source_path),
-        Path::new(&target_dir),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_image_to_workspace_assets_in_workspace(
+            Path::new(&root),
+            Path::new(&source_path),
+            Path::new(&target_dir),
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 fn can_descend_workspace_dir(
@@ -1723,7 +1736,7 @@ pub fn create_workspace_entry_in_workspace(
     if is_dir {
         fs::create_dir(&path).map_err(|error| error.to_string())
     } else if is_xlsx_file(&path) || supported(&path, &allowed_extensions()).is_none() {
-        Err("New files must use a supported format (.md, .json, .jsonl, .jsonc, .csv, .tsv, .txt, .log, .ini, .cfg, .conf, .properties, .env, or .sql).".into())
+        Err("New files must use a supported format (.md, .markdown, .json, .jsonl, .ndjson, .jsonc, .csv, .tsv, .txt, .log, .ini, .cfg, .conf, .properties, .env, .sql, .yaml, .yml, .toml, or .xml).".into())
     } else {
         OpenOptions::new()
             .write(true)
@@ -1734,8 +1747,16 @@ pub fn create_workspace_entry_in_workspace(
     }
 }
 #[tauri::command]
-pub fn create_workspace_entry(root: String, path: String, is_dir: bool) -> Result<(), String> {
-    create_workspace_entry_in_workspace(Path::new(&root), Path::new(&path), is_dir)
+pub async fn create_workspace_entry(
+    root: String,
+    path: String,
+    is_dir: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        create_workspace_entry_in_workspace(Path::new(&root), Path::new(&path), is_dir)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 fn rebase_to_logical_root(logical_root: &Path, canon_root: &Path, canon_target: &Path) -> PathBuf {
     if let Ok(rel) = canon_target.strip_prefix(canon_root) {
@@ -1782,7 +1803,7 @@ pub fn rename_workspace_entry_in_workspace(
     }
     if path.is_file() {
         if supported(&target, &allowed_extensions()).is_none() {
-            return Err("Files must use a supported format (.md, .json, .csv, .tsv, .xlsx, .txt, .log, .ini, .cfg, .conf, .properties, .env, or .sql).".into());
+            return Err("Files must use a supported format (.md, .markdown, .json, .jsonl, .ndjson, .jsonc, .csv, .tsv, .xlsx, .txt, .log, .ini, .cfg, .conf, .properties, .env, .sql, .yaml, .yml, .toml, or .xml).".into());
         }
         if is_xlsx_file(&path) != is_xlsx_file(&target) {
             return Err("Cannot change file extension between binary .xlsx and text formats.".into());
@@ -1804,13 +1825,17 @@ pub fn rename_workspace_entry_in_workspace(
     Ok(rebase_to_logical_root(root, &canon_root, &target))
 }
 #[tauri::command]
-pub fn rename_workspace_entry(
+pub async fn rename_workspace_entry(
     root: String,
     path: String,
     new_name: String,
 ) -> Result<String, String> {
-    rename_workspace_entry_in_workspace(Path::new(&root), Path::new(&path), &new_name)
-        .map(|path| path.to_string_lossy().into_owned())
+    tauri::async_runtime::spawn_blocking(move || {
+        rename_workspace_entry_in_workspace(Path::new(&root), Path::new(&path), &new_name)
+            .map(|path| path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
@@ -2103,7 +2128,7 @@ pub fn resolve_drop_path_with_root(
         let workspace = if let Some(logical_root) = active_root {
             if let Ok(canonical_root) = logical_root.canonicalize() {
                 if canonical_raw.starts_with(&canonical_root) {
-                    logical_root.to_path_buf()
+                    strip_verbatim_prefix(logical_root)
                 } else {
                     resolved
                         .parent()
@@ -2135,11 +2160,15 @@ pub fn resolve_drop_path(raw: &Path) -> Result<DropTarget, String> {
 }
 
 #[tauri::command]
-pub fn resolve_drop_target(
+pub async fn resolve_drop_target(
     path: String,
     active_root: Option<String>,
 ) -> Result<DropTarget, String> {
-    resolve_drop_path_with_root(Path::new(&path), active_root.as_deref().map(Path::new))
+    tauri::async_runtime::spawn_blocking(move || {
+        resolve_drop_path_with_root(Path::new(&path), active_root.as_deref().map(Path::new))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 pub fn resolve_cli_targets(args: &[String], cwd: Option<&str>) -> Vec<DropTarget> {
@@ -4159,6 +4188,42 @@ mod tests {
         for (name, _) in files {
             assert!(names.contains(&name), "missing {name} in scanned tree");
         }
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn v0141_save_image_atomic_and_drop_target_strips_verbatim_workspace() {
+        let root = fixture();
+        let assets_dir = root.join("assets");
+        let saved = save_workspace_image_in_workspace(&root, &assets_dir, "shot.png", "iVBORw0KGgo=")
+            .expect("atomic image save should succeed");
+        assert!(saved.is_file());
+        let stray_temps: Vec<_> = fs::read_dir(&assets_dir)
+            .expect("read assets dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".folio-img-"))
+            .collect();
+        assert!(stray_temps.is_empty(), "atomic write left temporary files behind");
+
+        let yaml_path = root.join("config.yaml");
+        fs::write(&yaml_path, "k: v\n").expect("write yaml");
+        let canonical_root = root.canonicalize().expect("canonical root");
+        let drop = resolve_drop_path_with_root(&yaml_path, Some(&canonical_root))
+            .expect("resolve drop with verbatim root");
+        assert!(
+            !drop.workspace.starts_with(r"\\?\"),
+            "workspace should strip Windows verbatim prefix: {}",
+            drop.workspace
+        );
+        assert!(
+            !drop.file.as_deref().unwrap_or("").starts_with(r"\\?\"),
+            "file should strip Windows verbatim prefix: {:?}",
+            drop.file
+        );
+
+        let err = create_workspace_entry_in_workspace(&root, &root.join("bad.exe"), false)
+            .expect_err("unsupported extension should fail");
+        assert!(err.contains(".yaml") && err.contains(".toml") && err.contains(".xml"));
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

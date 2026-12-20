@@ -75,6 +75,7 @@ import {
   mapCsvOffsetToCell,
   mapCsvPhysicalLineToRowIndex,
   parseCsvTable,
+  reconcileXlsxSheetFormulas,
   sanitizeWorksheetTitle,
   scoreCsvDelimiterParse,
   serializeCsv,
@@ -626,8 +627,38 @@ export function App() {
   );
 
   const setActiveContent = useCallback(
-    (nextContent: string) => {
-      updateActiveTab((tab) => ({ ...tab, content: nextContent }));
+    (nextContent: string, forceClearXlsxFormulas = false) => {
+      updateActiveTab((tab) => {
+        if (!tab.xlsxWorkbook) {
+          return { ...tab, content: nextContent };
+        }
+        const activeName = tab.xlsxWorkbook.activeSheet;
+        const activeSheet = tab.xlsxWorkbook.sheets.find((s) => s.name === activeName);
+        if (!activeSheet?.formulas) {
+          return { ...tab, content: nextContent };
+        }
+        const nextFormulas = reconcileXlsxSheetFormulas(
+          tab.content,
+          nextContent,
+          activeSheet.formulas,
+          forceClearXlsxFormulas,
+        );
+        if (nextFormulas === activeSheet.formulas) {
+          return { ...tab, content: nextContent };
+        }
+        return {
+          ...tab,
+          content: nextContent,
+          xlsxWorkbook: {
+            ...tab.xlsxWorkbook,
+            sheets: tab.xlsxWorkbook.sheets.map((s) => {
+              if (s.name !== activeName) return s;
+              const { formulas: _prev, ...rest } = s;
+              return nextFormulas ? { ...rest, formulas: nextFormulas } : rest;
+            }),
+          },
+        };
+      });
     },
     [updateActiveTab],
   );
@@ -678,6 +709,8 @@ export function App() {
             setFindBarOpen(false);
             setShortcutsOpen(false);
             setQuickOpenVisible(false);
+            setCommandPaletteOpen(false);
+            setSafetyConfirm(null);
             setContextMenu(undefined);
             setEntryModal(undefined);
             setDeleteTarget(undefined);
@@ -1200,6 +1233,33 @@ export function App() {
     setTabs(next);
   }, []);
 
+  const handleToggleCompareShortcut = useCallback(() => {
+    dismissAllFloatingMenus();
+    flushActiveCsvEdit();
+    setCsvSearchCell(undefined);
+    const currentPair = comparePairRef.current;
+    const activePath = activeTabPathRef.current;
+    if (currentPair && activePath && isPathInComparePair(currentPair, activePath)) {
+      setComparePair(null);
+      return;
+    }
+    const list = tabsRef.current;
+    if (activePath && list.length >= 2) {
+      const pair = resolveComparePair(list, activePath);
+      if (pair) {
+        const arranged = arrangeTabsForCompare(list, pair[0], pair[1]);
+        if (arranged) {
+          tabsRef.current = arranged.tabs;
+          setTabs(arranged.tabs);
+          setComparePair(arranged.pair);
+        } else {
+          setComparePair(pair);
+        }
+        setOutlineOpen(false);
+      }
+    }
+  }, [dismissAllFloatingMenus, flushActiveCsvEdit]);
+
   const handleToggleCompareTab = useCallback(
     (targetPath: string) => {
       flushActiveCsvEdit();
@@ -1270,6 +1330,8 @@ export function App() {
       setFindBarOpen(false);
       setShortcutsOpen(false);
       setQuickOpenVisible(false);
+      setCommandPaletteOpen(false);
+      setSafetyConfirm(null);
       setContextMenu(undefined);
       setEntryModal(undefined);
       setDeleteTarget(undefined);
@@ -2007,6 +2069,8 @@ export function App() {
     setFindBarOpen(false);
     setShortcutsOpen(false);
     setQuickOpenVisible(false);
+    setCommandPaletteOpen(false);
+    setSafetyConfirm(null);
     setEntryModal(undefined);
     setDeleteTarget(undefined);
     setLocalHistoryOpen(false);
@@ -2294,6 +2358,8 @@ export function App() {
       setFindBarOpen(false);
       setShortcutsOpen(false);
       setQuickOpenVisible(false);
+      setCommandPaletteOpen(false);
+      setSafetyConfirm(null);
       setEntryModal(undefined);
       setDeleteTarget(undefined);
       setLocalHistoryOpen(false);
@@ -2477,7 +2543,15 @@ export function App() {
         return;
       }
 
-      if (key === "Ctrl+," || key === "Ctrl+Alt+S") {
+      if (
+        key === "Ctrl+," ||
+        key === "Ctrl+Alt+S" ||
+        ((event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
+          !event.shiftKey &&
+          event.code === "Comma" &&
+          !matchesCustomFind)
+      ) {
         event.preventDefault();
         dismissAllFloatingMenus();
         setProjectSearchOpen(false);
@@ -2548,29 +2622,7 @@ export function App() {
         (event.key === "\\" || (event.code === "Backslash" && !matchesCustomFind))
       ) {
         event.preventDefault();
-        dismissAllFloatingMenus();
-        flushActiveCsvEdit();
-        setCsvSearchCell(undefined);
-        const currentPair = comparePairRef.current;
-        if (currentPair && activeTabPath && isPathInComparePair(currentPair, activeTabPath)) {
-          setComparePair(null);
-          return;
-        }
-        const list = tabsRef.current;
-        if (activeTabPath && list.length >= 2) {
-          const pair = resolveComparePair(list, activeTabPath);
-          if (pair) {
-            const arranged = arrangeTabsForCompare(list, pair[0], pair[1]);
-            if (arranged) {
-              tabsRef.current = arranged.tabs;
-              setTabs(arranged.tabs);
-              setComparePair(arranged.pair);
-            } else {
-              setComparePair(pair);
-            }
-            setOutlineOpen(false);
-          }
-        }
+        handleToggleCompareShortcut();
         return;
       }
 
@@ -2774,6 +2826,7 @@ export function App() {
     flushActiveCsvEdit,
     getCurrentEditorSelectionRange,
     goToLineOpen,
+    handleToggleCompareShortcut,
     isComparingActive,
     localHistoryOpen,
     mdHealthOpen,
@@ -2914,6 +2967,7 @@ export function App() {
       header = csvHasHeader,
       serializeDelimiter?: string,
       nextDelimiterOverride: string | undefined = csvDelimiterOverride,
+      forceClearXlsxFormulas = false,
     ) => {
       const effectiveDelimiter = serializeDelimiter ?? csvDelimiterOverride ?? table.delimiter;
       const currentTabContent =
@@ -2942,7 +2996,7 @@ export function App() {
           locale: prefs.locale,
         },
       );
-      setActiveContent(serialized);
+      setActiveContent(serialized, forceClearXlsxFormulas);
     },
     [csvDelimiterOverride, csvHasHeader, prefs.locale, setActiveContent],
   );
@@ -3079,7 +3133,13 @@ export function App() {
         const targetPath = joinEntryPath(entryModal.parentPath, name, kind);
         await createWorkspaceEntry(root, targetPath, kind === "folder");
         if (kind !== "folder" && initialContent) {
-          await writeWorkspaceTextFile(root, targetPath, initialContent, "utf-8");
+          try {
+            await writeWorkspaceTextFile(root, targetPath, initialContent, "utf-8");
+          } catch (writeErr) {
+            setEntryModal(undefined);
+            await rescan();
+            throw writeErr;
+          }
         }
         setEntryModal(undefined);
         await rescan();
@@ -4520,6 +4580,8 @@ export function App() {
         );
         return null;
       }
+      const originPath = current.path;
+      const originRoot = root;
       const now = new Date();
       const pad = (n: number) => String(n).padStart(2, "0");
       const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
@@ -4533,9 +4595,17 @@ export function App() {
         finalExt = result.ext;
         savedBytes = result.savedBytes;
       }
+      // Abort before writing an orphan image file if the user switched workspace or closed/switched away from the source tab
+      if (
+        rootRef.current !== originRoot ||
+        !activeTabPathRef.current ||
+        !samePath(activeTabPathRef.current, originPath)
+      ) {
+        return null;
+      }
       const fileName = `image-${stamp}-${suffix}.${finalExt}`;
-      const docDir = parentDir(current.path);
-      const targetRoot = root && isPathInsideWorkspace(root, current.path) ? root : docDir;
+      const docDir = parentDir(originPath);
+      const targetRoot = originRoot && isPathInsideWorkspace(originRoot, originPath) ? originRoot : docDir;
       if (!targetRoot) return null;
       const separator = targetRoot.includes("\\") ? "\\" : "/";
       const imgSubdir = sanitizeImageSubdir(prefs.textTypes.markdownImageDir);
@@ -4887,13 +4957,7 @@ export function App() {
           shortcut: "Ctrl+\\",
           keywords: ["compare", "diff", "split"],
           disabled: !isComparingActive && tabs.length < 2,
-          run: () => {
-            if (isComparingActive) {
-              setComparePair(null);
-              return;
-            }
-            handleToggleCompareTab(current.path);
-          },
+          run: () => handleToggleCompareShortcut(),
         },
       );
 
@@ -5089,6 +5153,7 @@ export function App() {
             title: outlineOpen ? t("隐藏文档大纲") : t("显示文档大纲"),
             category: catMd,
             keywords: ["outline", "toc", "headings"],
+            disabled: viewMode === "text",
             run: () => setOutlineOpen((open) => !open),
           },
           {
@@ -5304,7 +5369,12 @@ export function App() {
         title: t("检查更新"),
         category: catApp,
         keywords: ["update", "upgrade"],
-        run: () => void updater.checkForUpdates(),
+        run: () => {
+          dismissAllFloatingMenus();
+          setSettingsInitialTab("general");
+          setSettingsOpen(true);
+          void updater.checkForUpdates();
+        },
       },
     );
 
@@ -5330,7 +5400,7 @@ export function App() {
     handleRevealPath,
     handleSwapComparePanes,
     handleToggleAlwaysOnTop,
-    handleToggleCompareTab,
+    handleToggleCompareShortcut,
     handleToggleFavoritePath,
     isComparingActive,
     isFavoritePath,
@@ -5979,6 +6049,9 @@ export function App() {
                       onPasteImage={handlePasteMarkdownImage}
                       editorRef={markdownEditorRef}
                       defaultWordWrap={prefs.textTypes.editorWordWrap !== false}
+                      onChangeWordWrap={(next) =>
+                        prefs.setTextTypes((prev) => ({ ...prev, editorWordWrap: next }))
+                      }
                       showWhitespace={Boolean(prefs.textTypes.editorShowWhitespace)}
                       tabSize={prefs.textTypes.editorTabSize ?? 2}
                       fastMode={activeLargeFileGuard.fastModeActive}
@@ -6187,7 +6260,16 @@ export function App() {
                             ...tab,
                             content: liveSrc.csv,
                             xlsxWorkbook: {
-                              sheets: [...merged, { name: dupName, csv: liveSrc.csv }],
+                              sheets: [
+                                ...merged,
+                                {
+                                  name: dupName,
+                                  csv: liveSrc.csv,
+                                  ...(liveSrc.formulas
+                                    ? { formulas: { ...liveSrc.formulas } }
+                                    : {}),
+                                },
+                              ],
                               activeSheet: dupName,
                             },
                           };
@@ -6240,7 +6322,18 @@ export function App() {
                         writeCsv(csvTable, rows);
                       }}
                       onChangeTable={(nextTable) => {
-                        writeCsv(nextTable, nextTable.rows, csvHasHeader, nextTable.delimiter);
+                        const structureChanged =
+                          nextTable.keys.length !== csvTable.keys.length ||
+                          nextTable.rows.length !== csvTable.rows.length ||
+                          nextTable.keys.some((k, idx) => k !== csvTable.keys[idx]);
+                        writeCsv(
+                          nextTable,
+                          nextTable.rows,
+                          csvHasHeader,
+                          nextTable.delimiter,
+                          csvDelimiterOverride,
+                          structureChanged,
+                        );
                       }}
                       onChangeDelimiter={(nextDelimiter) => {
                         setCsvSearchCell(undefined);
@@ -6367,6 +6460,12 @@ export function App() {
                       fastMode={activeLargeFileGuard.fastModeActive}
                       defaultWordWrap={prefs.textTypes.editorWordWrap !== false}
                       defaultShowWhitespace={Boolean(prefs.textTypes.editorShowWhitespace)}
+                      onChangeWordWrap={(next) =>
+                        prefs.setTextTypes((prev) => ({ ...prev, editorWordWrap: next }))
+                      }
+                      onChangeShowWhitespace={(next) =>
+                        prefs.setTextTypes((prev) => ({ ...prev, editorShowWhitespace: next }))
+                      }
                       tabSize={prefs.textTypes.editorTabSize ?? 2}
                       onCursorChange={handleCursorChange}
                       onOpenGoToLine={() => setGoToLineOpen(true)}
@@ -6494,6 +6593,11 @@ export function App() {
           }}
           onOpenCommandPalette={() => {
             dismissAllFloatingMenus();
+            setProjectSearchOpen(false);
+            setFindBarOpen(false);
+            setCsvSearchCell(undefined);
+            setQuickOpenVisible(false);
+            setShortcutsOpen(false);
             setCommandPaletteOpen(true);
           }}
           onOpenSettings={() => {

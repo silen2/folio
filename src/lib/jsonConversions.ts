@@ -298,8 +298,47 @@ function parseYamlScalar(raw: string): unknown {
   if (cleaned === "false" || cleaned === "False" || cleaned === "FALSE") return false;
   if (cleaned === "[]") return [];
   if (cleaned === "{}") return {};
+  if (cleaned.startsWith('"')) {
+    let closeIdx = -1;
+    let escaped = false;
+    for (let i = 1; i < cleaned.length; i += 1) {
+      const ch = cleaned[i];
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx !== cleaned.length - 1) {
+      throw new Error(`YAML 双引号字符串未闭合或存在无效尾随内容：${cleaned.slice(0, 48)}`);
+    }
+    try {
+      return parseJsonLossless(cleaned);
+    } catch {
+      throw new Error(`YAML 双引号字符串转义语法无效：${cleaned.slice(0, 48)}`);
+    }
+  }
+  if (cleaned.startsWith("'")) {
+    let closeIdx = -1;
+    for (let i = 1; i < cleaned.length; i += 1) {
+      if (cleaned[i] === "'") {
+        if (cleaned[i + 1] === "'") {
+          i += 1;
+        } else {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    if (closeIdx !== cleaned.length - 1) {
+      throw new Error(`YAML 单引号字符串未闭合或存在无效尾随内容：${cleaned.slice(0, 48)}`);
+    }
+    return cleaned.slice(1, -1).replace(/''/g, "'");
+  }
   if (
-    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
     (cleaned.startsWith("[") && cleaned.endsWith("]")) ||
     (cleaned.startsWith("{") && cleaned.endsWith("}"))
   ) {
@@ -336,8 +375,8 @@ function parseYamlScalar(raw: string): unknown {
       }
     }
   }
-  if (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2) {
-    return cleaned.slice(1, -1).replace(/''/g, "'");
+  if (cleaned.startsWith("[") || cleaned.startsWith("{")) {
+    throw new Error(`YAML 流式集合括号未闭合或存在无效尾随内容：${cleaned.slice(0, 48)}`);
   }
   if (/^0x[0-9a-fA-F]+$/.test(cleaned)) {
     const num = Number.parseInt(cleaned.slice(2), 16);
@@ -505,7 +544,7 @@ function parseBlockScalarHeader(val: string): BlockScalarHeader | null {
   };
 }
 
-export function yamlToJson(yamlText: string): unknown {
+export function parseYamlDocuments(yamlText: string): unknown[] {
   const withoutBom = yamlText.startsWith("\uFEFF") ? yamlText.slice(1) : yamlText;
   const normalized = withoutBom.replace(/\r\n/g, "\n");
   const withoutFinalNewline = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
@@ -524,6 +563,12 @@ export function yamlToJson(yamlText: string): unknown {
     return { raw, indent, content, isBlank, isIgnored, isDocStart, isDocEnd, isDirective };
   });
 
+  const assertNoTabIndent = (line: YamlRawLine, lineIndex: number) => {
+    if (!line.isIgnored && line.content.startsWith("\t")) {
+      throw new Error(`YAML 不允许使用 Tab 缩进（第 ${lineIndex + 1} 行）`);
+    }
+  };
+
   const isDocBoundary = (line: YamlRawLine): boolean => line.isDocEnd || line.isDocStart;
 
   let idx = 0;
@@ -532,26 +577,6 @@ export function yamlToJson(yamlText: string): unknown {
       idx += 1;
     }
   };
-
-  // Skip leading blank lines, comments, YAML directives (%YAML / %TAG), and document-start markers (`---` / `--- # comment`)
-  while (idx < lines.length) {
-    const line = lines[idx];
-    if (line.isIgnored || line.isDirective) {
-      idx += 1;
-      continue;
-    }
-    if (line.isDocStart) {
-      const afterMarker = stripYamlInlineComment(line.content.slice(3)).trim();
-      if (!afterMarker) {
-        idx += 1;
-        continue;
-      }
-      lines[idx] = { ...line, content: afterMarker, isDocStart: false };
-      break;
-    }
-    break;
-  }
-  if (idx >= lines.length || lines[idx].isDocEnd) return {};
 
   const readBlockScalar = (
     parentIndent: number,
@@ -743,12 +768,18 @@ export function yamlToJson(yamlText: string): unknown {
   const readMultilineFlowCollection = (initial: string): string => {
     let acc = initial;
     let bal = countFlowBalance(acc);
+    if (bal.bracket < 0 || bal.brace < 0) {
+      throw new Error(`YAML 流式集合括号不匹配（第 ${Math.min(idx, lines.length)} 行）`);
+    }
     while ((bal.bracket > 0 || bal.brace > 0) && idx < lines.length && !isDocBoundary(lines[idx])) {
       const nextRaw = stripYamlInlineComment(lines[idx].content).trim();
       idx += 1;
       if (!nextRaw) continue;
       acc += ` ${nextRaw}`;
       bal = countFlowBalance(acc);
+      if (bal.bracket < 0 || bal.brace < 0) {
+        throw new Error(`YAML 流式集合括号不匹配（第 ${Math.min(idx, lines.length)} 行）`);
+      }
     }
     if (bal.bracket !== 0 || bal.brace !== 0) {
       throw new Error(`YAML 流式集合括号未闭合（第 ${Math.min(idx + 1, lines.length)} 行）`);
@@ -820,6 +851,9 @@ export function yamlToJson(yamlText: string): unknown {
 
     if (cleanedVal.startsWith("[") || cleanedVal.startsWith("{")) {
       const bal = countFlowBalance(cleanedVal);
+      if (bal.bracket < 0 || bal.brace < 0) {
+        throw new Error(`YAML 流式集合括号不匹配（第 ${Math.min(idx, lines.length)} 行）`);
+      }
       if (bal.bracket > 0 || bal.brace > 0) {
         const joined = readMultilineFlowCollection(cleanedVal);
         // Resolve *alias tokens inside flow arrays (e.g. `<<: [*a, *b]`)
@@ -849,17 +883,22 @@ export function yamlToJson(yamlText: string): unknown {
           }),
         );
       }
+      if (
+        (cleanedVal.startsWith("[") && !cleanedVal.endsWith("]")) ||
+        (cleanedVal.startsWith("{") && !cleanedVal.endsWith("}"))
+      ) {
+        throw new Error(`YAML 流式集合语法无效（第 ${Math.min(idx, lines.length)} 行）`);
+      }
     }
 
     // Multiline plain scalar continuation (indented lines that are neither seq items nor mappings)
-    const isQuoted =
-      (cleanedVal.startsWith('"') && cleanedVal.endsWith('"')) ||
-      (cleanedVal.startsWith("'") && cleanedVal.endsWith("'"));
-    if (!isQuoted && !cleanedVal.startsWith("[") && !cleanedVal.startsWith("{")) {
+    const startsWithQuote = cleanedVal.startsWith('"') || cleanedVal.startsWith("'");
+    if (!startsWithQuote && !cleanedVal.startsWith("[") && !cleanedVal.startsWith("{")) {
       const parts = [cleanedVal];
       while (idx < lines.length && !isDocBoundary(lines[idx])) {
         const peek = lines[idx];
         if (peek.isIgnored) break;
+        assertNoTabIndent(peek, idx);
         if (peek.indent <= ownerIndent) break;
         if (peek.content === "-" || peek.content.startsWith("- ")) break;
         if (findYamlKeyColon(peek.content) > 0) break;
@@ -880,6 +919,7 @@ export function yamlToJson(yamlText: string): unknown {
     skipIgnored();
     if (idx >= lines.length || isDocBoundary(lines[idx])) return null;
     const first = lines[idx];
+    assertNoTabIndent(first, idx);
     if (first.indent < minIndent) return null;
 
     const isSeq = first.content === "-" || first.content.startsWith("- ");
@@ -888,7 +928,9 @@ export function yamlToJson(yamlText: string): unknown {
       const seqIndent = first.indent;
       while (idx < lines.length) {
         skipIgnored();
-        if (idx >= lines.length || isDocBoundary(lines[idx]) || lines[idx].indent !== seqIndent) break;
+        if (idx >= lines.length || isDocBoundary(lines[idx])) break;
+        assertNoTabIndent(lines[idx], idx);
+        if (lines[idx].indent !== seqIndent) break;
         const cur = lines[idx];
         if (cur.content !== "-" && !cur.content.startsWith("- ")) break;
         const afterDash = cur.content.slice(1);
@@ -937,7 +979,9 @@ export function yamlToJson(yamlText: string): unknown {
           }
           while (idx < lines.length) {
             skipIgnored();
-            if (idx >= lines.length || isDocBoundary(lines[idx]) || lines[idx].indent !== itemIndent) break;
+            if (idx >= lines.length || isDocBoundary(lines[idx])) break;
+            assertNoTabIndent(lines[idx], idx);
+            if (lines[idx].indent !== itemIndent) break;
             const sub = lines[idx];
             if (sub.content === "-" || sub.content.startsWith("- ")) break;
             const subColon = findYamlKeyColon(sub.content);
@@ -965,7 +1009,9 @@ export function yamlToJson(yamlText: string): unknown {
     const mapIndent = first.indent;
     while (idx < lines.length) {
       skipIgnored();
-      if (idx >= lines.length || isDocBoundary(lines[idx]) || lines[idx].indent !== mapIndent) break;
+      if (idx >= lines.length || isDocBoundary(lines[idx])) break;
+      assertNoTabIndent(lines[idx], idx);
+      if (lines[idx].indent !== mapIndent) break;
       const cur = lines[idx];
       if (cur.content === "-" || cur.content.startsWith("- ")) break;
       const colonIdx = findYamlKeyColon(cur.content);
@@ -993,14 +1039,58 @@ export function yamlToJson(yamlText: string): unknown {
     return obj;
   };
 
-  const parsedResult = parseBlock(lines[idx].indent);
-  skipIgnored();
-  if (idx < lines.length && !isDocBoundary(lines[idx])) {
-    throw new Error(
-      `YAML 语法或缩进错误（第 ${idx + 1} 行）：${lines[idx].content.slice(0, 48)}`,
-    );
+  const docs: unknown[] = [];
+  while (idx < lines.length) {
+    // Skip blank lines, comments, directives (%YAML / %TAG), and `...` document end markers
+    let sawExplicitDocStart = false;
+    while (idx < lines.length) {
+      const line = lines[idx];
+      if (line.isIgnored || line.isDirective || line.isDocEnd) {
+        idx += 1;
+        continue;
+      }
+      if (line.isDocStart) {
+        sawExplicitDocStart = true;
+        const afterMarker = stripYamlInlineComment(line.content.slice(3)).trim();
+        if (!afterMarker) {
+          idx += 1;
+          // If another doc boundary or EOF immediately follows `---`, treat as empty/null doc only if needed
+          skipIgnored();
+          if (idx >= lines.length || lines[idx].isDocEnd || lines[idx].isDocStart) {
+            continue;
+          }
+          break;
+        }
+        lines[idx] = { ...line, content: afterMarker, isDocStart: false };
+        break;
+      }
+      break;
+    }
+    if (idx >= lines.length) break;
+    assertNoTabIndent(lines[idx], idx);
+    anchors.clear();
+    const parsedResult = parseBlock(lines[idx].indent);
+    docs.push(parsedResult);
+    skipIgnored();
+    if (idx < lines.length && !isDocBoundary(lines[idx])) {
+      assertNoTabIndent(lines[idx], idx);
+      throw new Error(
+        `YAML 语法或缩进错误（第 ${idx + 1} 行）：${lines[idx].content.slice(0, 48)}`,
+      );
+    }
+    if (idx < lines.length && lines[idx].isDocEnd) {
+      idx += 1;
+    } else if (!sawExplicitDocStart && idx < lines.length && lines[idx].isDocStart) {
+      // Loop continues to parse next document after `---`
+      continue;
+    }
   }
-  return parsedResult;
+  return docs;
+}
+
+export function yamlToJson(yamlText: string): unknown {
+  const docs = parseYamlDocuments(yamlText);
+  return docs.length === 0 ? {} : docs[0];
 }
 
 export function jsonToQueryString(value: unknown): string {

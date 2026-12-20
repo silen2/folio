@@ -90,11 +90,11 @@ In **Preview** or **Split** mode, every GFM task checkbox (`- [ ]` / `- [x]`) is
 ### Workspace-Safe Image Loading
 Relative paths (such as `![Diagram](./assets/flow.png)`) and workspace-internal image paths are loaded securely through Folio's Rust backend. Reads are strictly jailed to the active workspace folder (up to `20 MB` per image) with a 64-image LRU cache for instant tab switching.
 
-### Paste Screenshots (<kbd>Ctrl+V</kbd>)
-While editing in Markdown source view, take a screenshot and press <kbd>Ctrl+V</kbd>:
-1. Folio saves the clipboard image automatically beside your active file at `./assets/image-YYYYMMDD-HHMMSS-xxxx.png`.
-2. Inserts `![image](./assets/image-....png)` at your cursor so Split preview displays it right away.
-3. Tab-switch safe: even if you switch tabs while the image is saving asynchronously, the link is never written into the wrong document.
+### Paste Screenshots & Auto WebP Compression (<kbd>Ctrl+V</kbd>)
+While editing in Markdown source view, take a screenshot and press <kbd>Ctrl+V</kbd> (or drag image files into the editor):
+1. Folio saves the clipboard image automatically beside your active file at `./assets/image-YYYYMMDD-HHMMSS-xxxx.png` (customizable under **Preferences → Reading & Editing**).
+2. Enable **Auto-compress pasted images to WebP** to lossily compress larger PNG/JPEG/BMP screenshots locally via Canvas into smaller `.webp` files (keeping the original format for animated GIF/SVG or when WebP isn't smaller) with saved KB reported in the toast.
+3. Inserts the relative Markdown link at your cursor right away and aborts cleanly without creating orphan files or corrupting another tab if you switch tabs mid-save.
 
 ### Fullscreen Zoom Lightbox
 Click **any image** in Markdown Preview or Split View Compare to open the fullscreen lightbox:

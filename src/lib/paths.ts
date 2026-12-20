@@ -284,15 +284,37 @@ const VALID_ENTRY_EXTENSIONS: Record<Exclude<EntryKind, "folder">, readonly stri
   ],
 };
 
+export function hasValidEntryExtension(
+  name: string,
+  kind: Exclude<EntryKind, "folder">,
+): boolean {
+  const lowerName = name.trim().toLowerCase();
+  if (kind === "text" && isEnvFileName(lowerName)) return true;
+  return VALID_ENTRY_EXTENSIONS[kind].some(
+    (suffix) => lowerName.length > suffix.length && lowerName.endsWith(suffix),
+  );
+}
+
+export function extractSuggestedTemplateExt(
+  fileName: string,
+  kind: Exclude<EntryKind, "folder">,
+): string | undefined {
+  const trimmed = fileName.trim();
+  const lower = trimmed.toLowerCase();
+  if (kind === "text" && isEnvFileName(lower)) {
+    return ".env";
+  }
+  const defaultExt = kind === "text" ? ".txt" : `.${kind}`;
+  const matched = VALID_ENTRY_EXTENSIONS[kind].find(
+    (suffix) => lower.length > suffix.length && lower.endsWith(suffix),
+  );
+  if (!matched || matched === defaultExt) return undefined;
+  return matched;
+}
+
 export function joinEntryPath(parentPath: string, name: string, kind: EntryKind): string {
   const ext = kind === "text" ? "txt" : kind;
-  const lowerName = name.toLowerCase();
-  const hasValidExt =
-    kind === "folder" ||
-    (kind === "text" && isEnvFileName(lowerName)) ||
-    VALID_ENTRY_EXTENSIONS[kind].some(
-      (suffix) => lowerName.length > suffix.length && lowerName.endsWith(suffix),
-    );
+  const hasValidExt = kind === "folder" || hasValidEntryExtension(name, kind);
   const fileName = hasValidExt ? name : `${name}.${ext}`;
   const separator = parentPath.includes("\\") || /^[A-Za-z]:/.test(parentPath) ? "\\" : "/";
   return `${parentPath.replace(/[\\/]+$/, "")}${separator}${fileName}`;

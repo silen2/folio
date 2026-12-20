@@ -158,7 +158,7 @@ export function useWorkspaceWatcher({
 
             const xlsxSignature = JSON.stringify(parsedWb.sheets);
             const savedSheets = latest.savedXlsxWorkbook?.sheets ?? [];
-            if (areXlsxSheetsEqual(parsedWb.sheets, savedSheets)) {
+            if (areXlsxSheetsEqual(parsedWb.sheets, savedSheets, { includeFormulas: true })) {
               if (
                 latest.externalChange ||
                 latest.missingOnDisk ||
@@ -182,17 +182,26 @@ export function useWorkspaceWatcher({
               parsedWb.sheets[0] ?? { name: "Sheet1", csv: "" };
 
             if (!isTabDirty(latest)) {
+              const nextLossyWarning = Boolean(parsedWb.hasFormulas || parsedWb.hasRichFeatures);
               updateTabByPath(latest.node.path, (item) => ({
                 ...item,
                 content: targetSheet.csv,
                 savedContent: targetSheet.csv,
                 byteSize: Math.round((base64.length * 3) / 4),
+                xlsxLossyWarning: nextLossyWarning,
+                xlsxLossyConfirmed: false,
                 xlsxWorkbook: {
-                  sheets: parsedWb.sheets,
+                  sheets: parsedWb.sheets.map((s) => ({
+                    ...s,
+                    ...(s.formulas ? { formulas: { ...s.formulas } } : {}),
+                  })),
                   activeSheet: targetSheet.name,
                 },
                 savedXlsxWorkbook: {
-                  sheets: parsedWb.sheets.map((s) => ({ ...s })),
+                  sheets: parsedWb.sheets.map((s) => ({
+                    ...s,
+                    ...(s.formulas ? { formulas: { ...s.formulas } } : {}),
+                  })),
                   activeSheet: targetSheet.name,
                 },
                 externalChange: undefined,

@@ -86,7 +86,7 @@ export function QuickOpenModal({
     }
   }, [selectedIndex]);
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -103,6 +103,7 @@ export function QuickOpenModal({
       return;
     }
     if (event.key === "Enter") {
+      if (event.target instanceof HTMLButtonElement) return;
       event.preventDefault();
       const target = rankedItems[selectedIndex];
       if (target) {
@@ -119,6 +120,7 @@ export function QuickOpenModal({
         role="dialog"
         aria-modal="true"
         aria-label={t("快速切换文件")}
+        onKeyDown={handleKeyDown}
       >
         <div className="search-input-bar">
           <FileSearch size={16} strokeWidth={2} className="search-input-icon" />
@@ -128,7 +130,6 @@ export function QuickOpenModal({
             className="search-input"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={handleKeyDown}
             placeholder={t("输入文件名、路径或拼音首字母…")}
             spellCheck={false}
           />

@@ -1,7 +1,7 @@
 # JSON ワークベンチ完全ガイド
 
-<span class="format-pill is-json">.json</span>
-<span class="format-pill is-txt">ソース · ツリー · テーブル · Java & Godot 対応</span>
+<span class="format-pill is-json">.json / .jsonc / .jsonl / .ndjson</span>
+<span class="format-pill is-txt">ソース · ツリー · テーブル · 構造 Diff マージ · Java & Godot 対応</span>
 
 Folio は **「ソース / ツリー / テーブル」の 3 ビュー構成 JSON ワークベンチ** を備えています。**Java バックエンド連携（Fastjson / Jackson / Elasticsearch / Redis）** と **Godot 設定・会話ツリー（翻訳 CSV / BBCode）** の実務ワークフローに、JSON Schema なしのゼロ設定で対応します。
 
@@ -76,11 +76,12 @@ Folio は **「ソース / ツリー / テーブル」の 3 ビュー構成 JSON
 
 ---
 
-## 5. 分割比較：構造化 JSON Diff
+## 5. 分割比較：構造化 JSON Diff ＆ フィールド単位マージ
 
-タブを右クリックして **「隣のタブと分割比較」** を開き、両側が有効な JSON のとき上部バーの **「構造 Diff」** をオンにします：
+タブを右クリックして **「隣のタブと分割比較」** を開くか <kbd>Ctrl+&#92;</kbd> を押し、両側が有効な JSON のとき上部バーの **「構造 Diff」** をオンにします：
 
 - **キー順とインデントを無視** し、追加・削除・変更・型変更の差分パスだけを明確に一覧表示します。
+- **双方向フィールドマージ**：各差分行の **「左側を採用 →」** / **「← 右側を採用」** ボタンから、インデント・改行コード・長整数精度を保ったまま 1 フィールド単位で反対側へ反映できます（コメント付き JSONC や JSONL は自動保護されます）。
 
 ---
 

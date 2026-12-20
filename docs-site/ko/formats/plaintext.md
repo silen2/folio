@@ -1,7 +1,7 @@
 # 텍스트 · 로그 · 설정 파일 완벽 가이드
 
-<span class="format-pill is-txt">.txt / .log / .ini / .cfg / .conf / .properties / .env / .sql</span>
-<span class="format-pill is-txt">CodeMirror 6 · Notepad++ 줄 도구 · 로그 필터 · KV 디코딩</span>
+<span class="format-pill is-txt">.txt / .log / .yaml / .yml / .toml / .xml / .ini / .cfg / .conf / .properties / .env / .sql</span>
+<span class="format-pill is-txt">CodeMirror 6 · YAML/TOML/XML 도구 · 로그 필터 · KV 인라인 편집</span>
 
 Folio는 일반 텍스트 편집기를 **텍스트·로그·설정 파일 전용 프로 워크벤치**로 업그레이드하여, Notepad++급 일괄 줄 처리와 「편집 / 분석·읽기」 이중 뷰 워크플로를 제공합니다.
 
@@ -12,6 +12,7 @@ Folio는 일반 텍스트 편집기를 **텍스트·로그·설정 파일 전용
 확장자와 파일 내용을 분석해 자동으로 구문 강조를 적용하며 도구 모음에서 직접 전환할 수 있습니다:
 
 - **로그 (`.log`)**: 타임스탬프, `ERROR / WARN / INFO / DEBUG` 레벨, 스레드명, Java 예외 스택 프레임을 색상으로 구분합니다.
+- **YAML / TOML / XML (`.yaml`, `.yml`, `.toml`, `.xml`)**: 네이티브 구문 강조와 전용 도구 모음을 제공합니다. YAML은 다중 문서 및 큰 정수 정밀도 보존 검증과 `YAML → JSON` 변환, TOML은 테이블·여러 줄 문자열·인라인 테이블·중복 키 검증, XML은 태그/속성/주석 검증과 공백·혼합 콘텐츠를 안전하게 보존하는 포맷 및 압축을 지원합니다.
 - **설정 파일 (`.ini`, `.cfg`, `.conf`, `.properties`, `.env`, `.env.*`)**: `[섹션]`, 키, 구분자, 값, 주석을 깔끔하게 강조합니다.
 - **SQL (`.sql`)**: 키워드, 문자열, 숫자, 주석을 강조합니다.
 - **다중 커서 & 열 블록 선택**: <kbd>Ctrl+D</kbd> 로 동일한 단어를 연속 선택해 동시 편집하거나 <kbd>Alt</kbd>+드래그로 열 단위 직사각형 편집이 가능합니다.
@@ -33,7 +34,7 @@ Folio는 일반 텍스트 편집기를 **텍스트·로그·설정 파일 전용
 
 1. **로그 필터 (Log Filter)**: 포함/제외 검색, 정규식, 전후 0–10줄 문맥, 레벨 배지 필터링, **Java 스택 트레이스 접기/펼치기**, 외부 기록을 실시간 추적하는 **`Tail -f`** 를 지원합니다.
 2. **장문 리더 (Reader)**: 챕터 제목을 자동 인식해 목차 사이드바를 생성하고 편안한 타이포그래피로 긴 텍스트를 읽을 수 있습니다.
-3. **KV 설정 검사기**: `.properties` / `.env` / `.ini` 항목을 검색 가능한 표로 정리하고 **Java `\uXXXX` 유니코드를 자동 디코딩**합니다. 행을 클릭하면 편집 모드의 해당 줄로 바로 이동합니다.
+3. **KV 설정 검사기 (`.properties` / `.env` / `.ini` / `.toml`)**: TOML `[[array.of.tables]]`와 여러 줄 항목을 포함해 검색 가능한 표로 정리하고 **Java `\uXXXX` 유니코드 자동 디코딩**과 **값 더블클릭 / 연필 버튼 인라인 편집**(주석·따옴표·CRLF·`\uXXXX` 재인코딩 보존)을 지원합니다. 줄 번호나 키를 클릭하면 편집 모드의 해당 줄로 바로 이동하며, 두 설정 파일을 분할 비교하면 **「설정 Diff」**로 섹션+키 단위 차이를 한눈에 확인할 수 있습니다.
 
 ---
 

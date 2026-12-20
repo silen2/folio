@@ -10,6 +10,7 @@ import {
   isRawBigIntSentinel,
   parseJsonLossless,
   setOwnProp,
+  stripJsoncCommentsAndTrailingCommas,
   stringifyJsonLossless,
   unwrapRawBigIntSentinel,
 } from "./jsonShared";
@@ -576,11 +577,15 @@ function mutateJsonAtSegments(
         copy[index] = cloneJsonLosslessValue(nextValue);
       } else if (index === copy.length) {
         copy.push(cloneJsonLosslessValue(nextValue));
+      } else {
+        throw new Error("OUT_OF_ORDER_ARRAY_INDEX");
       }
       return copy;
     }
     if (index < copy.length) {
       copy[index] = mutateJsonAtSegments(copy[index], rest, nextValue, shouldDelete);
+    } else {
+      throw new Error("OUT_OF_ORDER_ARRAY_INDEX");
     }
     return copy;
   }
@@ -611,7 +616,7 @@ export function applyJsonDiffEntry(
   entry: JsonDiffEntry,
   direction: "left-to-right" | "right-to-left",
 ): string {
-  const parsed = parseJsonLossless(targetJsonText);
+  const parsed = parseJsonLossless(stripJsoncCommentsAndTrailingCommas(targetJsonText));
   const shouldDelete =
     (direction === "left-to-right" && entry.kind === "added") ||
     (direction === "right-to-left" && entry.kind === "removed");

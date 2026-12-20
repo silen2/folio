@@ -1,4 +1,5 @@
-import { yamlToJson } from "./jsonConversions";
+import { parseYamlDocuments } from "./jsonConversions";
+import { stringifyJsonLossless } from "./jsonShared";
 
 export type YamlValidationResult =
   | { ok: true; json: string }
@@ -10,8 +11,9 @@ export function validateYamlText(text: string): YamlValidationResult {
     return { ok: true, json: "null" };
   }
   try {
-    const parsed = yamlToJson(text);
-    const json = JSON.stringify(parsed, null, 2);
+    const docs = parseYamlDocuments(text);
+    const value = docs.length === 0 ? null : docs.length === 1 ? docs[0] : docs;
+    const json = stringifyJsonLossless(value, 2);
     return { ok: true, json };
   } catch (err) {
     return {
@@ -29,6 +31,7 @@ interface XmlToken {
   kind: "decl" | "comment" | "cdata" | "doctype" | "open" | "close" | "self" | "text";
   raw: string;
   tagName?: string;
+  xmlSpace?: "preserve" | "default";
   line: number;
 }
 
@@ -38,6 +41,63 @@ function lineNumberAt(text: string, index: number): number {
     if (text.charCodeAt(i) === 10) line += 1;
   }
   return line;
+}
+
+function parseXmlTagAttributes(
+  attrText: string,
+  tagName: string,
+): { error?: string; xmlSpace?: "preserve" | "default" } {
+  if (!attrText) return {};
+  if (!/^\s/.test(attrText)) {
+    return { error: `Invalid XML tag syntax near <${tagName}>` };
+  }
+  let pos = 0;
+  const len = attrText.length;
+  const seen = new Set<string>();
+  let xmlSpace: "preserve" | "default" | undefined;
+
+  while (pos < len) {
+    while (pos < len && /\s/.test(attrText[pos])) pos += 1;
+    if (pos >= len) break;
+
+    const nameMatch = /^[A-Za-z_][\w:.-]*/.exec(attrText.slice(pos));
+    if (!nameMatch) {
+      return { error: `Invalid XML attribute syntax in <${tagName}>` };
+    }
+    const attrName = nameMatch[0];
+    if (seen.has(attrName)) {
+      return { error: `Duplicate XML attribute '${attrName}' in <${tagName}>` };
+    }
+    seen.add(attrName);
+    pos += attrName.length;
+
+    while (pos < len && /\s/.test(attrText[pos])) pos += 1;
+    if (pos >= len || attrText[pos] !== "=") {
+      return { error: `Missing '=' for XML attribute '${attrName}' in <${tagName}>` };
+    }
+    pos += 1;
+
+    while (pos < len && /\s/.test(attrText[pos])) pos += 1;
+    const quote = attrText[pos];
+    if (quote !== '"' && quote !== "'") {
+      return { error: `Unquoted XML attribute value for '${attrName}' in <${tagName}>` };
+    }
+    pos += 1;
+    const valStart = pos;
+    const closeIdx = attrText.indexOf(quote, pos);
+    if (closeIdx === -1) {
+      return { error: `Unclosed attribute value for '${attrName}' in <${tagName}>` };
+    }
+    const attrVal = attrText.slice(valStart, closeIdx);
+    if (attrName === "xml:space" && (attrVal === "preserve" || attrVal === "default")) {
+      xmlSpace = attrVal;
+    }
+    pos = closeIdx + 1;
+    if (pos < len && !/\s/.test(attrText[pos])) {
+      return { error: `Missing whitespace after attribute '${attrName}' in <${tagName}>` };
+    }
+  }
+  return { xmlSpace };
 }
 
 function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: string; line: number } } {
@@ -68,6 +128,13 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
       const close = input.indexOf("-->", i + 4);
       if (close === -1) {
         return { tokens, error: { message: "Unclosed XML comment (<!--)", line: startLine } };
+      }
+      const commentBody = input.slice(i + 4, close);
+      if (commentBody.includes("--") || commentBody.endsWith("-")) {
+        return {
+          tokens,
+          error: { message: "Invalid '--' sequence inside XML comment", line: startLine },
+        };
       }
       tokens.push({ kind: "comment", raw: input.slice(i, close + 3), line: startLine });
       advance(close + 3);
@@ -129,6 +196,9 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
       const ch = input[j];
       if (quote) {
         if (ch === quote) quote = null;
+        else if (ch === "<") {
+          return { tokens, error: { message: "Unexpected '<' inside XML attribute value", line: lineNumberAt(input, j) } };
+        }
       } else if (ch === '"' || ch === "'") {
         quote = ch;
       } else if (ch === "<") {
@@ -143,28 +213,36 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
     }
 
     const raw = input.slice(i, j + 1);
-    const inner = raw.slice(1, -1).trim();
-    if (!inner) {
+    const rawInner = raw.slice(1, -1);
+    const inner = rawInner.trimEnd();
+    if (!inner.trim()) {
       return { tokens, error: { message: "Empty XML tag <>", line: startLine } };
     }
 
     if (inner.startsWith("/")) {
-      const name = inner.slice(1).trim();
+      const name = inner.slice(1);
       if (!/^[A-Za-z_][\w:.-]*$/.test(name)) {
-        return { tokens, error: { message: `Invalid closing tag </${name}>`, line: startLine } };
+        return { tokens, error: { message: `Invalid closing tag </${name.trim()}>`, line: startLine } };
       }
       tokens.push({ kind: "close", raw: `</${name}>`, tagName: name, line: startLine });
     } else {
       const selfClosing = inner.endsWith("/");
-      const body = selfClosing ? inner.slice(0, -1).trim() : inner;
+      const body = selfClosing ? inner.slice(0, -1).trimEnd() : inner;
       const nameMatch = /^([A-Za-z_][\w:.-]*)/.exec(body);
       if (!nameMatch) {
         return { tokens, error: { message: `Invalid tag name in ${raw.slice(0, 24)}`, line: startLine } };
       }
+      const tagName = nameMatch[1];
+      const attrPart = body.slice(tagName.length);
+      const attrCheck = parseXmlTagAttributes(attrPart, tagName);
+      if (attrCheck.error) {
+        return { tokens, error: { message: attrCheck.error, line: startLine } };
+      }
       tokens.push({
         kind: selfClosing ? "self" : "open",
         raw,
-        tagName: nameMatch[1],
+        tagName,
+        xmlSpace: attrCheck.xmlSpace,
         line: startLine,
       });
     }
@@ -195,6 +273,16 @@ export function validateXmlText(text: string): XmlValidationResult {
         return {
           ok: false,
           error: "Unexpected text content outside root element",
+          line: tok.line,
+        };
+      }
+      continue;
+    }
+    if (tok.kind === "cdata") {
+      if (stack.length === 0) {
+        return {
+          ok: false,
+          error: "Unexpected CDATA section outside root element",
           line: tok.line,
         };
       }
@@ -252,6 +340,101 @@ export function validateXmlText(text: string): XmlValidationResult {
   return { ok: true, rootTag, elementCount };
 }
 
+type XmlNode =
+  | { kind: "decl" | "comment" | "cdata" | "doctype" | "text"; raw: string }
+  | {
+      kind: "element";
+      openRaw: string;
+      closeRaw?: string;
+      tagName: string;
+      xmlSpace?: "preserve" | "default";
+      children: XmlNode[];
+    };
+
+function buildXmlTree(tokens: XmlToken[]): XmlNode[] {
+  const roots: XmlNode[] = [];
+  const stack: Array<Extract<XmlNode, { kind: "element" }>> = [];
+  const append = (node: XmlNode) => {
+    if (stack.length > 0) {
+      stack[stack.length - 1].children.push(node);
+    } else {
+      roots.push(node);
+    }
+  };
+
+  for (const tok of tokens) {
+    if (tok.kind === "open") {
+      const el: Extract<XmlNode, { kind: "element" }> = {
+        kind: "element",
+        openRaw: tok.raw,
+        tagName: tok.tagName!,
+        xmlSpace: tok.xmlSpace,
+        children: [],
+      };
+      append(el);
+      stack.push(el);
+    } else if (tok.kind === "close") {
+      const el = stack.pop();
+      if (el) el.closeRaw = tok.raw;
+    } else if (tok.kind === "self") {
+      append({
+        kind: "element",
+        openRaw: tok.raw,
+        tagName: tok.tagName!,
+        xmlSpace: tok.xmlSpace,
+        children: [],
+      });
+    } else {
+      append({ kind: tok.kind, raw: tok.raw });
+    }
+  }
+  return roots;
+}
+
+function serializeXmlVerbatim(node: XmlNode, stripComments = false): string {
+  if (node.kind === "comment") {
+    return stripComments ? "" : node.raw;
+  }
+  if (node.kind !== "element") {
+    return node.raw;
+  }
+  const inner = node.children.map((child) => serializeXmlVerbatim(child, stripComments)).join("");
+  return `${node.openRaw}${inner}${node.closeRaw ?? ""}`;
+}
+
+/**
+ * Returns true if an element's children represent leaf text/CDATA or mixed/inline content
+ * whose whitespace is semantically significant and must NOT be reformatted or stripped.
+ */
+function hasSignificantInlineOrMixedContent(children: XmlNode[]): boolean {
+  if (children.length === 0) return false;
+  let hasChildElementOrStruct = false;
+  let hasNonWsTextOrCdata = false;
+  let hasInlineSpaceBetweenNodes = false;
+
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child.kind === "element" || child.kind === "comment" || child.kind === "decl" || child.kind === "doctype") {
+      hasChildElementOrStruct = true;
+    } else if (child.kind === "cdata") {
+      hasNonWsTextOrCdata = true;
+    } else if (child.kind === "text") {
+      if (child.raw.trim().length > 0) {
+        hasNonWsTextOrCdata = true;
+      } else if (child.raw.length > 0 && !/[\r\n]/.test(child.raw)) {
+        // Pure horizontal whitespace without line breaks (e.g. `<msg>   </msg>` or `<span>a</span> <span>b</span>`)
+        hasInlineSpaceBetweenNodes = true;
+      }
+    }
+  }
+
+  // Leaf text/CDATA-only element (no nested elements/comments)
+  if (!hasChildElementOrStruct) return true;
+  // Mixed content (text/CDATA alongside child elements) or inline single-line space between sibling elements
+  if (hasNonWsTextOrCdata || hasInlineSpaceBetweenNodes) return true;
+  return false;
+}
+
 export function formatXmlText(text: string, indentSize = 2): string {
   const validation = validateXmlText(text);
   if (!validation.ok) {
@@ -262,56 +445,46 @@ export function formatXmlText(text: string, indentSize = 2): string {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const source = text.replace(/^\uFEFF/, "");
   const { tokens } = tokenizeXml(source);
+  const tree = buildXmlTree(tokens);
   const unit = " ".repeat(Math.max(1, indentSize));
-
   const lines: string[] = [];
-  let depth = 0;
 
-  for (let i = 0; i < tokens.length; i += 1) {
-    const tok = tokens[i];
-    if (tok.kind === "text") {
-      const trimmed = tok.raw.trim();
-      if (trimmed) {
-        lines.push(`${unit.repeat(depth)}${trimmed}`);
+  const emitNode = (node: XmlNode, depth: number, inheritedPreserve: boolean) => {
+    const pad = unit.repeat(depth);
+    if (node.kind === "text") {
+      if (node.raw.trim()) {
+        lines.push(`${pad}${node.raw.trim()}`);
       }
-      continue;
+      return;
     }
-
-    if (tok.kind === "open") {
-      // Keep leaf `<tag>inline text</tag>` or `<tag></tag>` compact on one line
-      const next = tokens[i + 1];
-      const after = tokens[i + 2];
-      if (next && next.kind === "close" && next.tagName === tok.tagName) {
-        lines.push(`${unit.repeat(depth)}${tok.raw}${next.raw}`);
-        i += 1;
-        continue;
-      }
-      if (
-        next &&
-        next.kind === "text" &&
-        !next.raw.includes("\n") &&
-        after &&
-        after.kind === "close" &&
-        after.tagName === tok.tagName
-      ) {
-        lines.push(`${unit.repeat(depth)}${tok.raw}${next.raw.trim()}${after.raw}`);
-        i += 2;
-        continue;
-      }
-      lines.push(`${unit.repeat(depth)}${tok.raw}`);
-      depth += 1;
-      continue;
+    if (node.kind !== "element") {
+      lines.push(`${pad}${node.raw}`);
+      return;
     }
-
-    if (tok.kind === "close") {
-      depth = Math.max(0, depth - 1);
-      lines.push(`${unit.repeat(depth)}${tok.raw}`);
-      continue;
+    const preserve =
+      node.xmlSpace === "preserve"
+        ? true
+        : node.xmlSpace === "default"
+          ? false
+          : inheritedPreserve;
+    if (preserve || node.children.length === 0 || hasSignificantInlineOrMixedContent(node.children)) {
+      lines.push(`${pad}${serializeXmlVerbatim(node, false)}`);
+      return;
     }
+    lines.push(`${pad}${node.openRaw}`);
+    for (const child of node.children) {
+      if (child.kind === "text" && !child.raw.trim()) continue;
+      emitNode(child, depth + 1, preserve);
+    }
+    if (node.closeRaw) {
+      lines.push(`${pad}${node.closeRaw}`);
+    }
+  };
 
-    lines.push(`${unit.repeat(depth)}${tok.raw}`);
+  for (const node of tree) {
+    if (node.kind === "text" && !node.raw.trim()) continue;
+    emitNode(node, 0, false);
   }
-
   return lines.join(eol);
 }
 
@@ -324,17 +497,38 @@ export function minifyXmlText(text: string): string {
   }
   const source = text.replace(/^\uFEFF/, "");
   const { tokens } = tokenizeXml(source);
-  const parts: string[] = [];
-  for (const tok of tokens) {
-    if (tok.kind === "comment") continue;
-    if (tok.kind === "text") {
-      const trimmed = tok.raw.trim();
-      if (trimmed) parts.push(trimmed);
-      continue;
+  const tree = buildXmlTree(tokens);
+
+  const emitMin = (node: XmlNode, inheritedPreserve: boolean): string => {
+    if (node.kind === "comment") return "";
+    if (node.kind === "text") {
+      return inheritedPreserve ? node.raw : node.raw.trim();
     }
-    parts.push(tok.raw);
-  }
-  return parts.join("");
+    if (node.kind !== "element") return node.raw;
+    const preserve =
+      node.xmlSpace === "preserve"
+        ? true
+        : node.xmlSpace === "default"
+          ? false
+          : inheritedPreserve;
+    if (preserve || hasSignificantInlineOrMixedContent(node.children)) {
+      return serializeXmlVerbatim(node, !preserve);
+    }
+    const inner = node.children
+      .map((child) => {
+        if (child.kind === "text" && !child.raw.trim()) return "";
+        return emitMin(child, preserve);
+      })
+      .join("");
+    return `${node.openRaw}${inner}${node.closeRaw ?? ""}`;
+  };
+
+  return tree
+    .map((node) => {
+      if (node.kind === "text" && !node.raw.trim()) return "";
+      return emitMin(node, false);
+    })
+    .join("");
 }
 
 export type TomlValidationResult =
@@ -361,27 +555,250 @@ function stripTomlInlineComment(raw: string): string {
   return raw.trim();
 }
 
+function parseTomlKeyPath(rawKey: string): string[] | null {
+  const s = rawKey.trim();
+  if (!s) return null;
+  const segments: string[] = [];
+  let i = 0;
+  const len = s.length;
+
+  while (i < len) {
+    while (i < len && (s[i] === " " || s[i] === "\t")) i += 1;
+    if (i >= len) return null;
+
+    if (s[i] === '"') {
+      let j = i + 1;
+      let escaped = false;
+      while (j < len) {
+        const ch = s[j];
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') break;
+        j += 1;
+      }
+      if (j >= len) return null;
+      const quoted = s.slice(i, j + 1);
+      try {
+        segments.push(String(JSON.parse(quoted)));
+      } catch {
+        return null;
+      }
+      i = j + 1;
+    } else if (s[i] === "'") {
+      const close = s.indexOf("'", i + 1);
+      if (close === -1) return null;
+      segments.push(s.slice(i + 1, close));
+      i = close + 1;
+    } else {
+      const start = i;
+      while (i < len && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+      if (i === start) return null;
+      segments.push(s.slice(start, i));
+    }
+
+    while (i < len && (s[i] === " " || s[i] === "\t")) i += 1;
+    if (i < len) {
+      if (s[i] !== ".") return null;
+      i += 1;
+      while (i < len && (s[i] === " " || s[i] === "\t")) i += 1;
+      if (i >= len) return null;
+    }
+  }
+  return segments.length > 0 ? segments : null;
+}
+
+function splitTomlTopLevel(inner: string, sep: "," | "="): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') quote = null;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]") {
+      bracketDepth -= 1;
+    } else if (ch === "{") {
+      braceDepth += 1;
+    } else if (ch === "}") {
+      braceDepth -= 1;
+    } else if (ch === sep && bracketDepth === 0 && braceDepth === 0) {
+      parts.push(inner.slice(start, i));
+      start = i + 1;
+      if (sep === "=") {
+        parts.push(inner.slice(start));
+        return parts;
+      }
+    }
+  }
+  parts.push(inner.slice(start));
+  return parts;
+}
+
+function validateTomlInlineTablesInValue(expr: string): string | null {
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') quote = null;
+      i += 1;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      i += 1;
+      continue;
+    }
+    if (expr.startsWith('"""', i) || expr.startsWith("'''", i)) {
+      const delim = expr.slice(i, i + 3);
+      i += 3;
+      let mlEsc = false;
+      while (i < expr.length) {
+        if (delim === '"""' && mlEsc) {
+          mlEsc = false;
+          i += 1;
+          continue;
+        }
+        if (delim === '"""' && expr[i] === "\\") {
+          mlEsc = true;
+          i += 1;
+          continue;
+        }
+        if (expr.startsWith(delim, i)) {
+          let run = 3;
+          while (expr[i + run] === delim[0]) run += 1;
+          i += Math.min(run, 5);
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "#") break;
+    if (ch === "{") {
+      // Find matching '}'
+      let depth = 1;
+      let j = i + 1;
+      let innerQ: '"' | "'" | null = null;
+      let innerEsc = false;
+      while (j < expr.length && depth > 0) {
+        const c = expr[j];
+        if (innerQ === '"') {
+          if (innerEsc) innerEsc = false;
+          else if (c === "\\") innerEsc = true;
+          else if (c === '"') innerQ = null;
+        } else if (innerQ === "'") {
+          if (c === "'") innerQ = null;
+        } else if (c === '"' || c === "'") {
+          innerQ = c;
+        } else if (c === "{") {
+          depth += 1;
+        } else if (c === "}") {
+          depth -= 1;
+        }
+        j += 1;
+      }
+      if (depth !== 0) return "Unclosed inline table '{'";
+      const body = expr.slice(i + 1, j - 1).trim();
+      if (body) {
+        const entries = splitTomlTopLevel(body, ",");
+        const seen = new Set<string>();
+        for (const entry of entries) {
+          const item = entry.trim();
+          if (!item) return "Unexpected empty entry or trailing comma in TOML inline table";
+          const pair = splitTomlTopLevel(item, "=");
+          if (pair.length < 2) {
+            return `Expected key = value inside inline table near '${item.slice(0, 24)}'`;
+          }
+          const kPath = parseTomlKeyPath(pair[0]);
+          if (!kPath) {
+            return `Invalid key '${pair[0].trim()}' inside inline table`;
+          }
+          const canonical = JSON.stringify(kPath);
+          if (seen.has(canonical)) {
+            return `Duplicate key '${kPath.join(".")}' in inline table`;
+          }
+          seen.add(canonical);
+          const vStr = pair[1].trim();
+          if (!vStr) return `Missing value for '${kPath.join(".")}' in inline table`;
+          const nestedErr = validateTomlInlineTablesInValue(vStr);
+          if (nestedErr) return nestedErr;
+        }
+      }
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  return null;
+}
+
 export function validateTomlText(text: string): TomlValidationResult {
   const source = text.replace(/^\uFEFF/, "");
   const lines = source.split(/\r?\n/);
   let sectionCount = 0;
   let keyCount = 0;
   let currentSection = "";
+  const definedTables = new Set<string>();
+  const arrayTablePaths = new Set<string>();
   let seenKeysInSection = new Set<string>();
   let multilineQuote: '"""' | "'''" | null = null;
   let multilineStartLine = 0;
   let bracketDepth = 0;
   let braceDepth = 0;
   let openContainerLine = 0;
+  let pendingValueBuffer = "";
 
   const updateDelimiters = (segment: string, lineNo: number): string | null => {
     let quote: '"' | "'" | null = null;
     let escaped = false;
+    let mlEscaped = false;
     for (let i = 0; i < segment.length; i += 1) {
       if (multilineQuote) {
+        const qChar = multilineQuote[0];
+        if (multilineQuote === '"""') {
+          if (mlEscaped) {
+            mlEscaped = false;
+            continue;
+          }
+          if (segment[i] === "\\") {
+            mlEscaped = true;
+            continue;
+          }
+        }
         if (segment.startsWith(multilineQuote, i)) {
+          let runLen = 3;
+          while (segment[i + runLen] === qChar) {
+            runLen += 1;
+          }
+          if (runLen > 5) {
+            return `Too many consecutive quotes (${runLen}) in multiline string`;
+          }
           multilineQuote = null;
-          i += 2;
+          i += runLen - 1;
         }
         continue;
       }
@@ -396,6 +813,7 @@ export function validateTomlText(text: string): TomlValidationResult {
         if (segment.startsWith('"""', i)) {
           multilineQuote = '"""';
           multilineStartLine = lineNo;
+          mlEscaped = false;
           i += 2;
           continue;
         }
@@ -435,6 +853,9 @@ export function validateTomlText(text: string): TomlValidationResult {
     if (multilineQuote) {
       const err = updateDelimiters(raw, lineNo);
       if (err) return { ok: false, error: err, line: lineNo };
+      if (!multilineQuote && bracketDepth === 0 && braceDepth === 0 && pendingValueBuffer) {
+        pendingValueBuffer = "";
+      }
       continue;
     }
 
@@ -444,6 +865,14 @@ export function validateTomlText(text: string): TomlValidationResult {
     if (bracketDepth > 0 || braceDepth > 0) {
       const err = updateDelimiters(trimmed, lineNo);
       if (err) return { ok: false, error: err, line: lineNo };
+      pendingValueBuffer += ` ${trimmed}`;
+      if (bracketDepth === 0 && braceDepth === 0) {
+        if (pendingValueBuffer.includes("{")) {
+          const inlineErr = validateTomlInlineTablesInValue(pendingValueBuffer);
+          if (inlineErr) return { ok: false, error: inlineErr, line: lineNo };
+        }
+        pendingValueBuffer = "";
+      }
       continue;
     }
 
@@ -461,7 +890,33 @@ export function validateTomlText(text: string): TomlValidationResult {
       if (!headerBody) {
         return { ok: false, error: "Empty TOML table header", line: lineNo };
       }
-      currentSection = isArrayTable ? `[[${headerBody}]]#${lineNo}` : headerBody;
+      const headerSegments = parseTomlKeyPath(headerBody);
+      if (!headerSegments) {
+        return { ok: false, error: `Invalid TOML table header '${headerBody}'`, line: lineNo };
+      }
+      const canonicalHeader = JSON.stringify(headerSegments);
+      const displayHeader = headerSegments.join(".");
+      if (isArrayTable) {
+        if (definedTables.has(canonicalHeader)) {
+          return {
+            ok: false,
+            error: `Cannot redefine table [${displayHeader}] as array of tables [[${displayHeader}]]`,
+            line: lineNo,
+          };
+        }
+        arrayTablePaths.add(canonicalHeader);
+        currentSection = `[[${displayHeader}]]#${lineNo}`;
+      } else {
+        if (definedTables.has(canonicalHeader) || arrayTablePaths.has(canonicalHeader)) {
+          return {
+            ok: false,
+            error: `Duplicate table header [${displayHeader}]`,
+            line: lineNo,
+          };
+        }
+        definedTables.add(canonicalHeader);
+        currentSection = displayHeader;
+      }
       seenKeysInSection = new Set<string>();
       sectionCount += 1;
       continue;
@@ -477,6 +932,8 @@ export function validateTomlText(text: string): TomlValidationResult {
         else if (ch === keyQuote) keyQuote = null;
       } else if (ch === '"' || ch === "'") {
         keyQuote = ch;
+      } else if (ch === "#") {
+        break;
       } else if (ch === "=") {
         eqIdx = k;
         break;
@@ -490,21 +947,33 @@ export function validateTomlText(text: string): TomlValidationResult {
     if (!keyPart) {
       return { ok: false, error: "Missing key before '='", line: lineNo };
     }
+    const keySegments = parseTomlKeyPath(keyPart);
+    if (!keySegments) {
+      return { ok: false, error: `Invalid TOML key '${keyPart}'`, line: lineNo };
+    }
     if (!valPart || valPart.startsWith("#")) {
       return { ok: false, error: `Missing value for key '${keyPart}'`, line: lineNo };
     }
-    if (seenKeysInSection.has(keyPart)) {
+    const canonicalKey = JSON.stringify(keySegments);
+    if (seenKeysInSection.has(canonicalKey)) {
       return {
         ok: false,
-        error: `Duplicate key '${keyPart}' in ${currentSection || "root"}`,
+        error: `Duplicate key '${keySegments.join(".")}' in ${currentSection || "root"}`,
         line: lineNo,
       };
     }
-    seenKeysInSection.add(keyPart);
+    seenKeysInSection.add(canonicalKey);
     keyCount += 1;
 
     const err = updateDelimiters(valPart, lineNo);
     if (err) return { ok: false, error: err, line: lineNo };
+
+    if (bracketDepth > 0 || braceDepth > 0) {
+      pendingValueBuffer = valPart;
+    } else if (!multilineQuote && valPart.includes("{")) {
+      const inlineErr = validateTomlInlineTablesInValue(valPart);
+      if (inlineErr) return { ok: false, error: inlineErr, line: lineNo };
+    }
   }
 
   if (multilineQuote) {

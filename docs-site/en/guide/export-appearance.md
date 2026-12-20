@@ -68,4 +68,5 @@ Fine-tune your daily workflow inside **Preferences (<kbd>Ctrl+,</kbd>)**:
 - **General → Interface Language**: Switch instantly between **简体中文**, **English**, **日本語**, and **한국어**.
 - **Reading & Editing → Default Markdown View**: Pick whether `.md` files open in **Preview**, **Split**, or **Editor** mode by default.
 - **Reading & Editing → Synced Split Scrolling**: Enable or disable bidirectional scroll sync between Markdown source and preview panes.
+- **Reading & Editing → Auto-compress pasted Markdown images to WebP**: Automatically converts larger pasted/dropped PNG/JPEG/BMP screenshots locally into smaller `.webp` files to keep note repositories lean.
 - **Reading & Editing → Auto-Save**: Automatically write changes to disk after a configurable pause (in milliseconds) so you rarely have to hit <kbd>Ctrl+S</kbd> manually.

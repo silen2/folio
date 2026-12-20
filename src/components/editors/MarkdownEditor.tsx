@@ -1050,6 +1050,7 @@ export interface MarkdownEditorProps {
   editorRef?: RefObject<ReactCodeMirrorRef>;
   textareaRef?: RefObject<HTMLTextAreaElement>;
   defaultWordWrap?: boolean;
+  onChangeWordWrap?: (next: boolean) => void;
   showWhitespace?: boolean;
   tabSize?: 2 | 4;
   fastMode?: boolean;
@@ -1096,6 +1097,7 @@ export function MarkdownEditor({
   onPasteImage,
   editorRef,
   defaultWordWrap = true,
+  onChangeWordWrap,
   showWhitespace = false,
   tabSize = 2,
   fastMode = false,
@@ -1153,6 +1155,22 @@ export function MarkdownEditor({
   const [dragging, setDragging] = useState(false);
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
   const [wordWrap, setWordWrap] = useState(defaultWordWrap);
+  const onChangeWordWrapRef = useRef(onChangeWordWrap);
+  onChangeWordWrapRef.current = onChangeWordWrap;
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  const toggleWordWrap = useCallback(() => {
+    setWordWrap((prev) => {
+      const next = !prev;
+      onChangeWordWrapRef.current?.(next);
+      return next;
+    });
+  }, []);
   const onCursorChangeRef = useRef(onCursorChange);
   onCursorChangeRef.current = onCursorChange;
   useEffect(() => {
@@ -1850,6 +1868,7 @@ export function MarkdownEditor({
 
         event.preventDefault();
         const originFilePath = filePathRef.current;
+        const originView = view;
         const initialVal = view.state.doc.toString();
         const start = view.state.selection.main.from;
         const end = view.state.selection.main.to;
@@ -1867,7 +1886,13 @@ export function MarkdownEditor({
 
         const reader = new FileReader();
         reader.onload = () => {
-          if (filePathRef.current !== originFilePath) return;
+          if (
+            !isMountedRef.current ||
+            filePathRef.current !== originFilePath ||
+            activeEditorRef.current?.view !== originView
+          ) {
+            return;
+          }
           const result = typeof reader.result === "string" ? reader.result : "";
           const commaIdx = result.indexOf(",");
           const base64Data = commaIdx >= 0 ? result.slice(commaIdx + 1) : "";
@@ -1875,13 +1900,20 @@ export function MarkdownEditor({
 
           void pasteCb({ base64Data, ext })
             .then((relSrc) => {
-              if (!relSrc || filePathRef.current !== originFilePath) return;
-              const liveView = activeEditorRef.current?.view;
-              const currentVal = liveView ? liveView.state.doc.toString() : lfValueRef.current;
+              if (
+                !relSrc ||
+                !isMountedRef.current ||
+                filePathRef.current !== originFilePath ||
+                activeEditorRef.current?.view !== originView
+              ) {
+                return;
+              }
+              const liveView = originView;
+              const currentVal = liveView.state.doc.toString();
               const markdownImg = `![${escapeMarkdownAlt(tRef.current("截图"))}](${formatMarkdownImageDestination(relSrc)})`;
               const docChanged = currentVal !== initialVal;
-              const rawStart = docChanged && liveView ? liveView.state.selection.main.from : start;
-              const rawEnd = docChanged && liveView ? liveView.state.selection.main.to : end;
+              const rawStart = docChanged ? liveView.state.selection.main.from : start;
+              const rawEnd = docChanged ? liveView.state.selection.main.to : end;
               const safeStart = Math.max(0, Math.min(rawStart, currentVal.length));
               const safeEnd = Math.max(safeStart, Math.min(rawEnd, currentVal.length));
               const nextValue =
@@ -1893,7 +1925,7 @@ export function MarkdownEditor({
                   selectionStart: nextPos,
                   selectionEnd: nextPos,
                 },
-                liveView ?? undefined,
+                liveView,
               );
             })
             .catch(() => {
@@ -1911,6 +1943,7 @@ export function MarkdownEditor({
         );
         if (files.length === 0) return false;
         event.preventDefault();
+        const originView = view;
         const initialDropVal = view.state.doc.toString();
         const initialDropPos =
           view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.from;
@@ -1932,7 +1965,13 @@ export function MarkdownEditor({
           try {
             const snippets: string[] = [];
             for (const file of files) {
-              if (filePathRef.current !== originFilePath) return;
+              if (
+                !isMountedRef.current ||
+                filePathRef.current !== originFilePath ||
+                activeEditorRef.current?.view !== originView
+              ) {
+                return;
+              }
               const extMatch = file.type.match(/^image\/([a-z0-9+.-]+)$/i);
               const rawExt = (extMatch?.[1] ?? "png").toLowerCase();
               const ext =
@@ -1945,20 +1984,40 @@ export function MarkdownEditor({
                       : rawExt;
               const base64Data = await readAsBase64(file);
               if (!base64Data) continue;
+              if (
+                !isMountedRef.current ||
+                filePathRef.current !== originFilePath ||
+                activeEditorRef.current?.view !== originView
+              ) {
+                return;
+              }
               const relSrc = await pasteCb({ base64Data, ext });
-              if (filePathRef.current !== originFilePath) return;
+              if (
+                !isMountedRef.current ||
+                filePathRef.current !== originFilePath ||
+                activeEditorRef.current?.view !== originView
+              ) {
+                return;
+              }
               if (!relSrc) continue;
               const altName = escapeMarkdownAlt(
                 file.name.replace(/\.[^.]+$/, "") || tRef.current("截图"),
               );
               snippets.push(`![${altName}](${formatMarkdownImageDestination(relSrc)})`);
             }
-            if (snippets.length === 0 || filePathRef.current !== originFilePath) return;
-            const liveView = activeEditorRef.current?.view;
-            const currentVal = liveView ? liveView.state.doc.toString() : lfValueRef.current;
+            if (
+              snippets.length === 0 ||
+              !isMountedRef.current ||
+              filePathRef.current !== originFilePath ||
+              activeEditorRef.current?.view !== originView
+            ) {
+              return;
+            }
+            const liveView = originView;
+            const currentVal = liveView.state.doc.toString();
             const insertion = `${snippets.join("\n")}\n`;
             const rawPos =
-              currentVal !== initialDropVal && liveView
+              currentVal !== initialDropVal
                 ? liveView.state.selection.main.from
                 : initialDropPos;
             const safePos = Math.max(0, Math.min(rawPos, currentVal.length));
@@ -1969,7 +2028,7 @@ export function MarkdownEditor({
                 selectionStart: safePos + insertion.length,
                 selectionEnd: safePos + insertion.length,
               },
-              liveView ?? undefined,
+              liveView,
             );
           } catch {
             // Ignore drop image save failure gracefully
@@ -2248,7 +2307,7 @@ export function MarkdownEditor({
         {
           key: "Alt-z",
           run: () => {
-            setWordWrap((v) => !v);
+            toggleWordWrap();
             return true;
           },
         },
@@ -2462,7 +2521,7 @@ export function MarkdownEditor({
                 title={t("自动换行")}
                 aria-label={t("自动换行")}
                 aria-pressed={wordWrap}
-                onClick={() => setWordWrap((v) => !v)}
+                onClick={toggleWordWrap}
               >
                 <WrapText size={13} strokeWidth={2} />
               </button>

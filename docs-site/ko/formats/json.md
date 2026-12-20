@@ -1,7 +1,7 @@
 # JSON 워크벤치 완벽 가이드
 
-<span class="format-pill is-json">.json</span>
-<span class="format-pill is-txt">원본 · 트리 · 테이블 · Java & Godot 지원</span>
+<span class="format-pill is-json">.json / .jsonc / .jsonl / .ndjson</span>
+<span class="format-pill is-txt">원본 · 트리 · 테이블 · 구조 Diff 병합 · Java & Godot 지원</span>
 
 Folio는 **「원본 / 트리 / 테이블」 3가지 뷰의 통합 JSON 워크벤치**를 제공합니다. 별도 스키마 설정 없이도 **Java 백엔드 연동(Fastjson / Jackson / Elasticsearch / Redis)**과 **Godot 게임 설정 및 대화 트리(번역 CSV / BBCode)** 작업을 매끄럽게 처리할 수 있습니다.
 
@@ -76,11 +76,12 @@ Folio는 **「원본 / 트리 / 테이블」 3가지 뷰의 통합 JSON 워크�
 
 ---
 
-## 5. 분할 비교: 구조화 JSON Diff
+## 5. 분할 비교: 구조화 JSON Diff 및 단일 필드 병합
 
-탭 우클릭 메뉴에서 **「인접 탭과 분할 비교」**를 열고 양쪽 모두 유효한 JSON일 때 상단 **「구조 Diff」** 버튼을 켜면:
+탭 우클릭 메뉴에서 **「인접 탭과 분할 비교」**를 열거나 <kbd>Ctrl+&#92;</kbd>를 누른 뒤 양쪽 모두 유효한 JSON일 때 상단 **「구조 Diff」** 버튼을 켜면:
 
 - **키 순서와 들여쓰기 공백을 무시**하고 추가·삭제·변경·타입 변경된 JSONPath 필드만 정확하게 비교합니다.
+- **양방향 단일 필드 병합**: 각 차이 행의 **「왼쪽 적용 →」** / **「← 오른쪽 적용」** 버튼으로 기존 들여쓰기·줄바꿈·큰 정수 정밀도를 유지한 채 개별 필드만 반대편에 즉시 반영할 수 있습니다(주석 포함 JSONC 및 JSONL은 자동 보호됩니다).
 
 ---
 

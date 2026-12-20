@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -1208,9 +1208,35 @@ function escapeSvgText(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function truncateChartLabel(label: string, max = 18): string {
+function charVisualUnits(ch: string): number {
+  const cp = ch.codePointAt(0) ?? 0;
+  return cp > 0x2e7f ? 2 : 1;
+}
+
+function truncateChartLabel(label: string, maxUnits = 20): string {
   const chars = Array.from(label);
-  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : label;
+  let units = 0;
+  let out = "";
+  for (let i = 0; i < chars.length; i += 1) {
+    const w = charVisualUnits(chars[i]);
+    if (units + w > maxUnits - 1 && i < chars.length - 1) {
+      return `${out}…`;
+    }
+    if (units + w > maxUnits) {
+      return `${out}…`;
+    }
+    out += chars[i];
+    units += w;
+  }
+  return out;
+}
+
+function donutCenterFontSize(text: string, base: number): number {
+  const len = text.length;
+  if (len > 12) return Math.max(9.5, base - 5);
+  if (len > 9) return Math.max(10.5, base - 3);
+  if (len > 7) return Math.max(12, base - 1.5);
+  return base;
 }
 
 interface ChartDatum {
@@ -1229,56 +1255,81 @@ function buildStandaloneChartSvg(
   data: ChartDatum[],
   title: string,
   formatVal: (n: number) => string,
+  hasNegative = false,
 ): string {
-  const total = data.reduce((acc, d) => acc + d.value, 0) || 1;
   if (mode === "bar") {
-    const width = 680;
+    const width = 720;
     const rowH = 30;
     const padTop = 44;
     const padBottom = 18;
-    const labelW = 165;
-    const valueW = 110;
-    const barAreaW = width - labelW - valueW - 32;
+    const labelW = 172;
+    const valueW = 166;
+    const barAreaW = width - labelW - valueW - 28;
     const height = padTop + data.length * rowH + padBottom;
-    const maxVal = Math.max(...data.map((d) => d.value), 1);
+    const total = data.reduce((acc, d) => acc + d.value, 0) || 1;
+    const maxPos = Math.max(...data.map((d) => (d.value > 0 ? d.value : 0)), 0);
+    const maxNeg = Math.max(...data.map((d) => (d.value < 0 ? -d.value : 0)), 0);
+    const span = hasNegative ? Math.max(maxPos + maxNeg, 1) : Math.max(maxPos, 1);
+    const zeroX = hasNegative ? labelW + (maxNeg / span) * barAreaW : labelW;
 
     const rowsSvg = data
       .map((d, idx) => {
         const y = padTop + idx * rowH;
-        const barW = Math.max(4, (d.value / maxVal) * barAreaW);
         const pct = ((d.value / total) * 100).toFixed(1);
+        const valueText = hasNegative ? formatVal(d.value) : `${formatVal(d.value)} (${pct}%)`;
+        let rectX = labelW;
+        let rectW = 0;
+        let fill = d.color;
+        if (hasNegative) {
+          if (d.value > 0) {
+            rectX = zeroX;
+            rectW = Math.max(4, (d.value / span) * barAreaW);
+          } else if (d.value < 0) {
+            rectW = Math.max(4, (-d.value / span) * barAreaW);
+            rectX = zeroX - rectW;
+            fill = "#ef4444";
+          }
+        } else {
+          rectW = d.value > 0 ? Math.max(4, (d.value / span) * barAreaW) : 0;
+        }
         return `
   <g transform="translate(0,${y})">
     <text x="${labelW - 10}" y="19" text-anchor="end" font-size="12" fill="#334155">${escapeSvgText(truncateChartLabel(d.label, 20))}</text>
     <rect x="${labelW}" y="5" width="${barAreaW}" height="18" rx="4" fill="#f1f5f9"/>
-    <rect x="${labelW}" y="5" width="${barW.toFixed(1)}" height="18" rx="4" fill="${d.color}"/>
-    <text x="${labelW + barAreaW + 10}" y="19" font-size="11.5" font-family="monospace" fill="#0f172a">${escapeSvgText(`${formatVal(d.value)} (${pct}%)`)}</text>
+    ${rectW > 0 ? `<rect x="${rectX.toFixed(1)}" y="5" width="${rectW.toFixed(1)}" height="18" rx="4" fill="${fill}"/>` : ""}
+    <text x="${labelW + barAreaW + 10}" y="19" font-size="11.5" font-family="monospace" fill="#0f172a">${escapeSvgText(valueText)}</text>
   </g>`;
       })
       .join("");
 
+    const zeroLineSvg = hasNegative
+      ? `\n  <line x1="${zeroX.toFixed(1)}" y1="${padTop}" x2="${zeroX.toFixed(1)}" y2="${height - padBottom}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>`
+      : "";
+
     return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="system-ui,-apple-system,sans-serif">
   <rect width="100%" height="100%" fill="#ffffff" rx="8"/>
-  <text x="16" y="26" font-size="14" font-weight="600" fill="#0f172a">${escapeSvgText(title)}</text>${rowsSvg}
+  <text x="16" y="26" font-size="14" font-weight="600" fill="#0f172a">${escapeSvgText(title)}</text>${rowsSvg}${zeroLineSvg}
 </svg>`;
   }
 
-  // Pie / Donut SVG
-  const width = 640;
-  const height = Math.max(300, 56 + data.length * 24 + 16);
-  const cx = 148;
+  // Pie / Donut SVG (strictly positive slices only)
+  const positiveData = data.filter((d) => d.value > 0);
+  const total = positiveData.reduce((acc, d) => acc + d.value, 0) || 1;
+  const width = 680;
+  const height = Math.max(300, 56 + positiveData.length * 24 + 16);
+  const cx = 144;
   const cy = 165;
-  const rOuter = 104;
+  const rOuter = 102;
   const rInner = 54;
   let angle = -Math.PI / 2;
 
-  const slicesSvg = data
+  const slicesSvg = positiveData
     .map((d) => {
       const frac = d.value / total;
       const sweep = Math.max(0.001, frac * Math.PI * 2);
       if (frac >= 0.9999) {
-        return `<circle cx="${cx}" cy="${cy}" r="${(rOuter + rInner) / 2}" fill="none" stroke="${d.color}" stroke-width="${rOuter - rInner}"/>`;
+        return `  <circle cx="${cx}" cy="${cy}" r="${(rOuter + rInner) / 2}" fill="none" stroke="${d.color}" stroke-width="${rOuter - rInner}"/>`;
       }
       const x1 = cx + rOuter * Math.cos(angle);
       const y1 = cy + rOuter * Math.sin(angle);
@@ -1295,24 +1346,27 @@ function buildStandaloneChartSvg(
     })
     .join("\n");
 
-  const legendSvg = data
+  const legendSvg = positiveData
     .map((d, idx) => {
       const y = 58 + idx * 24;
       const pct = ((d.value / total) * 100).toFixed(1);
-      return `  <g transform="translate(290,${y})">
+      return `  <g transform="translate(282,${y})">
     <rect x="0" y="0" width="12" height="12" rx="3" fill="${d.color}"/>
-    <text x="18" y="10" font-size="12" fill="#334155">${escapeSvgText(truncateChartLabel(d.label, 22))}</text>
-    <text x="330" y="10" text-anchor="end" font-size="11.5" font-family="monospace" fill="#0f172a">${escapeSvgText(`${formatVal(d.value)} (${pct}%)`)}</text>
+    <text x="18" y="10" font-size="12" fill="#334155">${escapeSvgText(truncateChartLabel(d.label, 20))}</text>
+    <text x="382" y="10" text-anchor="end" font-size="11.5" font-family="monospace" fill="#0f172a">${escapeSvgText(`${formatVal(d.value)} (${pct}%)`)}</text>
   </g>`;
     })
     .join("\n");
+
+  const totalLabel = formatVal(total);
+  const centerFontSize = donutCenterFontSize(totalLabel, 13);
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="system-ui,-apple-system,sans-serif">
   <rect width="100%" height="100%" fill="#ffffff" rx="8"/>
   <text x="16" y="28" font-size="14" font-weight="600" fill="#0f172a">${escapeSvgText(title)}</text>
 ${slicesSvg}
-  <text x="${cx}" y="${cy + 5}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">${escapeSvgText(formatVal(total))}</text>
+  <text x="${cx}" y="${cy + 5}" text-anchor="middle" font-size="${centerFontSize}" font-weight="600" fill="#0f172a">${escapeSvgText(totalLabel)}</text>
 ${legendSvg}
 </svg>`;
 }
@@ -1345,13 +1399,19 @@ export function CsvGroupByModal({
   const [viewMode, setViewMode] = useState<"table" | "bar" | "pie">("table");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
+  useEffect(() => {
+    setHoveredIdx(null);
+  }, [groupColKey, metricColKey, viewMode]);
+
   const buckets = useMemo(
     () => computeCsvGroupBy(rows, groupColKey, metricColKey || undefined),
     [groupColKey, metricColKey, rows],
   );
 
   const useSumMetric = useMemo(
-    () => Boolean(metricColKey) && buckets.some((b) => typeof b.sum === "number" && b.sum > 0),
+    () =>
+      Boolean(metricColKey) &&
+      buckets.some((b) => typeof b.sum === "number" && Number.isFinite(b.sum)),
     [buckets, metricColKey],
   );
 
@@ -1361,24 +1421,27 @@ export function CsvGroupByModal({
         label: b.isEmpty ? "∅ (NULL / Empty)" : b.value,
         rawValue: b.value,
         isEmpty: b.isEmpty,
-        value: useSumMetric ? Math.max(0, b.sum ?? 0) : b.count,
+        value: useSumMetric ? (b.sum ?? 0) : b.count,
         count: b.count,
       }))
-      .sort((a, b) => b.value - a.value);
+      .sort((a, b) => Math.abs(b.value) - Math.abs(a.value) || b.value - a.value);
 
-    const total = scored.reduce((acc, item) => acc + item.value, 0) || 1;
+    const hasNeg = scored.some((item) => item.value < 0);
+    const total = hasNeg
+      ? scored.reduce((acc, item) => acc + Math.abs(item.value), 0) || 1
+      : scored.reduce((acc, item) => acc + item.value, 0) || 1;
     const MAX_SLICES = 12;
     const head = scored.slice(0, MAX_SLICES);
     const tail = scored.slice(MAX_SLICES);
     const merged: ChartDatum[] = head.map((item, idx) => ({
       ...item,
-      ratio: item.value / total,
+      ratio: (hasNeg ? Math.abs(item.value) : item.value) / total,
       color: CHART_COLORS[idx % CHART_COLORS.length],
     }));
     if (tail.length > 0) {
       const otherVal = tail.reduce((acc, item) => acc + item.value, 0);
       const otherCount = tail.reduce((acc, item) => acc + item.count, 0);
-      if (otherVal > 0) {
+      if (otherVal !== 0 || !useSumMetric) {
         merged.push({
           label: t("其他 ({count} 项)", { count: tail.length }),
           rawValue: "",
@@ -1386,7 +1449,7 @@ export function CsvGroupByModal({
           isOther: true,
           value: otherVal,
           count: otherCount,
-          ratio: otherVal / total,
+          ratio: (hasNeg ? Math.abs(otherVal) : otherVal) / total,
           color: CHART_COLORS[12],
         });
       }
@@ -1394,9 +1457,26 @@ export function CsvGroupByModal({
     return merged;
   }, [buckets, t, useSumMetric]);
 
+  const hasNegativeBar = useMemo(
+    () => chartData.some((d) => d.value < 0),
+    [chartData],
+  );
+
+  const pieData = useMemo<ChartDatum[]>(() => {
+    const positives = chartData.filter((d) => d.value > 0);
+    const pieTotal = positives.reduce((acc, d) => acc + d.value, 0);
+    if (pieTotal <= 0) return [];
+    return positives.map((d) => ({
+      ...d,
+      ratio: d.value / pieTotal,
+    }));
+  }, [chartData]);
+
   const maxCount = buckets[0]?.count ?? 1;
-  const maxChartVal = Math.max(...chartData.map((d) => d.value), 1);
-  const totalChartVal = chartData.reduce((acc, d) => acc + d.value, 0) || 1;
+  const maxPosVal = Math.max(...chartData.map((d) => (d.value > 0 ? d.value : 0)), 0);
+  const maxNegVal = Math.max(...chartData.map((d) => (d.value < 0 ? -d.value : 0)), 0);
+  const barSpan = hasNegativeBar ? Math.max(maxPosVal + maxNegVal, 1) : Math.max(maxPosVal, 1);
+  const totalPieVal = pieData.reduce((acc, d) => acc + d.value, 0) || 1;
   const formatNum = (n: number) =>
     Number.isInteger(n) ? n.toLocaleString() : n.toFixed(2);
 
@@ -1406,12 +1486,21 @@ export function CsvGroupByModal({
     ? table.headers[table.keys.indexOf(metricColKey)] || metricColKey
     : "";
 
+  const canExportCurrentChart =
+    (viewMode === "bar" && chartData.length > 0) || (viewMode === "pie" && pieData.length > 0);
+
   const handleExportSvg = async () => {
-    if (viewMode === "table" || chartData.length === 0) return;
+    if (viewMode === "table" || !canExportCurrentChart) return;
     const chartTitle = useSumMetric
       ? `${groupHeader} · SUM(${metricHeader})`
       : `${groupHeader} · ${t("行数")}`;
-    const svgContent = buildStandaloneChartSvg(viewMode, chartData, chartTitle, formatNum);
+    const svgContent = buildStandaloneChartSvg(
+      viewMode,
+      viewMode === "pie" ? pieData : chartData,
+      chartTitle,
+      formatNum,
+      viewMode === "bar" && hasNegativeBar,
+    );
     try {
       const saved = await saveExportedTextFile({
         title: t("导出图表 SVG"),
@@ -1477,7 +1566,7 @@ export function CsvGroupByModal({
                 <span>{t("饼图")}</span>
               </button>
             </div>
-            {viewMode !== "table" && chartData.length > 0 && (
+            {canExportCurrentChart && (
               <button
                 type="button"
                 className="tool-btn"
@@ -1586,55 +1675,104 @@ export function CsvGroupByModal({
             ) : (
               <svg
                 className="csv-svg-bar-chart"
-                viewBox={`0 0 640 ${Math.max(120, chartData.length * 32 + 16)}`}
+                viewBox={`0 0 680 ${Math.max(120, chartData.length * 32 + 16)}`}
                 role="img"
                 aria-label={t("柱状图")}
               >
-                {chartData.map((d, idx) => {
-                  const y = 8 + idx * 32;
-                  const barMaxW = 330;
-                  const barW = Math.max(4, (d.value / maxChartVal) * barMaxW);
-                  const isHovered = hoveredIdx === idx;
+                {(() => {
+                  const barX = 168;
+                  const barMaxW = 312;
+                  const zeroX = hasNegativeBar ? barX + (maxNegVal / barSpan) * barMaxW : barX;
                   return (
-                    <g
-                      key={`${d.label}-${idx}`}
-                      className={`csv-chart-hit ${d.isOther ? "is-other" : ""} ${isHovered ? "is-hovered" : ""}`}
-                      transform={`translate(0, ${y})`}
-                      onMouseEnter={() => setHoveredIdx(idx)}
-                      onMouseLeave={() => setHoveredIdx(null)}
-                      onClick={() => {
-                        if (d.isOther) return;
-                        onFilterByValue(groupColKey, d.rawValue, d.isEmpty);
-                        onClose();
-                      }}
-                    >
-                      <title>{`${d.label}: ${formatNum(d.value)} (${(d.ratio * 100).toFixed(1)}%)`}</title>
-                      <text x="158" y="18" textAnchor="end" className="csv-chart-label">
-                        {truncateChartLabel(d.label, 18)}
-                      </text>
-                      <rect x="168" y="4" width={barMaxW} height="20" rx="5" className="csv-chart-track" />
-                      <rect
-                        x="168"
-                        y="4"
-                        width={barW}
-                        height="20"
-                        rx="5"
-                        fill={d.color}
-                        opacity={hoveredIdx === null || isHovered ? 0.92 : 0.45}
-                      />
-                      <text x={168 + barMaxW + 10} y="18" className="csv-chart-value">
-                        {`${formatNum(d.value)} (${(d.ratio * 100).toFixed(1)}%)`}
-                      </text>
-                    </g>
+                    <>
+                      {chartData.map((d, idx) => {
+                        const y = 8 + idx * 32;
+                        let rectX = barX;
+                        let barW = 0;
+                        let barFill = d.color;
+                        if (hasNegativeBar) {
+                          if (d.value > 0) {
+                            rectX = zeroX;
+                            barW = Math.max(4, (d.value / barSpan) * barMaxW);
+                          } else if (d.value < 0) {
+                            barW = Math.max(4, (-d.value / barSpan) * barMaxW);
+                            rectX = zeroX - barW;
+                            barFill = "#ef4444";
+                          }
+                        } else {
+                          barW = d.value > 0 ? Math.max(4, (d.value / barSpan) * barMaxW) : 0;
+                        }
+                        const isHovered = hoveredIdx === idx;
+                        const valDisplay = hasNegativeBar
+                          ? formatNum(d.value)
+                          : `${formatNum(d.value)} (${(d.ratio * 100).toFixed(1)}%)`;
+                        return (
+                          <g
+                            key={`${d.label}-${idx}`}
+                            className={`csv-chart-hit ${d.isOther ? "is-other" : ""} ${isHovered ? "is-hovered" : ""}`}
+                            transform={`translate(0, ${y})`}
+                            onMouseEnter={() => setHoveredIdx(idx)}
+                            onMouseLeave={() => setHoveredIdx(null)}
+                            onClick={() => {
+                              if (d.isOther) return;
+                              onFilterByValue(groupColKey, d.rawValue, d.isEmpty);
+                              onClose();
+                            }}
+                          >
+                            <title>{`${d.label}: ${valDisplay}`}</title>
+                            <text x="158" y="18" textAnchor="end" className="csv-chart-label">
+                              {truncateChartLabel(d.label, 20)}
+                            </text>
+                            <rect
+                              x={barX}
+                              y="4"
+                              width={barMaxW}
+                              height="20"
+                              rx="5"
+                              className="csv-chart-track"
+                            />
+                            {barW > 0 && (
+                              <rect
+                                x={rectX}
+                                y="4"
+                                width={barW}
+                                height="20"
+                                rx="5"
+                                fill={barFill}
+                                opacity={hoveredIdx === null || isHovered ? 0.92 : 0.45}
+                              />
+                            )}
+                            <text x={barX + barMaxW + 10} y="18" className="csv-chart-value">
+                              {valDisplay}
+                            </text>
+                          </g>
+                        );
+                      })}
+                      {hasNegativeBar && (
+                        <line
+                          x1={zeroX}
+                          y1={6}
+                          x2={zeroX}
+                          y2={Math.max(114, chartData.length * 32 + 10)}
+                          stroke="var(--border-default)"
+                          strokeWidth="1"
+                          strokeDasharray="3,2"
+                        />
+                      )}
+                    </>
                   );
-                })}
+                })()}
               </svg>
             )}
           </div>
         ) : (
           <div className="csv-chart-stage is-pie" data-testid="csv-groupby-pie-chart">
-            {chartData.length === 0 ? (
-              <div className="editor-empty">{t("暂无可绘制的统计数据")}</div>
+            {pieData.length === 0 ? (
+              <div className="editor-empty">
+                {useSumMetric && chartData.length > 0
+                  ? t("饼图仅支持正数占比，请切换到柱状图或取消选择数值列")
+                  : t("暂无可绘制的统计数据")}
+              </div>
             ) : (
               <div className="csv-pie-layout">
                 <svg className="csv-svg-pie-chart" viewBox="0 0 240 240" role="img" aria-label={t("饼图")}>
@@ -1644,8 +1782,8 @@ export function CsvGroupByModal({
                     const rOut = 98;
                     const rIn = 52;
                     let angle = -Math.PI / 2;
-                    return chartData.map((d, idx) => {
-                      const frac = d.value / totalChartVal;
+                    return pieData.map((d, idx) => {
+                      const frac = d.value / totalPieVal;
                       const sweep = Math.max(0.001, frac * Math.PI * 2);
                       const isHovered = hoveredIdx === idx;
                       const rOuterEff = isHovered ? rOut + 5 : rOut;
@@ -1660,12 +1798,17 @@ export function CsvGroupByModal({
                             stroke={d.color}
                             strokeWidth={rOuterEff - rIn}
                             className="csv-chart-hit"
+                            opacity={hoveredIdx === null || isHovered ? 0.94 : 0.45}
+                            onMouseEnter={() => setHoveredIdx(idx)}
+                            onMouseLeave={() => setHoveredIdx(null)}
                             onClick={() => {
                               if (d.isOther) return;
                               onFilterByValue(groupColKey, d.rawValue, d.isEmpty);
                               onClose();
                             }}
-                          />
+                          >
+                            <title>{`${d.label}: ${formatNum(d.value)} (${(d.ratio * 100).toFixed(1)}%)`}</title>
+                          </circle>
                         );
                       }
                       const x1 = cx + rOuterEff * Math.cos(angle);
@@ -1699,18 +1842,33 @@ export function CsvGroupByModal({
                       );
                     });
                   })()}
-                  <text x="120" y="116" textAnchor="middle" className="csv-pie-center-val">
-                    {formatNum(hoveredIdx !== null && chartData[hoveredIdx] ? chartData[hoveredIdx].value : totalChartVal)}
-                  </text>
+                  {(() => {
+                    const centerText = formatNum(
+                      hoveredIdx !== null && pieData[hoveredIdx]
+                        ? pieData[hoveredIdx].value
+                        : totalPieVal,
+                    );
+                    return (
+                      <text
+                        x="120"
+                        y="116"
+                        textAnchor="middle"
+                        className="csv-pie-center-val"
+                        style={{ fontSize: `${donutCenterFontSize(centerText, 15)}px` }}
+                      >
+                        {centerText}
+                      </text>
+                    );
+                  })()}
                   <text x="120" y="134" textAnchor="middle" className="csv-pie-center-sub">
-                    {hoveredIdx !== null && chartData[hoveredIdx]
-                      ? `${(chartData[hoveredIdx].ratio * 100).toFixed(1)}%`
+                    {hoveredIdx !== null && pieData[hoveredIdx]
+                      ? `${(pieData[hoveredIdx].ratio * 100).toFixed(1)}%`
                       : t("总计")}
                   </text>
                 </svg>
 
                 <div className="csv-pie-legend">
-                  {chartData.map((d, idx) => (
+                  {pieData.map((d, idx) => (
                     <button
                       key={`${d.label}-${idx}`}
                       type="button"
@@ -1774,12 +1932,28 @@ export function XlsxSheetDiffModal({
   const [keyHeader, setKeyHeader] = useState<string | null | undefined>(undefined);
   const [onlyChanges, setOnlyChanges] = useState(true);
 
+  useEffect(() => {
+    const hasLeft = sheets.some((s) => s.name === leftName);
+    const hasRight = sheets.some((s) => s.name === rightName);
+    if (!hasLeft) {
+      const nextLeft = sheets[0]?.name ?? "";
+      setLeftName(nextLeft);
+      if (!hasRight || rightName === nextLeft) {
+        setRightName(sheets.find((s) => s.name !== nextLeft)?.name ?? nextLeft);
+      }
+      setKeyHeader(undefined);
+    } else if (!hasRight) {
+      setRightName(sheets.find((s) => s.name !== leftName)?.name ?? leftName);
+      setKeyHeader(undefined);
+    }
+  }, [leftName, rightName, sheets]);
+
   const diff = useMemo(() => {
     const leftSheet = sheets.find((s) => s.name === leftName);
     const rightSheet = sheets.find((s) => s.name === rightName);
     if (!leftSheet || !rightSheet) return null;
-    const leftTable = parseCsvTable(leftSheet.csv, hasHeader, locale);
-    const rightTable = parseCsvTable(rightSheet.csv, hasHeader, locale);
+    const leftTable = parseCsvTable(leftSheet.csv, hasHeader, locale, ",");
+    const rightTable = parseCsvTable(rightSheet.csv, hasHeader, locale, ",");
     return computeCsvTableDiff(leftTable, rightTable, keyHeader);
   }, [hasHeader, keyHeader, leftName, locale, rightName, sheets]);
 
@@ -1897,7 +2071,11 @@ export function XlsxSheetDiffModal({
         )}
 
         <div className="csv-table-diff-wrap xlsx-sheet-diff-body" data-testid="xlsx-sheet-diff">
-          {!diff || isIdentical ? (
+          {!diff ? (
+            <div className="editor-empty">
+              <p>{t("请选择两张有效的工作表进行对比")}</p>
+            </div>
+          ) : isIdentical ? (
             <div className="editor-empty">
               <div className="editor-empty-icon">
                 <CheckCircle2 size={24} strokeWidth={1.8} />
@@ -1905,55 +2083,65 @@ export function XlsxSheetDiffModal({
               <p>{t("两张工作表内容完全一致")}</p>
             </div>
           ) : (
-            <table className="csv-diff-table" role="table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  {diff.headers.map((header) => (
-                    <th
-                      key={header}
-                      className={
-                        addedColSet.has(header)
-                          ? "is-added"
-                          : removedColSet.has(header)
-                            ? "is-removed"
-                            : ""
-                      }
-                    >
-                      {header}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {visibleRows.slice(0, 500).map((row, idx) => (
-                  <tr key={`${row.rowKeyLabel}-${idx}`} className={`is-${row.status}`}>
-                    <td className="csv-row-num-cell">
-                      {row.status === "added"
-                        ? `+${row.rightRowNumber ?? ""}`
-                        : row.status === "removed"
-                          ? `-${row.leftRowNumber ?? ""}`
-                          : row.leftRowNumber ?? idx + 1}
-                    </td>
-                    {row.cells.map((cell) => (
-                      <td key={cell.header} className={`csv-diff-cell is-${cell.status}`}>
-                        {cell.status === "modified" ? (
-                          <>
-                            <span className="csv-diff-old">{cell.leftValue || "∅"}</span>
-                            <span className="csv-diff-arrow">→</span>
-                            <span className="csv-diff-new">{cell.rightValue || "∅"}</span>
-                          </>
-                        ) : cell.status === "removed" ? (
-                          cell.leftValue
-                        ) : (
-                          cell.rightValue
-                        )}
-                      </td>
+            <>
+              <table className="csv-diff-table" role="table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    {diff.headers.map((header) => (
+                      <th
+                        key={header}
+                        className={
+                          addedColSet.has(header)
+                            ? "is-added"
+                            : removedColSet.has(header)
+                              ? "is-removed"
+                              : ""
+                        }
+                      >
+                        {header}
+                      </th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {visibleRows.slice(0, 500).map((row, idx) => (
+                    <tr key={`${row.rowKeyLabel}-${idx}`} className={`is-${row.status}`}>
+                      <td className="csv-row-num-cell">
+                        {row.status === "added"
+                          ? `+${row.rightRowNumber ?? ""}`
+                          : row.status === "removed"
+                            ? `-${row.leftRowNumber ?? ""}`
+                            : row.leftRowNumber ?? idx + 1}
+                      </td>
+                      {row.cells.map((cell) => (
+                        <td key={cell.header} className={`csv-diff-cell is-${cell.status}`}>
+                          {cell.status === "modified" ? (
+                            <>
+                              <span className="csv-diff-old">{cell.leftValue || "∅"}</span>
+                              <span className="csv-diff-arrow">→</span>
+                              <span className="csv-diff-new">{cell.rightValue || "∅"}</span>
+                            </>
+                          ) : cell.status === "removed" ? (
+                            cell.leftValue
+                          ) : (
+                            cell.rightValue
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {visibleRows.length > 500 && (
+                <div className="xlsx-sheet-diff-truncated">
+                  {t("差异行数较多，仅展示前 {shown} / {total} 行", {
+                    shown: 500,
+                    total: visibleRows.length,
+                  })}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

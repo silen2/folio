@@ -1291,6 +1291,11 @@ const enUS: Record<string, string> = {
   "键名": "Key",
   "隐藏文档大纲": "Hide Document Outline",
   "饼图": "Pie Chart",
+  "双击键值可直接行内修改": "Double-click value to edit inline",
+  "差异行数较多，仅展示前 {shown} / {total} 行": "Showing first {shown} of {total} diff rows",
+  "请按从小到大的数组索引顺序依次合并新增元素": "Merge added array items from smallest to largest index",
+  "请选择两张有效的工作表进行对比": "Select two valid worksheets to compare",
+  "饼图仅支持正数占比，请切换到柱状图或取消选择数值列": "Pie charts require positive values; switch to Bar Chart or clear the metric column",
 };
 
 export const LOCALE_DICTIONARIES: Record<Exclude<Locale, "zh-CN">, Record<string, string>> = {

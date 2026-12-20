@@ -1,7 +1,7 @@
 # 文本、日志与配置文件完整指南
 
-<span class="format-pill is-txt">.txt / .log / .ini / .cfg / .conf / .properties / .env / .sql</span>
-<span class="format-pill is-txt">CodeMirror 6 · Notepad++ 行工具 · 日志分析 · KV 解码</span>
+<span class="format-pill is-txt">.txt / .log / .yaml / .yml / .toml / .xml / .ini / .cfg / .conf / .properties / .env / .sql</span>
+<span class="format-pill is-txt">CodeMirror 6 · YAML/TOML/XML 工具 · 日志分析 · KV 行内编辑</span>
 
 Folio 将纯文本编辑器全面升级为面向开发者与长文读者的 **专业文本 / 日志 / 配置工作台**，兼顾 Notepad++ 级高频文本批处理与「编辑 / 分析阅读」双视图体验。
 
@@ -12,6 +12,7 @@ Folio 将纯文本编辑器全面升级为面向开发者与长文读者的 **�
 打开任意受支持的文本文件时，Folio 会结合扩展名与内容特征自动启用对应着色方案（也可在工具栏下拉手动切换）：
 
 - **日志（`.log`）**：高亮时间戳、`ERROR / FATAL / WARN / INFO / DEBUG` 日志级别、方括号线程名、Java 异常类名与堆栈行。
+- **YAML / TOML / XML（`.yaml` / `.yml` / `.toml` / `.xml`）**：原生语法着色与顶栏专属校验工具——YAML 一键语法校验（支持多文档与大整数保精度）及 `YAML → JSON` 转换；TOML 一键校验表头、多行字符串、内联表与重复键；XML 一键标签/属性/注释合法性校验、保留空白与混合内容的智能格式化及压缩。
 - **配置（`.ini` / `.cfg` / `.conf` / `.properties` / `.env` / `.env.*`）**：高亮 `[section]` 分组、键名、分隔符、注释与布尔/数值常量。
 - **SQL 脚本（`.sql`）**：高亮关键字、字符串、数字与单/多行注释。
 - **纯文本（`.txt`）**：安静等宽排版，支持盘古之白一键中英数字加空格。
@@ -42,9 +43,10 @@ Folio 将纯文本编辑器全面升级为面向开发者与长文读者的 **�
 2. **长文阅读器（Reader）**
    - 自动识别中英文「第 X 章 / Chapter X / 1.1 …」标题结构并生成右侧可折叠章节大纲；
    - 享受与 Markdown 一致的纯净排版、三档页宽与 `Ctrl+滚轮` 独立缩放。
-3. **KV 配置检查器（`.properties` / `.env` / `.ini`）**
-   - 按分组表格化呈现所有 `key=value` 配置项，支持实时筛选与一键复制键值；
-   - 内置 **Java `\uXXXX` Unicode 自动解码开关**，无需再手动翻译 Spring / Java 国际化 `.properties` 文件，点击任意行直达编辑视图对应源码行。
+3. **KV 配置检查器（`.properties` / `.env` / `.ini` / `.toml`）**
+   - 按分组表格化呈现所有 `key=value` 配置项（支持 TOML `[[array.of.tables]]` 与多行项识别），支持实时筛选、一键复制键值与 **双击值 / 点击铅笔按钮原地行内修改**（自动保留原注释、引号转义、CRLF 换行符及 `\uXXXX` 回写编码）；
+   - 内置 **Java `\uXXXX` Unicode 自动解码开关**，无需再手动翻译 Spring / Java 国际化 `.properties` 文件，点击行号或键名直达编辑视图对应源码行；
+   - 两份配置文件进入分页对比时，可在顶栏切换 **「配置 Diff」**，按 `[section] + key` 结构化对比新增/删除/修改项。
 
 ---
 

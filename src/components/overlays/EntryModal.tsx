@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   AlignLeft,
   BookmarkPlus,
@@ -11,6 +11,11 @@ import {
 } from "lucide-react";
 import type { EntryKind, FileKind } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import {
+  extractSuggestedTemplateExt,
+  hasValidEntryExtension,
+  isEnvFileName,
+} from "../../lib/paths";
 import {
   deleteCustomTemplate,
   getTemplatesForKind,
@@ -61,9 +66,17 @@ export function EntryModal({
     [isCreate, kind, templateTick],
   );
 
+  const prevKindRef = useRef<EntryKind>(kind);
   useEffect(() => {
-    setSelectedTemplateId(templates[0]?.id ?? "");
-    setSavingTemplate(false);
+    if (prevKindRef.current !== kind) {
+      prevKindRef.current = kind;
+      setSelectedTemplateId(templates[0]?.id ?? "");
+      setSavingTemplate(false);
+      return;
+    }
+    setSelectedTemplateId((prev) =>
+      templates.some((tpl) => tpl.id === prev) ? prev : (templates[0]?.id ?? ""),
+    );
   }, [kind, templates]);
 
   const activeTemplate = useMemo(
@@ -82,13 +95,15 @@ export function EntryModal({
   const handleSaveCustomTemplate = () => {
     if (!canSaveCurrentAsTemplate || !currentDocSample || kind === "folder") return;
     const tplTitle = customTplName.trim() || currentDocSample.name;
+    const suggestedExt = extractSuggestedTemplateExt(currentDocSample.name, kind);
     const saved = saveCustomTemplate({
       name: tplTitle,
       kind,
       content: currentDocSample.content,
+      suggestedExt,
     });
-    setTemplateTick((v) => v + 1);
     setSelectedTemplateId(saved.id);
+    setTemplateTick((v) => v + 1);
     setCustomTplName("");
     setSavingTemplate(false);
   };
@@ -109,12 +124,11 @@ export function EntryModal({
       let initialContent: string | undefined;
       if (isCreate && kind !== "folder" && activeTemplate) {
         if (activeTemplate.suggestedExt) {
-          const lower = finalName.toLowerCase();
           if (activeTemplate.suggestedExt === ".env") {
-            if (lower !== ".env" && !lower.startsWith(".env.")) {
-              finalName = finalName.includes(".") ? finalName : `${finalName}.env`;
+            if (!isEnvFileName(finalName) && !hasValidEntryExtension(finalName, kind)) {
+              finalName = `${finalName}.env`;
             }
-          } else if (!finalName.includes(".")) {
+          } else if (!hasValidEntryExtension(finalName, kind)) {
             finalName = `${finalName}${activeTemplate.suggestedExt}`;
           }
         }
@@ -246,6 +260,7 @@ export function EntryModal({
                 <input
                   type="text"
                   className="field-input"
+                  data-escape-scope="local"
                   value={customTplName}
                   onChange={(e) => setCustomTplName(e.target.value)}
                   placeholder={t("输入模板名称")}
@@ -254,6 +269,10 @@ export function EntryModal({
                     if (e.key === "Enter") {
                       e.preventDefault();
                       handleSaveCustomTemplate();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSavingTemplate(false);
                     }
                   }}
                 />

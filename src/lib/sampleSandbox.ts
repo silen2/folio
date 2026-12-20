@@ -702,7 +702,7 @@ function isValidSandboxEntryName(name: string): boolean {
   ) {
     return false;
   }
-  const stem = name.split(".")[0].toUpperCase();
+  const stem = name.split(".")[0].trimEnd().toUpperCase();
   if (WINDOWS_RESERVED_BASENAMES.has(stem)) {
     return false;
   }
