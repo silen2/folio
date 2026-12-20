@@ -21,7 +21,9 @@ export function areXlsxSheetsEqual(
 ): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (a[i]?.name !== b[i]?.name || a[i]?.csv !== b[i]?.csv) {
+    const csvA = (a[i]?.csv ?? "").replace(/\r\n/g, "\n");
+    const csvB = (b[i]?.csv ?? "").replace(/\r\n/g, "\n");
+    if (a[i]?.name !== b[i]?.name || csvA !== csvB) {
       return false;
     }
   }

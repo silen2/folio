@@ -104,7 +104,8 @@ export async function parseJsonFlexibleAsync(
     if (err instanceof JsonWorkerTimeoutError) {
       return {
         ok: false,
-        dialect: detectJsonDialect(text, filePath),
+        // Extension-only dialect check (no text arg -> never runs synchronous JSON.parse on UI thread)
+        dialect: detectJsonDialect(filePath),
         error: err.message,
       };
     }

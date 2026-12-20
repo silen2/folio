@@ -16,11 +16,15 @@ import type { Extension } from "@codemirror/state";
 import {
   ArrowDownWideNarrow,
   Bookmark,
+  Braces,
+  CheckCircle2,
   ChevronDown,
+  Code2,
   Columns3,
   CopyPlus,
   Hash,
   ListOrdered,
+  Minimize2,
   Pilcrow,
   Radio,
   Wand2,
@@ -38,6 +42,13 @@ import {
   getPlainTextLanguageExtension,
   selectNextOccurrence,
 } from "../../lib/plainTextLanguages";
+import {
+  formatXmlText,
+  minifyXmlText,
+  validateTomlText,
+  validateXmlText,
+  validateYamlText,
+} from "../../lib/configFormats";
 import {
   affixLines,
   collapseBlankLines,
@@ -524,6 +535,9 @@ export function PlainTextEditor({
       if (flavor === "log") return t("日志");
       if (flavor === "ini") return t("配置 (INI/ENV)");
       if (flavor === "sql") return "SQL";
+      if (flavor === "yaml") return "YAML";
+      if (flavor === "toml") return "TOML";
+      if (flavor === "xml") return "XML";
       return t("纯文本");
     },
     [t],
@@ -921,6 +935,7 @@ export function PlainTextEditor({
       <div className="document-stage plain-text-stage">
         <PlainTextAnalyzeView
           value={value}
+          onChange={onChange}
           detectedFlavor={activeFlavor}
           tailFollow={tailFollow}
           onToggleTailFollow={() => setTailFollow((v) => !v)}
@@ -985,6 +1000,9 @@ export function PlainTextEditor({
               <option value="plain">{t("纯文本")}</option>
               <option value="log">{t("日志")}</option>
               <option value="ini">{t("配置 (INI/ENV)")}</option>
+              <option value="yaml">YAML</option>
+              <option value="toml">TOML</option>
+              <option value="xml">XML</option>
               <option value="sql">SQL</option>
             </select>
 
@@ -1356,6 +1374,153 @@ export function PlainTextEditor({
                 <ListOrdered size={13} strokeWidth={1.9} />
                 <span>{t("跳行")}</span>
               </button>
+            )}
+
+            {activeFlavor === "yaml" && (
+              <>
+                <span className="text-toolbar-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="text-menu-trigger"
+                  title={t("校验当前 YAML 语法")}
+                  onClick={() => {
+                    const res = validateYamlText(value);
+                    if (res.ok) {
+                      onNotify?.(t("YAML 语法校验通过"), "success");
+                    } else {
+                      onNotify?.(t("YAML 语法错误：{reason}", { reason: res.error }), "warning");
+                    }
+                  }}
+                >
+                  <CheckCircle2 size={13} strokeWidth={1.9} />
+                  <span>{t("校验 YAML")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="text-menu-trigger"
+                  title={t("将当前 YAML 转为格式化 JSON 并复制到剪贴板")}
+                  onClick={() => {
+                    const res = validateYamlText(value);
+                    if (!res.ok) {
+                      onNotify?.(t("YAML 语法错误：{reason}", { reason: res.error }), "warning");
+                      return;
+                    }
+                    void navigator.clipboard
+                      ?.writeText(res.json)
+                      .then(() => onNotify?.(t("已转为 JSON 并复制到剪贴板"), "success"))
+                      .catch(() => onNotify?.(t("复制 JSON 失败"), "warning"));
+                  }}
+                >
+                  <Braces size={13} strokeWidth={1.9} />
+                  <span>{t("转 JSON 复制")}</span>
+                </button>
+              </>
+            )}
+
+            {activeFlavor === "toml" && (
+              <>
+                <span className="text-toolbar-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="text-menu-trigger"
+                  title={t("校验当前 TOML 语法")}
+                  onClick={() => {
+                    const res = validateTomlText(value);
+                    if (res.ok) {
+                      onNotify?.(
+                        t("TOML 校验通过（{sections} 个分段，{keys} 个键）", {
+                          sections: res.sectionCount,
+                          keys: res.keyCount,
+                        }),
+                        "success",
+                      );
+                    } else {
+                      const loc = res.line ? `L${res.line}: ` : "";
+                      onNotify?.(
+                        t("TOML 语法错误：{reason}", { reason: `${loc}${res.error}` }),
+                        "warning",
+                      );
+                    }
+                  }}
+                >
+                  <CheckCircle2 size={13} strokeWidth={1.9} />
+                  <span>{t("校验 TOML")}</span>
+                </button>
+              </>
+            )}
+
+            {activeFlavor === "xml" && (
+              <>
+                <span className="text-toolbar-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="text-menu-trigger"
+                  title={t("校验 XML 标签闭合与结构")}
+                  onClick={() => {
+                    const res = validateXmlText(value);
+                    if (res.ok) {
+                      onNotify?.(
+                        t("XML 校验通过（根节点 <{root}>，共 {count} 个元素）", {
+                          root: res.rootTag,
+                          count: res.elementCount,
+                        }),
+                        "success",
+                      );
+                    } else {
+                      const loc = res.line ? `L${res.line}: ` : "";
+                      onNotify?.(
+                        t("XML 语法错误：{reason}", { reason: `${loc}${res.error}` }),
+                        "warning",
+                      );
+                    }
+                  }}
+                >
+                  <CheckCircle2 size={13} strokeWidth={1.9} />
+                  <span>{t("校验 XML")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="text-menu-trigger"
+                  title={t("美化缩进当前 XML")}
+                  onClick={() => {
+                    try {
+                      const formatted = formatXmlText(value, tabSize);
+                      commitWholeDocTransform(formatted, t("已格式化 XML"));
+                    } catch (err) {
+                      onNotify?.(
+                        t("XML 语法错误：{reason}", {
+                          reason: err instanceof Error ? err.message : String(err),
+                        }),
+                        "warning",
+                      );
+                    }
+                  }}
+                >
+                  <Code2 size={13} strokeWidth={1.9} />
+                  <span>{t("格式化")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="text-menu-trigger"
+                  title={t("压缩 XML 空白与注释")}
+                  onClick={() => {
+                    try {
+                      const minified = minifyXmlText(value);
+                      commitWholeDocTransform(minified, t("已压缩 XML"));
+                    } catch (err) {
+                      onNotify?.(
+                        t("XML 语法错误：{reason}", {
+                          reason: err instanceof Error ? err.message : String(err),
+                        }),
+                        "warning",
+                      );
+                    }
+                  }}
+                >
+                  <Minimize2 size={13} strokeWidth={1.9} />
+                  <span>{t("压缩")}</span>
+                </button>
+              </>
             )}
           </div>
 

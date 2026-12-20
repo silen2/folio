@@ -1054,6 +1054,7 @@ export interface MarkdownEditorProps {
   tabSize?: 2 | 4;
   fastMode?: boolean;
   onCursorChange?: (pos: CursorPosition) => void;
+  onNotify?: (message: string, tone?: "info" | "success" | "warning") => void;
   t: Translator;
 }
 
@@ -1099,6 +1100,7 @@ export function MarkdownEditor({
   tabSize = 2,
   fastMode = false,
   onCursorChange,
+  onNotify,
   t,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1186,6 +1188,7 @@ export function MarkdownEditor({
   const [tableModalDraft, setTableModalDraft] = useState<{
     startOffset: number;
     endOffset: number;
+    originalTableText: string;
     table: ParsedMdTable;
   } | null>(null);
 
@@ -1668,12 +1671,18 @@ export function MarkdownEditor({
         let pipeCount = 0;
         let colPos = 2;
         for (let c = 0; c < targetLine.length; c += 1) {
-          if (targetLine[c] === "|" && targetLine[c - 1] !== "\\") {
-            if (pipeCount === colIdx) {
-              colPos = Math.min(targetLine.length, c + 2);
-              break;
+          if (targetLine[c] === "|") {
+            let backslashes = 0;
+            for (let b = c - 1; b >= 0 && targetLine[b] === "\\"; b -= 1) {
+              backslashes += 1;
             }
-            pipeCount += 1;
+            if (backslashes % 2 === 0) {
+              if (pipeCount === colIdx) {
+                colPos = Math.min(targetLine.length, c + 2);
+                break;
+              }
+              pipeCount += 1;
+            }
           }
         }
         nextPos = Math.min(nextDoc.length, acc + colPos);
@@ -2297,7 +2306,7 @@ export function MarkdownEditor({
   }, []);
 
   return (
-    <div ref={containerRef} className={`markdown-stage is-${viewMode}`}>
+    <div ref={containerRef} className={`markdown-stage is-${viewMode}${!wordWrap ? " is-nowrap" : ""}`}>
       {viewMode !== "preview" && (
         <div
           className="source-pane"
@@ -2625,17 +2634,20 @@ export function MarkdownEditor({
               <button
                 type="button"
                 className="tool-btn is-active"
-                onClick={() =>
+                onClick={() => {
+                  const view = activeEditorRef.current?.view;
+                  const doc = view ? view.state.doc.toString() : lfValueRef.current;
                   setTableModalDraft({
                     startOffset: activeMdTable.startOffset,
                     endOffset: activeMdTable.endOffset,
+                    originalTableText: doc.slice(activeMdTable.startOffset, activeMdTable.endOffset),
                     table: {
                       headers: [...activeMdTable.table.headers],
                       alignments: [...activeMdTable.table.alignments],
                       rows: activeMdTable.table.rows.map((r) => [...r]),
                     },
-                  })
-                }
+                  });
+                }}
               >
                 {t("可视化编辑")}
               </button>
@@ -3038,11 +3050,23 @@ export function MarkdownEditor({
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => {
-                  replaceTableRange(
-                    tableModalDraft.startOffset,
-                    tableModalDraft.endOffset,
-                    tableModalDraft.table,
-                  );
+                  const view = activeEditorRef.current?.view;
+                  const doc = view ? view.state.doc.toString() : lfValueRef.current;
+                  let start = tableModalDraft.startOffset;
+                  let end = tableModalDraft.endOffset;
+                  if (doc.slice(start, end) !== tableModalDraft.originalTableText) {
+                    const relocated = tableModalDraft.originalTableText
+                      ? doc.indexOf(tableModalDraft.originalTableText)
+                      : -1;
+                    if (relocated < 0) {
+                      onNotify?.(t("文档内容在编辑表格期间已变化，已取消写回以免错位覆盖"), "warning");
+                      setTableModalDraft(null);
+                      return;
+                    }
+                    start = relocated;
+                    end = relocated + tableModalDraft.originalTableText.length;
+                  }
+                  replaceTableRange(start, end, tableModalDraft.table);
                   setTableModalDraft(null);
                 }}
               >

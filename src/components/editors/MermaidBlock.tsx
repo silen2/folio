@@ -239,9 +239,13 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
-    null,
-  );
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    startedOnStage: boolean;
+  } | null>(null);
   const lightboxStageRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -382,6 +386,7 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
       startY: event.clientY,
       origX: offset.x,
       origY: offset.y,
+      startedOnStage: event.target === event.currentTarget,
     };
     setDragging(true);
     event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -395,9 +400,16 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
     });
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const start = dragRef.current;
     dragRef.current = null;
     setDragging(false);
+    if (
+      start?.startedOnStage &&
+      Math.hypot(event.clientX - start.startX, event.clientY - start.startY) < 5
+    ) {
+      setLightboxOpen(false);
+    }
   };
 
   return (
@@ -581,7 +593,10 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
+            onPointerCancel={() => {
+              dragRef.current = null;
+              setDragging(false);
+            }}
           >
             <div
               className="mermaid-lightbox-svg"

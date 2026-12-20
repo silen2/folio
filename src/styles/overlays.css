@@ -1023,6 +1023,47 @@
   color: var(--accent-text);
 }
 
+.entry-template-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.entry-template-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 540;
+  color: var(--accent-text);
+  padding: 2px 6px;
+  border-radius: 5px;
+  transition: background var(--transition-fast);
+}
+
+.entry-template-link:hover {
+  background: var(--accent-soft);
+}
+
+.entry-template-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.entry-template-save-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.entry-template-save-box .field-input {
+  height: 30px;
+  font-size: 12px;
+}
+
 /* ============================================================================
    Frosted Native Drag-and-Drop Overlay & Toggle Switch
    ============================================================================ */
@@ -1359,6 +1400,56 @@
   background: var(--accent-soft);
   color: var(--accent-text);
   font-weight: 600;
+}
+
+.quick-open-dialog.command-palette-dialog {
+  width: min(620px, 100%);
+  max-height: min(500px, calc(100vh - 120px));
+}
+
+.command-palette-item {
+  gap: 10px;
+}
+
+.command-palette-cat {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 560;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.command-palette-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette-cat mark,
+.command-palette-title mark {
+  background: var(--highlight-bg);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.command-palette-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* ============================================================================

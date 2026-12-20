@@ -9,9 +9,20 @@ export interface SideBySideDiffRow {
   hunkIndex?: number;
 }
 
+export interface TextDiffHunk {
+  index: number;
+  leftStart: number;
+  leftCount: number;
+  leftLines: string[];
+  rightStart: number;
+  rightCount: number;
+  rightLines: string[];
+}
+
 export interface TextDiffResult {
   rows: SideBySideDiffRow[];
   hunkStartRows: number[];
+  hunks: TextDiffHunk[];
   added: number;
   removed: number;
   modified: number;
@@ -346,10 +357,13 @@ export function computeSideBySideDiff(leftText: string, rightText: string): Text
   const ops = computeRawLineOps(leftLines, rightLines);
   const rows: SideBySideDiffRow[] = [];
   const hunkStartRows: number[] = [];
+  const hunks: TextDiffHunk[] = [];
 
   let added = 0;
   let removed = 0;
   let modified = 0;
+  let leftCursor = 0;
+  let rightCursor = 0;
   let idx = 0;
 
   while (idx < ops.length) {
@@ -362,6 +376,8 @@ export function computeSideBySideDiff(leftText: string, rightText: string): Text
         rightLine: op.rightLine,
         rightText: op.text,
       });
+      leftCursor += 1;
+      rightCursor += 1;
       idx += 1;
       continue;
     }
@@ -378,6 +394,18 @@ export function computeSideBySideDiff(leftText: string, rightText: string): Text
       else if (cur.type === "insert") ins.push(cur);
       idx += 1;
     }
+
+    hunks.push({
+      index: hunkId,
+      leftStart: leftCursor,
+      leftCount: dels.length,
+      leftLines: dels.map((d) => d.text),
+      rightStart: rightCursor,
+      rightCount: ins.length,
+      rightLines: ins.map((a) => a.text),
+    });
+    leftCursor += dels.length;
+    rightCursor += ins.length;
 
     const pairCount = Math.min(dels.length, ins.length);
     for (let p = 0; p < pairCount; p += 1) {
@@ -414,9 +442,29 @@ export function computeSideBySideDiff(leftText: string, rightText: string): Text
   return {
     rows,
     hunkStartRows,
+    hunks,
     added,
     removed,
     modified,
     identical: hunkStartRows.length === 0,
   };
+}
+
+export function applyTextDiffHunk(
+  leftText: string,
+  rightText: string,
+  hunk: TextDiffHunk,
+  direction: "left-to-right" | "right-to-left",
+): string {
+  const targetText = direction === "left-to-right" ? rightText : leftText;
+  const eol = targetText.includes("\r\n") ? "\r\n" : "\n";
+  const targetLines = targetText === "" ? [] : targetText.split(/\r?\n/);
+
+  if (direction === "left-to-right") {
+    targetLines.splice(hunk.rightStart, hunk.rightCount, ...hunk.leftLines);
+  } else {
+    targetLines.splice(hunk.leftStart, hunk.leftCount, ...hunk.rightLines);
+  }
+
+  return targetLines.join(eol);
 }

@@ -40,6 +40,7 @@ export function parseCsvTable(
   }
   const firstRow = hasHeader ? sourceRows.shift() ?? [] : [];
   const keys = Array.from({ length: width }, (_, index) => `column_${index}`);
+  const rawHeaders = hasHeader ? keys.map((_, index) => firstRow[index] ?? "") : undefined;
   const headers = keys.map(
     (_, index) =>
       firstRow[index]?.trim() ||
@@ -59,6 +60,7 @@ export function parseCsvTable(
   return {
     keys,
     headers,
+    ...(rawHeaders ? { rawHeaders } : {}),
     rows,
     delimiter: delimiterOverride || parsed.meta.delimiter || ",",
   };
@@ -72,7 +74,11 @@ export function serializeCsv(
   options?: { newline?: "\r\n" | "\n"; trailingNewline?: boolean },
 ): string {
   const output = rows.map((row) => table.keys.map((key) => row[key] ?? ""));
-  const matrix = hasHeader ? [table.headers, ...output] : output;
+  const serializedHeaders =
+    table.rawHeaders && table.rawHeaders.length === table.keys.length
+      ? table.rawHeaders
+      : table.headers;
+  const matrix = hasHeader ? [serializedHeaders, ...output] : output;
   const newline = options?.newline;
   let raw = Papa.unparse(matrix, {
     delimiter: delimiterOverride ?? table.delimiter,

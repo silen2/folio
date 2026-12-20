@@ -59,6 +59,7 @@ export interface SettingsModalProps {
   onToggleEditorShowWhitespace?: (enabled: boolean) => void;
   onChangeEditorTabSize?: (tabSize: 2 | 4) => void;
   onChangeMarkdownImageDir?: (dir: string) => void;
+  onToggleMarkdownCompressImages?: (enabled: boolean) => void;
   onToggleAutoCheckUpdates?: (enabled: boolean) => void;
   onToggleRestoreSession?: (enabled: boolean) => void;
   onChangeShortcut: (key: keyof ShortcutSettings, value: string) => void;
@@ -117,6 +118,7 @@ export function SettingsModal({
   onToggleEditorShowWhitespace,
   onChangeEditorTabSize,
   onChangeMarkdownImageDir,
+  onToggleMarkdownCompressImages,
   onToggleAutoCheckUpdates,
   onToggleRestoreSession,
   onChangeShortcut,
@@ -170,11 +172,18 @@ export function SettingsModal({
     const reservedGlobal = new Set([
       "Ctrl+S",
       "Ctrl+P",
+      "Ctrl+Shift+P",
       "Ctrl+W",
       "Ctrl+B",
       "Ctrl+,",
+      "Ctrl+Alt+S",
       "Ctrl+/",
       "Ctrl+\\",
+      "Ctrl+=",
+      "Ctrl++",
+      "Ctrl+-",
+      "Ctrl+_",
+      "Ctrl+0",
       "Ctrl+G",
       "Ctrl+H",
       "Ctrl+N",
@@ -794,6 +803,29 @@ export function SettingsModal({
                           aria-label={t("Markdown 图片保存子目录")}
                           spellCheck={false}
                         />
+                      </div>
+                    )}
+
+                    {onToggleMarkdownCompressImages && (
+                      <div className="settings-inline-row" style={{ marginTop: 12 }}>
+                        <div>
+                          <div className="field-label">{t("粘贴图片自动压缩为 WebP")}</div>
+                          <p className="settings-section-desc">
+                            {t("粘贴截图时自动缩放超宽图片并转为轻量化 WebP，减小仓库体积（保留 GIF/SVG 原图）")}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={Boolean(textTypes.markdownCompressImages)}
+                          aria-label={t("粘贴图片自动压缩为 WebP")}
+                          className={`toggle-switch ${textTypes.markdownCompressImages ? "is-on" : ""}`}
+                          onClick={() =>
+                            onToggleMarkdownCompressImages(!textTypes.markdownCompressImages)
+                          }
+                        >
+                          <span className="toggle-thumb" />
+                        </button>
                       </div>
                     )}
                   </section>

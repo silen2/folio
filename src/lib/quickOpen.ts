@@ -87,7 +87,7 @@ function pushCodePointIndices(out: number[], text: string, startIdx: number): vo
   }
 }
 
-function scoreSingleTarget(
+export function scoreSingleTarget(
   text: string,
   token: string,
   baseBoost: number,
@@ -174,7 +174,7 @@ function scoreSingleTarget(
   return { score, indices };
 }
 
-function mergeIndices(existing: number[], incoming: number[]): number[] {
+export function mergeIndices(existing: number[], incoming: number[]): number[] {
   if (incoming.length === 0) return existing;
   const set = new Set<number>(existing);
   for (const idx of incoming) set.add(idx);

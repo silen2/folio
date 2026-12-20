@@ -124,10 +124,20 @@ function isContainer(val: unknown): val is Record<string, unknown> | unknown[] {
   return val !== null && typeof val === "object";
 }
 
-function countNodes(val: unknown): number {
-  if (!isContainer(val)) return 1;
-  const values = Array.isArray(val) ? val : Object.values(val);
-  return 1 + values.reduce<number>((sum, item) => sum + countNodes(item), 0);
+function countNodes(root: unknown): number {
+  let count = 0;
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const val = stack.pop();
+    count += 1;
+    if (!isContainer(val)) continue;
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i += 1) stack.push(val[i]);
+    } else {
+      for (const item of Object.values(val)) stack.push(item);
+    }
+  }
+  return count;
 }
 
 function collectContainerPaths(
@@ -1582,23 +1592,36 @@ export function JsonTreeView({
     let cancelled = false;
     const reqValue = value;
     const reqPath = filePath;
-    void parseJsonFlexibleAsync(reqValue, reqPath).then((res) => {
-      if (cancelled) return;
-      const result: NonNullable<typeof syncParsed> = !res.ok
-        ? { ok: false as const, dialect: res.dialect, error: res.error }
-        : {
-            ok: true as const,
-            dialect: res.dialect,
-            data: res.data,
-            count: countNodes(res.data),
-            invalidLines: res.invalidLines,
-          };
-      setAsyncParsed({ filePath: reqPath, sourceValue: reqValue, result });
-      if (result.ok && expandedInitFileRef.current !== (reqPath ?? "__json__")) {
-        expandedInitFileRef.current = reqPath ?? "__json__";
-        setExpanded(collectContainerPaths(result.data, "$", 2));
-      }
-    });
+    void parseJsonFlexibleAsync(reqValue, reqPath)
+      .then((res) => {
+        if (cancelled) return;
+        const result: NonNullable<typeof syncParsed> = !res.ok
+          ? { ok: false as const, dialect: res.dialect, error: res.error }
+          : {
+              ok: true as const,
+              dialect: res.dialect,
+              data: res.data,
+              count: countNodes(res.data),
+              invalidLines: res.invalidLines,
+            };
+        setAsyncParsed({ filePath: reqPath, sourceValue: reqValue, result });
+        if (result.ok && expandedInitFileRef.current !== (reqPath ?? "__json__")) {
+          expandedInitFileRef.current = reqPath ?? "__json__";
+          setExpanded(collectContainerPaths(result.data, "$", 2));
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setAsyncParsed({
+          filePath: reqPath,
+          sourceValue: reqValue,
+          result: {
+            ok: false as const,
+            dialect: "json",
+            error: err instanceof Error ? err.message : String(err),
+          },
+        });
+      });
     return () => {
       cancelled = true;
     };
@@ -1712,10 +1735,11 @@ export function JsonTreeView({
 
   // Virtualized flat-row list for huge JSON trees (> 260 visible expanded rows)
   const VIRTUALIZE_THRESHOLD = 260;
-  const virtualRowHeight = locIndex ? 44 : 28;
+  const MAX_TREE_RENDER_DEPTH = 256;
   const VIRTUAL_OVERSCAN = 32;
   const [treeScrollTop, setTreeScrollTop] = useState(0);
   const [treeViewportHeight, setTreeViewportHeight] = useState(640);
+  const [contentZoomScale, setContentZoomScale] = useState(1);
   const needlePre = jsonPathEval.active ? "" : filter.trim().toLocaleLowerCase();
 
   type FlatTreeRow = {
@@ -1741,7 +1765,7 @@ export function JsonTreeView({
       depth: number,
     ) => {
       rows.push({ label, isArrayItem, siblingCount, val, path, pathSegments: segments, depth });
-      if (!isContainer(val)) return;
+      if (!isContainer(val) || depth >= MAX_TREE_RENDER_DEPTH) return;
       const isExp = Boolean(needlePre) || expanded.has(path) || addingFieldPath === path;
       if (!isExp) return;
       if (Array.isArray(val)) {
@@ -1763,6 +1787,27 @@ export function JsonTreeView({
 
   const useVirtualTree = flatVisibleRows.length > VIRTUALIZE_THRESHOLD;
 
+  // Per-row prefix-sum height table accounting for both --content-zoom and actual Godot localization rows
+  const virtualRowOffsets = useMemo(() => {
+    if (!useVirtualTree) return null;
+    const n = flatVisibleRows.length;
+    const offsets = new Float64Array(n + 1);
+    const zoom = Number.isFinite(contentZoomScale) && contentZoomScale > 0 ? contentZoomScale : 1;
+    const baseRowH = 28 * zoom;
+    const locRowH = 46 * zoom;
+    let acc = 0;
+    for (let i = 0; i < n; i += 1) {
+      offsets[i] = acc;
+      const row = flatVisibleRows[i];
+      const hasLocBubble =
+        Boolean(locIndex && showSemantics && typeof row.val === "string" && !isContainer(row.val)) &&
+        Boolean(locIndex?.entries.has((row.val as string).trim()));
+      acc += hasLocBubble ? locRowH : baseRowH;
+    }
+    offsets[n] = acc;
+    return offsets;
+  }, [contentZoomScale, flatVisibleRows, locIndex, showSemantics, useVirtualTree]);
+
   // Reset scrollTop whenever search filter changes so the virtualized viewport never lands past the bottom
   useEffect(() => {
     setTreeScrollTop(0);
@@ -1778,11 +1823,11 @@ export function JsonTreeView({
     const container = scrollRef.current;
     if (!container) return;
 
-    if (useVirtualTree) {
+    if (useVirtualTree && virtualRowOffsets) {
       const idx = flatVisibleRows.findIndex((r) => r.path === targetPath);
       if (idx >= 0) {
         pendingJumpPathRef.current = null;
-        const targetTop = Math.max(0, idx * virtualRowHeight - container.clientHeight / 2);
+        const targetTop = Math.max(0, virtualRowOffsets[idx] - container.clientHeight / 2);
         container.scrollTop = targetTop;
         setTreeScrollTop(targetTop);
         window.requestAnimationFrame(() => {
@@ -1808,18 +1853,39 @@ export function JsonTreeView({
         }
       }
     });
-  }, [flatVisibleRows, useVirtualTree, virtualRowHeight]);
+  }, [flatVisibleRows, useVirtualTree, virtualRowOffsets]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || !useVirtualTree) return;
+    const readZoom = () => {
+      try {
+        const raw = getComputedStyle(el).getPropertyValue("--content-zoom").trim();
+        const parsedZoom = Number.parseFloat(raw);
+        if (Number.isFinite(parsedZoom) && parsedZoom > 0) {
+          setContentZoomScale((prev) => (Math.abs(prev - parsedZoom) > 0.005 ? parsedZoom : prev));
+        }
+      } catch {
+        // ignore in test environments
+      }
+    };
     const syncViewport = () => {
       if (el.clientHeight > 0) setTreeViewportHeight(el.clientHeight);
       setTreeScrollTop(el.scrollTop);
+      readZoom();
     };
     syncViewport();
     window.addEventListener("resize", syncViewport);
-    return () => window.removeEventListener("resize", syncViewport);
+    const mo =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => readZoom())
+        : null;
+    const zoomHost = el.closest(".app-shell") ?? document.documentElement;
+    mo?.observe(zoomHost, { attributes: true, attributeFilter: ["style"] });
+    return () => {
+      window.removeEventListener("resize", syncViewport);
+      mo?.disconnect();
+    };
   }, [useVirtualTree]);
 
   useEffect(() => {
@@ -2030,11 +2096,11 @@ export function JsonTreeView({
       if (pendingJumpPathRef.current !== targetPath) return;
       const container = scrollRef.current;
       if (!container) return;
-      if (useVirtualTree) {
+      if (useVirtualTree && virtualRowOffsets) {
         const idx = flatVisibleRows.findIndex((r) => r.path === targetPath);
         if (idx >= 0) {
           pendingJumpPathRef.current = null;
-          const targetTop = Math.max(0, idx * virtualRowHeight - container.clientHeight / 2);
+          const targetTop = Math.max(0, virtualRowOffsets[idx] - container.clientHeight / 2);
           container.scrollTop = targetTop;
           setTreeScrollTop(targetTop);
           return;
@@ -2596,24 +2662,29 @@ export function JsonTreeView({
             : undefined
         }
       >
-        {useVirtualTree ? (() => {
+        {useVirtualTree && virtualRowOffsets ? (() => {
           const totalRows = flatVisibleRows.length;
+          const totalHeight = virtualRowOffsets[totalRows] ?? 0;
           const clampedScrollTop = Math.min(
             treeScrollTop,
-            Math.max(0, totalRows * virtualRowHeight - treeViewportHeight),
+            Math.max(0, totalHeight - treeViewportHeight),
           );
-          const startIdx = Math.max(
-            0,
-            Math.min(
-              totalRows,
-              Math.floor(clampedScrollTop / virtualRowHeight) - VIRTUAL_OVERSCAN,
-            ),
-          );
-          const visibleCount =
-            Math.ceil(treeViewportHeight / virtualRowHeight) + VIRTUAL_OVERSCAN * 2;
-          const endIdx = Math.min(totalRows, startIdx + visibleCount);
-          const topPad = startIdx * virtualRowHeight;
-          const bottomPad = Math.max(0, (totalRows - endIdx) * virtualRowHeight);
+          const lowerBound = (targetY: number): number => {
+            let lo = 0;
+            let hi = totalRows;
+            while (lo < hi) {
+              const mid = (lo + hi) >>> 1;
+              if (virtualRowOffsets[mid + 1] <= targetY) lo = mid + 1;
+              else hi = mid;
+            }
+            return lo;
+          };
+          const firstVisible = lowerBound(clampedScrollTop);
+          const lastVisible = lowerBound(clampedScrollTop + treeViewportHeight);
+          const startIdx = Math.max(0, firstVisible - VIRTUAL_OVERSCAN);
+          const endIdx = Math.min(totalRows, lastVisible + 1 + VIRTUAL_OVERSCAN);
+          const topPad = virtualRowOffsets[startIdx] ?? 0;
+          const bottomPad = Math.max(0, totalHeight - (virtualRowOffsets[endIdx] ?? totalHeight));
 
           return (
             <div style={{ paddingTop: topPad, paddingBottom: bottomPad }}>

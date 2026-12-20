@@ -51,6 +51,7 @@ export const defaultTextTypeSettings: TextTypeSettings = {
   editorShowWhitespace: false,
   editorTabSize: 2,
   markdownImageDir: "assets",
+  markdownCompressImages: false,
 };
 
 export const defaultGeneralSettings: GeneralSettings = {
@@ -161,13 +162,18 @@ export function readStoredRecord<T extends object>(serialized: string | null, de
     const merged: Record<string, unknown> = { ...(defaults as Record<string, unknown>) };
     const defaultsRec = defaults as Record<string, unknown>;
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
       if (v === null || v === undefined) continue;
-      if (Object.prototype.hasOwnProperty.call(defaultsRec, k)) {
-        const defVal = defaultsRec[k];
-        if (defVal !== undefined && typeof defVal !== typeof v) continue;
-        if (typeof v === "number" && !Number.isFinite(v)) continue;
-      }
-      merged[k] = v;
+      if (!Object.prototype.hasOwnProperty.call(defaultsRec, k)) continue;
+      const defVal = defaultsRec[k];
+      if (defVal !== undefined && typeof defVal !== typeof v) continue;
+      if (typeof v === "number" && !Number.isFinite(v)) continue;
+      Object.defineProperty(merged, k, {
+        value: v,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
     }
     return merged as T;
   } catch {

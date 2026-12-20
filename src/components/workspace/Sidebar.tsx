@@ -82,7 +82,7 @@ const KIND_META: Record<FileKind, { label: string; fullExts: string }> = {
   },
   text: {
     label: "文本与日志",
-    fullExts: ".txt, .log, .ini, .cfg, .conf, .properties, .env, .sql",
+    fullExts: ".txt, .log, .ini, .cfg, .conf, .properties, .env, .sql, .yaml, .yml, .toml, .xml",
   },
   csv: {
     label: "表格与 Excel",
@@ -135,10 +135,29 @@ export function Sidebar({
   t,
 }: SidebarProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterMaxHeight, setFilterMaxHeight] = useState<number | undefined>(undefined);
   const [expandedFilterKinds, setExpandedFilterKinds] = useState<Set<FileKind>>(() => new Set());
   const [favoritesExpanded, setFavoritesExpanded] = useState(true);
   const filterRef = useRef<HTMLDivElement>(null);
   const filterBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!filtersOpen) {
+      setFilterMaxHeight(undefined);
+      return;
+    }
+    const updateMaxHeight = () => {
+      const sectionBar = filterBtnRef.current?.closest(".sidebar-section-bar");
+      const rect = sectionBar?.getBoundingClientRect();
+      if (rect && window.innerHeight > 0 && rect.bottom > 0) {
+        const available = Math.floor(window.innerHeight - rect.bottom - 14);
+        setFilterMaxHeight(Math.max(140, Math.min(420, available)));
+      }
+    };
+    updateMaxHeight();
+    window.addEventListener("resize", updateMaxHeight);
+    return () => window.removeEventListener("resize", updateMaxHeight);
+  }, [filtersOpen, favoriteNodes.length, favoritesExpanded]);
 
   useEffect(() => {
     if (!visible) {
@@ -365,6 +384,7 @@ export function Sidebar({
             className="filter-popover"
             role="region"
             aria-label={t("显示文件类型")}
+            style={filterMaxHeight ? { maxHeight: `${filterMaxHeight}px` } : undefined}
           >
             <div className="filter-popover-title">{t("显示文件类型")}</div>
             <div className="filter-groups">
@@ -470,7 +490,16 @@ export function Sidebar({
           />
         ) : (
           <div className="sidebar-empty">
-            {t("此工作区中暂无符合筛选条件的文档。")}
+            <span>{t("此工作区中暂无符合筛选条件的文档。")}</span>
+            {isFiltered && onResetFilters && (
+              <button
+                type="button"
+                className="sidebar-empty-reset-btn"
+                onClick={onResetFilters}
+              >
+                {t("显示全部类型")}
+              </button>
+            )}
           </div>
         )}
       </div>

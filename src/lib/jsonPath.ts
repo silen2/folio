@@ -28,12 +28,21 @@ type JsonPathSegment =
 
 const DOT_KEY_RE = /^([\p{L}\p{N}_$-]+)/u;
 
-function collectDescendants(node: unknown, out: unknown[]): void {
-  out.push(node);
-  if (Array.isArray(node)) {
-    for (const item of node) collectDescendants(item, out);
-  } else if (isPlainRecord(node)) {
-    for (const val of Object.values(node)) collectDescendants(val, out);
+function collectDescendants(root: unknown, out: unknown[]): void {
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    out.push(node);
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        stack.push(node[i]);
+      }
+    } else if (isPlainRecord(node)) {
+      const vals = Object.values(node);
+      for (let i = vals.length - 1; i >= 0; i -= 1) {
+        stack.push(vals[i]);
+      }
+    }
   }
 }
 

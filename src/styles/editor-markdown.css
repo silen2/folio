@@ -187,9 +187,13 @@
   caret-color: var(--accent);
 }
 
-.markdown-stage.is-text .markdown-cm-editor .cm-content {
+.markdown-stage.is-text:not(.is-nowrap) .markdown-cm-editor .cm-content {
   max-width: var(--page-text-max-width, 840px);
   margin: 0 auto;
+  padding: 32px 36px 72px 24px;
+}
+
+.markdown-stage.is-text.is-nowrap .markdown-cm-editor .cm-content {
   padding: 32px 36px 72px 24px;
 }
 
@@ -1062,7 +1066,7 @@
   margin-right: 4px;
 }
 
-.md-table-editor-modal {
+.dialog-card.md-table-editor-modal {
   width: min(820px, 92vw);
   max-width: none;
   max-height: 82vh;
@@ -1250,7 +1254,7 @@
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
-.md-health-modal {
+.dialog-card.md-health-modal {
   width: min(620px, 92vw);
   max-width: none;
   max-height: 80vh;

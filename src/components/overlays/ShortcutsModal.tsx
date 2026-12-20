@@ -44,6 +44,7 @@ export function ShortcutsModal({
     {
       title: "搜索与替换",
       rows: [
+        { label: "打开命令面板", keys: ["Ctrl+Shift+P"] },
         { label: "快速切换文件", keys: ["Ctrl+P"] },
         { label: "跳转到指定行", keys: ["Ctrl+G"] },
         { label: "搜索当前文件", keys: [shortcuts.find || t("未设置")] },

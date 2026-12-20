@@ -225,7 +225,14 @@ export function indexJsonSourceLocations(
     return null;
   };
 
-  const readValue = (pointer: string, keySpan?: { from: number; to: number }): boolean => {
+  const MAX_INDEX_DEPTH = 256;
+
+  const readValue = (
+    pointer: string,
+    keySpan?: { from: number; to: number },
+    depth = 0,
+  ): boolean => {
+    if (depth > MAX_INDEX_DEPTH) return false;
     skipWs();
     if (idx >= len) return false;
     const ch = rawJson[idx];
@@ -254,7 +261,7 @@ export function indexJsonSourceLocations(
         if (idx >= len || rawJson[idx] !== ":") return false;
         idx += 1;
         const childPointer = `${pointer}/${escapePointerSegment(key.value)}`;
-        if (!readValue(childPointer, { from: key.from, to: key.to })) return false;
+        if (!readValue(childPointer, { from: key.from, to: key.to }, depth + 1)) return false;
         skipWs();
         if (idx < len && rawJson[idx] === ",") {
           idx += 1;
@@ -303,7 +310,7 @@ export function indexJsonSourceLocations(
       let itemIdx = 0;
       while (idx < len) {
         const childPointer = `${pointer}/${itemIdx}`;
-        if (!readValue(childPointer)) return false;
+        if (!readValue(childPointer, undefined, depth + 1)) return false;
         itemIdx += 1;
         skipWs();
         if (idx < len && rawJson[idx] === ",") {

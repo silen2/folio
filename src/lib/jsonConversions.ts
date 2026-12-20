@@ -53,7 +53,13 @@ function formatYamlKey(key: string): string {
   return JSON.stringify(key);
 }
 
-function serializeYamlNode(value: unknown, indent: number): string {
+const MAX_YAML_SERIALIZE_DEPTH = 128;
+const MAX_YAML_EXPANSION_NODES = 50_000;
+
+function serializeYamlNode(value: unknown, indent: number, depth = 0): string {
+  if (depth >= MAX_YAML_SERIALIZE_DEPTH) {
+    return '"[Max depth exceeded]"';
+  }
   const pad = " ".repeat(indent);
   if (value === null || value === undefined) return "null";
   if (typeof value === "boolean") return value ? "true" : "false";
@@ -67,15 +73,15 @@ function serializeYamlNode(value: unknown, indent: number): string {
     return value
       .map((item) => {
         if (Array.isArray(item) && item.length > 0) {
-          const nested = serializeYamlNode(item, indent + 2);
+          const nested = serializeYamlNode(item, indent + 2, depth + 1);
           return `${pad}-\n${nested}`;
         }
         if (isPlainObject(item) && Object.keys(item).length > 0) {
-          const nested = serializeYamlNode(item, indent + 2);
+          const nested = serializeYamlNode(item, indent + 2, depth + 1);
           const firstLineStripped = nested.slice(indent + 2);
           return `${pad}- ${firstLineStripped}`;
         }
-        return `${pad}- ${serializeYamlNode(item, indent)}`;
+        return `${pad}- ${serializeYamlNode(item, indent, depth + 1)}`;
       })
       .join("\n");
   }
@@ -89,13 +95,13 @@ function serializeYamlNode(value: unknown, indent: number): string {
         const keyStr = formatYamlKey(k);
         if (Array.isArray(v)) {
           if (v.length === 0) return `${pad}${keyStr}: []`;
-          return `${pad}${keyStr}:\n${serializeYamlNode(v, indent + 2)}`;
+          return `${pad}${keyStr}:\n${serializeYamlNode(v, indent + 2, depth + 1)}`;
         }
         if (isPlainObject(v)) {
           if (Object.keys(v).length === 0) return `${pad}${keyStr}: {}`;
-          return `${pad}${keyStr}:\n${serializeYamlNode(v, indent + 2)}`;
+          return `${pad}${keyStr}:\n${serializeYamlNode(v, indent + 2, depth + 1)}`;
         }
-        return `${pad}${keyStr}: ${serializeYamlNode(v, indent)}`;
+        return `${pad}${keyStr}: ${serializeYamlNode(v, indent, depth + 1)}`;
       })
       .join("\n");
   }
@@ -656,13 +662,23 @@ export function yamlToJson(yamlText: string): unknown {
   };
 
   const anchors = new Map<string, unknown>();
+  let expandedNodes = 0;
 
-  const cloneYamlValue = (val: unknown): unknown => {
-    if (Array.isArray(val)) return val.map(cloneYamlValue);
+  const cloneYamlValue = (val: unknown, depth = 0): unknown => {
+    expandedNodes += 1;
+    if (expandedNodes > MAX_YAML_EXPANSION_NODES) {
+      throw new Error(
+        `YAML 锚点展开节点数超过安全上限（${MAX_YAML_EXPANSION_NODES.toLocaleString()}），已中止以防内存耗尽`,
+      );
+    }
+    if (depth > MAX_YAML_SERIALIZE_DEPTH) {
+      throw new Error(`YAML 嵌套层级超过安全上限（${MAX_YAML_SERIALIZE_DEPTH} 层）`);
+    }
+    if (Array.isArray(val)) return val.map((item) => cloneYamlValue(item, depth + 1));
     if (isPlainObject(val)) {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(val)) {
-        setOwnProp(out, k, cloneYamlValue(v));
+        setOwnProp(out, k, cloneYamlValue(v, depth + 1));
       }
       return out;
     }

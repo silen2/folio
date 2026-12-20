@@ -233,15 +233,18 @@ function parseErrorOffset(text: string, errorMessage: string): number {
   return 0;
 }
 
-function sortValueDeep(value: unknown): unknown {
+const MAX_JSON_SORT_DEPTH = 256;
+
+function sortValueDeep(value: unknown, depth = 0): unknown {
+  if (depth >= MAX_JSON_SORT_DEPTH) return value;
   if (Array.isArray(value)) {
-    return value.map(sortValueDeep);
+    return value.map((item) => sortValueDeep(item, depth + 1));
   }
   if (isPlainObject(value)) {
     const sorted: Record<string, unknown> = {};
     const keys = Object.keys(value).sort((a, b) => a.localeCompare(b, "en") || (a < b ? -1 : a > b ? 1 : 0));
     for (const key of keys) {
-      setOwnProp(sorted, key, sortValueDeep(value[key]));
+      setOwnProp(sorted, key, sortValueDeep(value[key], depth + 1));
     }
     return sorted;
   }
@@ -1525,6 +1528,9 @@ export function duplicateJsonNodeAtPath(
   const parent = getJsonValueAtPath(root, parentSegments);
 
   if (Array.isArray(parent) && typeof keyOrIndex === "number") {
+    if (!Number.isInteger(keyOrIndex) || keyOrIndex < 0 || keyOrIndex >= parent.length) {
+      return { nextRoot: root, newKeyOrIndex: keyOrIndex };
+    }
     const item = parent[keyOrIndex];
     const cloned = deepCloneJson(item);
     if (isPlainObject(cloned)) {
@@ -1540,6 +1546,9 @@ export function duplicateJsonNodeAtPath(
 
   if (isPlainObject(parent)) {
     const oldKey = String(keyOrIndex);
+    if (!Object.prototype.hasOwnProperty.call(parent, oldKey)) {
+      return { nextRoot: root, newKeyOrIndex: keyOrIndex };
+    }
     const existingKeys = new Set(Object.keys(parent));
     const newKey = incrementSmartToken(oldKey, existingKeys);
     const cloned = deepCloneJson(parent[oldKey]);

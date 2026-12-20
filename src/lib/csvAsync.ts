@@ -91,6 +91,13 @@ function getCsvWorker(): Worker | null {
   }
 }
 
+export class CsvWorkerTimeoutError extends Error {
+  constructor() {
+    super("Worker CSV parse timed out");
+    this.name = "CsvWorkerTimeoutError";
+  }
+}
+
 export async function parseCsvTableAsync(
   content: string,
   hasHeader = true,
@@ -110,7 +117,7 @@ export async function parseCsvTableAsync(
   return new Promise<CsvTable>((resolve, reject) => {
     const timer = setTimeout(() => {
       if (!pendingRequests.has(id)) return;
-      resetHungCsvWorker(false, new Error("Worker CSV parse timed out"));
+      resetHungCsvWorker(false, new CsvWorkerTimeoutError());
     }, CSV_WORKER_TIMEOUT_MS);
     pendingRequests.set(id, { resolve, reject, fallback, timer });
     try {

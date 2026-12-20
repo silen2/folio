@@ -490,11 +490,32 @@
 }
 
 .sidebar-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
   padding: 28px 16px;
   text-align: center;
   color: var(--text-muted);
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+.sidebar-empty-reset-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.sidebar-empty-reset-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 
 /* Starred / Favorite Documents Section in Sidebar */
@@ -1799,6 +1820,16 @@
   flex-shrink: 0;
 }
 
+.find-bar-notice {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warning) 10%, var(--bg-surface));
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
 .find-action-btn {
   display: inline-flex;
   align-items: center;
@@ -1856,13 +1887,13 @@
 }
 
 .app-shell.is-zen-mode .find-bar {
-  top: 54px;
+  top: 14px;
 }
 
 .zen-exit-pill {
   position: fixed;
-  top: 14px;
-  right: 18px;
+  bottom: 18px;
+  right: 20px;
   z-index: 65;
   display: inline-flex;
   align-items: center;

@@ -2,6 +2,33 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.14.0 (2026-12-20)
+
+### ✨ New Features
+- **Unified Command Palette (`Ctrl+Shift+P`)**:
+  - Fuzzy subsequence, English alias, and Chinese Pinyin search across workspace, view, Markdown, JSON, Table, Plain Text, Theme/Language, and App commands with recent-command prioritization—accessible from `Ctrl+Shift+P`, the Main Menu, and documented in Shortcuts.
+- **Native `.yaml` / `.yml` / `.toml` / `.xml` Support**:
+  - Expanded Rust allowlist, OS file picker, and expandable Sidebar filter to **21 extensions** with zero-dependency CodeMirror 6 syntax highlighting for YAML, TOML, and XML.
+  - Added contextual format actions in the Plain Text toolbar: YAML validation & copy as formatted JSON, TOML syntax validation & KV Inspector support, and XML tag-structure validation, pretty-printing, and minification.
+- **KV Config Inspector Inline Editing & Structured Config Diff**:
+  - Double-click any value or click the edit button in `.properties` / `.ini` / `.env` / `.conf` / `.toml` KV Inspector to edit in place while preserving comments, blank lines, quotes, line endings, and Java `\uXXXX` escapes.
+  - Added a **Config Diff** mode inside `SplitCompareView` comparing two config files structurally by `[section]` and key with diff-only filtering and `\uXXXX` decode toggle.
+- **Lightweight One-Click Diff Merge (Text Diff & JSON Structural Diff)**:
+  - Added per-hunk **Use Left →** and **← Use Right** merge actions in Text Diff (preserving target CRLF/LF) and per-field merge actions in JSON Structural Diff (preserving indentation and BigInt precision).
+- **CSV GroupBy Pure SVG Charts + Excel Formula Inspection & Cross-Sheet Diff**:
+  - Upgraded the CSV Group By modal with **Table / Bar Chart / Pie Chart** pure-SVG views, hover tooltips, click-to-filter integration, and one-click **Export SVG**.
+  - Extracted raw `<f>` formulas when parsing `.xlsx` workbooks, displaying a read-only clickable `fx =...` formula pill in the CSV formula bar; added a **Sheet Diff** modal on the bottom `.xlsx` sheet bar to compare any two worksheets inside a workbook.
+- **Markdown Paste Image WebP Auto-Compression & Document Templates**:
+  - Added an opt-in **Auto-compress pasted images to WebP** toggle in **Preferences → Reading & Editing** that downscales overly wide screenshots and converts them to lightweight WebP on paste via Canvas (preserving GIF/SVG).
+  - Upgraded the New File modal with built-in templates (Tech Design Doc, Meeting Notes, Weekly Report, App Config, Task List, Localization Table, YAML/TOML/`.env`/XML with `{{title}}`/`{{date}}` variables) plus one-click **Save Current Doc as Template** and custom template deletion.
+
+### 🐛 Bug Fixes
+- **CSS Cascade, Scrolling & Layout**: Fixed stylesheet import order (`overlays.css`) and compound selectors for wide dialogs and JSON toolbars, restored `.properties` KV scrolling, moved the Zen exit pill to bottom-right, prevented narrow CSV filter wrapping, added dynamic height + empty-state reset to the Sidebar filter popover, and polished dark-theme contrast.
+- **Drag, Compare & Shortcuts**: Hardened pointer-capture tab dragging (`pointerId`, right-click guard, horizontal scroll clipping), synced pinned/swapped compare states and `Ctrl+\` background pairs, and expanded reserved shortcuts & IME guards.
+- **Parser, Data Safety & Rust Backend**: Added a global React `ErrorBoundary`, depth caps & iterative walkers across JSON/YAML/Schema/codegen modules, 128 MB `.xlsx` unzip cap, formula/rich-style `.xlsx` save confirmation, JSONC comment-strip confirmation, CSV raw-header & JSON CRLF preservation, atomic local-history transactions, GB18030 vs UTF-8 fix, async `spawn_blocking` Tauri file commands, and Windows retry + attribute-preserving atomic file writes.
+
+---
+
 ## v0.13.16 (2026-12-18)
 
 ### 🎨 Experience & Polish

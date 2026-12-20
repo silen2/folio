@@ -655,7 +655,7 @@
 }
 
 /* Local History Modal */
-.local-history-modal {
+.dialog-card.local-history-modal {
   width: min(980px, 92vw);
   max-width: none;
   height: min(680px, 84vh);

@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Home,
   Settings,
+  Terminal,
 } from "lucide-react";
 import type { Translator } from "../../lib/i18n";
 import { baseName } from "../../lib/paths";
@@ -23,6 +24,7 @@ export interface MainMenuProps {
   onOpenRecent: (folder: string) => void;
   onReturnWelcome: () => void;
   onOpenManual?: () => void;
+  onOpenCommandPalette?: () => void;
   onOpenSettings: () => void;
   t: Translator;
 }
@@ -37,6 +39,7 @@ export function MainMenu({
   onOpenRecent,
   onReturnWelcome,
   onOpenManual,
+  onOpenCommandPalette,
   onOpenSettings,
   t,
 }: MainMenuProps) {
@@ -125,6 +128,14 @@ export function MainMenu({
       )}
 
       <div className="menu-separator" role="separator" />
+
+      {onOpenCommandPalette && (
+        <button type="button" className="menu-item" role="menuitem" onMouseEnter={closeRecent} onClick={onOpenCommandPalette}>
+          <span className="menu-item-icon"><Terminal size={15} strokeWidth={1.85} /></span>
+          <span className="menu-item-label">{t("命令面板")}</span>
+          <kbd className="keycap">Ctrl+Shift+P</kbd>
+        </button>
+      )}
 
       {onOpenManual && (
         <button type="button" className="menu-item" role="menuitem" onMouseEnter={closeRecent} onClick={onOpenManual}>

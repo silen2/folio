@@ -294,15 +294,8 @@ button:hover:not(:disabled) svg.lucide-chevron-left {
   transform: translateX(-1.8px);
 }
 
-button:hover:not(:disabled) svg.lucide-chevron-right {
+button:hover:not(:disabled):not(.tree-toggle):not(.json-tree-toggle):not(.sidebar-favorites-header):not(.frontmatter-toggle-btn):not(.filter-group-toggle) svg.lucide-chevron-right {
   transform: translateX(1.8px);
-}
-
-.tree-toggle:hover svg.lucide-chevron-right,
-.json-tree-toggle:hover svg.lucide-chevron-right,
-.sidebar-favorites-header:hover svg.lucide-chevron-right,
-.frontmatter-toggle-btn:hover svg.lucide-chevron-right {
-  transform: none;
 }
 
 button:hover:not(:disabled) svg.lucide-panel-left-close {

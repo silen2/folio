@@ -645,7 +645,15 @@ export function JsonEditor({
     if (!queryBarOpen || !flexibleParsed.ok || !jsonPathQuery.trim()) {
       return { active: false, found: false };
     }
-    return evaluateJsonPath(flexibleParsed.data, jsonPathQuery);
+    try {
+      return evaluateJsonPath(flexibleParsed.data, jsonPathQuery);
+    } catch (err) {
+      return {
+        active: true,
+        found: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }, [flexibleParsed, jsonPathQuery, queryBarOpen]);
 
   // Push diagnostic decorations into CodeMirror state whenever diagnostics change
@@ -875,14 +883,22 @@ export function JsonEditor({
     [editorRef],
   );
 
-  const yamlOut = useMemo(
-    () => (convertModalOpen && flexibleParsed.ok ? jsonToYaml(flexibleParsed.data) : ""),
-    [convertModalOpen, flexibleParsed],
-  );
-  const queryOut = useMemo(
-    () => (convertModalOpen && flexibleParsed.ok ? jsonToQueryString(flexibleParsed.data) : ""),
-    [convertModalOpen, flexibleParsed],
-  );
+  const yamlOut = useMemo(() => {
+    if (!convertModalOpen || !flexibleParsed.ok) return "";
+    try {
+      return jsonToYaml(flexibleParsed.data);
+    } catch (err) {
+      return `# ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }, [convertModalOpen, flexibleParsed]);
+  const queryOut = useMemo(() => {
+    if (!convertModalOpen || !flexibleParsed.ok) return "";
+    try {
+      return jsonToQueryString(flexibleParsed.data);
+    } catch {
+      return "";
+    }
+  }, [convertModalOpen, flexibleParsed]);
   const fromYamlResult = useMemo(() => {
     if (!convertModalOpen || convertTab !== "from-yaml" || !yamlInput.trim()) {
       return { preview: "", error: "" };

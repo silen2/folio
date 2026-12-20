@@ -2609,13 +2609,12 @@ describe("App end-to-end workspace flows", () => {
     expect(mermaidZ).toBeLessThan(toastZ);
     expect(mermaidZ).toBeLessThan(dropZ);
 
-    // --- P2-7: Zen Mode .find-bar top clears .zen-exit-pill bottom ---
+    // --- P2-7: Zen Mode .zen-exit-pill docks at bottom-right so it never overlaps top toolbars or .find-bar ---
     const zenPillRule = readRule(wsCss, ".zen-exit-pill");
-    const zenPillTop = Number(/top:\s*(\d+)px/.exec(zenPillRule)?.[1]);
-    const zenPillHeight = Number(/height:\s*(\d+)px/.exec(zenPillRule)?.[1]);
+    expect(zenPillRule).toMatch(/bottom:\s*\d+px/);
+    expect(zenPillRule).not.toMatch(/top:\s*\d+px/);
     const zenFindRule = readRule(wsCss, ".app-shell.is-zen-mode .find-bar");
-    const zenFindTop = Number(/top:\s*(\d+)px/.exec(zenFindRule)?.[1]);
-    expect(zenFindTop).toBeGreaterThan(zenPillTop + zenPillHeight);
+    expect(zenFindRule).toMatch(/top:\s*\d+px/);
 
     // --- P2-8: .filter-popover anchored inside .sidebar-section-bar with responsive width ---
     const sectionBarRule = readRule(wsCss, ".sidebar-section-bar");

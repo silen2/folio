@@ -1,3 +1,4 @@
+import type { Locale } from "../types/workspace";
 import { preferenceKeys, savePreference } from "./preferences";
 
 export type ChangelogSectionKind = "features" | "improvements" | "fixes" | "other";
@@ -39,6 +40,15 @@ export const APP_VERSION =
   typeof __APP_VERSION__ === "string" && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : "0.0.0";
 
 const BUNDLED_CHANGELOG = typeof __APP_CHANGELOG__ === "string" ? __APP_CHANGELOG__ : "";
+const BUNDLED_CHANGELOGS: Record<string, string> =
+  typeof __APP_CHANGELOGS__ === "object" && __APP_CHANGELOGS__ !== null ? __APP_CHANGELOGS__ : {};
+
+export function getBundledChangelogForLocale(locale?: Locale): string {
+  if (locale && typeof BUNDLED_CHANGELOGS[locale] === "string" && BUNDLED_CHANGELOGS[locale].trim()) {
+    return BUNDLED_CHANGELOGS[locale];
+  }
+  return BUNDLED_CHANGELOG;
+}
 
 const LEGACY_USER_PREF_KEYS: readonly string[] = [
   preferenceKeys.appearance,
@@ -56,16 +66,42 @@ export function normalizeVersion(version: string): string {
 }
 
 function parseSemverParts(version: string): { core: [number, number, number]; prerelease: string } {
-  const normalized = normalizeVersion(version);
-  const [corePart, ...preParts] = normalized.split("-");
+  const normalized = normalizeVersion(version).split("+")[0] ?? "";
+  const hyphenIdx = normalized.indexOf("-");
+  const corePart = hyphenIdx >= 0 ? normalized.slice(0, hyphenIdx) : normalized;
+  const prerelease = hyphenIdx >= 0 ? normalized.slice(hyphenIdx + 1) : "";
   const nums = corePart.split(".").map((part) => {
     const parsed = Number.parseInt(part, 10);
     return Number.isFinite(parsed) ? parsed : 0;
   });
   return {
     core: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0],
-    prerelease: preParts.join("-"),
+    prerelease,
   };
+}
+
+function comparePrerelease(a: string, b: string): number {
+  const partsA = a.split(".");
+  const partsB = b.split(".");
+  const maxLen = Math.max(partsA.length, partsB.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    if (i >= partsA.length) return -1;
+    if (i >= partsB.length) return 1;
+    const pa = partsA[i];
+    const pb = partsB[i];
+    if (pa === pb) continue;
+    const numA = /^\d+$/.test(pa);
+    const numB = /^\d+$/.test(pb);
+    if (numA && numB) {
+      const diff = Number(pa) - Number(pb);
+      if (diff !== 0) return diff;
+    } else if (numA !== numB) {
+      return numA ? -1 : 1;
+    } else {
+      return pa < pb ? -1 : 1;
+    }
+  }
+  return 0;
 }
 
 export function compareVersions(a: string, b: string): number {
@@ -79,7 +115,7 @@ export function compareVersions(a: string, b: string): number {
   if (left.prerelease === right.prerelease) return 0;
   if (!left.prerelease) return 1;
   if (!right.prerelease) return -1;
-  return left.prerelease.localeCompare(right.prerelease);
+  return comparePrerelease(left.prerelease, right.prerelease);
 }
 
 function detectSectionKind(heading: string): ChangelogSectionKind {
@@ -306,11 +342,13 @@ export function buildReleaseNotice(
   options?: {
     fromVersion?: string;
     isPostUpdate?: boolean;
+    locale?: Locale;
     markdown?: string;
     fallbackNotes?: string;
   },
 ): PostUpdateNotice {
-  const entry = getReleaseNoteForVersion(version, options?.markdown, options?.fallbackNotes);
+  const markdown = options?.markdown ?? getBundledChangelogForLocale(options?.locale);
+  const entry = getReleaseNoteForVersion(version, markdown, options?.fallbackNotes);
   return {
     version: entry.version,
     fromVersion: options?.fromVersion ? normalizeVersion(options.fromVersion) : undefined,
@@ -325,6 +363,7 @@ export function evaluateStartupUpdateNotice(options: {
   currentVersion?: string;
   isDesktop: boolean;
   isPrimaryWindow: boolean;
+  locale?: Locale;
   storage?: Storage;
   changelogMarkdown?: string;
 }): PostUpdateNotice | null {
@@ -351,6 +390,7 @@ export function evaluateStartupUpdateNotice(options: {
     return buildReleaseNotice(current, {
       fromVersion: pending.fromVersion ?? (lastSeen && lastSeen !== current ? lastSeen : undefined),
       isPostUpdate: true,
+      locale: options.locale,
       markdown: options.changelogMarkdown,
       fallbackNotes: pending.notes,
     });
@@ -366,6 +406,7 @@ export function evaluateStartupUpdateNotice(options: {
       return buildReleaseNotice(current, {
         fromVersion: lastSeen,
         isPostUpdate: true,
+        locale: options.locale,
         markdown: options.changelogMarkdown,
       });
     }
@@ -382,6 +423,7 @@ export function evaluateStartupUpdateNotice(options: {
   if (options.isDesktop && hasExistingUserPreferences(storage)) {
     return buildReleaseNotice(current, {
       isPostUpdate: true,
+      locale: options.locale,
       markdown: options.changelogMarkdown,
     });
   }

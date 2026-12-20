@@ -166,6 +166,7 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
       activeTimeoutCancelRef.current = null;
       if (!silent) {
         updateStatus("checking");
+        setVersion(undefined);
         setErrorDetail(undefined);
         setDownloadProgress(undefined);
         setNotes(undefined);
@@ -258,6 +259,12 @@ export function useUpdater(t: Translator, onError: (message: string) => void) {
         },
         { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS },
       );
+      // If downloadAndInstall resolves without terminating the process, exit "installing"
+      // cleanly back to "available" (keeping pendingUpdate alive for retry/cleanup on unmount).
+      if (mountedRef.current) {
+        updateStatus("available");
+        setDownloadProgress(100);
+      }
     } catch (reason) {
       clearPendingUpdate();
       if (!mountedRef.current) return;

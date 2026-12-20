@@ -1,4 +1,4 @@
-import { normalizePathKey } from "./paths";
+import { isSameOrDescendantPath, normalizePathKey, rewriteMovedPath } from "./paths";
 import { estimateUtf8Bytes } from "./largeFile";
 
 export type LocalSnapshotReason = "save" | "autosave" | "before-clean" | "before-reload" | "restore";
@@ -18,6 +18,7 @@ const STORE_NAME = "snapshots";
 const MAX_SNAPSHOTS_PER_FILE = 20;
 const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024; // 2 MB cap per snapshot
 const MAX_MEMORY_FALLBACK_FILES = 25;
+const MAX_GLOBAL_IDB_SNAPSHOTS = 400;
 
 // In-memory fallback for environments without IndexedDB (jsdom tests / restricted webviews)
 const memoryStore = new Map<string, LocalHistoryEntry[]>();
@@ -169,11 +170,6 @@ export async function recordLocalSnapshot(
   const byteSize = estimateUtf8Bytes(content);
   if (byteSize > MAX_SNAPSHOT_BYTES) return null;
 
-  const existing = await listLocalSnapshots(filePath);
-  if (existing.length > 0 && existing[0].content === content) {
-    return existing[0];
-  }
-
   const now = Date.now();
   snapshotSeq = (snapshotSeq + 1) % 1_000_000;
   const seqPad = String(snapshotSeq).padStart(6, "0");
@@ -191,8 +187,11 @@ export async function recordLocalSnapshot(
     let db: IDBDatabase | undefined;
     try {
       db = await openHistoryDb();
-      const overflow = existing.slice(MAX_SNAPSHOTS_PER_FILE - 1);
-      await new Promise<void>((resolve, reject) => {
+      // Perform dedup, insert, per-file cap, and global cap atomically in a single readwrite transaction
+      const outcome = await new Promise<{
+        saved: LocalHistoryEntry;
+        droppedIds: string[];
+      }>((resolve, reject) => {
         let tx: IDBTransaction;
         try {
           tx = db!.transaction(STORE_NAME, "readwrite");
@@ -202,22 +201,52 @@ export async function recordLocalSnapshot(
           return;
         }
         const store = tx.objectStore(STORE_NAME);
-        store.put(entry);
-        for (const stale of overflow) {
-          store.delete(stale.id);
-        }
-        tx.oncomplete = () => resolve();
+        const byFileReq = store.index("by_file").getAll(fileKey);
+        let resultEntry: LocalHistoryEntry = entry;
+        const droppedIds: string[] = [];
+
+        byFileReq.onsuccess = () => {
+          const rows = ((byFileReq.result as LocalHistoryEntry[] | undefined) ?? []).sort(
+            compareSnapshotsDesc,
+          );
+          if (rows.length > 0 && rows[0].content === content) {
+            resultEntry = rows[0];
+            return;
+          }
+          store.put(entry);
+          const perFileOverflow = rows.slice(MAX_SNAPSHOTS_PER_FILE - 1);
+          for (const stale of perFileOverflow) {
+            store.delete(stale.id);
+            droppedIds.push(stale.id);
+          }
+
+          // Enforce global cross-file snapshot budget so IndexedDB cannot grow unboundedly
+          const allReq = store.getAll();
+          allReq.onsuccess = () => {
+            const allRows = ((allReq.result as LocalHistoryEntry[] | undefined) ?? []).sort(
+              compareSnapshotsDesc,
+            );
+            if (allRows.length > MAX_GLOBAL_IDB_SNAPSHOTS) {
+              const globalOverflow = allRows.slice(MAX_GLOBAL_IDB_SNAPSHOTS);
+              for (const stale of globalOverflow) {
+                store.delete(stale.id);
+                droppedIds.push(stale.id);
+              }
+            }
+          };
+        };
+        byFileReq.onerror = () => reject(byFileReq.error ?? new Error("Failed to read snapshots"));
+        tx.oncomplete = () => resolve({ saved: resultEntry, droppedIds });
         tx.onerror = () => reject(tx.error ?? new Error("Failed to store snapshot"));
         tx.onabort = () => reject(tx.error ?? new Error("IndexedDB write transaction aborted"));
       });
-      // Also evict any stale entries from the fallback memoryStore so they cannot leak indefinitely
-      if (overflow.length > 0 && memoryStore.has(fileKey)) {
-        const dropIds = new Set(overflow.map((item) => item.id));
+      if (outcome.droppedIds.length > 0 && memoryStore.has(fileKey)) {
+        const dropIds = new Set(outcome.droppedIds);
         const kept = (memoryStore.get(fileKey) ?? []).filter((item) => !dropIds.has(item.id));
         if (kept.length === 0) memoryStore.delete(fileKey);
         else setMemoryStoreCapped(fileKey, kept);
       }
-      return entry;
+      return outcome.saved;
     } catch {
       // Fall back cleanly to memory (merged on subsequent listLocalSnapshots reads)
     }
@@ -225,8 +254,103 @@ export async function recordLocalSnapshot(
 
   // Only keep unsaved-to-IDB entries in memoryStore; listLocalSnapshots merges IDB + memory rows
   const prevMem = memoryStore.get(fileKey) ?? [];
+  if (prevMem.length > 0 && prevMem[0].content === content) {
+    return prevMem[0];
+  }
   setMemoryStoreCapped(fileKey, [entry, ...prevMem]);
   return entry;
+}
+
+export async function migrateLocalHistoryPaths(
+  oldPath: string,
+  newPath: string,
+  isDir: boolean,
+): Promise<void> {
+  // Migrate in-memory store entries
+  const updates: Array<{ oldKey: string; newKey: string; entries: LocalHistoryEntry[] }> = [];
+  for (const [key, list] of memoryStore.entries()) {
+    const samplePath = list[0]?.filePath ?? key;
+    if (!isSameOrDescendantPath(oldPath, samplePath, isDir)) continue;
+    const migrated = list.map((item) => {
+      const nextFilePath = rewriteMovedPath(item.filePath, oldPath, newPath, isDir);
+      return { ...item, filePath: nextFilePath, fileKey: normalizePathKey(nextFilePath) };
+    });
+    const newKey = migrated[0]?.fileKey;
+    if (newKey) updates.push({ oldKey: key, newKey, entries: migrated });
+  }
+  for (const u of updates) {
+    memoryStore.delete(u.oldKey);
+    const merged = mergeSnapshots(u.entries, memoryStore.get(u.newKey) ?? []);
+    setMemoryStoreCapped(u.newKey, merged);
+  }
+
+  if (!hasIndexedDb()) return;
+  try {
+    const db = await openHistoryDb();
+    await new Promise<void>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(STORE_NAME, "readwrite");
+      } catch (err) {
+        invalidateHistoryDb(db);
+        reject(err);
+        return;
+      }
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const all = (req.result as LocalHistoryEntry[] | undefined) ?? [];
+        for (const item of all) {
+          if (!isSameOrDescendantPath(oldPath, item.filePath, isDir)) continue;
+          const nextFilePath = rewriteMovedPath(item.filePath, oldPath, newPath, isDir);
+          store.put({ ...item, filePath: nextFilePath, fileKey: normalizePathKey(nextFilePath) });
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Failed to migrate snapshots"));
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB migrate transaction aborted"));
+    });
+  } catch {
+    // Ignore IDB errors; memory fallback already migrated
+  }
+}
+
+export async function deleteLocalHistoryPaths(targetPath: string, isDir: boolean): Promise<void> {
+  for (const [key, list] of [...memoryStore.entries()]) {
+    const samplePath = list[0]?.filePath ?? key;
+    if (isSameOrDescendantPath(targetPath, samplePath, isDir)) {
+      memoryStore.delete(key);
+    }
+  }
+  if (!hasIndexedDb()) return;
+  try {
+    const db = await openHistoryDb();
+    await new Promise<void>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(STORE_NAME, "readwrite");
+      } catch (err) {
+        invalidateHistoryDb(db);
+        reject(err);
+        return;
+      }
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const all = (req.result as LocalHistoryEntry[] | undefined) ?? [];
+        for (const item of all) {
+          if (isSameOrDescendantPath(targetPath, item.filePath, isDir)) {
+            store.delete(item.id);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Failed to prune snapshots"));
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB prune transaction aborted"));
+    });
+  } catch {
+    // Ignore IDB errors
+  }
 }
 
 export async function deleteLocalSnapshot(filePath: string, snapshotId: string): Promise<void> {

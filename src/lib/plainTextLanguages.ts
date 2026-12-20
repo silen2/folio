@@ -158,12 +158,211 @@ const sqlStreamLanguage = StreamLanguage.define<SqlState>({
   },
 });
 
+interface YamlState {
+  afterColon: boolean;
+}
+
+const yamlStreamLanguage = StreamLanguage.define<YamlState>({
+  name: "folio-yaml",
+  startState() {
+    return { afterColon: false };
+  },
+  token(stream, state) {
+    if (stream.sol()) {
+      state.afterColon = false;
+      stream.eatSpace();
+      if (stream.match(/^(?:---|\.\.\.)(?=\s|$)/)) return "meta";
+      if (stream.peek() === "#") {
+        stream.skipToEnd();
+        return "comment";
+      }
+      if (stream.match(/^-\s+/)) return "operator";
+      if (stream.match(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^:#\r\n]+?)(?=:(?:\s|$))/)) {
+        return "propertyName";
+      }
+    }
+    if (stream.eatSpace()) return null;
+    if (stream.peek() === "#") {
+      stream.skipToEnd();
+      return "comment";
+    }
+    if (!state.afterColon && stream.eat(":")) {
+      state.afterColon = true;
+      return "operator";
+    }
+    if (stream.match(/^[&*][A-Za-z0-9_.-]+/) || stream.match(/^!![A-Za-z0-9_/:.-]+/)) {
+      return "atom";
+    }
+    if (stream.match(/^"(?:[^"\\]|\\.)*"/) || stream.match(/^'(?:''|[^'])*'/)) {
+      return "string";
+    }
+    if (stream.match(/^(?:true|false|yes|no|on|off|null|~)\b/i)) return "bool";
+    if (stream.match(/^-?(?:0x[0-9a-fA-F]+|0o[0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b/)) {
+      return "number";
+    }
+    if (stream.match(/^https?:\/\/[^\s"'<>]+/)) return "link";
+    if (stream.match(/^[[\]{},|>]/)) return "operator";
+    stream.next();
+    return null;
+  },
+});
+
+interface TomlState {
+  multiline: '"""' | "'''" | null;
+  afterEq: boolean;
+}
+
+const tomlStreamLanguage = StreamLanguage.define<TomlState>({
+  name: "folio-toml",
+  startState() {
+    return { multiline: null, afterEq: false };
+  },
+  token(stream, state) {
+    if (state.multiline) {
+      if (stream.match(state.multiline === '"""' ? /^[\s\S]*?"""/ : /^[\s\S]*?'''/)) {
+        state.multiline = null;
+      } else {
+        stream.skipToEnd();
+      }
+      return "string";
+    }
+    if (stream.sol()) {
+      state.afterEq = false;
+      stream.eatSpace();
+      if (stream.peek() === "#") {
+        stream.skipToEnd();
+        return "comment";
+      }
+      if (stream.match(/^\[\[[^\]\r\n]+\]\]/) || stream.match(/^\[[^\]\r\n]+\]/)) {
+        return "heading";
+      }
+      if (stream.match(/^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)(?=\s*=)/)) {
+        return "propertyName";
+      }
+    }
+    if (stream.eatSpace()) return null;
+    if (stream.peek() === "#") {
+      stream.skipToEnd();
+      return "comment";
+    }
+    if (!state.afterEq && stream.eat("=")) {
+      state.afterEq = true;
+      return "operator";
+    }
+    if (stream.match(/^"""/)) {
+      if (!stream.match(/^[\s\S]*?"""/)) {
+        state.multiline = '"""';
+        stream.skipToEnd();
+      }
+      return "string";
+    }
+    if (stream.match(/^'''/)) {
+      if (!stream.match(/^[\s\S]*?'''/)) {
+        state.multiline = "'''";
+        stream.skipToEnd();
+      }
+      return "string";
+    }
+    if (stream.match(/^"(?:[^"\\]|\\.)*"/) || stream.match(/^'[^']*'/)) {
+      return "string";
+    }
+    if (stream.match(/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?/)) {
+      return "meta";
+    }
+    if (stream.match(/^(?:true|false)\b/)) return "bool";
+    if (stream.match(/^[+-]?(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d[\d_]*)?|inf|nan)\b/)) {
+      return "number";
+    }
+    if (stream.match(/^[[\]{},=]/)) return "operator";
+    stream.next();
+    return null;
+  },
+});
+
+interface XmlState {
+  mode: "text" | "tag" | "comment" | "cdata";
+}
+
+const xmlStreamLanguage = StreamLanguage.define<XmlState>({
+  name: "folio-xml",
+  startState() {
+    return { mode: "text" };
+  },
+  token(stream, state) {
+    if (state.mode === "comment") {
+      if (stream.match(/^[\s\S]*?-->/)) {
+        state.mode = "text";
+      } else {
+        stream.skipToEnd();
+      }
+      return "comment";
+    }
+    if (state.mode === "cdata") {
+      if (stream.match(/^[\s\S]*?\]\]>/)) {
+        state.mode = "text";
+      } else {
+        stream.skipToEnd();
+      }
+      return "string";
+    }
+    if (state.mode === "tag") {
+      if (stream.eatSpace()) return null;
+      if (stream.match(/^(?:\/>|\?>|>)/)) {
+        state.mode = "text";
+        return "operator";
+      }
+      if (stream.match(/^"(?:[^"]*)"/) || stream.match(/^'(?:[^']*)'/)) {
+        return "string";
+      }
+      if (stream.eat("=")) return "operator";
+      if (stream.match(/^[A-Za-z_][\w:.-]*/)) return "propertyName";
+      stream.next();
+      return null;
+    }
+
+    if (stream.match(/^<!--/)) {
+      if (!stream.match(/^[\s\S]*?-->/)) {
+        state.mode = "comment";
+        stream.skipToEnd();
+      }
+      return "comment";
+    }
+    if (stream.match(/^<!\[CDATA\[/)) {
+      if (!stream.match(/^[\s\S]*?\]\]>/)) {
+        state.mode = "cdata";
+        stream.skipToEnd();
+      }
+      return "string";
+    }
+    if (stream.match(/^<\?[\w:.-]+/)) {
+      state.mode = "tag";
+      return "meta";
+    }
+    if (stream.match(/^<![A-Za-z]+/)) {
+      state.mode = "tag";
+      return "meta";
+    }
+    if (stream.match(/^<\/?[A-Za-z_][\w:.-]*/)) {
+      state.mode = "tag";
+      return "tagName";
+    }
+    if (stream.match(/^&(?:#x[0-9a-fA-F]+|#\d+|[A-Za-z][A-Za-z0-9]+);/)) {
+      return "escape";
+    }
+    stream.next();
+    return null;
+  },
+});
+
 export function getPlainTextLanguageExtension(
   flavor: Exclude<TextSyntaxFlavor, "auto">,
 ): Extension[] {
   if (flavor === "log") return [logStreamLanguage];
   if (flavor === "ini") return [iniStreamLanguage];
   if (flavor === "sql") return [sqlStreamLanguage];
+  if (flavor === "yaml") return [yamlStreamLanguage];
+  if (flavor === "toml") return [tomlStreamLanguage];
+  if (flavor === "xml") return [xmlStreamLanguage];
   return [];
 }
 

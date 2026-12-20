@@ -60,7 +60,7 @@ struct WatcherState {
 }
 
 #[derive(Default)]
-pub struct WorkspaceWatcher(Mutex<WatcherState>);
+pub struct WorkspaceWatcher(Arc<Mutex<WatcherState>>);
 
 impl WorkspaceWatcher {
     pub fn unwatch_label(&self, label: &str) {
@@ -142,7 +142,11 @@ fn relative_watch_parts(root: &Path, path: &Path) -> Vec<String> {
         .collect()
 }
 
-pub fn should_ignore_watch_path(root: &Path, path: &Path) -> bool {
+fn should_ignore_watch_path_cached(
+    root: &Path,
+    path: &Path,
+    ignore_cache: Option<&mut HashMap<PathBuf, IgnoreStack>>,
+) -> bool {
     if is_temp_atomic_file(path) {
         return true;
     }
@@ -152,21 +156,38 @@ pub fn should_ignore_watch_path(root: &Path, path: &Path) -> bool {
         return false;
     }
 
+    // Fast-path: check universally/context ignored directories (`.git`, `node_modules`, `target`, ...)
+    // BEFORE reading any `.gitignore` files from disk or compiling glob regexes.
+    let mut fast_dir = norm_root.clone();
+    for (idx, part) in parts.iter().enumerate() {
+        let next_path = fast_dir.join(part);
+        let is_last = idx + 1 == parts.len();
+        let is_dir = if is_last { next_path.is_dir() } else { true };
+        if is_dir && is_context_ignored_dir(&fast_dir, part) {
+            return true;
+        }
+        fast_dir = next_path;
+    }
+
     let is_gitignore_file = parts
         .last()
         .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"));
 
     let mut current_dir = norm_root.clone();
-    let mut stack = IgnoreStack::for_root(&norm_root);
+    let mut cache_opt = ignore_cache;
+    let mut stack = match cache_opt.as_deref_mut() {
+        Some(cache) => cache
+            .entry(norm_root.clone())
+            .or_insert_with(|| IgnoreStack::for_root(&norm_root))
+            .clone(),
+        None => IgnoreStack::for_root(&norm_root),
+    };
 
     for (idx, part) in parts.iter().enumerate() {
         let next_path = current_dir.join(part);
         let is_last = idx + 1 == parts.len();
         let is_dir = if is_last { next_path.is_dir() } else { true };
 
-        if is_dir && is_context_ignored_dir(&current_dir, part) {
-            return true;
-        }
         if is_last && is_gitignore_file && !is_dir {
             return false;
         }
@@ -174,21 +195,33 @@ pub fn should_ignore_watch_path(root: &Path, path: &Path) -> bool {
             return true;
         }
         if !is_last {
-            stack = stack.enter_dir(&next_path);
+            stack = match cache_opt.as_deref_mut() {
+                Some(cache) => cache
+                    .entry(next_path.clone())
+                    .or_insert_with(|| stack.enter_dir(&next_path))
+                    .clone(),
+                None => stack.enter_dir(&next_path),
+            };
             current_dir = next_path;
         }
     }
     false
 }
 
+#[cfg(test)]
+pub fn should_ignore_watch_path(root: &Path, path: &Path) -> bool {
+    should_ignore_watch_path_cached(root, path, None)
+}
+
 pub fn is_relevant_event_kind(kind: &EventKind) -> bool {
     !matches!(kind, EventKind::Access(_))
 }
 
-pub fn filter_watch_paths_rebased(
+fn filter_watch_paths_rebased_cached(
     canonical_root: &Path,
     logical_root: &Path,
     paths: &[PathBuf],
+    mut ignore_cache: Option<&mut HashMap<PathBuf, IgnoreStack>>,
 ) -> Vec<String> {
     let norm_canon_root = strip_verbatim_prefix(canonical_root);
     let norm_logical_root = strip_verbatim_prefix(logical_root);
@@ -196,7 +229,7 @@ pub fn filter_watch_paths_rebased(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for path in paths {
-        if should_ignore_watch_path(canonical_root, path) {
+        if should_ignore_watch_path_cached(canonical_root, path, ignore_cache.as_deref_mut()) {
             continue;
         }
         let resolved = if needs_rebase {
@@ -221,6 +254,15 @@ pub fn filter_watch_paths_rebased(
 }
 
 #[cfg(test)]
+pub fn filter_watch_paths_rebased(
+    canonical_root: &Path,
+    logical_root: &Path,
+    paths: &[PathBuf],
+) -> Vec<String> {
+    filter_watch_paths_rebased_cached(canonical_root, logical_root, paths, None)
+}
+
+#[cfg(test)]
 pub fn filter_watch_paths(root: &Path, paths: &[PathBuf]) -> Vec<String> {
     filter_watch_paths_rebased(root, root, paths)
 }
@@ -242,6 +284,7 @@ where
         let mut overflowed = false;
         let mut burst_started: Option<Instant> = None;
         let mut last_relevant: Option<Instant> = None;
+        let mut ignore_cache = HashMap::<PathBuf, IgnoreStack>::new();
 
         let flush = |pending: &mut HashSet<String>,
                      overflowed: &mut bool,
@@ -298,6 +341,7 @@ where
             match signal {
                 Some(WatchSignal::Stop) => break,
                 Some(WatchSignal::Rescan) => {
+                    ignore_cache.clear();
                     let now = Instant::now();
                     if burst_started.is_none() {
                         burst_started = Some(now);
@@ -321,7 +365,19 @@ where
                     }
                 }
                 Some(WatchSignal::Paths(paths)) => {
-                    let filtered = filter_watch_paths_rebased(&root, Path::new(&root_label), &paths);
+                    if paths.iter().any(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case(".gitignore"))
+                    }) {
+                        ignore_cache.clear();
+                    }
+                    let filtered = filter_watch_paths_rebased_cached(
+                        &root,
+                        Path::new(&root_label),
+                        &paths,
+                        Some(&mut ignore_cache),
+                    );
                     if !filtered.is_empty() {
                         let now = Instant::now();
                         if burst_started.is_none() {
@@ -392,107 +448,133 @@ where
 }
 
 #[tauri::command]
-pub fn watch_workspace(
+pub async fn watch_workspace(
     window: Window,
     state: State<'_, WorkspaceWatcher>,
     root: String,
 ) -> Result<(), String> {
-    let root_path = PathBuf::from(&root);
-    if !root_path.is_dir() {
-        return Err("Workspace folder does not exist or is not a directory.".into());
-    }
-    let canonical = root_path
-        .canonicalize()
-        .unwrap_or_else(|_| root_path.clone());
-    let label = window.label().to_string();
-
-    let (my_gen, previous) = if let Ok(mut guard) = state.0.lock() {
-        if guard
-            .active
-            .get(&label)
-            .is_some_and(|active| active.root == canonical && active.root_label == root)
-        {
-            return Ok(());
+    let shared = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        let root_path = PathBuf::from(&root);
+        if !root_path.is_dir() {
+            return Err("Workspace folder does not exist or is not a directory.".into());
         }
-        let next_gen = guard
-            .generations
-            .get(&label)
-            .copied()
-            .unwrap_or(0)
-            .wrapping_add(1);
-        guard.generations.insert(label.clone(), next_gen);
-        (next_gen, guard.active.remove(&label))
-    } else {
-        return Err("Watcher state lock poisoned.".into());
-    };
-    drop(previous);
+        let canonical = root_path
+            .canonicalize()
+            .unwrap_or_else(|_| root_path.clone());
+        let label = window.label().to_string();
 
-    let (signal_tx, signal_rx) = mpsc::channel::<WatchSignal>();
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let tx_for_cb = signal_tx.clone();
-    let stop_for_cb = stop_flag.clone();
-    let mut watcher =
-        notify::recommended_watcher(move |result: notify::Result<Event>| {
-            if stop_for_cb.load(Ordering::SeqCst) {
-                return;
+        let (my_gen, previous) = if let Ok(mut guard) = shared.lock() {
+            if guard
+                .active
+                .get(&label)
+                .is_some_and(|active| active.root == canonical && active.root_label == root)
+            {
+                return Ok(());
             }
-            match result {
-                Ok(event) if event.need_rescan() => {
-                    let _ = tx_for_cb.send(WatchSignal::Rescan);
-                }
-                Ok(event) if is_relevant_event_kind(&event.kind) && !event.paths.is_empty() => {
-                    let _ = tx_for_cb.send(WatchSignal::Paths(event.paths));
-                }
-                Err(_) => {
-                    let _ = tx_for_cb.send(WatchSignal::Rescan);
-                }
-                _ => {}
-            }
-        })
-        .map_err(|error| error.to_string())?;
-
-    watcher
-        .watch(&canonical, RecursiveMode::Recursive)
-        .map_err(|error| error.to_string())?;
-
-    let emit_window = window.clone();
-    let emit_label = label.clone();
-    let worker = spawn_debounce_worker(
-        canonical.clone(),
-        root.clone(),
-        stop_flag.clone(),
-        signal_rx,
-        move |payload| {
-            let _ = emit_window.emit_to(&emit_label, "workspace-changed", payload);
-        },
-    );
-
-    let candidate = ActiveWatch {
-        root: canonical,
-        root_label: root,
-        watcher: Some(watcher),
-        stop_flag,
-        signal_tx,
-        worker: Some(worker),
-    };
-
-    let to_drop = if let Ok(mut guard) = state.0.lock() {
-        if guard.generations.get(&label).copied() == Some(my_gen) {
-            guard.active.insert(label, candidate)
+            let next_gen = guard
+                .generations
+                .get(&label)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            guard.generations.insert(label.clone(), next_gen);
+            (next_gen, guard.active.remove(&label))
         } else {
-            // A newer watch_workspace or unwatch_workspace superseded this call while setting up.
+            return Err("Watcher state lock poisoned.".into());
+        };
+        drop(previous);
+
+        let (signal_tx, signal_rx) = mpsc::channel::<WatchSignal>();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let tx_for_cb = signal_tx.clone();
+        let stop_for_cb = stop_flag.clone();
+        let mut watcher =
+            notify::recommended_watcher(move |result: notify::Result<Event>| {
+                if stop_for_cb.load(Ordering::SeqCst) {
+                    return;
+                }
+                match result {
+                    Ok(event) if event.need_rescan() => {
+                        let _ = tx_for_cb.send(WatchSignal::Rescan);
+                    }
+                    Ok(event) if is_relevant_event_kind(&event.kind) && !event.paths.is_empty() => {
+                        let _ = tx_for_cb.send(WatchSignal::Paths(event.paths));
+                    }
+                    Err(_) => {
+                        let _ = tx_for_cb.send(WatchSignal::Rescan);
+                    }
+                    _ => {}
+                }
+            })
+            .map_err(|error| error.to_string())?;
+
+        watcher
+            .watch(&canonical, RecursiveMode::Recursive)
+            .map_err(|error| error.to_string())?;
+
+        let emit_window = window.clone();
+        let emit_label = label.clone();
+        let worker = spawn_debounce_worker(
+            canonical.clone(),
+            root.clone(),
+            stop_flag.clone(),
+            signal_rx,
+            move |payload| {
+                let _ = emit_window.emit_to(&emit_label, "workspace-changed", payload);
+            },
+        );
+
+        let candidate = ActiveWatch {
+            root: canonical,
+            root_label: root,
+            watcher: Some(watcher),
+            stop_flag,
+            signal_tx,
+            worker: Some(worker),
+        };
+
+        let to_drop = if let Ok(mut guard) = shared.lock() {
+            if guard.generations.get(&label).copied() == Some(my_gen) {
+                guard.active.insert(label, candidate)
+            } else {
+                // A newer watch_workspace or unwatch_workspace superseded this call while setting up.
+                Some(candidate)
+            }
+        } else {
             Some(candidate)
-        }
-    } else {
-        Some(candidate)
-    };
-    drop(to_drop);
-    Ok(())
+        };
+        drop(to_drop);
+        Ok(())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn unwatch_workspace(window: Window, state: State<'_, WorkspaceWatcher>) {
-    state.unwatch_label(window.label());
+pub async fn unwatch_workspace(
+    window: Window,
+    state: State<'_, WorkspaceWatcher>,
+) -> Result<(), String> {
+    let shared = Arc::clone(&state.0);
+    let label = window.label().to_string();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let removed = if let Ok(mut guard) = shared.lock() {
+            let next_gen = guard
+                .generations
+                .get(&label)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            guard.generations.insert(label.clone(), next_gen);
+            guard.active.remove(&label)
+        } else {
+            None
+        };
+        drop(removed);
+    })
+    .await;
+    Ok(())
 }
 
 #[cfg(test)]

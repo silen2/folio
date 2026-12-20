@@ -39,7 +39,7 @@ When you launch Folio, the Welcome screen gives you **4 ways** to start reading 
 | Area | Location | Primary Purpose |
 | --- | --- | --- |
 | **Top Tab Bar** | Top of the window | Switch across multiple open files; supports middle-click close, right-click **Split View Compare**, batch close actions, and the left **Main menu** button |
-| **Left Sidebar** | Left of canvas (drag to resize / <kbd>Ctrl+B</kbd> smooth drawer toggle) | Houses the collapsible **Starred** section, expandable file type filters (Markdown / JSON / Text & Logs / Tables & Excel across 17 extensions), **Back / Forward** history, **Locate active file**, and the full directory tree |
+| **Left Sidebar** | Left of canvas (drag to resize / <kbd>Ctrl+B</kbd> smooth drawer toggle) | Houses the collapsible **Starred** section, expandable file type filters (Markdown / JSON / Text & Logs / Tables & Excel across 21 extensions), **Back / Forward** history, **Locate active file**, and the full directory tree |
 | **Document Header** | Above the editor canvas | Displays breadcrumb path, unsaved indicator dot, liquid view-mode switcher (e.g., Editor / Split / Preview), **Outline** toggle, and the **`⋯` Document Menu** |
 | **Reading / Editing Canvas** | Center workspace | Adapts automatically to each file format (Markdown typography, syntax highlighting, Mermaid & KaTeX; JSON Source/Tree; CSV Table/Raw; Plain Text) |
 | **Right Outline Panel** | Right of Markdown Preview / Split view | Extracts `H1–H6` headings automatically, highlights the active section as you scroll (**Scroll Spy**), and collapses smoothly |
@@ -60,4 +60,4 @@ Many first-time users treat Folio as a simple Markdown viewer, yet these 10 dail
 7. **Run live JSONPath queries in JSON Tree View**: Type `$.items[*].name` in the top filter bar to extract nodes live, and export JSON object arrays straight to CSV in one click.
 8. **Built-in CSV Column Statistics bar**: Click any column or apply filters to see real-time filtered row count, non-empty count, unique count, plus numeric Sum, Avg, Min, and Max at the bottom.
 9. **Closed a tab by mistake? Hit <kbd>Ctrl+Shift+T</kbd>**: Also use <kbd>Ctrl+1</kbd>–<kbd>Ctrl+9</kbd> to jump straight to tabs and middle-click any tab to close it.
-10. **Press <kbd>Ctrl+/</kbd> anytime for the shortcut cheat sheet**: Or explore all 44 shortcuts in the [Interactive Shortcuts](/en/reference/shortcuts) reference.
+10. **Press <kbd>Ctrl+/</kbd> anytime for the shortcut cheat sheet**: Or press <kbd>Ctrl+Shift+P</kbd> for the Command Palette, or explore all 45 shortcuts in the [Interactive Shortcuts](/en/reference/shortcuts) reference.

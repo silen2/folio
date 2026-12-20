@@ -16,6 +16,7 @@ export function cloneCsvTable(table: CsvTable): CsvTable {
   return {
     keys: [...table.keys],
     headers: [...table.headers],
+    ...(table.rawHeaders ? { rawHeaders: [...table.rawHeaders] } : {}),
     rows: table.rows.map((row) => ({ ...row })),
     delimiter: table.delimiter,
   };
@@ -51,12 +52,14 @@ export function addCsvColumn(
   keys.splice(pos, 0, newKey);
   const headers = [...table.headers];
   headers.splice(pos, 0, cleanHeader);
+  const rawHeaders = table.rawHeaders ? [...table.rawHeaders] : undefined;
+  rawHeaders?.splice(pos, 0, cleanHeader);
   const rows = table.rows.map((row) => ({
     ...row,
     [newKey]: defaultValue,
   }));
 
-  return { ...table, keys, headers, rows };
+  return { ...table, keys, headers, ...(rawHeaders ? { rawHeaders } : {}), rows };
 }
 
 export function renameCsvColumn(
@@ -70,7 +73,9 @@ export function renameCsvColumn(
   if (!trimmed) return table;
   const headers = [...table.headers];
   headers[idx] = trimmed;
-  return { ...table, headers };
+  const rawHeaders = table.rawHeaders ? [...table.rawHeaders] : undefined;
+  if (rawHeaders && idx < rawHeaders.length) rawHeaders[idx] = trimmed;
+  return { ...table, headers, ...(rawHeaders ? { rawHeaders } : {}) };
 }
 
 export function deleteCsvColumn(table: CsvTable, colKey: string): CsvTable {
@@ -79,12 +84,13 @@ export function deleteCsvColumn(table: CsvTable, colKey: string): CsvTable {
   if (idx < 0) return table;
   const keys = table.keys.filter((k) => k !== colKey);
   const headers = table.headers.filter((_, i) => i !== idx);
+  const rawHeaders = table.rawHeaders?.filter((_, i) => i !== idx);
   const rows = table.rows.map((row) => {
     const next = { ...row };
     delete next[colKey];
     return next;
   });
-  return { ...table, keys, headers, rows };
+  return { ...table, keys, headers, ...(rawHeaders ? { rawHeaders } : {}), rows };
 }
 
 export function moveCsvColumn(
@@ -103,11 +109,16 @@ export function moveCsvColumn(
   }
   const keys = [...table.keys];
   const headers = [...table.headers];
+  const rawHeaders = table.rawHeaders ? [...table.rawHeaders] : undefined;
   const [movedKey] = keys.splice(fromIndex, 1);
   const [movedHeader] = headers.splice(fromIndex, 1);
   keys.splice(toIndex, 0, movedKey);
   headers.splice(toIndex, 0, movedHeader);
-  return { ...table, keys, headers };
+  if (rawHeaders) {
+    const [movedRaw] = rawHeaders.splice(fromIndex, 1);
+    rawHeaders.splice(toIndex, 0, movedRaw);
+  }
+  return { ...table, keys, headers, ...(rawHeaders ? { rawHeaders } : {}) };
 }
 
 export function insertCsvRowAt(
@@ -766,6 +777,8 @@ export function splitCsvColumn(
   keys.splice(idx + 1, 0, keyA, keyB);
   const headers = [...table.headers];
   headers.splice(idx + 1, 0, `${baseHeader}_1`, `${baseHeader}_2`);
+  const rawHeaders = table.rawHeaders ? [...table.rawHeaders] : undefined;
+  rawHeaders?.splice(idx + 1, 0, `${baseHeader}_1`, `${baseHeader}_2`);
   const rows = table.rows.map((row) => {
     const raw = row[colKey] ?? "";
     const sepIdx = raw.indexOf(separator);
@@ -773,7 +786,7 @@ export function splitCsvColumn(
     const right = sepIdx >= 0 ? raw.slice(sepIdx + separator.length) : "";
     return { ...row, [keyA]: left, [keyB]: right };
   });
-  return { ...table, keys, headers, rows };
+  return { ...table, keys, headers, ...(rawHeaders ? { rawHeaders } : {}), rows };
 }
 
 export function mergeCsvColumns(
@@ -791,14 +804,17 @@ export function mergeCsvColumns(
   const keys = [...table.keys];
   keys.splice(insertPos, 0, newKey);
   const headers = [...table.headers];
-  headers.splice(insertPos, 0, mergedHeader.trim() || `${table.headers[idxA]}_${table.headers[idxB]}`);
+  const nextMergedHeader = mergedHeader.trim() || `${table.headers[idxA]}_${table.headers[idxB]}`;
+  headers.splice(insertPos, 0, nextMergedHeader);
+  const rawHeaders = table.rawHeaders ? [...table.rawHeaders] : undefined;
+  rawHeaders?.splice(insertPos, 0, nextMergedHeader);
   const rows = table.rows.map((row) => {
     const a = row[colKeyA] ?? "";
     const b = row[colKeyB] ?? "";
     const merged = a && b ? `${a}${separator}${b}` : a || b;
     return { ...row, [newKey]: merged };
   });
-  return { ...table, keys, headers, rows };
+  return { ...table, keys, headers, ...(rawHeaders ? { rawHeaders } : {}), rows };
 }
 
 // ============================================================================

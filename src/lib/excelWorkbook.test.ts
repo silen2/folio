@@ -386,4 +386,33 @@ describe("Excel .xlsx multi-sheet OOXML codec & Godot CSV reverse ref scanner", 
     expect(classifyExcelTemporalFormat('[<0]"ERR";[>0]yyyy-mm-dd;"ZERO"')).toBe("date");
     expect(classifyExcelTemporalFormat('yyyy-mm-dd;;"N/A";@')).toBe("date");
   });
+
+  it("extracts raw <f> formulas per cell for read-only inspection (Feature 5)", () => {
+    const archive = zipSync({
+      "xl/workbook.xml": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ` +
+          `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+          `<sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+          `<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+          `<sheetData>` +
+          `<row r="1"><c r="A1" t="inlineStr"><is><t>Q1</t></is></c><c r="B1" t="inlineStr"><is><t>Q2</t></is></c><c r="C1" t="inlineStr"><is><t>Total</t></is></c></row>` +
+          `<row r="2"><c r="A2"><v>10</v></c><c r="B2"><v>25</v></c><c r="C2"><f>SUM(A2:B2)</f><v>35</v></c></row>` +
+          `</sheetData></worksheet>`,
+      ),
+    });
+    let bin = "";
+    for (let i = 0; i < archive.length; i += 1) bin += String.fromCharCode(archive[i]);
+    const parsed = parseXlsxBase64(btoa(bin));
+    expect(parsed.hasFormulas).toBe(true);
+    expect(parsed.sheets[0].formulas).toEqual({ "1:2": "SUM(A2:B2)" });
+  });
 });

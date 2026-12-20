@@ -24,6 +24,7 @@ import {
   CopyPlus,
   Download,
   FileSpreadsheet,
+  GitCompareArrows,
   Languages,
   Link2,
   Maximize2,
@@ -41,8 +42,10 @@ import type {
   CsvTable,
   FileEncoding,
   FileNode,
+  Locale,
   OpenTab,
   ResolvedTheme,
+  XlsxWorkbookSheet,
 } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
 import { computeCsvColumnStats, formatStatNumber, sanitizeWorksheetTitle } from "../../lib/csv";
@@ -84,6 +87,7 @@ import {
   CsvColumnsModal,
   CsvExportModal,
   CsvGroupByModal,
+  XlsxSheetDiffModal,
 } from "./CsvWorkbenchOverlays";
 
 function serializeFilterModel(value: unknown): string {
@@ -106,7 +110,9 @@ export interface CsvEditorProps {
   fileEncoding?: FileEncoding;
   delimiterOverride?: string;
   fastMode?: boolean;
+  locale?: Locale;
   xlsxSheets?: string[];
+  xlsxWorkbookSheets?: XlsxWorkbookSheet[];
   activeXlsxSheet?: string;
   onSelectXlsxSheet?: (sheetName: string) => void;
   onAddXlsxSheet?: () => void;
@@ -184,7 +190,9 @@ export function CsvEditor({
   filePath,
   delimiterOverride,
   fastMode = false,
+  locale = "zh-CN",
   xlsxSheets,
+  xlsxWorkbookSheets,
   activeXlsxSheet,
   onSelectXlsxSheet,
   onAddXlsxSheet,
@@ -244,6 +252,7 @@ export function CsvEditor({
   const [cleaningModalOpen, setCleaningModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [groupByModalOpen, setGroupByModalOpen] = useState(false);
+  const [sheetDiffModalOpen, setSheetDiffModalOpen] = useState(false);
   const [formulaExpanded, setFormulaExpanded] = useState(false);
   const [formulaDraft, setFormulaDraft] = useState("");
   const formulaEditTargetRef = useRef<{
@@ -429,12 +438,21 @@ export function CsvEditor({
     if (colIdx < 0) return null;
     return {
       rowIdx,
+      colIdx,
       rowId: focusedCell.rowId,
       colKey: focusedCell.colKey,
       colHeader: table.headers[colIdx] || focusedCell.colKey,
       value: table.rows[rowIdx][focusedCell.colKey] ?? "",
     };
   }, [focusedCell, table.headers, table.keys, table.rows]);
+
+  const activeXlsxFormula = useMemo(() => {
+    if (!focusedCellRecord || !xlsxWorkbookSheets || !activeXlsxSheet) return undefined;
+    const sheet = xlsxWorkbookSheets.find((s) => s.name === activeXlsxSheet);
+    if (!sheet?.formulas) return undefined;
+    const matrixRow = hasHeader ? focusedCellRecord.rowIdx + 1 : focusedCellRecord.rowIdx;
+    return sheet.formulas[`${matrixRow}:${focusedCellRecord.colIdx}`];
+  }, [activeXlsxSheet, focusedCellRecord, hasHeader, xlsxWorkbookSheets]);
 
   const tableRef = useRef(table);
   tableRef.current = table;
@@ -2025,6 +2043,22 @@ export function CsvEditor({
             ? `#${focusedCellRecord.rowIdx + 1} · ${focusedCellRecord.colHeader}`
             : "fx"}
         </span>
+        {activeXlsxFormula && (
+          <button
+            type="button"
+            className="csv-xlsx-formula-pill"
+            title={t("Excel 原始公式（只读查看，点击复制；修改值后保存将写入静态结果）")}
+            onClick={() => {
+              void navigator.clipboard
+                ?.writeText(`=${activeXlsxFormula}`)
+                .then(() => onNotify?.(t("已复制原始公式"), "success"))
+                .catch(() => onNotify?.(t("剪贴板写入失败"), "warning"));
+            }}
+          >
+            <span className="csv-xlsx-formula-tag">fx</span>
+            <code>={activeXlsxFormula}</code>
+          </button>
+        )}
         {showFormulaTextarea ? (
           <textarea
             ref={formulaTextareaRef}
@@ -2389,6 +2423,20 @@ export function CsvEditor({
           )}
 
           <div className="csv-sheet-actions">
+            {xlsxWorkbookSheets && xlsxWorkbookSheets.length >= 2 && (
+              <button
+                type="button"
+                className="csv-sheet-diff-btn"
+                title={t("对比本工作簿内任意两张工作表的行列差异")}
+                onClick={() => {
+                  flushPendingEdits();
+                  setSheetDiffModalOpen(true);
+                }}
+              >
+                <GitCompareArrows size={12} strokeWidth={2} />
+                <span>{t("跨表对比")}</span>
+              </button>
+            )}
             {onAddXlsxSheet && (
               <button
                 type="button"
@@ -2843,7 +2891,19 @@ export function CsvEditor({
               "info",
             );
           }}
+          onNotify={onNotify}
           onClose={() => setGroupByModalOpen(false)}
+          t={t}
+        />
+      )}
+
+      {sheetDiffModalOpen && xlsxWorkbookSheets && xlsxWorkbookSheets.length >= 2 && (
+        <XlsxSheetDiffModal
+          sheets={xlsxWorkbookSheets}
+          activeSheetName={activeXlsxSheet}
+          hasHeader={hasHeader}
+          locale={locale}
+          onClose={() => setSheetDiffModalOpen(false)}
           t={t}
         />
       )}

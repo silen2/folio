@@ -52,6 +52,7 @@ import {
   rewriteMovedPath,
   samePath,
   supportedFileKind,
+  supportedFileSubExtension,
 } from "./lib/paths";
 import {
   estimateUtf8Bytes,
@@ -65,7 +66,11 @@ import {
 } from "./lib/plainTextTools";
 import { sanitizeImageSubdir } from "./lib/markdownCore";
 import type { CursorPosition } from "./lib/cmShared";
-import { recordLocalSnapshot } from "./lib/localHistory";
+import {
+  deleteLocalHistoryPaths,
+  migrateLocalHistoryPaths,
+  recordLocalSnapshot,
+} from "./lib/localHistory";
 import {
   mapCsvOffsetToCell,
   mapCsvPhysicalLineToRowIndex,
@@ -159,6 +164,8 @@ import { useUpdater } from "./hooks/useUpdater";
 import { useToasts } from "./hooks/useToasts";
 import { registerOptimisticCsvTable, useCsvTableAsync } from "./hooks/useCsvTableAsync";
 import { useWorkspaceWatcher } from "./hooks/useWorkspaceWatcher";
+import type { PaletteCommand } from "./lib/commandPalette";
+import { compressBase64ImageToWebp } from "./lib/imageCompress";
 import { MainMenu } from "./components/chrome/MainMenu";
 import { StatusBar } from "./components/chrome/StatusBar";
 import { ToastStack } from "./components/chrome/ToastStack";
@@ -216,6 +223,11 @@ const LazySplitCompareView = lazy(() =>
 );
 const LazyQuickOpenModal = lazy(() =>
   import("./components/overlays/QuickOpenModal").then((mod) => ({ default: mod.QuickOpenModal })),
+);
+const LazyCommandPaletteModal = lazy(() =>
+  import("./components/overlays/CommandPaletteModal").then((mod) => ({
+    default: mod.CommandPaletteModal,
+  })),
 );
 const LazyJsonTreeView = lazy(() =>
   import("./components/editors/JsonTreeView").then((mod) => ({ default: mod.JsonTreeView })),
@@ -334,6 +346,12 @@ export function App() {
   const [csvSearchCell, setCsvSearchCell] = useState<{ rowId: string; key: string }>();
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [safetyConfirm, setSafetyConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("appearance");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -357,6 +375,8 @@ export function App() {
   const isPrimaryWindow = useMemo(() => !launchParams.get("workspace"), [launchParams]);
   const sessionHydratedRef = useRef(!isPrimaryWindow || Boolean(root));
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [recentCommandIds, setRecentCommandIds] = useState<string[]>([]);
   const [closedTabsCount, setClosedTabsCount] = useState(0);
   const closedTabsRef = useRef<FileNode[]>([]);
 
@@ -494,6 +514,7 @@ export function App() {
       currentVersion: APP_VERSION,
       isDesktop: isDesktopRuntime(),
       isPrimaryWindow,
+      locale: prefs.locale,
     });
     if (notice) {
       setWhatsNewNotice(notice);
@@ -904,6 +925,7 @@ export function App() {
               sheets: parsedWb.sheets.map((s) => ({ ...s })),
               activeSheet: firstSheet.name,
             },
+            xlsxLossyWarning: Boolean(parsedWb.hasFormulas || parsedWb.hasRichFeatures),
             viewMode: prefs.textTypes.markdownView,
             jsonViewMode: "code",
             csvViewMode: "table",
@@ -1092,8 +1114,12 @@ export function App() {
         if (idx0 < 0 || idx1 < 0 || Math.abs(idx0 - idx1) !== 1) {
           // Detach split compare if user dragged one half away from its partner
           setComparePair(null);
-        } else if (idx0 > idx1) {
-          // Keep SplitCompareView left/right aligned with visual tab order
+        } else if (
+          idx0 > idx1 &&
+          Boolean(next[idx0].pinned) === Boolean(next[idx1].pinned) &&
+          (samePath(fromPath, activePair[0]) || samePath(fromPath, activePair[1]))
+        ) {
+          // Keep SplitCompareView left/right aligned with visual tab order when dragging a compared tab
           setComparePair([activePair[1], activePair[0]]);
         }
       }
@@ -1151,7 +1177,25 @@ export function App() {
   );
 
   const handleTogglePinTab = useCallback((targetPath: string) => {
-    const next = toggleTabPinned(tabsRef.current, targetPath);
+    let next = toggleTabPinned(tabsRef.current, targetPath);
+    const activePair = comparePairRef.current;
+    if (activePair) {
+      const arranged = arrangeTabsForCompare(next, activePair[0], activePair[1]);
+      if (arranged) {
+        next = arranged.tabs;
+        // Keep comparePair order synced if pinning crossed the pinned/unpinned boundary
+        const leftTab = next.find((tab) => samePath(tab.node.path, activePair[0]));
+        const rightTab = next.find((tab) => samePath(tab.node.path, activePair[1]));
+        if (
+          leftTab &&
+          rightTab &&
+          Boolean(leftTab.pinned) !== Boolean(rightTab.pinned) &&
+          (samePath(targetPath, activePair[0]) || samePath(targetPath, activePair[1]))
+        ) {
+          setComparePair(arranged.pair);
+        }
+      }
+    }
     tabsRef.current = next;
     setTabs(next);
   }, []);
@@ -1206,6 +1250,7 @@ export function App() {
       setRoot(folder);
       setTree([]);
       setTabs([]);
+      setSelectedExtensions(new Set(ALL_FILE_SUB_EXTENSIONS));
       setActiveTabPath(undefined);
       setComparePair(null);
       setTabMenu(undefined);
@@ -1292,6 +1337,7 @@ export function App() {
                 sheets: parsedWb.sheets.map((s) => ({ ...s })),
                 activeSheet: firstSheet.name,
               },
+              xlsxLossyWarning: Boolean(parsedWb.hasFormulas || parsedWb.hasRichFeatures),
               viewMode: prefs.textTypes.markdownView,
               jsonViewMode: "code",
               csvViewMode: "table",
@@ -1945,6 +1991,7 @@ export function App() {
     setRoot(undefined);
     setTree([]);
     setTabs([]);
+    setSelectedExtensions(new Set(ALL_FILE_SUB_EXTENSIONS));
     setActiveTabPath(undefined);
     setComparePair(null);
     setTabMenu(undefined);
@@ -2025,6 +2072,33 @@ export function App() {
       );
       if (!isTabDirty(target) && !wasMissingOnDisk) return true;
 
+      if (
+        isXlsxPath(target.node.path) &&
+        target.xlsxWorkbook &&
+        target.xlsxLossyWarning &&
+        !target.xlsxLossyConfirmed
+      ) {
+        if (silent) {
+          return false;
+        }
+        setSafetyConfirm({
+          title: t("确认保存 Excel 工作簿"),
+          message: t(
+            "此 Excel 文件包含公式、日期格式或原有工作簿样式。Folio 仅按纯单元格值重建并保存 .xlsx，继续保存将移除原公式与样式，确定要覆盖保存吗？",
+          ),
+          confirmLabel: t("仍要保存"),
+          onConfirm: () => {
+            setSafetyConfirm(null);
+            updateTabByPath(target.node.path, (tab) => ({
+              ...tab,
+              xlsxLossyConfirmed: true,
+            }));
+            void saveTabByPath(target.node.path, false);
+          },
+        });
+        return false;
+      }
+
       const runSave = async (): Promise<boolean> => {
         const snapshot = target.content;
         savingPathsRef.current.add(pathKey);
@@ -2037,11 +2111,18 @@ export function App() {
             : parentDir(target.node.path);
           if (isXlsxPath(target.node.path) && target.xlsxWorkbook) {
             const mergedSheets = mergeActiveXlsxSheets(target);
-            const { buildXlsxBase64FromWorkbookSheets } = await import("./lib/excelWorkbook");
+            const { buildXlsxBase64FromWorkbookSheets, parseXlsxBase64 } = await import(
+              "./lib/excelWorkbook"
+            );
             const base64 = buildXlsxBase64FromWorkbookSheets(mergedSheets);
             await writeWorkspaceBinaryFileBase64(saveRoot, target.node.path, base64);
             recentSelfSavesRef.current.set(pathKey, Date.now());
-            const savedSheetsCopy = mergedSheets.map((s) => ({ ...s }));
+            // Canonicalize saved baseline identically to what the file watcher reads back from disk
+            const canonicalSavedSheets = parseXlsxBase64(base64).sheets;
+            const savedSheetsCopy =
+              canonicalSavedSheets.length === mergedSheets.length
+                ? canonicalSavedSheets
+                : mergedSheets.map((s) => ({ ...s }));
             updateTabByPath(target.node.path, (tab) => {
               const activeSheetName =
                 tab.xlsxWorkbook?.activeSheet ?? target.xlsxWorkbook!.activeSheet;
@@ -2049,7 +2130,18 @@ export function App() {
                 savedSheetsCopy.find((s) => s.name === activeSheetName)?.csv ?? snapshot;
               return {
                 ...tab,
+                content:
+                  tab.content === snapshot ? savedActiveCsv : tab.content,
                 savedContent: savedActiveCsv,
+                xlsxWorkbook: tab.xlsxWorkbook
+                  ? {
+                      sheets:
+                        tab.content === snapshot
+                          ? savedSheetsCopy.map((s) => ({ ...s }))
+                          : tab.xlsxWorkbook.sheets,
+                      activeSheet: activeSheetName,
+                    }
+                  : tab.xlsxWorkbook,
                 savedXlsxWorkbook: {
                   sheets: savedSheetsCopy,
                   activeSheet: activeSheetName,
@@ -2185,6 +2277,7 @@ export function App() {
       setRoot(undefined);
       setTree([]);
       setTabs([]);
+      setSelectedExtensions(new Set(ALL_FILE_SUB_EXTENSIONS));
       setActiveTabPath(undefined);
       setComparePair(null);
       setTabMenu(undefined);
@@ -2312,7 +2405,8 @@ export function App() {
         return;
       }
 
-      const navModalOpen = quickOpenVisible || projectSearchOpen || shortcutsOpen;
+      const navModalOpen =
+        quickOpenVisible || projectSearchOpen || shortcutsOpen || commandPaletteOpen;
       if (!navModalOpen && document.querySelector(".modal-backdrop")) {
         return;
       }
@@ -2327,6 +2421,7 @@ export function App() {
         !menuOpen &&
         !shortcutsOpen &&
         !quickOpenVisible &&
+        !commandPaletteOpen &&
         !projectSearchOpen &&
         !findBarOpen &&
         !contextMenu &&
@@ -2339,6 +2434,18 @@ export function App() {
 
       const key = normaliseShortcut(event);
 
+      if (key === "Ctrl+Shift+P") {
+        event.preventDefault();
+        dismissAllFloatingMenus();
+        setProjectSearchOpen(false);
+        setFindBarOpen(false);
+        setCsvSearchCell(undefined);
+        setQuickOpenVisible(false);
+        setShortcutsOpen(false);
+        setCommandPaletteOpen((open) => !open);
+        return;
+      }
+
       if (root && key === "Ctrl+P") {
         event.preventDefault();
         dismissAllFloatingMenus();
@@ -2346,19 +2453,26 @@ export function App() {
         setFindBarOpen(false);
         setCsvSearchCell(undefined);
         setShortcutsOpen(false);
+        setCommandPaletteOpen(false);
         setQuickOpenVisible((open) => !open);
         return;
       }
 
+      const matchesCustomFind =
+        Boolean(prefs.shortcuts.find && key === prefs.shortcuts.find) ||
+        Boolean(prefs.shortcuts.projectFind && key === prefs.shortcuts.projectFind);
+
       if (
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
-        (event.key === "/" || event.code === "Slash")
+        !event.shiftKey &&
+        (event.key === "/" || (event.code === "Slash" && !matchesCustomFind))
       ) {
         event.preventDefault();
         dismissAllFloatingMenus();
         setProjectSearchOpen(false);
         setQuickOpenVisible(false);
+        setCommandPaletteOpen(false);
         setShortcutsOpen((open) => !open);
         return;
       }
@@ -2368,6 +2482,7 @@ export function App() {
         dismissAllFloatingMenus();
         setProjectSearchOpen(false);
         setQuickOpenVisible(false);
+        setCommandPaletteOpen(false);
         setShortcutsOpen(false);
         setSettingsInitialTab("appearance");
         setSettingsOpen(true);
@@ -2380,6 +2495,7 @@ export function App() {
         setFindBarOpen(false);
         setCsvSearchCell(undefined);
         setQuickOpenVisible(false);
+        setCommandPaletteOpen(false);
         setShortcutsOpen(false);
         setProjectSearchOpen(true);
         return;
@@ -2390,7 +2506,14 @@ export function App() {
         return;
       }
 
-      if (root && event.key === "F11" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (
+        root &&
+        event.key === "F11" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
         event.preventDefault();
         dismissAllFloatingMenus();
         toggleZenMode();
@@ -2422,13 +2545,14 @@ export function App() {
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
         !event.shiftKey &&
-        (event.key === "\\" || event.code === "Backslash")
+        (event.key === "\\" || (event.code === "Backslash" && !matchesCustomFind))
       ) {
         event.preventDefault();
         dismissAllFloatingMenus();
         flushActiveCsvEdit();
         setCsvSearchCell(undefined);
-        if (comparePairRef.current) {
+        const currentPair = comparePairRef.current;
+        if (currentPair && activeTabPath && isPathInComparePair(currentPair, activeTabPath)) {
           setComparePair(null);
           return;
         }
@@ -2436,7 +2560,14 @@ export function App() {
         if (activeTabPath && list.length >= 2) {
           const pair = resolveComparePair(list, activeTabPath);
           if (pair) {
-            setComparePair(pair);
+            const arranged = arrangeTabsForCompare(list, pair[0], pair[1]);
+            if (arranged) {
+              tabsRef.current = arranged.tabs;
+              setTabs(arranged.tabs);
+              setComparePair(arranged.pair);
+            } else {
+              setComparePair(pair);
+            }
             setOutlineOpen(false);
           }
         }
@@ -2499,12 +2630,10 @@ export function App() {
         return;
       }
 
-      if (root && (event.ctrlKey || event.metaKey) && !event.altKey) {
+      if (root && (event.ctrlKey || event.metaKey) && !event.altKey && !matchesCustomFind) {
         if (
-          event.key === "=" ||
           event.key === "+" ||
-          event.code === "Equal" ||
-          event.code === "NumpadAdd"
+          (!event.shiftKey && (event.key === "=" || event.code === "Equal" || event.code === "NumpadAdd"))
         ) {
           event.preventDefault();
           const next = clampContentZoom(prefs.contentZoom + CONTENT_ZOOM_STEP);
@@ -2513,10 +2642,8 @@ export function App() {
           return;
         }
         if (
-          event.key === "-" ||
           event.key === "_" ||
-          event.code === "Minus" ||
-          event.code === "NumpadSubtract"
+          (!event.shiftKey && (event.key === "-" || event.code === "Minus" || event.code === "NumpadSubtract"))
         ) {
           event.preventDefault();
           const next = clampContentZoom(prefs.contentZoom - CONTENT_ZOOM_STEP);
@@ -2524,7 +2651,7 @@ export function App() {
           showToolFeedback(t("正文缩放 {zoom}%", { zoom: next }), "info", "zoom");
           return;
         }
-        if (event.key === "0" || event.code === "Digit0" || event.code === "Numpad0") {
+        if (!event.shiftKey && (event.key === "0" || event.code === "Digit0" || event.code === "Numpad0")) {
           event.preventDefault();
           prefs.setContentZoom(DEFAULT_CONTENT_ZOOM);
           showToolFeedback(t("正文缩放 {zoom}%", { zoom: DEFAULT_CONTENT_ZOOM }), "info", "zoom");
@@ -2636,6 +2763,7 @@ export function App() {
     activeTab?.jsonViewMode,
     activeTab?.textViewMode,
     activeTabPath,
+    commandPaletteOpen,
     contextMenu,
     current,
     deleteTarget,
@@ -2691,6 +2819,7 @@ export function App() {
         mdHealthOpen ||
         goToLineOpen ||
         quickOpenVisible ||
+        commandPaletteOpen ||
         projectSearchOpen ||
         Boolean(entryModal) ||
         Boolean(pendingAction) ||
@@ -2741,6 +2870,7 @@ export function App() {
     prefs.setContentZoom,
     projectSearchOpen,
     quickOpenVisible,
+    commandPaletteOpen,
     root,
     settingsOpen,
     shortcutsOpen,
@@ -2875,49 +3005,94 @@ export function App() {
   };
 
   const handleJsonAction = (action: JsonTransform) => {
-    void import("./lib/json").then(({ transformJson }) => {
-      try {
-        const next = transformJson(content, action, current?.path);
-        if (action === "validate") {
-          showToolFeedback(t("JSON 格式有效"), "success");
+    const runTransform = (sourceText: string, filePath?: string) => {
+      void import("./lib/json").then(({ transformJson }) => {
+        try {
+          const next = transformJson(sourceText, action, filePath);
+          if (action === "validate") {
+            showToolFeedback(t("JSON 格式有效"), "success");
+            return;
+          }
+          setActiveContent(next);
+          const msgKey =
+            action === "format"
+              ? "已格式化"
+              : action === "minify"
+                ? "已压缩"
+                : action === "escape"
+                  ? "已转义"
+                  : action === "sortKeys"
+                    ? "已按 Key 递归排序"
+                    : action === "smartUnescape"
+                      ? "已智能去转义并格式化"
+                      : action === "minifyEscape"
+                        ? "已压缩并转义"
+                        : action === "repair"
+                          ? "已自动修复并格式化"
+                          : "已去转义";
+          showToolFeedback(t(msgKey), "success");
+        } catch (reason) {
+          setErrorMessage(t("JSON 操作失败：{reason}", { reason: String(reason) }));
+        }
+      });
+    };
+
+    const stripsComments =
+      action === "format" ||
+      action === "minify" ||
+      action === "sortKeys" ||
+      action === "minifyEscape";
+    if (stripsComments) {
+      const snapshotText = content;
+      const snapshotPath = current?.path;
+      void Promise.all([import("./lib/jsonFormats"), import("./lib/jsonShared")]).then(
+        ([{ detectJsonDialect }, { hasJsoncCommentOutsideString }]) => {
+          if (
+            detectJsonDialect(snapshotPath, snapshotText) === "jsonc" &&
+            hasJsoncCommentOutsideString(snapshotText)
+          ) {
+          setSafetyConfirm({
+            title: t("移除 JSONC 注释确认"),
+            message: t(
+              "当前 JSONC 文档包含 // 或 /* */ 注释。执行此操作会将其转为标准 JSON 并移除全部注释，是否继续？",
+            ),
+            confirmLabel: t("继续执行"),
+            onConfirm: () => {
+              setSafetyConfirm(null);
+              runTransform(snapshotText, snapshotPath);
+            },
+          });
           return;
         }
-        setActiveContent(next);
-        const msgKey =
-          action === "format"
-            ? "已格式化"
-            : action === "minify"
-              ? "已压缩"
-              : action === "escape"
-                ? "已转义"
-                : action === "sortKeys"
-                  ? "已按 Key 递归排序"
-                  : action === "smartUnescape"
-                    ? "已智能去转义并格式化"
-                    : action === "minifyEscape"
-                      ? "已压缩并转义"
-                      : action === "repair"
-                        ? "已自动修复并格式化"
-                        : "已去转义";
-        showToolFeedback(t(msgKey), "success");
-      } catch (reason) {
-        setErrorMessage(t("JSON 操作失败：{reason}", { reason: String(reason) }));
-      }
-    });
+        runTransform(snapshotText, snapshotPath);
+      });
+      return;
+    }
+
+    runTransform(content, current?.path);
   };
 
-  const handleSubmitEntry = async (name: string, kind: EntryKind) => {
+  const handleSubmitEntry = async (name: string, kind: EntryKind, initialContent?: string) => {
     if (!root || !entryModal) return;
     try {
       if (entryModal.mode === "create") {
         const targetPath = joinEntryPath(entryModal.parentPath, name, kind);
         await createWorkspaceEntry(root, targetPath, kind === "folder");
+        if (kind !== "folder" && initialContent) {
+          await writeWorkspaceTextFile(root, targetPath, initialContent, "utf-8");
+        }
         setEntryModal(undefined);
         await rescan();
         setExpanded(
           (prev) => new Set([...prev, ...expandedPathsForFile(targetPath), entryModal.parentPath]),
         );
         if (kind !== "folder") {
+          const createdSubExt = supportedFileSubExtension(targetPath);
+          if (createdSubExt) {
+            setSelectedExtensions((prev) =>
+              prev.has(createdSubExt) ? prev : new Set([...prev, createdSubExt]),
+            );
+          }
           void openFileInTab({
             name: baseName(targetPath),
             path: targetPath,
@@ -3044,7 +3219,16 @@ export function App() {
               : item,
           ),
         );
+        void migrateLocalHistoryPaths(oldPath, nextPath, isDir);
         setEntryModal(undefined);
+        if (!isDir) {
+          const renamedSubExt = supportedFileSubExtension(nextPath);
+          if (renamedSubExt) {
+            setSelectedExtensions((prev) =>
+              prev.has(renamedSubExt) ? prev : new Set([...prev, renamedSubExt]),
+            );
+          }
+        }
         await rescan();
       }
     } catch (reason) {
@@ -3103,6 +3287,7 @@ export function App() {
       prefs.updateRecentFilePaths((paths) =>
         paths.filter((item) => !isSameOrDescendantPath(targetPath, item, isDir)),
       );
+      void deleteLocalHistoryPaths(targetPath, isDir);
       setDeleteTarget(undefined);
       showToolFeedback(t("已移至回收站"), "success");
       await rescan();
@@ -4339,7 +4524,16 @@ export function App() {
       const pad = (n: number) => String(n).padStart(2, "0");
       const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
       const suffix = Math.random().toString(16).slice(2, 6);
-      const fileName = `image-${stamp}-${suffix}.${ext}`;
+      let finalBase64 = base64Data;
+      let finalExt = ext;
+      let savedBytes = 0;
+      if (prefs.textTypes.markdownCompressImages) {
+        const result = await compressBase64ImageToWebp(base64Data, ext);
+        finalBase64 = result.base64Data;
+        finalExt = result.ext;
+        savedBytes = result.savedBytes;
+      }
+      const fileName = `image-${stamp}-${suffix}.${finalExt}`;
       const docDir = parentDir(current.path);
       const targetRoot = root && isPathInsideWorkspace(root, current.path) ? root : docDir;
       if (!targetRoot) return null;
@@ -4347,9 +4541,20 @@ export function App() {
       const imgSubdir = sanitizeImageSubdir(prefs.textTypes.markdownImageDir);
       const assetsDir = `${docDir.replace(/[\\/]+$/, "")}${separator}${imgSubdir.replace(/\//g, separator)}`;
       try {
-        await saveWorkspaceImage(targetRoot, assetsDir, fileName, base64Data);
+        await saveWorkspaceImage(targetRoot, assetsDir, fileName, finalBase64);
         const relSrc = `./${imgSubdir}/${fileName}`;
-        showToolFeedback(t("已保存图片至 {path}", { path: relSrc }), "success", "paste-image");
+        if (savedBytes > 0) {
+          showToolFeedback(
+            t("已压缩并保存图片至 {path}（节省 {kb} KB）", {
+              path: relSrc,
+              kb: Math.max(1, Math.round(savedBytes / 1024)),
+            }),
+            "success",
+            "paste-image",
+          );
+        } else {
+          showToolFeedback(t("已保存图片至 {path}", { path: relSrc }), "success", "paste-image");
+        }
         return relSrc;
       } catch (reason) {
         showToolFeedback(
@@ -4359,7 +4564,14 @@ export function App() {
         return null;
       }
     },
-    [current, prefs.textTypes.markdownImageDir, root, showToolFeedback, t],
+    [
+      current,
+      prefs.textTypes.markdownCompressImages,
+      prefs.textTypes.markdownImageDir,
+      root,
+      showToolFeedback,
+      t,
+    ],
   );
 
   const handleCopyRichText = useCallback(
@@ -4532,6 +4744,618 @@ export function App() {
     [csvHasHeader, csvTable, current, showToolFeedback, t],
   );
 
+  const executePaletteCommand = useCallback((command: PaletteCommand) => {
+    setRecentCommandIds((prev) => [command.id, ...prev.filter((id) => id !== command.id)].slice(0, 20));
+    command.run();
+  }, []);
+
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const catFile = t("文件与标签页");
+    const catSearch = t("搜索与替换");
+    const catView = t("阅读与视图");
+    const catMd = t("Markdown");
+    const catJson = t("JSON");
+    const catCsv = t("表格");
+    const catText = t("纯文本");
+    const catAppearance = t("外观");
+    const catApp = t("应用");
+    const cmds: PaletteCommand[] = [];
+
+    if (root) {
+      cmds.push(
+        {
+          id: "file.quickOpen",
+          title: t("快速切换文件"),
+          category: catSearch,
+          shortcut: "Ctrl+P",
+          keywords: ["quick open", "file", "switch", "open"],
+          run: () => {
+            dismissAllFloatingMenus();
+            setQuickOpenVisible(true);
+          },
+        },
+        {
+          id: "file.newEntry",
+          title: t("新建文件或文件夹"),
+          category: catFile,
+          keywords: ["new", "create", "file", "folder"],
+          run: () => setEntryModal({ mode: "create", parentPath: root }),
+        },
+        {
+          id: "search.project",
+          title: t("搜索当前项目"),
+          category: catSearch,
+          shortcut: prefs.shortcuts.projectFind || undefined,
+          keywords: ["project search", "grep", "find in files"],
+          run: () => openProjectSearchModal(),
+        },
+      );
+    }
+
+    cmds.push(
+      {
+        id: "workspace.openFolder",
+        title: t("打开文件夹…"),
+        category: catFile,
+        keywords: ["open folder", "workspace", "directory"],
+        run: () => void chooseFolder(false),
+      },
+      {
+        id: "workspace.openFile",
+        title: t("打开文件…"),
+        category: catFile,
+        keywords: ["open file"],
+        run: () => void chooseSingleFile(),
+      },
+      {
+        id: "workspace.openFolderNewWindow",
+        title: t("在新窗口中打开文件夹…"),
+        category: catFile,
+        keywords: ["new window", "folder"],
+        run: () => void chooseFolder(true),
+      },
+    );
+
+    if (root && current) {
+      cmds.push(
+        {
+          id: "file.save",
+          title: t("保存当前文档"),
+          category: catFile,
+          shortcut: "Ctrl+S",
+          keywords: ["save"],
+          run: () => void saveCurrent(),
+        },
+        {
+          id: "file.closeTab",
+          title: t("关闭当前标签页"),
+          category: catFile,
+          shortcut: "Ctrl+W",
+          keywords: ["close tab"],
+          run: () => requestCloseTab(current.path),
+        },
+        {
+          id: "search.inFile",
+          title: t("搜索当前文件"),
+          category: catSearch,
+          shortcut: prefs.shortcuts.find || undefined,
+          keywords: ["find", "search"],
+          run: () => {
+            if (current.extension === "text" && activeTab?.textViewMode === "analyze" && !isComparingActive) {
+              updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
+            }
+            setFindBarReplaceOpen(false);
+            setFindBarOpen(true);
+            setFindBarOpenSignal((n) => n + 1);
+          },
+        },
+        {
+          id: "search.replace",
+          title: t("查找与替换"),
+          category: catSearch,
+          shortcut: "Ctrl+H",
+          keywords: ["replace", "find and replace"],
+          run: () => {
+            if (current.extension === "md" && viewMode === "preview" && !isComparingActive) {
+              updateActiveTab((tab) => ({ ...tab, viewMode: "split" }));
+            } else if (current.extension === "json" && jsonViewMode !== "code" && !isComparingActive) {
+              updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" }));
+            } else if (current.extension === "text" && activeTab?.textViewMode === "analyze" && !isComparingActive) {
+              updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" }));
+            } else if (current.extension === "csv" && csvViewMode === "table" && !isComparingActive) {
+              flushActiveCsvEdit();
+              updateActiveTab((tab) => ({ ...tab, csvViewMode: "text" }));
+            }
+            setFindBarOpen(true);
+            setFindBarReplaceOpen(true);
+            setFindBarOpenSignal((n) => n + 1);
+          },
+        },
+        {
+          id: "nav.goToLine",
+          title: t("跳转到指定行"),
+          category: catSearch,
+          shortcut: "Ctrl+G",
+          keywords: ["goto", "line", "jump"],
+          disabled: isComparingActive,
+          run: () => setGoToLineOpen(true),
+        },
+        {
+          id: "file.toggleCompare",
+          title: isComparingActive ? t("退出分页对比") : t("开启分页对比"),
+          category: catFile,
+          shortcut: "Ctrl+\\",
+          keywords: ["compare", "diff", "split"],
+          disabled: !isComparingActive && tabs.length < 2,
+          run: () => {
+            if (isComparingActive) {
+              setComparePair(null);
+              return;
+            }
+            handleToggleCompareTab(current.path);
+          },
+        },
+      );
+
+      if (isComparingActive) {
+        cmds.push({
+          id: "file.swapCompare",
+          title: t("交换对比左右窗格"),
+          category: catFile,
+          keywords: ["swap", "compare", "diff"],
+          run: handleSwapComparePanes,
+        });
+      }
+
+      if (!isXlsxPath(current.path) && !isVirtualSandboxPath(current.path)) {
+        cmds.push({
+          id: "file.localHistory",
+          title: t("本地历史快照"),
+          category: catFile,
+          keywords: ["history", "snapshot", "restore", "backup"],
+          run: () => setLocalHistoryOpen(true),
+        });
+      }
+
+      cmds.push(
+        {
+          id: "file.toggleFavorite",
+          title: isFavoritePath(current.path) ? t("取消收藏当前文件") : t("收藏当前文件"),
+          category: catFile,
+          keywords: ["favorite", "star", "pin"],
+          run: () => handleToggleFavoritePath(current.path),
+        },
+        {
+          id: "file.revealInExplorer",
+          title: t("在文件管理器中显示"),
+          category: catFile,
+          keywords: ["reveal", "explorer", "finder", "show in folder"],
+          run: () => void handleRevealPath(current.path),
+        },
+        {
+          id: "file.copyFullPath",
+          title: t("复制完整路径"),
+          category: catFile,
+          keywords: ["copy path", "full path"],
+          run: () => void handleCopyFullPath(current.path),
+        },
+        {
+          id: "file.copyRelPath",
+          title: t("复制相对路径"),
+          category: catFile,
+          keywords: ["copy relative path"],
+          run: () => void handleCopyRelPath(current.path),
+        },
+      );
+    }
+
+    if (root && closedTabsCount > 0) {
+      cmds.push({
+        id: "file.reopenClosed",
+        title: t("恢复已关闭标签页"),
+        category: catFile,
+        shortcut: "Ctrl+Shift+T",
+        keywords: ["reopen", "undo close tab"],
+        run: () => void reopenLastClosedTab(),
+      });
+    }
+
+    if (root) {
+      cmds.push(
+        {
+          id: "view.toggleSidebar",
+          title: sidebarVisible ? t("收起侧边栏") : t("展开侧边栏"),
+          category: catView,
+          shortcut: "Ctrl+B",
+          keywords: ["sidebar", "explorer", "tree"],
+          run: () => setSidebarVisible((prev) => !prev),
+        },
+        {
+          id: "view.toggleZen",
+          title: zenMode ? t("退出专注模式") : t("进入专注模式"),
+          category: catView,
+          shortcut: "F11",
+          keywords: ["zen", "focus", "fullscreen"],
+          badge: zenMode ? t("已开启") : undefined,
+          run: () => toggleZenMode(),
+        },
+        {
+          id: "view.toggleWordWrap",
+          title: t("切换自动换行"),
+          category: catView,
+          shortcut: "Alt+Z",
+          keywords: ["word wrap", "wrap"],
+          badge: prefs.textTypes.editorWordWrap !== false ? t("已开启") : undefined,
+          run: () =>
+            prefs.setTextTypes((prev) => ({
+              ...prev,
+              editorWordWrap: prev.editorWordWrap === false,
+            })),
+        },
+        {
+          id: "view.toggleWhitespace",
+          title: t("显示不可见空白字符"),
+          category: catView,
+          keywords: ["whitespace", "invisible", "tabs", "spaces"],
+          badge: prefs.textTypes.editorShowWhitespace ? t("已开启") : undefined,
+          run: () =>
+            prefs.setTextTypes((prev) => ({
+              ...prev,
+              editorShowWhitespace: !prev.editorShowWhitespace,
+            })),
+        },
+        {
+          id: "view.zoomIn",
+          title: t("放大正文"),
+          category: catView,
+          shortcut: "Ctrl+=",
+          keywords: ["zoom in", "larger"],
+          run: () => {
+            const next = clampContentZoom(prefs.contentZoom + CONTENT_ZOOM_STEP);
+            prefs.setContentZoom(next);
+            showToolFeedback(t("正文缩放 {zoom}%", { zoom: next }), "info", "zoom");
+          },
+        },
+        {
+          id: "view.zoomOut",
+          title: t("缩小正文"),
+          category: catView,
+          shortcut: "Ctrl+-",
+          keywords: ["zoom out", "smaller"],
+          run: () => {
+            const next = clampContentZoom(prefs.contentZoom - CONTENT_ZOOM_STEP);
+            prefs.setContentZoom(next);
+            showToolFeedback(t("正文缩放 {zoom}%", { zoom: next }), "info", "zoom");
+          },
+        },
+        {
+          id: "view.zoomReset",
+          title: t("恢复默认缩放"),
+          category: catView,
+          shortcut: "Ctrl+0",
+          keywords: ["reset zoom", "100%"],
+          run: () => {
+            prefs.setContentZoom(DEFAULT_CONTENT_ZOOM);
+            showToolFeedback(t("正文缩放 {zoom}%", { zoom: DEFAULT_CONTENT_ZOOM }), "info", "zoom");
+          },
+        },
+        {
+          id: "view.alwaysOnTop",
+          title: alwaysOnTop ? t("取消窗口置顶") : t("窗口置顶"),
+          category: catView,
+          keywords: ["always on top", "pin window"],
+          badge: alwaysOnTop ? t("已开启") : undefined,
+          run: () => void handleToggleAlwaysOnTop(),
+        },
+        {
+          id: "workspace.returnWelcome",
+          title: t("返回欢迎页"),
+          category: catFile,
+          keywords: ["welcome", "home"],
+          run: () => requestReturnWelcome(),
+        },
+      );
+    }
+
+    if (root && current && !isComparingActive) {
+      if (current.extension === "md") {
+        cmds.push(
+          {
+            id: "md.modePreview",
+            title: t("Markdown：仅阅读预览"),
+            category: catMd,
+            keywords: ["markdown", "preview", "read"],
+            badge: viewMode === "preview" ? t("当前") : undefined,
+            run: () => updateActiveTab((tab) => ({ ...tab, viewMode: "preview" })),
+          },
+          {
+            id: "md.modeSplit",
+            title: t("Markdown：双栏对照"),
+            category: catMd,
+            keywords: ["markdown", "split", "dual"],
+            badge: viewMode === "split" ? t("当前") : undefined,
+            run: () => updateActiveTab((tab) => ({ ...tab, viewMode: "split" })),
+          },
+          {
+            id: "md.modeSource",
+            title: t("Markdown：纯源码编辑"),
+            category: catMd,
+            keywords: ["markdown", "source", "raw"],
+            badge: viewMode === "text" ? t("当前") : undefined,
+            run: () => updateActiveTab((tab) => ({ ...tab, viewMode: "text" })),
+          },
+          {
+            id: "md.toggleOutline",
+            title: outlineOpen ? t("隐藏文档大纲") : t("显示文档大纲"),
+            category: catMd,
+            keywords: ["outline", "toc", "headings"],
+            run: () => setOutlineOpen((open) => !open),
+          },
+          {
+            id: "md.pangu",
+            title: t("中英文排版空格优化"),
+            category: catMd,
+            keywords: ["pangu", "spacing", "cjk", "format"],
+            run: handleFormatPangu,
+          },
+          {
+            id: "md.toc",
+            title: t("插入或更新文档目录 (TOC)"),
+            category: catMd,
+            keywords: ["toc", "table of contents", "insert"],
+            run: handleInsertOrUpdateMdToc,
+          },
+          {
+            id: "md.health",
+            title: t("文档健康与断链检查"),
+            category: catMd,
+            keywords: ["health", "lint", "broken links", "orphan images"],
+            run: () => setMdHealthOpen(true),
+          },
+          {
+            id: "md.exportHtml",
+            title: t("导出为 HTML 文件"),
+            category: catMd,
+            keywords: ["export html"],
+            run: () => void handleExportHtml(),
+          },
+          {
+            id: "md.exportPdf",
+            title: t("打印 / 导出 PDF"),
+            category: catMd,
+            keywords: ["export pdf", "print"],
+            run: handleExportPdf,
+          },
+          {
+            id: "md.copyWechat",
+            title: t("复制富文本（微信公众号）"),
+            category: catMd,
+            keywords: ["wechat", "rich text", "copy"],
+            run: () => void handleCopyRichText("wechat"),
+          },
+          {
+            id: "md.copyFeishu",
+            title: t("复制富文本（飞书文档）"),
+            category: catMd,
+            keywords: ["feishu", "lark", "rich text", "copy"],
+            run: () => void handleCopyRichText("feishu"),
+          },
+        );
+      } else if (current.extension === "json") {
+        cmds.push(
+          {
+            id: "json.modeTree",
+            title: t("JSON：树形浏览"),
+            category: catJson,
+            keywords: ["json", "tree"],
+            badge: jsonViewMode === "tree" ? t("当前") : undefined,
+            run: () => updateActiveTab((tab) => ({ ...tab, jsonViewMode: "tree" })),
+          },
+          {
+            id: "json.modeTable",
+            title: t("JSON：表格视图"),
+            category: catJson,
+            keywords: ["json", "table"],
+            badge: jsonViewMode === "table" ? t("当前") : undefined,
+            run: () => updateActiveTab((tab) => ({ ...tab, jsonViewMode: "table" })),
+          },
+          {
+            id: "json.modeCode",
+            title: t("JSON：源码编辑"),
+            category: catJson,
+            keywords: ["json", "code", "source"],
+            badge: jsonViewMode === "code" ? t("当前") : undefined,
+            run: () => updateActiveTab((tab) => ({ ...tab, jsonViewMode: "code" })),
+          },
+          {
+            id: "json.exportCsv",
+            title: t("导出 JSON 为 CSV"),
+            category: catJson,
+            keywords: ["export csv", "json to csv"],
+            run: () => void handleExportJsonToCsv(),
+          },
+        );
+      } else if (current.extension === "csv") {
+        cmds.push(
+          {
+            id: "csv.modeTable",
+            title: t("表格：数据网格模式"),
+            category: catCsv,
+            keywords: ["csv", "excel", "table", "grid"],
+            badge: csvViewMode === "table" ? t("当前") : undefined,
+            run: () => updateActiveTab((tab) => ({ ...tab, csvViewMode: "table" })),
+          },
+          {
+            id: "csv.modeText",
+            title: t("表格：源码模式"),
+            category: catCsv,
+            keywords: ["csv", "text", "raw", "source"],
+            badge: csvViewMode === "text" ? t("当前") : undefined,
+            run: () => {
+              flushActiveCsvEdit();
+              updateActiveTab((tab) => ({ ...tab, csvViewMode: "text" }));
+            },
+          },
+        );
+      } else if (current.extension === "text") {
+        cmds.push(
+          {
+            id: "text.modeEdit",
+            title: t("纯文本：源码编辑模式"),
+            category: catText,
+            keywords: ["text", "edit", "source"],
+            badge: (activeTab?.textViewMode ?? "edit") === "edit" ? t("当前") : undefined,
+            run: () => updateActiveTab((tab) => ({ ...tab, textViewMode: "edit" })),
+          },
+          {
+            id: "text.modeAnalyze",
+            title: t("纯文本：分析阅读模式"),
+            category: catText,
+            keywords: ["text", "analyze", "log", "kv", "config"],
+            badge: activeTab?.textViewMode === "analyze" ? t("当前") : undefined,
+            run: () => updateActiveTab((tab) => ({ ...tab, textViewMode: "analyze" })),
+          },
+        );
+      }
+    }
+
+    cmds.push(
+      {
+        id: "theme.light",
+        title: t("切换主题：纯净白"),
+        category: catAppearance,
+        keywords: ["theme", "light", "white"],
+        badge: prefs.appearance.theme === "light" ? t("当前") : undefined,
+        run: () => prefs.setTheme("light"),
+      },
+      {
+        id: "theme.paper",
+        title: t("切换主题：暖纸白"),
+        category: catAppearance,
+        keywords: ["theme", "paper", "warm", "sepia"],
+        badge: prefs.appearance.theme === "paper" ? t("当前") : undefined,
+        run: () => prefs.setTheme("paper"),
+      },
+      {
+        id: "theme.dark",
+        title: t("切换主题：深邃暗"),
+        category: catAppearance,
+        keywords: ["theme", "dark", "night"],
+        badge: prefs.appearance.theme === "dark" ? t("当前") : undefined,
+        run: () => prefs.setTheme("dark"),
+      },
+      {
+        id: "theme.system",
+        title: t("切换主题：跟随系统"),
+        category: catAppearance,
+        keywords: ["theme", "system", "auto"],
+        badge: prefs.appearance.theme === "system" ? t("当前") : undefined,
+        run: () => prefs.setTheme("system"),
+      },
+      {
+        id: "app.locale",
+        title: t("切换界面语言"),
+        category: catAppearance,
+        keywords: ["language", "locale", "i18n", "chinese", "english", "japanese", "korean"],
+        run: () => toggleLocale(),
+      },
+      {
+        id: "app.settings",
+        title: t("打开偏好设置"),
+        category: catApp,
+        shortcut: "Ctrl+,",
+        keywords: ["settings", "preferences", "config"],
+        run: () => {
+          dismissAllFloatingMenus();
+          setSettingsInitialTab("appearance");
+          setSettingsOpen(true);
+        },
+      },
+      {
+        id: "app.shortcuts",
+        title: t("快捷键速查"),
+        category: catApp,
+        shortcut: "Ctrl+/",
+        keywords: ["shortcuts", "keybindings", "hotkeys", "help"],
+        run: () => {
+          dismissAllFloatingMenus();
+          setShortcutsOpen(true);
+        },
+      },
+      {
+        id: "app.manual",
+        title: t("查看操作手册"),
+        category: catApp,
+        keywords: ["manual", "docs", "documentation", "guide"],
+        run: () => openUserManual(),
+      },
+      {
+        id: "app.whatsNew",
+        title: t("查看更新日志"),
+        category: catApp,
+        keywords: ["changelog", "whats new", "release notes"],
+        run: () =>
+          setWhatsNewNotice(
+            buildReleaseNotice(APP_VERSION, { isPostUpdate: false, locale: prefs.locale }),
+          ),
+      },
+      {
+        id: "app.checkUpdates",
+        title: t("检查更新"),
+        category: catApp,
+        keywords: ["update", "upgrade"],
+        run: () => void updater.checkForUpdates(),
+      },
+    );
+
+    return cmds;
+  }, [
+    activeTab?.textViewMode,
+    alwaysOnTop,
+    chooseFolder,
+    chooseSingleFile,
+    closedTabsCount,
+    csvViewMode,
+    current,
+    dismissAllFloatingMenus,
+    flushActiveCsvEdit,
+    handleCopyFullPath,
+    handleCopyRelPath,
+    handleCopyRichText,
+    handleExportHtml,
+    handleExportJsonToCsv,
+    handleExportPdf,
+    handleFormatPangu,
+    handleInsertOrUpdateMdToc,
+    handleRevealPath,
+    handleSwapComparePanes,
+    handleToggleAlwaysOnTop,
+    handleToggleCompareTab,
+    handleToggleFavoritePath,
+    isComparingActive,
+    isFavoritePath,
+    jsonViewMode,
+    openProjectSearchModal,
+    openUserManual,
+    outlineOpen,
+    prefs,
+    reopenLastClosedTab,
+    requestCloseTab,
+    requestReturnWelcome,
+    root,
+    saveCurrent,
+    showToolFeedback,
+    sidebarVisible,
+    t,
+    tabs.length,
+    toggleLocale,
+    toggleZenMode,
+    updateActiveTab,
+    updater,
+    viewMode,
+    zenMode,
+  ]);
+
   const zoomScale = prefs.contentZoom / 100;
   const scaledEditorFontSize = Math.round(prefs.appearance.fontSize * zoomScale * 10) / 10;
 
@@ -4655,9 +5479,24 @@ export function App() {
               onResetFilters={() => setSelectedExtensions(new Set(ALL_FILE_SUB_EXTENSIONS))}
               onLocateActive={() => {
                 if (current) {
+                  const subExt = supportedFileSubExtension(current.path);
+                  if (subExt && !selectedExtensions.has(subExt)) {
+                    setSelectedExtensions((prev) => new Set([...prev, subExt]));
+                    showToolFeedback(
+                      t("已自动取消过滤 .{ext} 并定位当前文件", { ext: subExt }),
+                      "info",
+                      "locate-filter",
+                    );
+                  }
                   setExpanded(
                     (prev) => new Set([...prev, ...expandedPathsForFile(current.path)]),
                   );
+                  window.requestAnimationFrame(() => {
+                    const activeRow = document.querySelector<HTMLElement>(
+                      ".sidebar-tree-scroll .tree-item.is-active",
+                    );
+                    activeRow?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+                  });
                 }
               }}
               onNewEntry={() => setEntryModal({ mode: "create", parentPath: root })}
@@ -4875,6 +5714,10 @@ export function App() {
                               sheets: parsedWb.sheets.map((s) => ({ ...s })),
                               activeSheet: targetSheet.name,
                             },
+                            xlsxLossyWarning: Boolean(
+                              parsedWb.hasFormulas || parsedWb.hasRichFeatures,
+                            ),
+                            xlsxLossyConfirmed: false,
                             externalChange: undefined,
                             dismissedExternalChange: undefined,
                             missingOnDisk: undefined,
@@ -4970,6 +5813,11 @@ export function App() {
                     matchCount={activeFileMatchCount}
                     activeIndex={findActiveIndex}
                     canReplace={!isComparingActive}
+                    unsupportedNotice={
+                      isNonMarkdownCompare
+                        ? t("分页对比模式下暂不支持当前格式的文档内搜索，退出对比后可查看匹配")
+                        : undefined
+                    }
                     openSignal={findBarOpenSignal}
                     onQueryChange={setFindQuery}
                     onReplaceChange={setReplaceQuery}
@@ -5082,6 +5930,9 @@ export function App() {
                       }}
                       onOpenLink={handleOpenMarkdownLinkFrom}
                       onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
+                      onUpdateTabContent={(path, nextContent) =>
+                        updateTabByPath(path, (tab) => ({ ...tab, content: nextContent }))
+                      }
                       onSwapPanes={handleSwapComparePanes}
                       onExitCompare={() => setComparePair(null)}
                       onNotify={showToolFeedback}
@@ -5099,6 +5950,7 @@ export function App() {
                       workspaceTree={tree}
                       openTabs={tabs}
                       filePath={current.path}
+                      onNotify={showToolFeedback}
                       outlineOpen={outlineOpen}
                       syncScroll={prefs.textTypes.markdownSyncScroll}
                       searchHighlight={
@@ -5214,7 +6066,11 @@ export function App() {
                       fileEncoding={activeTab?.encoding ?? "utf-8"}
                       delimiterOverride={csvDelimiterOverride}
                       fastMode={activeLargeFileGuard.fastModeActive}
+                      locale={prefs.locale}
                       xlsxSheets={activeTab?.xlsxWorkbook?.sheets.map((s) => s.name)}
+                      xlsxWorkbookSheets={
+                        activeTab?.xlsxWorkbook ? mergeActiveXlsxSheets(activeTab) : undefined
+                      }
                       activeXlsxSheet={activeTab?.xlsxWorkbook?.activeSheet}
                       onSelectXlsxSheet={(nextSheetName) => {
                         setCsvSearchCell(undefined);
@@ -5250,7 +6106,7 @@ export function App() {
                         let n = updatedSheets.length + 1;
                         while (used.has(`sheet${n}`)) n += 1;
                         const createdName = `Sheet${n}`;
-                        const blankCsv = "Column1,Column2\n,";
+                        const blankCsv = "Column1,Column2\r\n,";
                         updateActiveTab((tab) => {
                           if (!tab.xlsxWorkbook) return tab;
                           const merged = mergeActiveXlsxSheets(tab);
@@ -5636,6 +6492,10 @@ export function App() {
             setMenuOpen(false);
             openUserManual();
           }}
+          onOpenCommandPalette={() => {
+            dismissAllFloatingMenus();
+            setCommandPaletteOpen(true);
+          }}
           onOpenSettings={() => {
             dismissAllFloatingMenus();
             setSettingsOpen(true);
@@ -5740,6 +6600,9 @@ export function App() {
           onChangeMarkdownImageDir={(markdownImageDir) =>
             prefs.setTextTypes((prev) => ({ ...prev, markdownImageDir }))
           }
+          onToggleMarkdownCompressImages={(markdownCompressImages) =>
+            prefs.setTextTypes((prev) => ({ ...prev, markdownCompressImages }))
+          }
           onToggleAutoCheckUpdates={(enabled) =>
             prefs.setGeneral((prev) => ({ ...prev, autoCheckUpdates: enabled }))
           }
@@ -5755,7 +6618,9 @@ export function App() {
           onCancelUpdateCheck={updater.cancelCheck}
           onInstallUpdate={requestInstallUpdate}
           onOpenWhatsNew={() =>
-            setWhatsNewNotice(buildReleaseNotice(APP_VERSION, { isPostUpdate: false }))
+            setWhatsNewNotice(
+              buildReleaseNotice(APP_VERSION, { isPostUpdate: false, locale: prefs.locale }),
+            )
           }
           disableEscape={Boolean(pendingAction || errorMessage)}
           onClose={() => {
@@ -5926,6 +6791,18 @@ export function App() {
         />
       )}
 
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <LazyCommandPaletteModal
+            commands={paletteCommands}
+            recentIds={recentCommandIds}
+            onExecute={executePaletteCommand}
+            onClose={() => setCommandPaletteOpen(false)}
+            t={t}
+          />
+        </Suspense>
+      )}
+
       {quickOpenVisible && root && (
         <Suspense fallback={null}>
           <LazyQuickOpenModal
@@ -6002,7 +6879,20 @@ export function App() {
                 : entryModal.node.extension ?? "text"
               : "md"
           }
-          onConfirm={(name, kind) => handleSubmitEntry(name, kind)}
+          currentDocSample={
+            activeTab &&
+            activeTab.node.extension &&
+            !isXlsxPath(activeTab.node.path)
+              ? {
+                  kind: activeTab.node.extension,
+                  name: activeTab.node.name,
+                  content: activeTab.content,
+                }
+              : undefined
+          }
+          onConfirm={(name, kind, initialContent) =>
+            handleSubmitEntry(name, kind, initialContent)
+          }
           onCancel={() => setEntryModal(undefined)}
           t={t}
         />
@@ -6058,6 +6948,18 @@ export function App() {
           onConfirm={() => void saveAndExecutePending()}
           onSecondary={executePendingAction}
           onCancel={() => setPendingAction(undefined)}
+          t={t}
+        />
+      )}
+
+      {safetyConfirm && (
+        <ConfirmDialog
+          title={safetyConfirm.title}
+          message={safetyConfirm.message}
+          confirmLabel={safetyConfirm.confirmLabel}
+          danger
+          onConfirm={safetyConfirm.onConfirm}
+          onCancel={() => setSafetyConfirm(null)}
           t={t}
         />
       )}

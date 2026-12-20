@@ -307,7 +307,7 @@
 }
 
 .compare-csv-wrap {
-  overflow-x: auto;
+  min-width: 100%;
 }
 
 .compare-csv-table {
@@ -679,5 +679,112 @@
   background: color-mix(in srgb, var(--success) 16%, transparent);
   color: var(--success);
   font-weight: 600;
+}
+
+.kv-diff-table tr.is-changed td {
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
+}
+
+.kv-diff-section-cell {
+  color: var(--accent-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.kv-diff-key-cell {
+  font-weight: 620;
+  color: var(--text-primary);
+}
+
+.kv-diff-val-cell {
+  color: var(--text-secondary);
+}
+
+.kv-diff-val-cell.is-old {
+  color: var(--danger);
+}
+
+.kv-diff-val-cell.is-new {
+  color: var(--success);
+  font-weight: 560;
+}
+
+.kv-diff-ln {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.kv-diff-empty {
+  color: var(--text-muted);
+}
+
+.kv-diff-status-cell {
+  white-space: nowrap;
+}
+
+.json-diff-badge.is-same {
+  background: var(--bg-surface-subtle);
+  color: var(--text-muted);
+}
+
+/* Feature 4: Lightweight Diff Merge Action Controls */
+.text-diff-hunk-bar td {
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--bg-surface) 92%, var(--accent) 8%);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.text-diff-hunk-bar.is-active-hunk td {
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--bg-surface));
+}
+
+.text-diff-hunk-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.text-diff-hunk-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--text-muted);
+}
+
+.text-diff-hunk-btns,
+.json-diff-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.diff-merge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 560;
+  white-space: nowrap;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.diff-merge-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
 }
 

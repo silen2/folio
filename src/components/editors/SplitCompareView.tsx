@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   AlignLeft,
+  ArrowLeft,
   ArrowLeftRight,
+  ArrowRight,
   Braces,
   CheckCircle2,
   ChevronDown,
@@ -11,6 +13,7 @@ import {
   FileText,
   GitCompareArrows,
   Link2,
+  SlidersHorizontal,
   Table,
   X,
 } from "lucide-react";
@@ -19,13 +22,17 @@ import type { Translator } from "../../lib/i18n";
 import { parseCsvTable } from "../../lib/csv";
 import { parseJsonFlexible } from "../../lib/jsonFormats";
 import {
+  applyJsonDiffEntry,
   computeStructuredJsonDiff,
   formatDiffValuePreview,
+  type JsonDiffEntry,
   type JsonDiffKind,
 } from "../../lib/javaJsonTools";
-import { computeSideBySideDiff } from "../../lib/textDiff";
+import { hasJsoncCommentOutsideString } from "../../lib/jsonShared";
+import { applyTextDiffHunk, computeSideBySideDiff, type TextDiffHunk } from "../../lib/textDiff";
 import { computeCsvTableDiff } from "../../lib/csvWorkbench";
-import { relativePath } from "../../lib/paths";
+import { computeKvConfigDiff, parseKeyValueConfig } from "../../lib/plainTextAnalysis";
+import { detectTextSyntaxFlavor, isJsonlPath, isXlsxPath, relativePath } from "../../lib/paths";
 import { MarkdownPreviewArticle, type MarkdownSearchHighlight } from "./MarkdownEditor";
 import { JsonTreeView } from "./JsonTreeView";
 
@@ -41,6 +48,7 @@ export interface SplitCompareViewProps {
   onFocusPane: (path: string) => void;
   onOpenLink: (sourcePath: string, href: string) => void;
   onOpenImage?: (src: string, alt?: string) => void;
+  onUpdateTabContent?: (path: string, nextContent: string) => void;
   onSwapPanes: () => void;
   onExitCompare: () => void;
   onNotify: (message: string) => void;
@@ -181,6 +189,7 @@ export function SplitCompareView({
   onFocusPane,
   onOpenLink,
   onOpenImage,
+  onUpdateTabContent,
   onSwapPanes,
   onExitCompare,
   onNotify,
@@ -194,10 +203,12 @@ export function SplitCompareView({
   const [splitRatio, setSplitRatio] = useState(50);
   const [dragging, setDragging] = useState(false);
   const [syncScroll, setSyncScroll] = useState(false);
-  const [diffMode, setDiffMode] = useState<"split" | "text" | "json" | "csv">("split");
+  const [diffMode, setDiffMode] = useState<"split" | "text" | "json" | "csv" | "kv">("split");
   const jsonDiffMode = diffMode === "json";
   const textDiffMode = diffMode === "text";
   const csvDiffMode = diffMode === "csv";
+  const kvDiffMode = diffMode === "kv";
+  const [kvDecodeUnicode, setKvDecodeUnicode] = useState(true);
   const [csvDiffKeyHeader, setCsvDiffKeyHeader] = useState<string | null | undefined>(undefined);
   const [activeCsvDiffIdx, setActiveCsvDiffIdx] = useState(0);
   const [onlyDiffChanges, setOnlyDiffChanges] = useState(false);
@@ -208,6 +219,22 @@ export function SplitCompareView({
 
   const bothCsv =
     leftTab.node.extension === "csv" && rightTab.node.extension === "csv";
+
+  const bothConfig = useMemo(() => {
+    if (leftTab.node.extension !== "text" || rightTab.node.extension !== "text") return false;
+    const lf = detectTextSyntaxFlavor(leftTab.node.path, leftTab.content);
+    const rf = detectTextSyntaxFlavor(rightTab.node.path, rightTab.content);
+    if ((lf === "ini" || lf === "toml") && (rf === "ini" || rf === "toml")) return true;
+    return (
+      parseKeyValueConfig(leftTab.content).length > 0 &&
+      parseKeyValueConfig(rightTab.content).length > 0
+    );
+  }, [leftTab.content, leftTab.node.extension, leftTab.node.path, rightTab.content, rightTab.node.extension, rightTab.node.path]);
+
+  const kvConfigDiff = useMemo(() => {
+    if (!bothConfig || !kvDiffMode) return null;
+    return computeKvConfigDiff(leftTab.content, rightTab.content);
+  }, [bothConfig, kvDiffMode, leftTab.content, rightTab.content]);
 
   // Reset per-pair diff filters, key column, and incompatible diff modes whenever compared files change
   useEffect(() => {
@@ -220,6 +247,9 @@ export function SplitCompareView({
         return "split";
       }
       if (prev === "json" && !(leftTab.node.extension === "json" && rightTab.node.extension === "json")) {
+        return "split";
+      }
+      if (prev === "kv" && !(leftTab.node.extension === "text" && rightTab.node.extension === "text")) {
         return "split";
       }
       return prev;
@@ -293,7 +323,10 @@ export function SplitCompareView({
     if (diffMode === "json" && !bothValidJson) {
       setDiffMode("split");
     }
-  }, [bothValidJson, diffMode]);
+    if (diffMode === "kv" && !bothConfig) {
+      setDiffMode("split");
+    }
+  }, [bothConfig, bothValidJson, diffMode]);
 
   const structuredDiff = useMemo(() => {
     if (!bothValidJson || !jsonDiffMode || !leftJsonParsed?.ok || !rightJsonParsed?.ok) return null;
@@ -373,24 +406,235 @@ export function SplitCompareView({
       setDragging(false);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", cleanup);
+      window.removeEventListener("blur", cleanup);
       dragCleanupRef.current = null;
     };
 
     dragCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", cleanup);
+    window.addEventListener("blur", cleanup);
   };
 
   useEffect(() => {
-    if (textDiffMode || jsonDiffMode || csvDiffMode) {
+    if (textDiffMode || jsonDiffMode || csvDiffMode || kvDiffMode) {
       onPreviewMatchCount?.(0);
     }
-  }, [csvDiffMode, jsonDiffMode, onPreviewMatchCount, searchHighlight, textDiffMode]);
+  }, [csvDiffMode, jsonDiffMode, kvDiffMode, onPreviewMatchCount, searchHighlight, textDiffMode]);
+
+  const canMergeLeftText = Boolean(onUpdateTabContent) && !isXlsxPath(leftTab.node.path);
+  const canMergeRightText = Boolean(onUpdateTabContent) && !isXlsxPath(rightTab.node.path);
+
+  const handleMergeTextHunk = (hunk: TextDiffHunk, direction: "left-to-right" | "right-to-left") => {
+    if (!onUpdateTabContent) return;
+    const targetTab = direction === "left-to-right" ? rightTab : leftTab;
+    if (isXlsxPath(targetTab.node.path)) return;
+    const nextContent = applyTextDiffHunk(leftTab.content, rightTab.content, hunk, direction);
+    onUpdateTabContent(targetTab.node.path, nextContent);
+    onNotify(
+      direction === "left-to-right"
+        ? t("已将第 {num} 处差异合并到右侧", { num: hunk.index + 1 })
+        : t("已将第 {num} 处差异合并到左侧", { num: hunk.index + 1 }),
+    );
+  };
+
+  const canMergeLeftJson =
+    Boolean(onUpdateTabContent) &&
+    !isJsonlPath(leftTab.node.path) &&
+    !hasJsoncCommentOutsideString(leftTab.content);
+  const canMergeRightJson =
+    Boolean(onUpdateTabContent) &&
+    !isJsonlPath(rightTab.node.path) &&
+    !hasJsoncCommentOutsideString(rightTab.content);
+
+  const handleMergeJsonEntry = (entry: JsonDiffEntry, direction: "left-to-right" | "right-to-left") => {
+    if (!onUpdateTabContent) return;
+    const targetTab = direction === "left-to-right" ? rightTab : leftTab;
+    try {
+      const nextContent = applyJsonDiffEntry(targetTab.content, entry, direction);
+      onUpdateTabContent(targetTab.node.path, nextContent);
+      onNotify(
+        direction === "left-to-right"
+          ? t("已将字段 {path} 合并到右侧", { path: entry.path })
+          : t("已将字段 {path} 合并到左侧", { path: entry.path }),
+      );
+    } catch {
+      onNotify(t("当前 JSON 格式不支持结构合并"));
+    }
+  };
 
   const leftFocused = activePath === leftTab.node.path;
   const rightFocused = activePath === rightTab.node.path;
   const leftRel = relativePath(workspaceRoot, leftTab.node.path);
   const rightRel = relativePath(workspaceRoot, rightTab.node.path);
+
+  if (bothConfig && kvDiffMode && kvConfigDiff) {
+    const visibleKvEntries = onlyDiffChanges
+      ? kvConfigDiff.entries.filter((e) => e.status !== "same")
+      : kvConfigDiff.entries;
+
+    const kvStatusLabel = (status: "same" | "added" | "removed" | "changed"): string => {
+      if (status === "added") return t("已新增");
+      if (status === "removed") return t("已删除");
+      if (status === "changed") return t("已变更");
+      return t("一致");
+    };
+
+    return (
+      <div
+        ref={containerRef}
+        className="compare-stage is-json-diff"
+        data-testid="split-compare-view"
+        aria-label={t("分页对比")}
+      >
+        <div className="compare-pane-header json-diff-header">
+          <div className="compare-pane-title">
+            <span className="tree-icon kind-text">
+              <SlidersHorizontal size={13.5} strokeWidth={2} />
+            </span>
+            <strong>{leftTab.node.name}</strong>
+            <span className="compare-pane-path">↔</span>
+            <strong>{rightTab.node.name}</strong>
+            <div className="json-diff-stats">
+              <span className="godot-ctx-pill is-play">
+                {t("新增 {count}", { count: kvConfigDiff.added })}
+              </span>
+              <span className="godot-ctx-pill is-danger">
+                {t("删除 {count}", { count: kvConfigDiff.removed })}
+              </span>
+              <span className="godot-ctx-pill is-warn">
+                {t("修改 {count}", { count: kvConfigDiff.changed })}
+              </span>
+            </div>
+          </div>
+
+          <div
+            className="compare-pane-actions"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={`compare-action-btn ${kvDecodeUnicode ? "is-active" : ""}`}
+              aria-pressed={kvDecodeUnicode}
+              title={t("自动解码 \\uXXXX (Java Properties)")}
+              onClick={() => setKvDecodeUnicode((v) => !v)}
+            >
+              <span>\uXXXX</span>
+            </button>
+            <button
+              type="button"
+              className={`compare-action-btn ${onlyDiffChanges ? "is-active" : ""}`}
+              aria-pressed={onlyDiffChanges}
+              onClick={() => setOnlyDiffChanges((v) => !v)}
+            >
+              <span>{t("仅看差异")}</span>
+            </button>
+            <button
+              type="button"
+              className="compare-action-btn"
+              onClick={() => setDiffMode("text")}
+            >
+              <GitCompareArrows size={12.5} strokeWidth={1.9} />
+              <span>{t("文本 Diff")}</span>
+            </button>
+            <button
+              type="button"
+              className="compare-action-btn is-active"
+              aria-pressed="true"
+              onClick={() => setDiffMode("split")}
+            >
+              <SlidersHorizontal size={12.5} strokeWidth={1.9} />
+              <span>{t("配置 Diff")}</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title={t("交换左右栏")}
+              aria-label={t("交换左右栏")}
+              onClick={onSwapPanes}
+            >
+              <ArrowLeftRight size={13} strokeWidth={1.9} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title={t("退出对比")}
+              aria-label={t("退出对比")}
+              onClick={onExitCompare}
+            >
+              <X size={13.5} strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+
+        <div className="csv-table-diff-wrap" data-testid="kv-config-diff">
+          {kvConfigDiff.identical && onlyDiffChanges ? (
+            <div className="editor-empty">
+              <div className="editor-empty-icon">
+                <CheckCircle2 size={24} strokeWidth={1.8} />
+              </div>
+              <p>{t("两份配置文件的键值完全一致")}</p>
+            </div>
+          ) : visibleKvEntries.length === 0 ? (
+            <div className="editor-empty">
+              <p>{t("未检测到 key=value 或 [section] 配置项")}</p>
+            </div>
+          ) : (
+            <table className="csv-diff-table kv-diff-table" role="table">
+              <thead>
+                <tr>
+                  <th>{t("分组")}</th>
+                  <th>{t("键名")}</th>
+                  <th>{leftTab.node.name}</th>
+                  <th>{rightTab.node.name}</th>
+                  <th>{t("状态")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleKvEntries.map((entry) => {
+                  const leftVal = kvDecodeUnicode ? entry.leftDecodedValue : entry.leftRawValue;
+                  const rightVal = kvDecodeUnicode ? entry.rightDecodedValue : entry.rightRawValue;
+                  return (
+                    <tr key={entry.id} className={`is-${entry.status}`}>
+                      <td className="kv-diff-section-cell">
+                        {entry.section ? `[${entry.section}]` : "—"}
+                      </td>
+                      <td className="kv-diff-key-cell">{entry.key}</td>
+                      <td className={`kv-diff-val-cell ${entry.status === "changed" ? "is-old" : ""}`}>
+                        {leftVal !== undefined ? (
+                          <>
+                            <span>{leftVal || "∅"}</span>
+                            {entry.leftLine && <span className="kv-diff-ln">L{entry.leftLine}</span>}
+                          </>
+                        ) : (
+                          <span className="kv-diff-empty">—</span>
+                        )}
+                      </td>
+                      <td className={`kv-diff-val-cell ${entry.status === "changed" ? "is-new" : ""}`}>
+                        {rightVal !== undefined ? (
+                          <>
+                            <span>{rightVal || "∅"}</span>
+                            {entry.rightLine && <span className="kv-diff-ln">L{entry.rightLine}</span>}
+                          </>
+                        ) : (
+                          <span className="kv-diff-empty">—</span>
+                        )}
+                      </td>
+                      <td className="kv-diff-status-cell">
+                        <span className={`json-diff-badge is-${entry.status}`}>
+                          {kvStatusLabel(entry.status)}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (bothCsv && csvDiffMode && csvTableDiff) {
     const visibleCsvRows = onlyDiffChanges
@@ -452,7 +696,10 @@ export function SplitCompareView({
             </div>
           </div>
 
-          <div className="compare-pane-actions">
+          <div
+            className="compare-pane-actions"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
             <select
               className="csv-stats-select"
               aria-label={t("对齐方式")}
@@ -664,7 +911,10 @@ export function SplitCompareView({
             </div>
           </div>
 
-          <div className="compare-pane-actions">
+          <div
+            className="compare-pane-actions"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
             {hunkCount > 0 && (
               <div className="diff-hunk-nav" role="group" aria-label={t("文本 Diff")}>
                 <button
@@ -718,6 +968,16 @@ export function SplitCompareView({
                 <span>{t("表格 Diff")}</span>
               </button>
             )}
+            {bothConfig && (
+              <button
+                type="button"
+                className="compare-action-btn"
+                onClick={() => setDiffMode("kv")}
+              >
+                <SlidersHorizontal size={12.5} strokeWidth={1.9} />
+                <span>{t("配置 Diff")}</span>
+              </button>
+            )}
             <button
               type="button"
               className="compare-action-btn is-active"
@@ -765,21 +1025,68 @@ export function SplitCompareView({
                     (idx === 0 || visibleRows[idx - 1].hunkIndex !== row.hunkIndex);
                   const isActiveHunk =
                     row.hunkIndex !== undefined && row.hunkIndex === safeHunk;
+                  const hunk =
+                    isHunkStart && row.hunkIndex !== undefined
+                      ? lineDiff.hunks[row.hunkIndex]
+                      : undefined;
                   return (
-                    <tr
-                      key={idx}
-                      data-hunk-start={isHunkStart ? row.hunkIndex : undefined}
-                      className={`text-diff-row is-${row.kind} ${isActiveHunk ? "is-active-hunk" : ""}`}
-                    >
-                      <td className="text-diff-ln is-left">{row.leftLine ?? ""}</td>
-                      <td className={`text-diff-code is-left is-${row.kind}`}>
-                        {row.leftText !== undefined ? row.leftText || " " : ""}
-                      </td>
-                      <td className="text-diff-ln is-right">{row.rightLine ?? ""}</td>
-                      <td className={`text-diff-code is-right is-${row.kind}`}>
-                        {row.rightText !== undefined ? row.rightText || " " : ""}
-                      </td>
-                    </tr>
+                    <Fragment key={idx}>
+                      {hunk && (canMergeLeftText || canMergeRightText) && (
+                        <tr
+                          className={`text-diff-hunk-bar ${isActiveHunk ? "is-active-hunk" : ""}`}
+                          data-hunk-start={hunk.index}
+                        >
+                          <td colSpan={4}>
+                            <div className="text-diff-hunk-actions">
+                              <span className="text-diff-hunk-label">
+                                {t("差异块 #{num}", { num: hunk.index + 1 })}
+                              </span>
+                              <div className="text-diff-hunk-btns">
+                                {canMergeRightText && (
+                                  <button
+                                    type="button"
+                                    className="diff-merge-btn"
+                                    title={t("采用左侧到右侧")}
+                                    onClick={() => handleMergeTextHunk(hunk, "left-to-right")}
+                                  >
+                                    <span>{t("采用左侧")}</span>
+                                    <ArrowRight size={11.5} strokeWidth={2.1} />
+                                  </button>
+                                )}
+                                {canMergeLeftText && (
+                                  <button
+                                    type="button"
+                                    className="diff-merge-btn"
+                                    title={t("采用右侧到左侧")}
+                                    onClick={() => handleMergeTextHunk(hunk, "right-to-left")}
+                                  >
+                                    <ArrowLeft size={11.5} strokeWidth={2.1} />
+                                    <span>{t("采用右侧")}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      <tr
+                        data-hunk-start={
+                          isHunkStart && !(hunk && (canMergeLeftText || canMergeRightText))
+                            ? row.hunkIndex
+                            : undefined
+                        }
+                        className={`text-diff-row is-${row.kind} ${isActiveHunk ? "is-active-hunk" : ""}`}
+                      >
+                        <td className="text-diff-ln is-left">{row.leftLine ?? ""}</td>
+                        <td className={`text-diff-code is-left is-${row.kind}`}>
+                          {row.leftText !== undefined ? row.leftText || " " : ""}
+                        </td>
+                        <td className="text-diff-ln is-right">{row.rightLine ?? ""}</td>
+                        <td className={`text-diff-code is-right is-${row.kind}`}>
+                          {row.rightText !== undefined ? row.rightText || " " : ""}
+                        </td>
+                      </tr>
+                    </Fragment>
                   );
                 })}
               </tbody>
@@ -837,7 +1144,10 @@ export function SplitCompareView({
               </button>
             </div>
           </div>
-          <div className="compare-pane-actions">
+          <div
+            className="compare-pane-actions"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
             <button
               type="button"
               className="compare-action-btn is-active"
@@ -901,23 +1211,47 @@ export function SplitCompareView({
                       </code>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    className="json-action-pill is-icon-only"
-                    title={`${t("复制路径")}: ${entry.path}`}
-                    onClick={() => {
-                      if (!navigator.clipboard?.writeText) {
-                        onNotify(t("剪贴板写入失败"));
-                        return;
-                      }
-                      void navigator.clipboard
-                        .writeText(entry.path)
-                        .then(() => onNotify(t("已复制路径")))
-                        .catch(() => onNotify(t("剪贴板写入失败")));
-                    }}
-                  >
-                    <Copy size={11} strokeWidth={2} />
-                  </button>
+                  <div className="json-diff-row-actions">
+                    {canMergeRightJson && (
+                      <button
+                        type="button"
+                        className="diff-merge-btn"
+                        title={t("采用左侧到右侧")}
+                        onClick={() => handleMergeJsonEntry(entry, "left-to-right")}
+                      >
+                        <span>{t("采用左侧")}</span>
+                        <ArrowRight size={11} strokeWidth={2.1} />
+                      </button>
+                    )}
+                    {canMergeLeftJson && (
+                      <button
+                        type="button"
+                        className="diff-merge-btn"
+                        title={t("采用右侧到左侧")}
+                        onClick={() => handleMergeJsonEntry(entry, "right-to-left")}
+                      >
+                        <ArrowLeft size={11} strokeWidth={2.1} />
+                        <span>{t("采用右侧")}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="json-action-pill is-icon-only"
+                      title={`${t("复制路径")}: ${entry.path}`}
+                      onClick={() => {
+                        if (!navigator.clipboard?.writeText) {
+                          onNotify(t("剪贴板写入失败"));
+                          return;
+                        }
+                        void navigator.clipboard
+                          .writeText(entry.path)
+                          .then(() => onNotify(t("已复制路径")))
+                          .catch(() => onNotify(t("剪贴板写入失败")));
+                      }}
+                    >
+                      <Copy size={11} strokeWidth={2} />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -996,7 +1330,10 @@ export function SplitCompareView({
               <span className="compare-pane-path">{rightRel}</span>
             )}
           </div>
-          <div className="compare-pane-actions">
+          <div
+            className="compare-pane-actions"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
             {bothCsv && (
               <button
                 type="button"
@@ -1009,6 +1346,21 @@ export function SplitCompareView({
               >
                 <Table size={12.5} strokeWidth={1.9} />
                 <span>{t("表格 Diff")}</span>
+              </button>
+            )}
+            {bothConfig && (
+              <button
+                type="button"
+                className={`compare-action-btn ${kvDiffMode ? "is-active" : ""}`}
+                aria-pressed={kvDiffMode}
+                title={t("按配置分组与键名结构化对比两份配置文件差异")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setDiffMode((prev) => (prev === "kv" ? "split" : "kv"));
+                }}
+              >
+                <SlidersHorizontal size={12.5} strokeWidth={1.9} />
+                <span>{t("配置 Diff")}</span>
               </button>
             )}
             <button

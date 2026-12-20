@@ -66,6 +66,8 @@ export type ExternalChangeState =
 export interface XlsxWorkbookSheet {
   name: string;
   csv: string;
+  /** Optional 0-based matrix `"row:col"` -> raw Excel formula string (without leading `=`) */
+  formulas?: Record<string, string>;
 }
 
 export interface XlsxWorkbookState {
@@ -83,6 +85,8 @@ export interface OpenTab {
   fastModeOverride?: boolean;
   xlsxWorkbook?: XlsxWorkbookState;
   savedXlsxWorkbook?: XlsxWorkbookState;
+  xlsxLossyWarning?: boolean;
+  xlsxLossyConfirmed?: boolean;
   viewMode: ViewMode;
   jsonViewMode: JsonViewMode;
   csvViewMode: CsvViewMode;
@@ -120,6 +124,7 @@ export type CsvGridRow = Record<string, string> & { __rowId: string };
 export interface CsvTable {
   keys: string[];
   headers: string[];
+  rawHeaders?: string[];
   rows: CsvGridRow[];
   delimiter: string;
 }
@@ -147,6 +152,7 @@ export interface TextTypeSettings {
   editorShowWhitespace?: boolean;
   editorTabSize?: 2 | 4;
   markdownImageDir?: string;
+  markdownCompressImages?: boolean;
 }
 
 export interface GeneralSettings {

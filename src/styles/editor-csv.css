@@ -19,12 +19,17 @@
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   overflow-x: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
   flex-shrink: 0;
 }
 
 .csv-filter-bar::-webkit-scrollbar {
-  display: none;
+  height: 4px;
+}
+
+.csv-filter-bar::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--border-default);
 }
 
 .csv-filter-icon {
@@ -33,8 +38,8 @@
 }
 
 .csv-filter-input {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 130px;
+  min-width: 120px;
   border: 0;
   outline: none;
   background: transparent;
@@ -73,7 +78,9 @@
    CSV Pro Workbench (QA Bar, Semantic Cells, Overlays, Table Cell Diff)
    ============================================================================ */
 .csv-delimiter-select {
-  max-width: 118px;
+  min-width: 84px;
+  max-width: 128px;
+  flex-shrink: 0;
 }
 
 .csv-stats-actions {
@@ -692,7 +699,7 @@
   border-color: color-mix(in srgb, var(--warning) 30%, transparent);
 }
 
-.csv-ref-popover {
+.dialog-card.csv-ref-popover {
   width: min(440px, 90vw);
   max-width: none;
   max-height: 70vh;
@@ -820,7 +827,7 @@
 }
 
 .csv-sheet-icon-btn.is-danger:hover:not(:disabled) {
-  color: #dc2626;
+  color: var(--danger);
 }
 
 .csv-sheet-icon-btn:disabled {
@@ -989,5 +996,215 @@
 .cm-rainbow-csv-6.is-header,
 .cm-rainbow-csv-7.is-header {
   font-weight: 700;
+}
+
+/* Feature 5: GroupBy Pure SVG Charts, Excel Formula Pill & Cross-Sheet Diff */
+.csv-chart-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.csv-chart-stage {
+  flex: 1;
+  min-height: 260px;
+  max-height: 58vh;
+  overflow: auto;
+  padding: 12px 16px 16px;
+}
+
+.csv-svg-bar-chart {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.csv-chart-hit {
+  cursor: pointer;
+}
+
+.csv-chart-hit.is-other {
+  cursor: default;
+}
+
+.csv-chart-label {
+  fill: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.csv-chart-track {
+  fill: var(--bg-surface-subtle);
+}
+
+.csv-chart-value {
+  fill: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.csv-pie-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 8px 4px;
+}
+
+.csv-svg-pie-chart {
+  width: 230px;
+  height: 230px;
+  flex-shrink: 0;
+}
+
+.csv-chart-slice {
+  cursor: pointer;
+  stroke: var(--bg-elevated);
+  stroke-width: 1.5;
+  transition: opacity var(--transition-fast);
+}
+
+.csv-pie-center-val {
+  fill: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 680;
+}
+
+.csv-pie-center-sub {
+  fill: var(--text-muted);
+  font-size: 11px;
+}
+
+.csv-pie-legend {
+  flex: 1 1 240px;
+  min-width: 220px;
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.csv-pie-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-primary);
+  transition: background var(--transition-fast);
+}
+
+.csv-pie-legend-item:hover:not(:disabled),
+.csv-pie-legend-item.is-hovered {
+  background: var(--bg-hover);
+}
+
+.csv-pie-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.csv-pie-legend-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.csv-pie-legend-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.csv-xlsx-formula-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 320px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11.5px;
+  flex-shrink: 0;
+  overflow: hidden;
+  transition: background var(--transition-fast);
+}
+
+.csv-xlsx-formula-pill:hover {
+  background: color-mix(in srgb, var(--accent-soft) 130%, transparent);
+}
+
+.csv-xlsx-formula-tag {
+  font-style: italic;
+  font-weight: 700;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.csv-xlsx-formula-pill code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.csv-sheet-diff-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 560;
+  white-space: nowrap;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.csv-sheet-diff-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.csv-modal-dialog.xlsx-sheet-diff-dialog {
+  width: min(920px, 94vw);
+  max-height: min(760px, calc(100vh - 72px));
+}
+
+.xlsx-sheet-diff-controls {
+  flex-wrap: wrap;
+}
+
+.xlsx-sheet-diff-toggle {
+  align-self: flex-end;
+  height: 30px;
+}
+
+.xlsx-sheet-diff-body {
+  flex: 1;
+  min-height: 240px;
+  max-height: 55vh;
 }
 

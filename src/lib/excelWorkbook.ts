@@ -6,7 +6,12 @@ import { sanitizeWorksheetTitle } from "./csv";
 
 export interface XlsxWorkbookParseResult {
   sheets: XlsxWorkbookSheet[];
+  hasFormulas?: boolean;
+  hasRichFeatures?: boolean;
 }
+
+const MAX_EXCEL_COLS = 16_384; // Excel hard limit: XFD (16,384 columns)
+const MAX_UNZIPPED_XLSX_BYTES = 128 * 1024 * 1024; // 128 MB decompressed budget against ZIP bombs
 
 function base64ToBytes(base64: string): Uint8Array {
   const cleaned = base64.replace(/\s+/g, "");
@@ -97,13 +102,120 @@ function colIndexToLetter(colIndex: number): string {
   return label;
 }
 
-function colLetterToIndex(letters: string): number {
+function colLetterToIndex(raw: string): number {
+  const cleaned = raw.replace(/\$/g, "").trim().toUpperCase();
+  if (!/^[A-Z]{1,4}$/.test(cleaned)) return -1;
   let index = 0;
-  const upper = letters.toUpperCase();
-  for (let i = 0; i < upper.length; i += 1) {
-    index = index * 26 + (upper.charCodeAt(i) - 64);
+  for (let i = 0; i < cleaned.length; i += 1) {
+    index = index * 26 + (cleaned.charCodeAt(i) - 64);
   }
-  return index - 1;
+  const zeroBased = index - 1;
+  return zeroBased >= 0 && zeroBased < MAX_EXCEL_COLS ? zeroBased : -1;
+}
+
+/**
+ * Strictly O(N) quote-aware, namespace-aware XML element scanner.
+ * Immune to quadratic ReDoS on malformed / unclosed tags (`<row r="1">...`).
+ */
+function forEachXmlElement(
+  xml: string,
+  localTag: string,
+  cb: (attrs: string, body: string, start: number, end: number) => void,
+): void {
+  const len = xml.length;
+  let pos = 0;
+  while (pos < len) {
+    const lt = xml.indexOf("<", pos);
+    if (lt < 0) break;
+    const nextCh = xml[lt + 1];
+    if (nextCh === "/" || nextCh === "!" || nextCh === "?") {
+      const close = xml.indexOf(">", lt + 2);
+      if (close < 0) break;
+      pos = close + 1;
+      continue;
+    }
+    let nameEnd = lt + 1;
+    while (nameEnd < len && /[A-Za-z0-9_:-]/.test(xml[nameEnd])) nameEnd += 1;
+    const rawName = xml.slice(lt + 1, nameEnd);
+    const colon = rawName.indexOf(":");
+    const tagLocal = colon >= 0 ? rawName.slice(colon + 1) : rawName;
+    const afterName = xml[nameEnd];
+    const validBoundary =
+      afterName === undefined ||
+      afterName === ">" ||
+      afterName === "/" ||
+      afterName === " " ||
+      afterName === "\t" ||
+      afterName === "\r" ||
+      afterName === "\n";
+
+    let gt = nameEnd;
+    let quote: string | null = null;
+    while (gt < len) {
+      const ch = xml[gt];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        break;
+      }
+      gt += 1;
+    }
+    if (gt >= len) break;
+
+    if (!validBoundary || tagLocal !== localTag) {
+      pos = gt + 1;
+      continue;
+    }
+
+    const selfClosing = xml[gt - 1] === "/";
+    const attrs = xml.slice(nameEnd, selfClosing ? gt - 1 : gt);
+    if (selfClosing) {
+      cb(attrs, "", lt, gt + 1);
+      pos = gt + 1;
+      continue;
+    }
+
+    const closeToken = `</${rawName}`;
+    let searchFrom = gt + 1;
+    let closeStart = -1;
+    let closeEnd = -1;
+    while (searchFrom < len) {
+      const cand = xml.indexOf(closeToken, searchFrom);
+      if (cand < 0) break;
+      const afterClose = cand + closeToken.length;
+      const wsOrGt = xml[afterClose];
+      if (wsOrGt === ">" || wsOrGt === " " || wsOrGt === "\t" || wsOrGt === "\r" || wsOrGt === "\n") {
+        const cgt = xml.indexOf(">", afterClose);
+        if (cgt >= 0) {
+          closeStart = cand;
+          closeEnd = cgt + 1;
+        }
+        break;
+      }
+      searchFrom = afterClose;
+    }
+    if (closeStart < 0) break;
+    cb(attrs, xml.slice(gt + 1, closeStart), lt, closeEnd);
+    pos = closeEnd;
+  }
+}
+
+function stripXmlElements(xml: string, localTag: string): string {
+  const ranges: Array<[number, number]> = [];
+  forEachXmlElement(xml, localTag, (_attrs, _body, start, end) => {
+    ranges.push([start, end]);
+  });
+  if (ranges.length === 0) return xml;
+  let out = "";
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    out += xml.slice(cursor, start);
+    cursor = end;
+  }
+  out += xml.slice(cursor);
+  return out;
 }
 
 function parseXmlAttributes(tag: string): Map<string, string> {
@@ -136,30 +248,22 @@ function parseXmlNamespacedAttr(tag: string, localName: string): string | undefi
 const XML_NS = "(?:[A-Za-z0-9_-]+:)?";
 
 function extractTextRunsXml(fragment: string): string {
-  // Strip Japanese/CJK phonetic ruby runs (<rPh>...</rPh>) so furigana isn't concatenated into cell text
-  const withoutPhonetic = fragment.replace(
-    new RegExp(`<${XML_NS}rPh\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/${XML_NS}rPh>)`, "g"),
-    "",
-  );
-  // Match both self-closing <t/> and <t ...>text</t> (including namespace-prefixed <x:t>)
-  const tPattern = new RegExp(`<${XML_NS}t\\b[^>]*?(?:\\/>|>([\\s\\S]*?)<\\/${XML_NS}t>)`, "g");
+  // Strip Japanese/CJK phonetic ruby runs (<rPh>...</rPh>) linearly so furigana isn't concatenated
+  const withoutPhonetic = fragment.includes("rPh") ? stripXmlElements(fragment, "rPh") : fragment;
   let combined = "";
-  let tMatch: RegExpExecArray | null;
-  while ((tMatch = tPattern.exec(withoutPhonetic)) !== null) {
-    if (tMatch[1] !== undefined) {
-      combined += decodeOoxmlXstring(unescapeXml(tMatch[1]));
+  forEachXmlElement(withoutPhonetic, "t", (_attrs, body) => {
+    if (body) {
+      combined += decodeOoxmlXstring(unescapeXml(body));
     }
-  }
+  });
   return combined;
 }
 
 function parseSharedStrings(xml: string): string[] {
   const strings: string[] = [];
-  const siPattern = new RegExp(`<${XML_NS}si\\b[^>]*?(?:\\/>|>([\\s\\S]*?)<\\/${XML_NS}si>)`, "g");
-  let match: RegExpExecArray | null;
-  while ((match = siPattern.exec(xml)) !== null) {
-    strings.push(match[1] !== undefined ? extractTextRunsXml(match[1]) : "");
-  }
+  forEachXmlElement(xml, "si", (_attrs, body) => {
+    strings.push(body ? extractTextRunsXml(body) : "");
+  });
   return strings;
 }
 
@@ -466,14 +570,14 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalRul
     }
   }
 
-  const cellXfsMatch = stylesXml.match(
-    new RegExp(`<${XML_NS}cellXfs\\b${XML_ATTRS}>([\\s\\S]*?)<\\/${XML_NS}cellXfs>`),
-  );
-  if (!cellXfsMatch) return styleMap;
-  const xfPattern = new RegExp(`<${XML_NS}xf\\b(${XML_ATTRS}?)(?:\\/>|>[\\s\\S]*?<\\/${XML_NS}xf>)`, "g");
+  let cellXfsBody = "";
+  forEachXmlElement(stylesXml, "cellXfs", (_attrs, body) => {
+    if (!cellXfsBody) cellXfsBody = body;
+  });
+  if (!cellXfsBody) return styleMap;
   let idx = 0;
-  while ((m = xfPattern.exec(cellXfsMatch[1])) !== null) {
-    const numFmtId = Number.parseInt(parseXmlAttr(m[1], "numFmtId") ?? "0", 10);
+  forEachXmlElement(cellXfsBody, "xf", (attrs) => {
+    const numFmtId = Number.parseInt(parseXmlAttr(attrs, "numFmtId") ?? "0", 10);
     let rule: ExcelTemporalRule | undefined;
     if (customFormats.has(numFmtId)) {
       rule = customFormats.get(numFmtId) ?? undefined;
@@ -500,7 +604,7 @@ function parseTemporalStyleMap(stylesXml?: string): Map<number, ExcelTemporalRul
       styleMap.set(idx, rule);
     }
     idx += 1;
-  }
+  });
   return styleMap;
 }
 
@@ -582,18 +686,23 @@ function parseWorksheetMatrix(
   sharedStrings: string[],
   temporalStyleMap: Map<number, ExcelTemporalRule>,
   date1904 = false,
-): string[][] {
+): {
+  matrix: string[][];
+  formulas: Record<string, string>;
+  hasFormulas: boolean;
+  hasRichFeatures: boolean;
+} {
   const rows: string[][] = [];
+  const formulas: Record<string, string> = {};
   let maxCols = 0;
+  let hasFormulas = false;
+  let hasRichFeatures =
+    /<(?:[A-Za-z0-9_-]+:)?(?:mergeCells|conditionalFormatting|dataValidations|drawing|tableParts)\b/.test(
+      sheetXml,
+    );
 
-  // Handle both self-closing <row .../> and populated <row ...>...</row> (including namespace prefixes)
-  const rowPattern = new RegExp(`<${XML_NS}row\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${XML_NS}row>)`, "g");
-  const cellPattern = new RegExp(`<${XML_NS}c\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${XML_NS}c>)`, "g");
-  const vPattern = new RegExp(`<${XML_NS}v\\b[^>]*>([\\s\\S]*?)<\\/${XML_NS}v>`);
   const MAX_SPARSE_BLANK_GAP = 2000;
-  let rowMatch: RegExpExecArray | null;
-  while ((rowMatch = rowPattern.exec(sheetXml)) !== null) {
-    const rowAttrs = rowMatch[1] ?? "";
+  forEachXmlElement(sheetXml, "row", (rowAttrs, rowBody) => {
     const rowNumRaw = parseXmlAttr(rowAttrs, "r");
     const explicitRowNum = rowNumRaw ? Number.parseInt(rowNumRaw, 10) : NaN;
     if (
@@ -605,22 +714,37 @@ function parseWorksheetMatrix(
         rows.push([]);
       }
     }
-    const rowBody = rowMatch[2] ?? "";
     const rowCells: string[] = [];
     let fallbackCol = 0;
 
-    cellPattern.lastIndex = 0;
-    let cellMatch: RegExpExecArray | null;
-    while ((cellMatch = cellPattern.exec(rowBody)) !== null) {
-      const attrs = cellMatch[1];
-      const body = cellMatch[2] ?? "";
+    forEachXmlElement(rowBody, "c", (attrs, body) => {
       const ref = parseXmlAttr(attrs, "r");
       let colIdx = fallbackCol;
       if (ref) {
-        const colLetters = ref.replace(/\d+$/, "");
-        if (colLetters) colIdx = colLetterToIndex(colLetters);
+        const cleanedRef = ref.replace(/\$/g, "");
+        const colMatch = /^([A-Za-z]+)\d*$/.exec(cleanedRef);
+        if (colMatch) {
+          const parsedCol = colLetterToIndex(colMatch[1]);
+          if (parsedCol < 0) return; // Ignore out-of-range Excel columns (> XFD) to prevent OOM
+          colIdx = parsedCol;
+        }
       }
+      if (colIdx < 0 || colIdx >= MAX_EXCEL_COLS) return;
       fallbackCol = colIdx + 1;
+
+      if (body.includes("<") && /<(?:[A-Za-z0-9_-]+:)?f\b/.test(body)) {
+        hasFormulas = true;
+        hasRichFeatures = true;
+        let formulaText = "";
+        forEachXmlElement(body, "f", (_fAttrs, fBody) => {
+          if (!formulaText && fBody) {
+            formulaText = unescapeXml(fBody).trim();
+          }
+        });
+        if (formulaText) {
+          formulas[`${rows.length}:${colIdx}`] = formulaText;
+        }
+      }
 
       const cellType = parseXmlAttr(attrs, "t") ?? "n";
       const styleIdx = Number.parseInt(parseXmlAttr(attrs, "s") ?? "-1", 10);
@@ -629,8 +753,10 @@ function parseWorksheetMatrix(
       if (cellType === "inlineStr") {
         val = extractTextRunsXml(body);
       } else {
-        const vMatch = body.match(vPattern);
-        const rawV = vMatch ? unescapeXml(vMatch[1]) : "";
+        let rawV = "";
+        forEachXmlElement(body, "v", (_vAttrs, vBody) => {
+          if (!rawV && vBody) rawV = unescapeXml(vBody);
+        });
         if (cellType === "s") {
           const sIdx = Number.parseInt(rawV, 10);
           val = Number.isFinite(sIdx) ? (sharedStrings[sIdx] ?? "") : "";
@@ -642,6 +768,7 @@ function parseWorksheetMatrix(
         } else if (cellType === "e") {
           val = rawV;
         } else if (rawV !== "" && temporalStyleMap.has(styleIdx)) {
+          hasRichFeatures = true;
           const num = Number(rawV);
           const temporalRule = temporalStyleMap.get(styleIdx)!;
           val = Number.isFinite(num)
@@ -657,20 +784,41 @@ function parseWorksheetMatrix(
         rowCells[colIdx] = val;
         if (colIdx + 1 > maxCols) maxCols = colIdx + 1;
       }
-    }
+    });
     rows.push(rowCells);
-  }
+  });
 
-  return rows.map((r) => {
+  const matrix = rows.map((r) => {
     const padded = [...r];
     while (padded.length < maxCols) padded.push("");
     return padded;
   });
+  return { matrix, formulas, hasFormulas, hasRichFeatures };
 }
 
 export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
   const bytes = base64ToBytes(base64);
-  const archive = unzipSync(bytes);
+  let declaredUnzippedBytes = 0;
+  const archive = unzipSync(bytes, {
+    filter: (file) => {
+      declaredUnzippedBytes += Math.max(0, file.originalSize || 0);
+      if (declaredUnzippedBytes > MAX_UNZIPPED_XLSX_BYTES) {
+        throw new Error(
+          `Excel 工作簿解压后体积超过安全上限（${Math.round(MAX_UNZIPPED_XLSX_BYTES / (1024 * 1024))} MB）`,
+        );
+      }
+      return true;
+    },
+  });
+  let actualUnzippedBytes = 0;
+  for (const data of Object.values(archive)) {
+    actualUnzippedBytes += data.byteLength;
+    if (actualUnzippedBytes > MAX_UNZIPPED_XLSX_BYTES) {
+      throw new Error(
+        `Excel 工作簿解压后体积超过安全上限（${Math.round(MAX_UNZIPPED_XLSX_BYTES / (1024 * 1024))} MB）`,
+      );
+    }
+  }
   const readText = (path: string): string | undefined => {
     const key = Object.keys(archive).find((k) => k.toLowerCase() === path.toLowerCase());
     return key ? strFromU8(archive[key]) : undefined;
@@ -718,6 +866,8 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
   }
 
   const sheets: XlsxWorkbookSheet[] = [];
+  let hasFormulas = false;
+  let hasRichFeatures = false;
   const sheetPattern = new RegExp(`<${XML_NS}sheet\\b(${XML_ATTRS})\\/?>`, "g");
   while ((m = sheetPattern.exec(workbookXml)) !== null) {
     const name = parseXmlAttr(m[1], "name") || `Sheet${sheets.length + 1}`;
@@ -725,7 +875,10 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
     const target = (rId ? relTargets.get(rId) : undefined) ?? `xl/worksheets/sheet${sheets.length + 1}.xml`;
     const sheetXml = readText(target);
     if (!sheetXml) continue;
-    const matrix = parseWorksheetMatrix(sheetXml, sharedStrings, temporalStyleMap, isDate1904);
+    const parsedSheet = parseWorksheetMatrix(sheetXml, sharedStrings, temporalStyleMap, isDate1904);
+    if (parsedSheet.hasFormulas) hasFormulas = true;
+    if (parsedSheet.hasRichFeatures) hasRichFeatures = true;
+    const matrix = parsedSheet.matrix;
     let csv = matrix.length > 0 ? Papa.unparse(matrix) : "";
     if (matrix.length > 1 && matrix[0].length === 1 && matrix[matrix.length - 1][0] === "") {
       const eol = csv.includes("\r\n") ? "\r\n" : "\n";
@@ -733,22 +886,33 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
         csv = `${csv}""`;
       }
     }
-    sheets.push({ name, csv });
+    const sheetFormulas =
+      Object.keys(parsedSheet.formulas).length > 0 ? parsedSheet.formulas : undefined;
+    sheets.push({
+      name,
+      csv,
+      ...(sheetFormulas ? { formulas: sheetFormulas } : {}),
+    });
   }
 
   if (sheets.length === 0) {
     sheets.push({ name: "Sheet1", csv: "" });
   }
-  return { sheets };
+  return { sheets, hasFormulas, hasRichFeatures };
 }
 
 function sanitizeSheetName(name: string, index: number, used: Set<string>): string {
   const cleaned = sanitizeWorksheetTitle(name || `Sheet${index + 1}`) || `Sheet${index + 1}`;
+  const codePoints = Array.from(cleaned);
   let candidate = cleaned;
   let counter = 2;
   while (used.has(candidate.toLowerCase())) {
     const suffix = `_${counter}`;
-    candidate = `${cleaned.slice(0, 31 - suffix.length).replace(/'+$/, "")}${suffix}`;
+    const prefix = codePoints
+      .slice(0, Math.max(0, 31 - suffix.length))
+      .join("")
+      .replace(/'+$/, "");
+    candidate = `${prefix}${suffix}`;
     counter += 1;
   }
   used.add(candidate.toLowerCase());
@@ -826,6 +990,9 @@ function buildWorksheetXml(
             return `<c r="${ref}" t="inlineStr" s="1"><is><t xml:space="preserve">${escapeXml(encodeOoxmlXstring(cellVal))}</t></is></c>`;
           }
           if (cellVal === "") return "";
+          if (cellVal === "TRUE" || cellVal === "FALSE") {
+            return `<c r="${ref}" t="b"><v>${cellVal === "TRUE" ? "1" : "0"}</v></c>`;
+          }
           if (isSafeExcelNumeric(cellVal)) {
             return `<c r="${ref}" t="n"><v>${cellVal}</v></c>`;
           }
@@ -971,7 +1138,10 @@ export function buildXlsxBase64FromCsvTable(
   });
 }
 
-export function buildXlsxBase64FromWorkbookSheets(sheets: XlsxWorkbookSheet[]): string {
+export function buildXlsxBase64FromWorkbookSheets(
+  sheets: XlsxWorkbookSheet[],
+  options?: { freezeHeader?: boolean; autoWidth?: boolean },
+): string {
   return buildXlsxBase64(
     sheets.map((s) => {
       // Every worksheet is serialized internally using comma `,` by parseXlsxBase64, so force `,` here
@@ -984,6 +1154,6 @@ export function buildXlsxBase64FromWorkbookSheets(sheets: XlsxWorkbookSheet[]): 
       const rows = parsed.data.map((row) => row.map((cell) => cell ?? ""));
       return { name: s.name, matrix: rows };
     }),
-    { freezeHeader: true, autoWidth: true },
+    { freezeHeader: options?.freezeHeader ?? false, autoWidth: options?.autoWidth ?? true },
   );
 }

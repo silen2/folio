@@ -35,7 +35,7 @@ export interface LogAnalysisResult {
 }
 
 const ERROR_RE =
-  /\b(FATAL|ERROR|SEVERE|CRITICAL|EXCEPTION|PANIC)\b|Caused by:|\b(?:[A-Za-z_$][\w$]*\.)*(?:[A-Z][\w$]*)?(?:Exception|Error):/;
+  /\b(FATAL|ERROR|SEVERE|CRITICAL|EXCEPTION|PANIC)\b|Caused by:|(?:^|[^\w$])(?:[A-Z][\w$]*)?(?:Exception|Error):/;
 const STRUCTURED_ERROR_RE =
   /(?:"(?:level|severity|lvl)"\s*:\s*"(?:fatal|error|err|crit(?:ical)?|severe|panic)"|\b(?:level|severity|lvl)=(?:fatal|error|err|crit(?:ical)?|severe|panic)\b|\[(?:fatal|error|err|crit|alert|emerg)\])/i;
 const WARN_RE = /\b(WARN|WARNING)\b/;
@@ -375,6 +375,19 @@ export function decodeUnicodeEscapes(value: string): string {
   });
 }
 
+export function encodeUnicodeEscapes(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code > 0x7f) {
+      out += `\\u${code.toString(16).padStart(4, "0")}`;
+    } else {
+      out += value[i];
+    }
+  }
+  return out;
+}
+
 function hasUnescapedUnicodeEscape(value: string): boolean {
   const re = /(\\*)(?:\\u[0-9a-fA-F]{4})/g;
   let m: RegExpExecArray | null;
@@ -384,17 +397,23 @@ function hasUnescapedUnicodeEscape(value: string): boolean {
   return false;
 }
 
-function parseConfigValue(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
+interface ParsedConfigValueMeta {
+  value: string;
+  quote?: '"' | "'";
+  inlineComment: string;
+}
+
+function parseConfigValueMeta(raw: string): ParsedConfigValueMeta {
+  const trimmedStart = raw.trimStart();
+  if (!trimmedStart) return { value: "", inlineComment: "" };
 
   // Quoted value: strip outer quotes ONLY if the closing quote wraps the entire value (followed only by optional inline comment)
-  if (trimmed[0] === '"' || trimmed[0] === "'") {
-    const q = trimmed[0];
+  if (trimmedStart[0] === '"' || trimmedStart[0] === "'") {
+    const q = trimmedStart[0] as '"' | "'";
     let escaped = false;
     let closeIdx = -1;
-    for (let i = 1; i < trimmed.length; i += 1) {
-      const ch = trimmed[i];
+    for (let i = 1; i < trimmedStart.length; i += 1) {
+      const ch = trimmedStart[i];
       if (escaped) {
         escaped = false;
       } else if (q === '"' && ch === "\\") {
@@ -405,10 +424,14 @@ function parseConfigValue(raw: string): string {
       }
     }
     if (closeIdx > 0) {
-      const trailing = trimmed.slice(closeIdx + 1);
+      const trailing = trimmedStart.slice(closeIdx + 1);
       // Only treat `#` or `;` after a closing quote as an inline comment when preceded by whitespace
-      if (trailing.length === 0 || /^\s+[#;]/.test(trailing)) {
-        return trimmed.slice(1, closeIdx);
+      if (trailing.trim().length === 0 || /^\s+[#;]/.test(trailing)) {
+        return {
+          value: trimmedStart.slice(1, closeIdx),
+          quote: q,
+          inlineComment: /^\s+[#;]/.test(trailing) ? trailing : "",
+        };
       }
     }
   }
@@ -416,29 +439,40 @@ function parseConfigValue(raw: string): string {
   // Strip unquoted inline comment preceded by whitespace (e.g. `127.0.0.1 # local`), keeping `#` inside quotes or URLs/colors
   let quote: string | null = null;
   let escaped = false;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const ch = trimmed[i];
+  for (let i = 0; i < trimmedStart.length; i += 1) {
+    const ch = trimmedStart[i];
     if (quote) {
       if (escaped) escaped = false;
       else if (quote === '"' && ch === "\\") escaped = true;
       else if (ch === quote) quote = null;
       continue;
     }
-    if ((ch === '"' || ch === "'") && (i === 0 || !/\w/.test(trimmed[i - 1]))) {
+    if ((ch === '"' || ch === "'") && (i === 0 || !/\w/.test(trimmedStart[i - 1]))) {
       quote = ch;
-    } else if ((ch === "#" || ch === ";") && i > 0 && /\s/.test(trimmed[i - 1])) {
-      return trimmed.slice(0, i).trimEnd();
+    } else if ((ch === "#" || ch === ";") && i > 0 && /\s/.test(trimmedStart[i - 1])) {
+      let commentStart = i;
+      while (commentStart > 0 && /\s/.test(trimmedStart[commentStart - 1])) {
+        commentStart -= 1;
+      }
+      return {
+        value: trimmedStart.slice(0, commentStart),
+        inlineComment: trimmedStart.slice(commentStart),
+      };
     }
   }
-  return trimmed;
+  return { value: trimmedStart.trimEnd(), inlineComment: "" };
 }
 
 export interface KvConfigEntry {
   line: number;
+  endLine: number;
+  section: string;
   key: string;
   rawValue: string;
   decodedValue: string;
   hasUnicodeEscape: boolean;
+  rawQuote?: '"' | "'";
+  inlineComment?: string;
 }
 
 export interface KvConfigSection {
@@ -489,6 +523,7 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
       rawLogical = rawLogical.slice(0, -1) + lines[i + 1].trimStart();
       i += 1;
     }
+    const endLineNum = i + 1;
 
     const trimmed = rawLogical.trim();
     const unexported = trimmed.replace(/^export\s+(?=[A-Za-z_])/, "");
@@ -518,17 +553,220 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
     if (sepIdx <= 0) continue;
 
     const key = unexported.slice(0, sepIdx).trim();
-    const rawValue = parseConfigValue(unexported.slice(sepIdx + 1));
+    const meta = parseConfigValueMeta(unexported.slice(sepIdx + 1));
+    const rawValue = meta.value;
     const hasUnicodeEscape = hasUnescapedUnicodeEscape(rawValue);
     current.entries.push({
       line: startLineNum,
+      endLine: endLineNum,
+      section: current.name,
       key,
       rawValue,
       decodedValue: hasUnicodeEscape ? decodeUnicodeEscapes(rawValue) : rawValue,
       hasUnicodeEscape,
+      rawQuote: meta.quote,
+      inlineComment: meta.inlineComment || undefined,
     });
   }
   pushCurrentIfNonEmpty();
 
   return sections.filter((s) => s.entries.length > 0);
+}
+
+export function updateKvConfigEntryValue(
+  text: string,
+  entry: KvConfigEntry,
+  nextValue: string,
+  options?: { encodeUnicode?: boolean },
+): string {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const startIdx = entry.line - 1;
+  const endIdx = Math.max(startIdx, (entry.endLine ?? entry.line) - 1);
+  if (startIdx < 0 || startIdx >= lines.length) return text;
+
+  const firstLine = lines[startIdx];
+  const leadMatch = /^(\s*(?:export\s+)?)/.exec(firstLine);
+  const leadPrefix = leadMatch ? leadMatch[1] : "";
+  const rest = firstLine.slice(leadPrefix.length);
+
+  // Locate the exact separator (`=` or `:`) after key on the original line
+  const eqIdx = rest.indexOf("=");
+  const colonIdx = rest.indexOf(":");
+  let sepIdx = eqIdx;
+  const isWindowsDrivePrefix = colonIdx === 1 && /^[A-Za-z]:[\\/]/.test(rest);
+  const validColonSep =
+    colonIdx > 0 &&
+    !isWindowsDrivePrefix &&
+    !/\s/.test(rest.slice(0, colonIdx)) &&
+    !rest.slice(colonIdx).startsWith("://");
+  const beforeEqTrimmed = eqIdx >= 0 ? rest.slice(0, eqIdx).trimEnd() : "";
+  const betweenColonAndEq =
+    eqIdx >= 0 && colonIdx >= 0 && colonIdx < eqIdx ? rest.slice(colonIdx + 1, eqIdx) : "";
+  const preferColonOverEq =
+    eqIdx >= 0 &&
+    colonIdx < eqIdx &&
+    (/\s/.test(beforeEqTrimmed) ||
+      /:\/\/|[/?&]/.test(betweenColonAndEq) ||
+      /^=+(?:\s+[#;].*)?$/.test(rest.slice(eqIdx).trim()));
+  if (validColonSep && (eqIdx < 0 || preferColonOverEq)) {
+    sepIdx = colonIdx;
+  }
+  if (sepIdx <= 0) return text;
+
+  const afterSepRaw = rest.slice(sepIdx + 1);
+  const afterSepSpaceMatch = /^([ \t]*)/.exec(afterSepRaw);
+  const afterSepSpace = afterSepSpaceMatch ? afterSepSpaceMatch[1] : "";
+  const keyAndSepPrefix = `${leadPrefix}${rest.slice(0, sepIdx + 1)}${afterSepSpace}`;
+
+  const sanitizedSingleLine = nextValue.replace(/\r?\n/g, "\\n");
+  const encodedVal = options?.encodeUnicode
+    ? encodeUnicodeEscapes(sanitizedSingleLine)
+    : sanitizedSingleLine;
+
+  let formattedVal = encodedVal;
+  if (entry.rawQuote === '"') {
+    const escaped = encodedVal.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    formattedVal = `"${escaped}"`;
+  } else if (entry.rawQuote === "'") {
+    if (encodedVal.includes("'")) {
+      const escaped = encodedVal.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      formattedVal = `"${escaped}"`;
+    } else {
+      formattedVal = `'${encodedVal}'`;
+    }
+  } else if (
+    (entry.inlineComment && /(?:^|\s)[#;]/.test(encodedVal)) ||
+    /^\s|\s$/.test(encodedVal)
+  ) {
+    const escaped = encodedVal.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    formattedVal = `"${escaped}"`;
+  }
+
+  const nextLine = `${keyAndSepPrefix}${formattedVal}${entry.inlineComment ?? ""}`;
+  lines.splice(startIdx, endIdx - startIdx + 1, nextLine);
+  return lines.join(eol);
+}
+
+export type KvDiffStatus = "same" | "added" | "removed" | "changed";
+
+export interface KvConfigDiffEntry {
+  id: string;
+  section: string;
+  key: string;
+  status: KvDiffStatus;
+  leftLine?: number;
+  rightLine?: number;
+  leftRawValue?: string;
+  rightRawValue?: string;
+  leftDecodedValue?: string;
+  rightDecodedValue?: string;
+}
+
+export interface KvConfigDiffResult {
+  entries: KvConfigDiffEntry[];
+  added: number;
+  removed: number;
+  changed: number;
+  same: number;
+  identical: boolean;
+}
+
+export function computeKvConfigDiff(leftText: string, rightText: string): KvConfigDiffResult {
+  const leftSections = parseKeyValueConfig(leftText);
+  const rightSections = parseKeyValueConfig(rightText);
+
+  const flatten = (sections: KvConfigSection[]) => {
+    const map = new Map<string, KvConfigEntry>();
+    const order: string[] = [];
+    const seenCounts = new Map<string, number>();
+    for (const sec of sections) {
+      for (const entry of sec.entries) {
+        const baseId = `${sec.name}\u0000${entry.key}`;
+        const count = (seenCounts.get(baseId) ?? 0) + 1;
+        seenCounts.set(baseId, count);
+        const id = count === 1 ? baseId : `${baseId}\u0000#${count}`;
+        map.set(id, entry);
+        order.push(id);
+      }
+    }
+    return { map, order };
+  };
+
+  const leftFlat = flatten(leftSections);
+  const rightFlat = flatten(rightSections);
+
+  const allIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of leftFlat.order) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      allIds.push(id);
+    }
+  }
+  for (const id of rightFlat.order) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      allIds.push(id);
+    }
+  }
+
+  let added = 0;
+  let removed = 0;
+  let changed = 0;
+  let same = 0;
+  const entries: KvConfigDiffEntry[] = [];
+
+  for (const id of allIds) {
+    const l = leftFlat.map.get(id);
+    const r = rightFlat.map.get(id);
+    if (l && !r) {
+      removed += 1;
+      entries.push({
+        id,
+        section: l.section,
+        key: l.key,
+        status: "removed",
+        leftLine: l.line,
+        leftRawValue: l.rawValue,
+        leftDecodedValue: l.decodedValue,
+      });
+    } else if (!l && r) {
+      added += 1;
+      entries.push({
+        id,
+        section: r.section,
+        key: r.key,
+        status: "added",
+        rightLine: r.line,
+        rightRawValue: r.rawValue,
+        rightDecodedValue: r.decodedValue,
+      });
+    } else if (l && r) {
+      const isEqual = l.decodedValue === r.decodedValue && l.rawValue === r.rawValue;
+      if (isEqual) same += 1;
+      else changed += 1;
+      entries.push({
+        id,
+        section: l.section,
+        key: l.key,
+        status: isEqual ? "same" : "changed",
+        leftLine: l.line,
+        rightLine: r.line,
+        leftRawValue: l.rawValue,
+        rightRawValue: r.rawValue,
+        leftDecodedValue: l.decodedValue,
+        rightDecodedValue: r.decodedValue,
+      });
+    }
+  }
+
+  return {
+    entries,
+    added,
+    removed,
+    changed,
+    same,
+    identical: added === 0 && removed === 0 && changed === 0,
+  };
 }

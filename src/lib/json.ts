@@ -38,6 +38,13 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
     JSON.parse(source);
     return content;
   }
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  const trailingEol = /\r?\n$/.test(content) ? eol : "";
+  const applyLineEnding = (formatted: string): string => {
+    const normalized = eol === "\r\n" ? formatted.replace(/\r?\n/g, "\r\n") : formatted;
+    return `${normalized}${trailingEol}`;
+  };
+
   if (action === "format") {
     if (dialect === "jsonl") {
       const parsed = parseJsonlDocument(content);
@@ -45,12 +52,10 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
         const first = parsed.invalidLines[0];
         throw new Error(`Line ${first.line}: ${first.message}`);
       }
-      const eol = content.includes("\r\n") ? "\r\n" : "\n";
-      const trailingEol = /\r?\n$/.test(content) ? eol : "";
       return `${serializeJsonlDocument(parsed.records, eol)}${trailingEol}`;
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
-    return stringifyJsonLossless(parseJsonLossless(source), 2);
+    return applyLineEnding(stringifyJsonLossless(parseJsonLossless(source), 2));
   }
   if (action === "minify") {
     if (dialect === "jsonl") {
@@ -59,12 +64,10 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
         const first = parsed.invalidLines[0];
         throw new Error(`Line ${first.line}: ${first.message}`);
       }
-      const eol = content.includes("\r\n") ? "\r\n" : "\n";
-      const trailingEol = /\r?\n$/.test(content) ? eol : "";
       return `${serializeJsonlDocument(parsed.records, eol)}${trailingEol}`;
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
-    return stringifyJsonLossless(parseJsonLossless(source));
+    return `${stringifyJsonLossless(parseJsonLossless(source))}${trailingEol}`;
   }
   if (action === "escape") return JSON.stringify(content).slice(1, -1);
   if (action === "sortKeys") {
@@ -74,8 +77,6 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
         const first = parsed.invalidLines[0];
         throw new Error(`Line ${first.line}: ${first.message}`);
       }
-      const eol = content.includes("\r\n") ? "\r\n" : "\n";
-      const trailingEol = /\r?\n$/.test(content) ? eol : "";
       return `${parsed.records
         .map((rec) =>
           stringifyJsonLossless(
@@ -85,9 +86,9 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
         .join(eol)}${trailingEol}`;
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
-    return sortJsonKeysDeep(source);
+    return applyLineEnding(sortJsonKeysDeep(source));
   }
-  if (action === "smartUnescape") return smartUnescapeJson(content).result;
+  if (action === "smartUnescape") return applyLineEnding(smartUnescapeJson(content).result);
   if (action === "minifyEscape") {
     if (dialect === "jsonl") {
       const parsed = parseJsonlDocument(content);
@@ -95,14 +96,13 @@ export function transformJson(content: string, action: JsonTransform, filePath?:
         const first = parsed.invalidLines[0];
         throw new Error(`Line ${first.line}: ${first.message}`);
       }
-      const eol = content.includes("\r\n") ? "\r\n" : "\n";
       const minified = serializeJsonlDocument(parsed.records, eol);
       return JSON.stringify(minified).slice(1, -1);
     }
     const source = dialect === "jsonc" ? stripJsoncCommentsAndTrailingCommas(content) : content;
     return minifyAndEscapeJson(source);
   }
-  if (action === "repair") return repairDirtyJson(content);
+  if (action === "repair") return applyLineEnding(repairDirtyJson(content));
   const unescapeInput = content.replace(/(?:\r?\n)+$/, "").replace(/\r/g, "\\r").replace(/\n/g, "\\n");
   return JSON.parse(`"${unescapeInput}"`) as string;
 }

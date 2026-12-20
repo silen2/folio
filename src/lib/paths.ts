@@ -5,7 +5,20 @@ export const ALL_FILE_KINDS: FileKind[] = ["md", "json", "text", "csv"];
 export const FILE_KIND_EXTENSIONS = {
   md: ["md", "markdown"],
   json: ["json", "jsonc", "jsonl", "ndjson"],
-  text: ["txt", "log", "ini", "cfg", "conf", "properties", "env", "sql"],
+  text: [
+    "txt",
+    "log",
+    "ini",
+    "cfg",
+    "conf",
+    "properties",
+    "env",
+    "sql",
+    "yaml",
+    "yml",
+    "toml",
+    "xml",
+  ],
   csv: ["csv", "tsv", "xlsx"],
 } as const;
 
@@ -22,7 +35,15 @@ const ALL_SUB_EXTENSION_SET = new Set<string>(ALL_FILE_SUB_EXTENSIONS);
 
 export const TEXT_FILE_EXTENSIONS = FILE_KIND_EXTENSIONS.text;
 
-export type TextSyntaxFlavor = "auto" | "plain" | "log" | "ini" | "sql";
+export type TextSyntaxFlavor =
+  | "auto"
+  | "plain"
+  | "log"
+  | "ini"
+  | "sql"
+  | "yaml"
+  | "toml"
+  | "xml";
 
 const SAFE_DOTENV_SEGMENTS = new Set([
   "local",
@@ -117,13 +138,24 @@ export function detectTextSyntaxFlavor(
       return "ini";
     }
     if (ext === "sql") return "sql";
+    if (ext === "yaml" || ext === "yml") return "yaml";
+    if (ext === "toml") return "toml";
+    if (ext === "xml") return "xml";
   }
   if (content) {
     const sample = content.slice(0, 4000);
+    const trimmedSample = sample.trimStart();
+    if (trimmedSample.startsWith("<?xml") || /^<[A-Za-z_][\w:.-]*[\s>]/.test(trimmedSample)) {
+      if (/<\/[A-Za-z_][\w:.-]*>|\/>/.test(trimmedSample)) {
+        return "xml";
+      }
+    }
     const lines = sample.split(/\r?\n/).slice(0, 40);
     let logHits = 0;
     let iniHits = 0;
     let sqlHits = 0;
+    let yamlHits = 0;
+    let tomlHits = 0;
     for (const raw of lines) {
       const line = raw.trim();
       if (!line) continue;
@@ -133,8 +165,13 @@ export function detectTextSyntaxFlavor(
       ) {
         logHits += 1;
       }
-      if (/^\[[^\]\r\n]+\]$/.test(line) || /^[A-Za-z0-9_.-]+\s*=\s*/.test(line)) {
+      if (/^\[\[[^\]\r\n]+\]\]$/.test(line)) {
+        tomlHits += 2;
+      } else if (/^\[[^\]\r\n]+\]$/.test(line) || /^[A-Za-z0-9_.-]+\s*=\s*/.test(line)) {
         iniHits += 1;
+      }
+      if (/^[A-Za-z0-9_.-]+\s*:\s+\S/.test(line) || line === "---") {
+        yamlHits += 1;
       }
       if (
         /^(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+(TABLE|INDEX|VIEW)|ALTER\s+TABLE|DROP\s+TABLE|WITH\s+)/i.test(
@@ -146,7 +183,9 @@ export function detectTextSyntaxFlavor(
     }
     if (logHits >= 2) return "log";
     if (sqlHits >= 2) return "sql";
+    if (tomlHits >= 2) return "toml";
     if (iniHits >= 3) return "ini";
+    if (yamlHits >= 3) return "yaml";
   }
   return "plain";
 }
@@ -229,7 +268,20 @@ const VALID_ENTRY_EXTENSIONS: Record<Exclude<EntryKind, "folder">, readonly stri
   md: [".md", ".markdown"],
   json: [".json", ".jsonl", ".ndjson", ".jsonc"],
   csv: [".csv", ".tsv"],
-  text: [".txt", ".log", ".ini", ".cfg", ".conf", ".properties", ".env", ".sql"],
+  text: [
+    ".txt",
+    ".log",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".properties",
+    ".env",
+    ".sql",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".xml",
+  ],
 };
 
 export function joinEntryPath(parentPath: string, name: string, kind: EntryKind): string {

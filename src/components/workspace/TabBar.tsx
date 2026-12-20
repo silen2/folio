@@ -57,6 +57,8 @@ interface ActiveTabDrag {
 
 interface PendingDragSession {
   sourcePath: string;
+  pointerId: number;
+  captureEl: HTMLElement | null;
   startX: number;
   startY: number;
   active: boolean;
@@ -106,7 +108,7 @@ export function TabBar({
   const splitGroupRef = useRef<HTMLDivElement | null>(null);
   const tabElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const sessionRef = useRef<PendingDragSession | null>(null);
-  const suppressClickUntilRef = useRef<number>(0);
+  const suppressClickRef = useRef<{ path: string; until: number } | null>(null);
   const cleanupListenersRef = useRef<(() => void) | null>(null);
 
   // Keep latest props accessible to window pointer listeners without stale closures
@@ -130,6 +132,14 @@ export function TabBar({
   };
 
   const endDragSession = useCallback(() => {
+    const prev = sessionRef.current;
+    if (prev?.captureEl) {
+      try {
+        prev.captureEl.releasePointerCapture?.(prev.pointerId);
+      } catch {
+        // Ignore if pointer capture was already released
+      }
+    }
     cleanupListenersRef.current?.();
     cleanupListenersRef.current = null;
     sessionRef.current = null;
@@ -183,17 +193,32 @@ export function TabBar({
       };
 
       const barRect = tabBarRef.current?.getBoundingClientRect();
+      const scrollRect = scrollRef.current?.getBoundingClientRect() ?? barRect;
+      const hasHorizontalBounds = Boolean(scrollRect && scrollRect.width > 0);
       const inTabBand =
         barRect &&
         clientY >= barRect.top - 48 &&
-        clientY <= barRect.bottom + 84;
+        clientY <= barRect.bottom + 84 &&
+        (!hasHorizontalBounds ||
+          (scrollRect &&
+            clientX >= scrollRect.left - 16 &&
+            clientX <= scrollRect.right + 16));
 
       if (inTabBand) {
         const entries: Array<{ path: string; rect: DOMRect }> = [];
         for (const tab of currentTabs) {
           const el = tabElMapRef.current.get(tab.node.path);
           if (el) {
-            entries.push({ path: tab.node.path, rect: el.getBoundingClientRect() });
+            const rect = el.getBoundingClientRect();
+            // Skip tabs scrolled completely outside the visible tab strip
+            if (
+              hasHorizontalBounds &&
+              scrollRect &&
+              (rect.right <= scrollRect.left + 4 || rect.left >= scrollRect.right - 4)
+            ) {
+              continue;
+            }
+            entries.push({ path: tab.node.path, rect });
           }
         }
         entries.sort((a, b) => a.rect.left - b.rect.left);
@@ -291,8 +316,17 @@ export function TabBar({
 
     endDragSession();
 
+    const captureEl = event.currentTarget;
+    try {
+      captureEl.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Ignore synthetic/JSDOM pointer events without active pointerId
+    }
+
     const session: PendingDragSession = {
       sourcePath: path,
+      pointerId: event.pointerId,
+      captureEl,
       startX: event.clientX,
       startY: event.clientY,
       active: false,
@@ -300,9 +334,48 @@ export function TabBar({
     };
     sessionRef.current = session;
 
+    const finishDrag = (commitDrop: boolean) => {
+      const curr = sessionRef.current;
+      if (!curr) {
+        endDragSession();
+        return;
+      }
+      const wasActive = curr.active;
+      const sourcePath = curr.sourcePath;
+      const dropTarget = curr.dropTarget;
+      endDragSession();
+
+      if (!wasActive) return;
+      suppressClickRef.current = { path: sourcePath, until: Date.now() + 120 };
+
+      if (!commitDrop || !dropTarget) return;
+      const {
+        onReorderTabs: reorderCb,
+        onMergeCompareTabs: mergeCb,
+        onSwapComparePanes: swapCb,
+        onDetachCompareTab: detachCb,
+      } = latestRef.current;
+
+      if (dropTarget.mode === "merge") {
+        mergeCb?.(dropTarget.targetPath, sourcePath);
+      } else if (dropTarget.mode === "swap") {
+        swapCb?.();
+      } else if (dropTarget.mode === "detach") {
+        detachCb?.(sourcePath, dropTarget.detachSide);
+      } else {
+        reorderCb?.(sourcePath, dropTarget.targetPath, dropTarget.mode);
+      }
+    };
+
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const curr = sessionRef.current;
-      if (!curr) return;
+      if (!curr || moveEvent.pointerId !== curr.pointerId) return;
+      // If left mouse button was released outside the frameless window without pointerup,
+      // abort cleanly as soon as the pointer re-enters instead of sticking in drag mode.
+      if (moveEvent.pointerType === "mouse" && (moveEvent.buttons & 1) === 0) {
+        finishDrag(false);
+        return;
+      }
       const dx = moveEvent.clientX - curr.startX;
       const dy = moveEvent.clientY - curr.startY;
       if (!curr.active) {
@@ -337,53 +410,24 @@ export function TabBar({
       });
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (upEvent: PointerEvent) => {
       const curr = sessionRef.current;
-      if (!curr) {
-        endDragSession();
-        return;
-      }
-      const wasActive = curr.active;
-      const sourcePath = curr.sourcePath;
-      const dropTarget = curr.dropTarget;
-      endDragSession();
-
-      if (!wasActive) return;
-      suppressClickUntilRef.current = Date.now() + 250;
-
-      if (!dropTarget) return;
-      const {
-        onReorderTabs: reorderCb,
-        onMergeCompareTabs: mergeCb,
-        onSwapComparePanes: swapCb,
-        onDetachCompareTab: detachCb,
-      } = latestRef.current;
-
-      if (dropTarget.mode === "merge") {
-        mergeCb?.(dropTarget.targetPath, sourcePath);
-      } else if (dropTarget.mode === "swap") {
-        swapCb?.();
-      } else if (dropTarget.mode === "detach") {
-        detachCb?.(sourcePath, dropTarget.detachSide);
-      } else {
-        reorderCb?.(sourcePath, dropTarget.targetPath, dropTarget.mode);
-      }
+      if (!curr || upEvent.pointerId !== curr.pointerId) return;
+      // Ignore secondary-button releases while primary drag is active
+      if (upEvent.button !== 0 && upEvent.button !== -1) return;
+      finishDrag(true);
     };
 
     const handleKeyDown = (keyEvent: KeyboardEvent) => {
       if (keyEvent.key === "Escape" && sessionRef.current?.active) {
         keyEvent.preventDefault();
         keyEvent.stopPropagation();
-        suppressClickUntilRef.current = Date.now() + 250;
-        endDragSession();
+        finishDrag(false);
       }
     };
 
     const handleCancel = () => {
-      if (sessionRef.current?.active) {
-        suppressClickUntilRef.current = Date.now() + 250;
-      }
-      endDragSession();
+      finishDrag(false);
     };
 
     window.addEventListener("pointermove", handlePointerMove);
@@ -421,6 +465,12 @@ export function TabBar({
   };
 
   const handleContextMenu = (event: MouseEvent<HTMLDivElement>, path: string) => {
+    if (sessionRef.current?.active) {
+      event.preventDefault();
+      event.stopPropagation();
+      endDragSession();
+      return;
+    }
     if (!onOpenTabMenu) return;
     event.preventDefault();
     event.stopPropagation();
@@ -470,12 +520,14 @@ export function TabBar({
           className="tab-trigger"
           title={tab.node.path}
           onClick={(event) => {
-            if (Date.now() < suppressClickUntilRef.current) {
+            const suppressed = suppressClickRef.current;
+            if (suppressed && suppressed.path === tab.node.path && Date.now() < suppressed.until) {
               event.preventDefault();
               event.stopPropagation();
-              suppressClickUntilRef.current = 0;
+              suppressClickRef.current = null;
               return;
             }
+            suppressClickRef.current = null;
             onSelectTab(tab.node.path);
           }}
         >
@@ -535,13 +587,16 @@ export function TabBar({
           (tab.node.path === comparePair[1] && next.node.path === comparePair[0])),
     );
 
-    if (isMergedPairStart && next) {
-      const leftActive = tab.node.path === activePath;
-      const rightActive = next.node.path === activePath;
+    if (isMergedPairStart && next && comparePair) {
+      // Keep visual left/right inside the split capsule strictly synced with comparePair [left, right]
+      const leftItem = tab.node.path === comparePair[0] ? tab : next;
+      const rightItem = tab.node.path === comparePair[0] ? next : tab;
+      const leftActive = leftItem.node.path === activePath;
+      const rightActive = rightItem.node.path === activePath;
       const groupActive = leftActive || rightActive;
       items.push(
         <div
-          key={`split:${tab.node.path}|${next.node.path}`}
+          key={`split:${leftItem.node.path}|${rightItem.node.path}`}
           ref={splitGroupRef}
           className={`tab-split-group ${groupActive ? "is-active" : ""} ${isDetachingSplit ? "is-detaching" : ""}`}
           data-testid="tab-split-group"
@@ -560,9 +615,9 @@ export function TabBar({
             <Columns2 size={11.5} strokeWidth={2} className="tab-split-badge-default" />
             <Unlink2 size={11.5} strokeWidth={2.1} className="tab-split-badge-unlink" />
           </button>
-          {renderTabInner(tab, leftActive, true)}
+          {renderTabInner(leftItem, leftActive, true)}
           <span className="tab-split-divider" aria-hidden="true" />
-          {renderTabInner(next, rightActive, true)}
+          {renderTabInner(rightItem, rightActive, true)}
         </div>,
       );
       i += 1;

@@ -27,6 +27,29 @@ import {
   rankQuickOpenFiles,
   sliceHighlightedRanges,
 } from "./quickOpen";
+import { strToU8, zipSync } from "fflate";
+import { evaluateJsonPath } from "./jsonPath";
+import { jsonToYaml, yamlToJson } from "./jsonConversions";
+import { duplicateJsonNodeAtPath, sortJsonKeysDeep } from "./jsonTools";
+import { computeStructuredJsonDiff, generateJavaFromJson } from "./javaJsonTools";
+import {
+  generateGdscriptFromJson,
+  generateJsonSchemaFromSample,
+  generateTypeScriptFromJson,
+} from "./jsonReverseGen";
+import { buildDialogueNodeGraph } from "./godotLocalization";
+import { transformJson } from "./json";
+import { parseCsvTable, serializeCsv } from "./csv";
+import { buildXlsxBase64FromWorkbookSheets, parseXlsxBase64 } from "./excelWorkbook";
+import { classifyLogLine } from "./plainTextAnalysis";
+import { readStoredRecord } from "./preferences";
+import { compareVersions, getBundledChangelogForLocale } from "./changelog";
+import {
+  __resetMemoryLocalHistoryForTests,
+  listLocalSnapshots,
+  migrateLocalHistoryPaths,
+  recordLocalSnapshot,
+} from "./localHistory";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, "../..");
@@ -363,7 +386,7 @@ describe("Frontend <-> Rust / Tauri / CI cross-layer contracts", () => {
     const desktopSource = fs.readFileSync(DESKTOP_TS_PATH, "utf8");
     const chooseIdx = desktopSource.indexOf("export function chooseDocumentFile");
     expect(chooseIdx).toBeGreaterThan(-1);
-    const slice = desktopSource.slice(chooseIdx, chooseIdx + 600);
+    const slice = desktopSource.slice(chooseIdx, chooseIdx + 1200);
     const extMatch = slice.match(/extensions\s*:\s*\[([\s\S]*?)\]/);
     expect(extMatch).toBeTruthy();
     const feExts = [...extMatch![1].matchAll(/"([a-z0-9]+)"/gi)].map((m) => m[1].toLowerCase());
@@ -919,5 +942,147 @@ describe("Path normalization, Unicode relativePath, and UNC safety regressions",
     const rustExts = extractSupportedRustExtensions(rsSource);
     const uiExts = new Set<string>(ALL_FILE_SUB_EXTENSIONS);
     expect([...uiExts].sort()).toEqual([...rustExts].sort());
+  });
+
+  it("enforces CSS cascade, KV scroll flex-shrink, chevron hover, and ErrorBoundary contracts (R19)", () => {
+    const mainTsx = fs.readFileSync(path.join(SRC_DIR, "main.tsx"), "utf8");
+    expect(mainTsx).toContain("<ErrorBoundary>");
+    // overlays.css must be imported BEFORE chrome.css and editor-*.css so .dialog-card cannot crush wide modals
+    expect(mainTsx.indexOf("./styles/overlays.css")).toBeLessThan(
+      mainTsx.indexOf("./styles/chrome.css"),
+    );
+    expect(mainTsx.indexOf("./styles/overlays.css")).toBeLessThan(
+      mainTsx.indexOf("./styles/editor-markdown.css"),
+    );
+
+    const jsonCss = fs.readFileSync(path.join(SRC_DIR, "styles/editor-json.css"), "utf8");
+    expect(jsonCss).toMatch(/\.csv-filter-bar\.json-code-toolbar\s*\{[\s\S]*?overflow:\s*visible/);
+    expect(jsonCss).toMatch(/\.compare-pane-header\.json-diff-header\s*\{[\s\S]*?height:\s*auto/);
+    expect(jsonCss).toMatch(/\.dialog-card\.java-codegen-dialog\s*\{[\s\S]*?max-width:\s*none/);
+
+    const textCss = fs.readFileSync(path.join(SRC_DIR, "styles/editor-text.css"), "utf8");
+    expect(textCss).toMatch(/\.text-kv-section\s*\{[\s\S]*?flex-shrink:\s*0/);
+
+    const baseCss = fs.readFileSync(path.join(SRC_DIR, "styles/base.css"), "utf8");
+    expect(baseCss).toContain(":not(.filter-group-toggle)");
+
+    const csvCss = fs.readFileSync(path.join(SRC_DIR, "styles/editor-csv.css"), "utf8");
+    expect(csvCss).toMatch(/\.csv-filter-input\s*\{[\s\S]*?min-width:\s*120px/);
+    expect(csvCss).toMatch(/\.csv-delimiter-select\s*\{[\s\S]*?min-width:\s*84px/);
+  });
+
+  it("guards deep JSON recursion, YAML Billion Laughs, linear ReDoS, XLSX OOM, CSV headers, CRLF, SemVer, prefs & history migration (R19)", async () => {
+    // 1. Deeply nested JSON (3,000 levels) must never throw stack overflow across walkers/generators
+    const deepJsonStr = '{"a":'.repeat(3000) + "1" + "}".repeat(3000);
+    const deepObj: unknown = JSON.parse(deepJsonStr);
+    expect(() => evaluateJsonPath(deepObj, "$..a")).not.toThrow();
+    expect(() => jsonToYaml(deepObj)).not.toThrow();
+    expect(() => sortJsonKeysDeep(deepJsonStr)).not.toThrow();
+    expect(() =>
+      generateJavaFromJson(deepJsonStr, {
+        rootClassName: "DeepDto",
+        style: "lombok",
+        annotation: "jackson",
+        camelCase: true,
+        useBigDecimalForDecimals: false,
+      }),
+    ).not.toThrow();
+    expect(() => generateJsonSchemaFromSample(deepObj)).not.toThrow();
+    expect(() => generateTypeScriptFromJson(deepObj)).not.toThrow();
+    expect(() => generateGdscriptFromJson(deepObj)).not.toThrow();
+    expect(() => buildDialogueNodeGraph(deepObj)).not.toThrow();
+    expect(() => computeStructuredJsonDiff(deepObj, deepObj)).not.toThrow();
+
+    // 2. YAML Billion Laughs exponential anchor amplification aborts cleanly with budget error
+    const laughLines = ["a0: &a0 [1, 1]"];
+    for (let i = 1; i <= 22; i += 1) {
+      laughLines.push(`a${i}: &a${i} [*a${i - 1}, *a${i - 1}]`);
+    }
+    expect(() => yamlToJson(laughLines.join("\n"))).toThrow(/50,000/);
+
+    // 3. Plain-text ERROR_RE stays linear (< 50ms) on 16k dotted chain without trailing colon
+    const evilLogLine = `${"a.".repeat(16_000)}Exception`;
+    const t0 = performance.now();
+    expect(classifyLogLine(evilLogLine).severity).toBe("other");
+    expect(performance.now() - t0).toBeLessThan(80);
+    expect(classifyLogLine("java.lang.NullPointerException: boom").severity).toBe("error");
+
+    // 4. XLSX column cap, $A$1 absolute ref, linear unclosed XML, formula detection & emoji sheet dedup
+    const toB64 = (bytes: Uint8Array): string => {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    };
+    const buildRawXlsx = (sheetXml: string) =>
+      toB64(
+        zipSync({
+          "xl/workbook.xml": strToU8(
+            `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+          ),
+          "xl/_rels/workbook.xml.rels": strToU8(
+            `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+          ),
+          "xl/worksheets/sheet1.xml": strToU8(sheetXml),
+        }),
+      );
+    const trickyXlsx = buildRawXlsx(
+      `<worksheet><sheetData><row r="1"><c r="$A$1" t="inlineStr"><is><t>Hello</t></is></c><c r="ZZZZZZ1" t="inlineStr"><is><t>OOM</t></is></c><c r="B1"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>`,
+    );
+    const parsedTricky = parseXlsxBase64(trickyXlsx);
+    expect(parsedTricky.sheets[0].csv).toContain("Hello");
+    expect(parsedTricky.sheets[0].csv).not.toContain("OOM");
+    expect(parsedTricky.hasFormulas).toBe(true);
+
+    const unclosedRowsXlsx = buildRawXlsx(`<worksheet><sheetData>${'<row r="1">'.repeat(10_000)}`);
+    const tXml = performance.now();
+    expect(() => parseXlsxBase64(unclosedRowsXlsx)).not.toThrow();
+    expect(performance.now() - tXml).toBeLessThan(150);
+
+    const emojiTitle = `${"a".repeat(28)}😀`;
+    const emojiB64 = buildXlsxBase64FromWorkbookSheets([
+      { name: emojiTitle, csv: "100,TRUE" },
+      { name: emojiTitle, csv: "200,FALSE" },
+    ]);
+    const emojiParsed = parseXlsxBase64(emojiB64);
+    expect(emojiParsed.sheets[1].name).not.toContain("\uFFFD");
+    expect(emojiParsed.sheets[0].csv).toContain("100,TRUE");
+
+    // 5. CSV round-trip preserves empty leading header cell (Pandas index col) & header whitespace
+    const pandasCsv = ",Name,Age\r\n0,Alice,30\r\n";
+    const parsedPandas = parseCsvTable(pandasCsv, true, "zh-CN");
+    expect(parsedPandas.headers[0]).toBe("列 1");
+    expect(serializeCsv(parsedPandas, parsedPandas.rows, true, ",", { newline: "\r\n", trailingNewline: true })).toBe(
+      pandasCsv,
+    );
+
+    // 6. JSON transformJson preserves CRLF & trailing newline
+    expect(transformJson('{\r\n  "b": 1,\r\n  "a": 2\r\n}\r\n', "format", "a.json")).toBe(
+      '{\r\n  "b": 1,\r\n  "a": 2\r\n}\r\n',
+    );
+
+    // 7. Prototype poisoning blocked in readStoredRecord & duplicateJsonNodeAtPath guards missing/inherited keys
+    const prefsSafe = readStoredRecord(
+      '{"__proto__":{"polluted":true},"theme":"dark","extra":"drop"}',
+      { theme: "light" },
+    ) as Record<string, unknown>;
+    expect(prefsSafe.theme).toBe("dark");
+    expect(prefsSafe.polluted).toBeUndefined();
+    expect(prefsSafe.extra).toBeUndefined();
+    expect(() => duplicateJsonNodeAtPath({ a: 1 }, [], "missing")).not.toThrow();
+    expect(() => duplicateJsonNodeAtPath({ a: 1 }, [], "toString")).not.toThrow();
+    expect(() => duplicateJsonNodeAtPath([1], [], 9)).not.toThrow();
+
+    // 8. SemVer prerelease numeric comparison & +build stripping + localized bundled changelog
+    expect(compareVersions("1.0.0-beta.10", "1.0.0-beta.2")).toBeGreaterThan(0);
+    expect(compareVersions("1.0.0-rc.1+build2", "1.0.0-rc.1")).toBe(0);
+    expect(getBundledChangelogForLocale("en-US")).toContain("New Features");
+
+    // 9. Local History migrates seamlessly on file rename
+    __resetMemoryLocalHistoryForTests();
+    await recordLocalSnapshot("D:\\ws\\old.md", "v1", "save");
+    await migrateLocalHistoryPaths("D:\\ws\\old.md", "D:\\ws\\new.md", false);
+    const migrated = await listLocalSnapshots("D:\\ws\\new.md");
+    expect(migrated).toHaveLength(1);
+    expect(migrated[0].content).toBe("v1");
   });
 });

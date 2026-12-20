@@ -23,6 +23,7 @@ export interface FindReplaceBarProps {
   matchCount: number;
   activeIndex: number;
   canReplace: boolean;
+  unsupportedNotice?: string;
   openSignal: number;
   onQueryChange: (value: string) => void;
   onReplaceChange: (value: string) => void;
@@ -56,6 +57,7 @@ export function FindReplaceBar({
   matchCount,
   activeIndex,
   canReplace,
+  unsupportedNotice,
   openSignal,
   onQueryChange,
   onReplaceChange,
@@ -315,6 +317,12 @@ export function FindReplaceBar({
               <span>{t("全部替换")}</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {unsupportedNotice && (
+        <div className="find-bar-notice" role="status">
+          {unsupportedNotice}
         </div>
       )}
     </div>

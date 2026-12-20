@@ -2,15 +2,18 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronRight,
   Copy,
   Filter,
   Layers,
   ListTree,
+  Pencil,
   Radio,
   Search,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
 import type { Translator } from "../../lib/i18n";
 import { openExternalUrl } from "../../lib/desktop";
@@ -18,6 +21,8 @@ import {
   analyzeLogLines,
   parseKeyValueConfig,
   parsePlainTextReaderDocument,
+  updateKvConfigEntryValue,
+  type KvConfigEntry,
   type LogSeverity,
 } from "../../lib/plainTextAnalysis";
 import type { TextSyntaxFlavor } from "../../lib/paths";
@@ -26,6 +31,7 @@ export type TextAnalyzeSubMode = "log" | "reader" | "kv";
 
 export interface PlainTextAnalyzeViewProps {
   value: string;
+  onChange?: (nextValue: string) => void;
   detectedFlavor: Exclude<TextSyntaxFlavor, "auto">;
   tailFollow: boolean;
   onToggleTailFollow: () => void;
@@ -61,6 +67,7 @@ function renderLinkifiedText(text: string): ReactNode[] {
 
 export function PlainTextAnalyzeView({
   value,
+  onChange,
   detectedFlavor,
   tailFollow,
   onToggleTailFollow,
@@ -69,7 +76,11 @@ export function PlainTextAnalyzeView({
   t,
 }: PlainTextAnalyzeViewProps) {
   const defaultSubMode: TextAnalyzeSubMode =
-    detectedFlavor === "log" ? "log" : detectedFlavor === "ini" ? "kv" : "reader";
+    detectedFlavor === "log"
+      ? "log"
+      : detectedFlavor === "ini" || detectedFlavor === "toml"
+        ? "kv"
+        : "reader";
 
   const [subMode, setSubMode] = useState<TextAnalyzeSubMode>(defaultSubMode);
 
@@ -88,6 +99,29 @@ export function PlainTextAnalyzeView({
 
   // Reader state
   const [chaptersOpen, setChaptersOpen] = useState(true);
+  const [editingKvLine, setEditingKvLine] = useState<number | null>(null);
+  const [editingKvDraft, setEditingKvDraft] = useState("");
+
+  const startKvEdit = (entry: KvConfigEntry) => {
+    if (!onChange) return;
+    setEditingKvLine(entry.line);
+    setEditingKvDraft(decodeUnicode ? entry.decodedValue : entry.rawValue);
+  };
+
+  const commitKvEdit = (entry: KvConfigEntry) => {
+    if (!onChange) {
+      setEditingKvLine(null);
+      return;
+    }
+    const nextContent = updateKvConfigEntryValue(value, entry, editingKvDraft, {
+      encodeUnicode: decodeUnicode && entry.hasUnicodeEscape,
+    });
+    setEditingKvLine(null);
+    if (nextContent !== value) {
+      onChange(nextContent);
+      onNotify?.(t("已更新配置项 {key}", { key: entry.key }), "success");
+    }
+  };
   const readerScrollRef = useRef<HTMLDivElement>(null);
 
   // KV Config state
@@ -533,40 +567,121 @@ export function PlainTextAnalyzeView({
                         const displayVal = decodeUnicode
                           ? entry.decodedValue
                           : entry.rawValue;
+                        const isEditing = editingKvLine === entry.line;
                         return (
                           <tr
                             key={`${entry.line}-${entry.key}`}
-                            onClick={() => onJumpToEditLine(entry.line)}
-                            title={t("点击跳回编辑模式第 {line} 行", { line: entry.line })}
+                            className={isEditing ? "is-editing" : undefined}
+                            onClick={() => {
+                              if (!isEditing) onJumpToEditLine(entry.line);
+                            }}
+                            title={
+                              isEditing
+                                ? undefined
+                                : t("点击跳回编辑模式第 {line} 行，双击值可直接修改", {
+                                    line: entry.line,
+                                  })
+                            }
                           >
                             <td className="kv-line">L{entry.line}</td>
                             <td className="kv-key">{entry.key}</td>
-                            <td className="kv-val">
-                              <span>{displayVal}</span>
-                              {entry.hasUnicodeEscape && decodeUnicode && (
-                                <span className="kv-unicode-badge">Unicode</span>
+                            <td
+                              className="kv-val"
+                              onDoubleClick={(e) => {
+                                if (!onChange) return;
+                                e.stopPropagation();
+                                startKvEdit(entry);
+                              }}
+                            >
+                              {isEditing ? (
+                                <div
+                                  className="kv-inline-editor"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    className="kv-inline-input"
+                                    value={editingKvDraft}
+                                    aria-label={entry.key}
+                                    spellCheck={false}
+                                    onChange={(e) => setEditingKvDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                      if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        commitKvEdit(entry);
+                                      } else if (e.key === "Escape") {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        setEditingKvLine(null);
+                                      }
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="icon-btn icon-btn-sm"
+                                    title={t("保存修改")}
+                                    aria-label={t("保存修改")}
+                                    onClick={() => commitKvEdit(entry)}
+                                  >
+                                    <Check size={12} strokeWidth={2.2} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="icon-btn icon-btn-sm"
+                                    title={t("取消")}
+                                    aria-label={t("取消")}
+                                    onClick={() => setEditingKvLine(null)}
+                                  >
+                                    <X size={12} strokeWidth={2} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <span>{displayVal}</span>
+                                  {entry.hasUnicodeEscape && decodeUnicode && (
+                                    <span className="kv-unicode-badge">Unicode</span>
+                                  )}
+                                </>
                               )}
                             </td>
                             <td className="kv-actions">
-                              <button
-                                type="button"
-                                className="icon-btn icon-btn-sm"
-                                title={t("复制键值")}
-                                aria-label={t("复制键值")}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void navigator.clipboard
-                                    .writeText(displayVal)
-                                    .then(() =>
-                                      onNotify?.(t("已复制键值"), "success"),
-                                    )
-                                    .catch(() =>
-                                      onNotify?.(t("剪贴板写入失败"), "warning"),
-                                    );
-                                }}
-                              >
-                                <Copy size={12} strokeWidth={1.9} />
-                              </button>
+                              <div className="kv-action-group">
+                                {onChange && !isEditing && (
+                                  <button
+                                    type="button"
+                                    className="icon-btn icon-btn-sm"
+                                    title={t("编辑键值")}
+                                    aria-label={t("编辑键值")}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      startKvEdit(entry);
+                                    }}
+                                  >
+                                    <Pencil size={12} strokeWidth={1.9} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="icon-btn icon-btn-sm"
+                                  title={t("复制键值")}
+                                  aria-label={t("复制键值")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void navigator.clipboard
+                                      .writeText(displayVal)
+                                      .then(() =>
+                                        onNotify?.(t("已复制键值"), "success"),
+                                      )
+                                      .catch(() =>
+                                        onNotify?.(t("剪贴板写入失败"), "warning"),
+                                      );
+                                  }}
+                                >
+                                  <Copy size={12} strokeWidth={1.9} />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );

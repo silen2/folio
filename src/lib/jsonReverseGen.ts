@@ -135,7 +135,10 @@ function mergeSchemas(schemas: SchemaNode[]): SchemaNode {
   return {};
 }
 
-function inferSchemaNode(value: unknown): SchemaNode {
+const MAX_REVERSE_GEN_DEPTH = 128;
+
+function inferSchemaNode(value: unknown, depth = 0): SchemaNode {
+  if (depth >= MAX_REVERSE_GEN_DEPTH) return {};
   if (value === null) return { type: "null" };
   if (typeof value === "boolean") return { type: "boolean" };
   if (isRawBigIntSentinel(value)) return { type: "integer" };
@@ -148,7 +151,7 @@ function inferSchemaNode(value: unknown): SchemaNode {
   }
   if (Array.isArray(value)) {
     if (value.length === 0) return { type: "array", items: {} };
-    const sample = value.slice(0, 100).map((item) => inferSchemaNode(item));
+    const sample = value.slice(0, 100).map((item) => inferSchemaNode(item, depth + 1));
     return { type: "array", items: mergeSchemas(sample) };
   }
   if (isPlainRecord(value)) {
@@ -156,7 +159,7 @@ function inferSchemaNode(value: unknown): SchemaNode {
     const required: string[] = [];
     for (const [k, v] of Object.entries(value)) {
       if (k === "$schema") continue;
-      setOwnProp(properties, k, inferSchemaNode(v));
+      setOwnProp(properties, k, inferSchemaNode(v, depth + 1));
       if (v !== null && v !== undefined) required.push(k);
     }
     const node: SchemaNode = { type: "object", properties };
@@ -248,7 +251,9 @@ export function generateGdscriptFromJson(
   const inferGdType = (
     fieldKey: string,
     samples: unknown[],
+    depth = 0,
   ): { gdType: string; defaultExpr: string; nestedClass?: string; isArrayOfClass?: string } => {
+    if (depth >= MAX_REVERSE_GEN_DEPTH) return { gdType: "Variant", defaultExpr: "null" };
     const nonNull = samples.filter((v) => v !== null && v !== undefined);
     if (nonNull.length === 0) return { gdType: "Variant", defaultExpr: "null" };
 
@@ -266,7 +271,7 @@ export function generateGdscriptFromJson(
     }
     if (nonNull.every(isPlainRecord)) {
       const cls = allocClassName(fieldKey);
-      buildClass(cls, nonNull as Record<string, unknown>[], true);
+      buildClass(cls, nonNull as Record<string, unknown>[], true, depth + 1);
       return { gdType: cls, defaultExpr: "null", nestedClass: cls };
     }
     if (nonNull.every(Array.isArray)) {
@@ -289,7 +294,7 @@ export function generateGdscriptFromJson(
       if (flat.every(isPlainRecord)) {
         const singular = fieldKey.endsWith("s") && fieldKey.length > 2 ? fieldKey.slice(0, -1) : `${fieldKey}Item`;
         const cls = allocClassName(singular);
-        buildClass(cls, flat as Record<string, unknown>[], true);
+        buildClass(cls, flat as Record<string, unknown>[], true, depth + 1);
         return { gdType: `Array[${cls}]`, defaultExpr: "[]", isArrayOfClass: cls };
       }
       return { gdType: "Array", defaultExpr: "[]" };
@@ -297,7 +302,12 @@ export function generateGdscriptFromJson(
     return { gdType: "Variant", defaultExpr: "null" };
   };
 
-  const buildClass = (name: string, objs: Record<string, unknown>[], isInner: boolean): string => {
+  const buildClass = (
+    name: string,
+    objs: Record<string, unknown>[],
+    isInner: boolean,
+    depth = 0,
+  ): string => {
     const fields = mergeObjectShapes(objs);
     const indent = isInner ? "\t" : "";
     const lines: string[] = [];
@@ -332,7 +342,7 @@ export function generateGdscriptFromJson(
     ]);
     for (const f of fields) {
       const prop = toSafeGdIdentifier(f.key, usedProps);
-      const inferred = inferGdType(f.key, f.samples);
+      const inferred = inferGdType(f.key, f.samples, depth + 1);
       fieldDecls.push({ prop, rawKey: f.key, ...inferred });
       lines.push(`${indent}var ${prop}: ${inferred.gdType} = ${inferred.defaultExpr}`);
     }
@@ -451,7 +461,8 @@ export function generateTypeScriptFromJson(
     return name;
   };
 
-  const inferTsType = (fieldKey: string, samples: unknown[]): string => {
+  const inferTsType = (fieldKey: string, samples: unknown[], depth = 0): string => {
+    if (depth >= MAX_REVERSE_GEN_DEPTH) return "unknown";
     const hasNull = samples.some((v) => v === null);
     const nonNull = samples.filter((v) => v !== null && v !== undefined);
     if (nonNull.length === 0) return "unknown";
@@ -476,7 +487,7 @@ export function generateTypeScriptFromJson(
 
     if (objs.length > 0) {
       const cls = allocName(fieldKey);
-      emitInterface(cls, objs);
+      emitInterface(cls, objs, depth + 1);
       parts.add(cls);
     }
     if (nonNull.some(Array.isArray)) {
@@ -484,7 +495,7 @@ export function generateTypeScriptFromJson(
         parts.add("unknown[]");
       } else {
         const singular = fieldKey.endsWith("s") && fieldKey.length > 2 ? fieldKey.slice(0, -1) : `${fieldKey}Item`;
-        const itemType = inferTsType(singular, arrItems);
+        const itemType = inferTsType(singular, arrItems, depth + 1);
         parts.add(itemType.includes("|") ? `(${itemType})[]` : `${itemType}[]`);
       }
     }
@@ -492,12 +503,12 @@ export function generateTypeScriptFromJson(
     return [...parts].join(" | ") || "unknown";
   };
 
-  const emitInterface = (name: string, objs: Record<string, unknown>[]) => {
+  const emitInterface = (name: string, objs: Record<string, unknown>[], depth = 0) => {
     const fields = mergeObjectShapes(objs);
     const lines = [`export interface ${name} {`];
     for (const f of fields) {
       const safeKey = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(f.key) ? f.key : JSON.stringify(f.key);
-      const tsType = inferTsType(f.key, f.samples);
+      const tsType = inferTsType(f.key, f.samples, depth + 1);
       lines.push(`  ${safeKey}${f.optional ? "?" : ""}: ${tsType};`);
     }
     lines.push("}");

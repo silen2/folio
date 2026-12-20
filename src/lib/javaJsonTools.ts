@@ -5,9 +5,11 @@
 
 import {
   compareJsonNumeric,
+  getOwnProp,
   isPlainObject,
   isRawBigIntSentinel,
   parseJsonLossless,
+  setOwnProp,
   stringifyJsonLossless,
   unwrapRawBigIntSentinel,
 } from "./jsonShared";
@@ -155,7 +157,10 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
     return candidate;
   };
 
-  const inferType = (values: unknown[], fieldHint: string): string => {
+  const MAX_JAVA_GEN_DEPTH = 128;
+
+  const inferType = (values: unknown[], fieldHint: string, depth = 0): string => {
+    if (depth >= MAX_JAVA_GEN_DEPTH) return "Object";
     const nonNull = values.filter((v) => v !== null && v !== undefined);
     if (nonNull.length === 0) return "Object";
 
@@ -207,7 +212,7 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
       imports.add("java.util.List");
       const flatItems = (nonNull as unknown[][]).flat();
       if (flatItems.length === 0) return "List<Object>";
-      const elemType = inferType(flatItems, singularizeClassName(fieldHint));
+      const elemType = inferType(flatItems, singularizeClassName(fieldHint), depth + 1);
       return `List<${elemType}>`;
     }
 
@@ -215,7 +220,7 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
     if (allObj) {
       const objs = nonNull as Record<string, unknown>[];
       const nestedName = allocClassName(fieldHint);
-      const spec = buildClassSpec(nestedName, objs);
+      const spec = buildClassSpec(nestedName, objs, depth + 1);
       nestedClasses.push(spec);
       return nestedName;
     }
@@ -223,7 +228,11 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
     return "Object";
   };
 
-  const buildClassSpec = (className: string, samples: Record<string, unknown>[]): ClassSpec => {
+  const buildClassSpec = (
+    className: string,
+    samples: Record<string, unknown>[],
+    depth = 0,
+  ): ClassSpec => {
     const merged = mergeObjectSamples(samples);
     const usedFieldNames = new Set<string>();
     const usedAccessorCaps = new Set<string>();
@@ -244,7 +253,7 @@ export function generateJavaFromJson(jsonText: string, options: JavaGenOptions):
       if (options.style === "lombok") {
         usedAccessorCaps.add(capKey(javaName));
       }
-      const javaType = inferType(values, jsonKey);
+      const javaType = inferType(values, jsonKey, depth + 1);
       fields.push({ jsonKey, javaName, javaType });
     }
 
@@ -394,6 +403,7 @@ export type JsonDiffKind = "added" | "removed" | "changed" | "type-changed";
 
 export interface JsonDiffEntry {
   path: string;
+  pathSegments: (string | number)[];
   kind: JsonDiffKind;
   leftValue?: unknown;
   rightValue?: unknown;
@@ -429,7 +439,15 @@ export function computeStructuredJsonDiff(
 ): StructuredJsonDiffResult {
   const entries: JsonDiffEntry[] = [];
 
-  const diff = (a: unknown, b: unknown, path: string) => {
+  const MAX_DIFF_DEPTH = 256;
+
+  const diff = (
+    a: unknown,
+    b: unknown,
+    path: string,
+    segments: (string | number)[],
+    depth = 0,
+  ) => {
     if (Object.is(a, b)) return;
     if (compareJsonNumeric(a, b) === 0) return;
 
@@ -437,7 +455,14 @@ export function computeStructuredJsonDiff(
     const kindB = valueKindTag(b);
 
     if (kindA !== kindB) {
-      entries.push({ path, kind: "type-changed", leftValue: a, rightValue: b });
+      entries.push({ path, pathSegments: segments, kind: "type-changed", leftValue: a, rightValue: b });
+      return;
+    }
+
+    if (depth >= MAX_DIFF_DEPTH) {
+      if (a !== b) {
+        entries.push({ path, pathSegments: segments, kind: "changed", leftValue: a, rightValue: b });
+      }
       return;
     }
 
@@ -445,12 +470,13 @@ export function computeStructuredJsonDiff(
       const maxLen = Math.max(a.length, b.length);
       for (let i = 0; i < maxLen; i += 1) {
         const childPath = formatDiffPath(path, i, true);
+        const childSegments = [...segments, i];
         if (i >= a.length) {
-          entries.push({ path: childPath, kind: "added", rightValue: b[i] });
+          entries.push({ path: childPath, pathSegments: childSegments, kind: "added", rightValue: b[i] });
         } else if (i >= b.length) {
-          entries.push({ path: childPath, kind: "removed", leftValue: a[i] });
+          entries.push({ path: childPath, pathSegments: childSegments, kind: "removed", leftValue: a[i] });
         } else {
-          diff(a[i], b[i], childPath);
+          diff(a[i], b[i], childPath, childSegments, depth + 1);
         }
       }
       return;
@@ -464,21 +490,22 @@ export function computeStructuredJsonDiff(
         const hasA = Object.prototype.hasOwnProperty.call(a, key);
         const hasB = Object.prototype.hasOwnProperty.call(b, key);
         const childPath = formatDiffPath(path, key, false);
+        const childSegments = [...segments, key];
         if (!hasA && hasB) {
-          entries.push({ path: childPath, kind: "added", rightValue: b[key] });
+          entries.push({ path: childPath, pathSegments: childSegments, kind: "added", rightValue: b[key] });
         } else if (hasA && !hasB) {
-          entries.push({ path: childPath, kind: "removed", leftValue: a[key] });
+          entries.push({ path: childPath, pathSegments: childSegments, kind: "removed", leftValue: a[key] });
         } else {
-          diff(a[key], b[key], childPath);
+          diff(a[key], b[key], childPath, childSegments, depth + 1);
         }
       }
       return;
     }
 
-    entries.push({ path, kind: "changed", leftValue: a, rightValue: b });
+    entries.push({ path, pathSegments: segments, kind: "changed", leftValue: a, rightValue: b });
   };
 
-  diff(left, right, "$");
+  diff(left, right, "$", []);
 
   let added = 0;
   let removed = 0;
@@ -508,4 +535,95 @@ export function formatDiffValuePreview(val: unknown): string {
   }
   const serialized = stringifyJsonLossless(val);
   return serialized.length > 96 ? `${serialized.slice(0, 93)}…` : serialized;
+}
+
+function detectIndentForMerge(text: string): number | string | undefined {
+  if (!text.trim().includes("\n")) return undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^(\t+| +)\S/.exec(line);
+    if (!match) continue;
+    const indent = match[1];
+    if (indent.startsWith("\t")) return "\t";
+    if (indent.length >= 1 && indent.length <= 8) return indent.length;
+  }
+  return 2;
+}
+
+function cloneJsonLosslessValue(val: unknown): unknown {
+  if (val === null || typeof val !== "object") return val;
+  return parseJsonLossless(stringifyJsonLossless(val));
+}
+
+function mutateJsonAtSegments(
+  node: unknown,
+  segments: readonly (string | number)[],
+  nextValue: unknown,
+  shouldDelete: boolean,
+): unknown {
+  if (segments.length === 0) {
+    return shouldDelete ? null : cloneJsonLosslessValue(nextValue);
+  }
+  const [head, ...rest] = segments;
+
+  if (Array.isArray(node)) {
+    const index = typeof head === "number" ? head : Number.parseInt(String(head), 10);
+    if (!Number.isInteger(index) || index < 0) return node;
+    const copy = node.slice();
+    if (rest.length === 0) {
+      if (shouldDelete) {
+        if (index < copy.length) copy.splice(index, 1);
+      } else if (index < copy.length) {
+        copy[index] = cloneJsonLosslessValue(nextValue);
+      } else if (index === copy.length) {
+        copy.push(cloneJsonLosslessValue(nextValue));
+      }
+      return copy;
+    }
+    if (index < copy.length) {
+      copy[index] = mutateJsonAtSegments(copy[index], rest, nextValue, shouldDelete);
+    }
+    return copy;
+  }
+
+  if (isPlainObject(node)) {
+    const key = String(head);
+    const copy: Record<string, unknown> = { ...node };
+    if (rest.length === 0) {
+      if (shouldDelete) {
+        delete copy[key];
+      } else {
+        setOwnProp(copy, key, cloneJsonLosslessValue(nextValue));
+      }
+      return copy;
+    }
+    const existing = getOwnProp(copy, key);
+    if (existing !== undefined) {
+      setOwnProp(copy, key, mutateJsonAtSegments(existing, rest, nextValue, shouldDelete));
+    }
+    return copy;
+  }
+
+  return node;
+}
+
+export function applyJsonDiffEntry(
+  targetJsonText: string,
+  entry: JsonDiffEntry,
+  direction: "left-to-right" | "right-to-left",
+): string {
+  const parsed = parseJsonLossless(targetJsonText);
+  const shouldDelete =
+    (direction === "left-to-right" && entry.kind === "added") ||
+    (direction === "right-to-left" && entry.kind === "removed");
+  const valueToApply = direction === "left-to-right" ? entry.leftValue : entry.rightValue;
+  const mutated = mutateJsonAtSegments(parsed, entry.pathSegments, valueToApply, shouldDelete);
+
+  const indent = detectIndentForMerge(targetJsonText);
+  const eol = targetJsonText.includes("\r\n") ? "\r\n" : "\n";
+  const trailingEol = /\r?\n$/.test(targetJsonText) ? eol : "";
+  let formatted = stringifyJsonLossless(mutated, indent);
+  if (eol === "\r\n") {
+    formatted = formatted.replace(/\n/g, "\r\n");
+  }
+  return `${formatted}${trailingEol}`;
 }

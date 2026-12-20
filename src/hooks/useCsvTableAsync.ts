@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CsvTable, CsvViewMode, Locale } from "../types/workspace";
 import { parseCsvTable } from "../lib/csv";
-import { CSV_WORKER_THRESHOLD_BYTES, parseCsvTableAsync } from "../lib/csvAsync";
+import {
+  CSV_WORKER_THRESHOLD_BYTES,
+  CsvWorkerTimeoutError,
+  parseCsvTableAsync,
+} from "../lib/csvAsync";
 
 /**
  * Fast FNV-1a content fingerprint over the entire string (or strided samples for huge files)
@@ -166,7 +170,18 @@ export function useCsvTableAsync(options: {
     }
     let cancelled = false;
     void parseCsvTableAsync(content, csvHasHeader, locale, delimiterOverride)
-      .catch(() => parseCsvTable(content, csvHasHeader, locale, delimiterOverride))
+      .catch((err) => {
+        // Never block the main UI thread with a synchronous full parse after a worker timeout!
+        if (err instanceof CsvWorkerTimeoutError) {
+          return {
+            keys: [],
+            headers: [],
+            rows: [],
+            delimiter: delimiterOverride || ",",
+          } satisfies CsvTable;
+        }
+        return parseCsvTable(content, csvHasHeader, locale, delimiterOverride);
+      })
       .then((parsed) => {
         if (!cancelled) {
           setWorkerCsvState({

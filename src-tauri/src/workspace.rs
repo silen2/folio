@@ -9,7 +9,8 @@ use std::{
     path::{Component, Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_TRAVERSAL_DEPTH: usize = 64;
@@ -51,8 +52,72 @@ fn copy_existing_permissions(target: &Path, temporary: &Path) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn copy_existing_permissions(target: &Path, temporary: &Path) {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileAttributesW(lp_file_name: *const u16, dw_file_attributes: u32) -> i32;
+    }
+    // Preserve Windows HIDDEN (0x2), SYSTEM (0x4), and ARCHIVE (0x20) attributes across atomic replace.
+    const PRESERVED_ATTRS: u32 = 0x0000_0002 | 0x0000_0004 | 0x0000_0020;
+    if let Ok(meta) = fs::metadata(target) {
+        let attrs = meta.file_attributes() & PRESERVED_ATTRS;
+        if attrs != 0 {
+            let wide: Vec<u16> = temporary
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            // SAFETY: `wide` is a valid NUL-terminated UTF-16 path slice alive across this FFI call.
+            unsafe {
+                let _ = SetFileAttributesW(wide.as_ptr(), attrs);
+            }
+        }
+    }
+}
+
+#[cfg(all(not(unix), not(windows)))]
 fn copy_existing_permissions(_target: &Path, _temporary: &Path) {}
+
+fn rename_with_transient_retry(temporary: &Path, target: &Path) -> Result<(), String> {
+    let retry_delays_ms: &[u64] = &[15, 30, 60, 120, 240];
+    let mut attempt = 0usize;
+    loop {
+        match fs::rename(temporary, target) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let is_transient = err.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(err.raw_os_error(), Some(5) | Some(32));
+                if is_transient && attempt < retry_delays_ms.len() {
+                    thread::sleep(Duration::from_millis(retry_delays_ms[attempt]));
+                    attempt += 1;
+                    continue;
+                }
+                return Err(err.to_string());
+            }
+        }
+    }
+}
+
+fn atomic_write_bytes(target: &Path, prefix: &str, bytes: &[u8]) -> Result<(), String> {
+    let parent = target.parent().ok_or("The file has no parent directory.")?;
+    let (temporary, file) = create_unique_temp_file(parent, prefix)?;
+    let result = (|| -> Result<(), String> {
+        {
+            let mut file = file;
+            file.write_all(bytes).map_err(|error| error.to_string())?;
+            file.sync_all().map_err(|error| error.to_string())?;
+        }
+        copy_existing_permissions(target, &temporary);
+        rename_with_transient_retry(&temporary, target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct FileNode {
@@ -141,17 +206,13 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         let mut common_zh_count = 0i64;
         let mut hangul_count = 0i64;
         let mut cjk_count = 0i64;
-        let mut valid_multibyte_count = 0i64;
         let mut valid_wide_utf8_count = 0i64;
         let mut replacement_count = 0i64;
         let mut control_count = 0i64;
 
         for ch in text.chars() {
-            if ch != '\u{FFFD}' && !ch.is_ascii() {
-                valid_multibyte_count += 1;
-                if ch as u32 >= 0x0800 {
-                    valid_wide_utf8_count += 1;
-                }
+            if ch != '\u{FFFD}' && ch as u32 >= 0x0800 {
+                valid_wide_utf8_count += 1;
             }
             match ch {
                 '\u{FFFD}' => replacement_count += 1,
@@ -176,12 +237,13 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         match label {
             "utf-8" => {
                 // Strong statistical evidence of a UTF-8 file with isolated corrupt/truncated bytes:
-                // valid 3/4-byte UTF-8 sequences rarely arise by chance in legacy CJK byte streams.
-                if (valid_wide_utf8_count >= 2 || valid_multibyte_count >= 3)
-                    && replacement_count * 4 <= valid_multibyte_count
+                // require valid 3/4-byte UTF-8 sequences (`>= 0x0800`) because 2-byte UTF-8 sequences
+                // (`0xC2..=0xDF` + `0x80..=0xBF`) frequently collide with everyday GB18030 Chinese text.
+                if valid_wide_utf8_count >= 2
+                    && replacement_count * 4 <= valid_wide_utf8_count
                 {
                     score = 1_000
-                        + valid_multibyte_count * 40
+                        + valid_wide_utf8_count * 40
                         + (common_zh_count + kana_count + common_ko_count) * 35
                         - replacement_count * 100
                         - control_count * 120;
@@ -353,7 +415,7 @@ pub fn supported(path: &Path, extensions: &[String]) -> Option<String> {
     {
         Some("md" | "markdown") => "md",
         Some("json" | "jsonl" | "ndjson" | "jsonc") => "json",
-        Some("txt" | "log" | "ini" | "cfg" | "conf" | "properties" | "env" | "sql") => "text",
+        Some("txt" | "log" | "ini" | "cfg" | "conf" | "properties" | "env" | "sql" | "yaml" | "yml" | "toml" | "xml") => "text",
         Some("csv" | "tsv" | "xlsx") => "csv",
         _ if is_safe_dotenv_name(&file_name) => "text",
         _ => return None,
@@ -475,8 +537,12 @@ pub fn read_workspace_image_data_url(root: &Path, path: &Path) -> Result<String,
 }
 
 #[tauri::command]
-pub fn read_workspace_image(root: String, path: String) -> Result<String, String> {
-    read_workspace_image_data_url(Path::new(&root), Path::new(&path))
+pub async fn read_workspace_image(root: String, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_workspace_image_data_url(Path::new(&root), Path::new(&path))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 fn ensure_workspace_image_dir(root: &Path, dir: &Path) -> Result<PathBuf, String> {
@@ -767,8 +833,12 @@ pub fn list_workspace_assets_in_workspace(root: &Path, dir: &Path) -> Result<Vec
 }
 
 #[tauri::command]
-pub fn list_workspace_assets(root: String, dir: String) -> Result<Vec<String>, String> {
-    list_workspace_assets_in_workspace(Path::new(&root), Path::new(&dir))
+pub async fn list_workspace_assets(root: String, dir: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list_workspace_assets_in_workspace(Path::new(&root), Path::new(&dir))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 pub fn read_binary_file_to_base64(path: &Path) -> Result<String, String> {
@@ -793,8 +863,10 @@ pub fn read_binary_file_to_base64(path: &Path) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn read_binary_file_base64(path: String) -> Result<String, String> {
-    read_binary_file_to_base64(Path::new(&path))
+pub async fn read_binary_file_base64(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_binary_file_to_base64(Path::new(&path)))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 fn has_trailing_dir_syntax(path: &Path) -> bool {
@@ -934,33 +1006,20 @@ pub fn write_binary_file_in_workspace(
         return Err("Binary file exceeds the 50 MB limit.".into());
     }
     let canonical_path = resolve_writable_workspace_file(root, path, true)?;
-    let parent = canonical_path
-        .parent()
-        .ok_or("The file has no parent directory.")?;
-    let (temporary, file) = create_unique_temp_file(parent, ".folio-bin-")?;
-    let result = (|| -> Result<(), String> {
-        {
-            let mut file = file;
-            file.write_all(&bytes).map_err(|error| error.to_string())?;
-            file.sync_all().map_err(|error| error.to_string())?;
-        }
-        copy_existing_permissions(&canonical_path, &temporary);
-        fs::rename(&temporary, &canonical_path).map_err(|error| error.to_string())?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    atomic_write_bytes(&canonical_path, ".folio-bin-", &bytes)
 }
 
 #[tauri::command]
-pub fn write_binary_file_base64(
+pub async fn write_binary_file_base64(
     root: String,
     path: String,
     base64_data: String,
 ) -> Result<(), String> {
-    write_binary_file_in_workspace(Path::new(&root), Path::new(&path), &base64_data)
+    tauri::async_runtime::spawn_blocking(move || {
+        write_binary_file_in_workspace(Path::new(&root), Path::new(&path), &base64_data)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 pub fn export_binary_file_to_path(path: &Path, base64_data: &str) -> Result<(), String> {
@@ -992,12 +1051,16 @@ pub fn export_binary_file_to_path(path: &Path, base64_data: &str) -> Result<(), 
     if bytes.len() as u64 > MAX_BINARY_FILE_BYTES {
         return Err("Exported binary file exceeds the 50 MB limit.".into());
     }
-    fs::write(path, &bytes).map_err(|error| error.to_string())
+    atomic_write_bytes(path, ".folio-exp-bin-", &bytes)
 }
 
 #[tauri::command]
-pub fn export_binary_file_base64(path: String, base64_data: String) -> Result<(), String> {
-    export_binary_file_to_path(Path::new(&path), &base64_data)
+pub async fn export_binary_file_base64(path: String, base64_data: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        export_binary_file_to_path(Path::new(&path), &base64_data)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 pub fn export_text_file_to_path_with_encoding(
@@ -1033,10 +1096,12 @@ pub fn export_text_file_to_path_with_encoding(
             | "ts"
             | "yaml"
             | "yml"
+            | "toml"
+            | "xml"
             | "java"
     ) {
         return Err(
-            "Export target must use a supported text extension (.html, .csv, .tsv, .md, .txt, .json, .jsonl, .sql, .svg, .gd, .ts, .yaml, .yml, .java)."
+            "Export target must use a supported text extension (.html, .csv, .tsv, .md, .txt, .json, .jsonl, .sql, .svg, .gd, .ts, .yaml, .yml, .toml, .xml, .java)."
                 .into(),
         );
     }
@@ -1051,7 +1116,7 @@ pub fn export_text_file_to_path_with_encoding(
         }
     }
     let bytes = encode_text_bytes(content, encoding)?;
-    fs::write(path, &bytes).map_err(|error| error.to_string())
+    atomic_write_bytes(path, ".folio-exp-", &bytes)
 }
 
 #[cfg(test)]
@@ -1060,12 +1125,16 @@ pub fn export_text_file_to_path(path: &Path, content: &str) -> Result<(), String
 }
 
 #[tauri::command]
-pub fn export_text_file(
+pub async fn export_text_file(
     path: String,
     content: String,
     encoding: Option<String>,
 ) -> Result<(), String> {
-    export_text_file_to_path_with_encoding(Path::new(&path), &content, encoding.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        export_text_file_to_path_with_encoding(Path::new(&path), &content, encoding.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -1270,8 +1339,13 @@ pub fn scan_root(path: &Path, extensions: &[String]) -> Result<Vec<FileNode>, St
 }
 
 #[tauri::command]
-pub fn scan_workspace(root: String, extensions: Vec<String>) -> Result<Vec<FileNode>, String> {
-    scan_root(Path::new(&root), &extensions)
+pub async fn scan_workspace(
+    root: String,
+    extensions: Vec<String>,
+) -> Result<Vec<FileNode>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_root(Path::new(&root), &extensions))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 pub fn filter_existing_dirs(paths: &[String]) -> Vec<String> {
@@ -1305,7 +1379,7 @@ pub fn read_text_file_decoded(path: &Path) -> Result<DecodedTextFile, String> {
         || supported(&canonical, &allowed).is_none()
     {
         return Err(
-            "Only supported text document formats (.md, .json, .csv, .tsv, .txt, .log, .ini, .cfg, .conf, .properties, .env, .sql) can be read as text."
+            "Only supported text document formats (.md, .json, .csv, .tsv, .txt, .log, .ini, .cfg, .conf, .properties, .env, .sql, .yaml, .yml, .toml, .xml) can be read as text."
                 .into(),
         );
     }
@@ -1317,12 +1391,18 @@ pub fn read_text_file_decoded(path: &Path) -> Result<DecodedTextFile, String> {
     Ok(decode_text_bytes(&bytes))
 }
 #[tauri::command]
-pub fn read_text_file(path: String) -> Result<String, String> {
-    read_text_file_decoded(Path::new(&path)).map(|decoded| decoded.content)
+pub async fn read_text_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_text_file_decoded(Path::new(&path)).map(|decoded| decoded.content)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 #[tauri::command]
-pub fn read_text_file_with_encoding(path: String) -> Result<DecodedTextFile, String> {
-    read_text_file_decoded(Path::new(&path))
+pub async fn read_text_file_with_encoding(path: String) -> Result<DecodedTextFile, String> {
+    tauri::async_runtime::spawn_blocking(move || read_text_file_decoded(Path::new(&path)))
+        .await
+        .map_err(|err| err.to_string())?
 }
 pub fn write_text_file_in_workspace_with_encoding(
     root: &Path,
@@ -1332,41 +1412,29 @@ pub fn write_text_file_in_workspace_with_encoding(
 ) -> Result<(), String> {
     let bytes = encode_text_bytes(content, encoding)?;
     let path = resolve_writable_workspace_file(root, path, false)?;
-    let parent = path.parent().ok_or("The file has no parent directory.")?;
-    let (temporary, file) = create_unique_temp_file(parent, ".folio-")?;
-    let result = (|| -> Result<(), String> {
-        {
-            let mut file = file;
-            file.write_all(&bytes)
-                .map_err(|error| error.to_string())?;
-            file.sync_all().map_err(|error| error.to_string())?;
-        }
-        copy_existing_permissions(&path, &temporary);
-        fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    atomic_write_bytes(&path, ".folio-", &bytes)
 }
 #[cfg(test)]
 pub fn write_text_file_in_workspace(root: &Path, path: &Path, content: &str) -> Result<(), String> {
     write_text_file_in_workspace_with_encoding(root, path, content, None)
 }
 #[tauri::command]
-pub fn write_text_file(
+pub async fn write_text_file(
     root: String,
     path: String,
     content: String,
     encoding: Option<String>,
 ) -> Result<(), String> {
-    write_text_file_in_workspace_with_encoding(
-        Path::new(&root),
-        Path::new(&path),
-        &content,
-        encoding.as_deref(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        write_text_file_in_workspace_with_encoding(
+            Path::new(&root),
+            Path::new(&path),
+            &content,
+            encoding.as_deref(),
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 fn allowed_extensions() -> Vec<String> {
     vec!["md".into(), "json".into(), "text".into(), "csv".into()]
@@ -1776,8 +1844,12 @@ pub fn delete_workspace_entry_in_workspace(root: &Path, path: &Path) -> Result<(
     })
 }
 #[tauri::command]
-pub fn delete_workspace_entry(root: String, path: String) -> Result<(), String> {
-    delete_workspace_entry_in_workspace(Path::new(&root), Path::new(&path))
+pub async fn delete_workspace_entry(root: String, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        delete_workspace_entry_in_workspace(Path::new(&root), Path::new(&path))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 #[tauri::command]
 pub fn startup_file() -> Option<StartupFile> {
@@ -1977,23 +2049,27 @@ pub fn collect_files(
 }
 
 #[tauri::command]
-pub fn search_workspace(
+pub async fn search_workspace(
     root: String,
     extensions: Vec<String>,
     query: String,
     case_sensitive: Option<bool>,
     is_regex: Option<bool>,
 ) -> Result<Vec<SearchResult>, String> {
-    let mut results = Vec::new();
-    collect_files_with_options(
-        &PathBuf::from(root),
-        &extensions,
-        &query,
-        case_sensitive.unwrap_or(false),
-        is_regex.unwrap_or(false),
-        &mut results,
-    )?;
-    Ok(results)
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut results = Vec::new();
+        collect_files_with_options(
+            &PathBuf::from(root),
+            &extensions,
+            &query,
+            case_sensitive.unwrap_or(false),
+            is_regex.unwrap_or(false),
+            &mut results,
+        )?;
+        Ok(results)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 pub fn resolve_drop_path_with_root(
@@ -4053,5 +4129,36 @@ mod tests {
         let kr_decoded = decode_text_bytes(&kr_bytes);
         assert_eq!(kr_decoded.encoding, "euc-kr");
         assert_eq!(kr_decoded.content, "안녕하세요 EUC-KR 문서입니다");
+
+        // Case 5: GB18030 Chinese characters whose bytes happen to overlap 2-byte UTF-8 sequences
+        // (铅/千/钱/签/潜/艇/全/去) must NEVER be misdecoded as lossy UTF-8 mojibake.
+        let sample = "id,name\n1,铅笔\n2,千钱签\n3,潜艇\n4,全去";
+        let (gb_tricky, _, _) = encoding_rs::GB18030.encode(sample);
+        let decoded_tricky = decode_text_bytes(&gb_tricky);
+        assert_eq!(decoded_tricky.encoding, "gb18030");
+        assert_eq!(decoded_tricky.content, sample);
+    }
+
+    #[test]
+    fn native_yaml_toml_xml_extensions_supported_in_workspace() {
+        let root = fixture();
+        let files = [
+            ("app.yaml", "name: folio\nport: 8080\n"),
+            ("ci.yml", "jobs:\n  test: true\n"),
+            ("Cargo.toml", "[package]\nname = \"folio\"\n"),
+            ("pom.xml", "<project><name>folio</name></project>\n"),
+        ];
+        for (name, body) in files {
+            let p = root.join(name);
+            write_text_file_in_workspace(&root, &p, body).expect("write config file");
+            let decoded = read_text_file_decoded(&p).expect("read config file");
+            assert_eq!(decoded.content, body);
+        }
+        let tree = scan_root(&root, &allowed_extensions()).expect("scan root");
+        let names: Vec<&str> = tree.iter().map(|n| n.name.as_str()).collect();
+        for (name, _) in files {
+            assert!(names.contains(&name), "missing {name} in scanned tree");
+        }
+        fs::remove_dir_all(root).expect("cleanup");
     }
 }

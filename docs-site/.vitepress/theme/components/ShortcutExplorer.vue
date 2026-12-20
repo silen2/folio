@@ -173,6 +173,24 @@ const ITEMS: ShortcutDef[] = [
     tags: ["中键", "middle", "中クリック", "휠"],
   },
   {
+    id: "command-palette",
+    category: "search",
+    label: {
+      zh: "打开统一命令面板（含中文拼音）",
+      en: "Open Command Palette (Fuzzy & Pinyin)",
+      ja: "統合コマンドパレットを開く",
+      ko: "통합 명령 팔레트 열기",
+    },
+    keys: ["Ctrl+Shift+P"],
+    note: {
+      zh: "一键模糊搜索并执行全工作区与当前格式的所有命令，支持英文别名与中文拼音首字母，最近使用优先。",
+      en: "Fuzzy-search and execute any workspace, view, format, or appearance command with recent commands prioritized.",
+      ja: "ワークスペース・表示・形式別コマンドをあいまいに検索して即座に実行でき、最近使った操作を上位表示します。",
+      ko: "워크스페이스·보기·형식별 명령을 퍼지 검색으로 즉시 실행하며 최근 사용한 명령을 우선 정렬합니다.",
+    },
+    tags: ["命令面板", "command", "palette", "拼音", "コマンド", "명령"],
+  },
+  {
     id: "quick-open",
     category: "search",
     label: { zh: "快速切换文件（含中文拼音）", en: "Quick Open File (Fuzzy & Pinyin)", ja: "クイックファイル切替", ko: "빠른 파일 전환" },

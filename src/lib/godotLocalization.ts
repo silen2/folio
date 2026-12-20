@@ -651,7 +651,10 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
   const containerVisiting = new Set<object>();
   const valueVisiting = new Set<object>();
 
-  const valueContainsDialogueNodes = (val: unknown): boolean => {
+  const MAX_DIALOGUE_WALK_DEPTH = 128;
+
+  const valueContainsDialogueNodes = (val: unknown, depth = 0): boolean => {
+    if (depth >= MAX_DIALOGUE_WALK_DEPTH) return false;
     if (!val || typeof val !== "object") return false;
     const cached = valueCache.get(val);
     if (cached !== undefined) return cached;
@@ -661,17 +664,17 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
     try {
       if (Array.isArray(val)) {
         result = val.some((el) => {
-          if (Array.isArray(el)) return valueContainsDialogueNodes(el);
+          if (Array.isArray(el)) return valueContainsDialogueNodes(el, depth + 1);
           if (!isPlainObject(el)) return false;
           return (
             (hasOwnNodeId(el) && looksLikeDialogueNode(el)) ||
-            containsNestedDialogueNodes(el)
+            containsNestedDialogueNodes(el, depth + 1)
           );
         });
       } else if (isPlainObject(val)) {
         const childObjs = Object.values(val).filter(isPlainObject);
         if (childObjs.length > 0) {
-          const nonContainers = childObjs.filter((c) => !containsNestedDialogueNodes(c));
+          const nonContainers = childObjs.filter((c) => !containsNestedDialogueNodes(c, depth + 1));
           const dialogueLike = nonContainers.filter((c) => looksLikeDialogueNode(c));
           if (
             dialogueLike.length >= 2 &&
@@ -681,7 +684,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
           }
         }
         if (!result) {
-          result = containsNestedDialogueNodes(val);
+          result = containsNestedDialogueNodes(val, depth + 1);
         }
       }
     } finally {
@@ -691,7 +694,8 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
     return result;
   };
 
-  const containsNestedDialogueNodes = (obj: Record<string, unknown>): boolean => {
+  const containsNestedDialogueNodes = (obj: Record<string, unknown>, depth = 0): boolean => {
+    if (depth >= MAX_DIALOGUE_WALK_DEPTH) return false;
     const cached = containerCache.get(obj);
     if (cached !== undefined) return cached;
     if (containerVisiting.has(obj)) return false;
@@ -712,7 +716,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
         // turn it into a structural wrapper; attachment arrays/dicts (`commands`, `conditions`,
         // `stages`, `events`, `fx.cues`, etc.) do not.
         if (hasLeafStrong && !UNMISTAKABLE_CONTAINER_KEYS.has(lower)) continue;
-        if (valueContainsDialogueNodes(child)) {
+        if (valueContainsDialogueNodes(child, depth + 1)) {
           result = true;
           break;
         }
@@ -725,14 +729,16 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
   };
 
   const isStructuralContainer = (obj: Record<string, unknown>): boolean =>
-    containsNestedDialogueNodes(obj);
+    containsNestedDialogueNodes(obj, 0);
 
   const collectNodes = (
     val: unknown,
     path: string,
     segments: (string | number)[],
     insideDialogueNode = false,
+    depth = 0,
   ) => {
+    if (depth >= MAX_DIALOGUE_WALK_DEPTH) return;
     // Once inside a leaf dialogue node, nested arrays/objects (choices, branches, events,
     // commands, codex metadata, etc.) never declare standalone dialogue nodes or the graph's
     // root start node; Pass 2 (collectRefs) still walks them to validate outgoing jump refs.
@@ -785,7 +791,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
         const isDialogueItem =
           !containerIndices.has(idx) &&
           (registeredIndices.has(idx) || (isPlainObject(item) && looksLikeDialogueNode(item)));
-        collectNodes(item, childPath, childSegs, isDialogueItem);
+        collectNodes(item, childPath, childSegs, isDialogueItem, depth + 1);
       });
       return;
     }
@@ -832,7 +838,7 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
         }
         const childPath = formatSegmentPath(path, k, false);
         const childIsDialogue = registeredDictKeys.has(k);
-        collectNodes(child, childPath, [...segments, k], childIsDialogue);
+        collectNodes(child, childPath, [...segments, k], childIsDialogue, depth + 1);
       }
     }
   };
@@ -846,13 +852,15 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
       path: string,
       segments: (string | number)[],
       parentNodeId?: string,
+      depth = 0,
     ) => {
+      if (depth >= MAX_DIALOGUE_WALK_DEPTH) return;
       const currentNodeId = pathToNodeId.get(path) ?? parentNodeId;
 
       if (Array.isArray(val)) {
         val.forEach((item, idx) => {
           const childPath = formatSegmentPath(path, idx, true);
-          collectRefs(item, childPath, [...segments, idx], currentNodeId);
+          collectRefs(item, childPath, [...segments, idx], currentNodeId, depth + 1);
         });
         return;
       }
@@ -932,11 +940,11 @@ export function buildDialogueNodeGraph(root: unknown): DialogueGraphAnalysis {
                   deadLinks.push(info);
                 }
               } else if (item && typeof item === "object") {
-                collectRefs(item, itemPath, itemSegments, currentNodeId);
+                collectRefs(item, itemPath, itemSegments, currentNodeId, depth + 1);
               }
             });
           } else {
-            collectRefs(child, childPath, childSegments, currentNodeId);
+            collectRefs(child, childPath, childSegments, currentNodeId, depth + 1);
           }
         }
       }
@@ -1266,7 +1274,10 @@ export function scanDialogueReverseReferences(
     if (!res.ok) continue;
     const parsed = res.data;
 
-    const walk = (node: unknown, nearestNodeId?: string, parentField = "") => {
+    const MAX_SCAN_DEPTH = 128;
+
+    const walk = (node: unknown, nearestNodeId?: string, parentField = "", depth = 0) => {
+      if (depth >= MAX_SCAN_DEPTH) return;
       if (typeof node === "string") {
         const trimmed = node.trim();
         if (trimmed && keySet.has(trimmed)) {
@@ -1281,7 +1292,7 @@ export function scanDialogueReverseReferences(
       }
       if (Array.isArray(node)) {
         for (const item of node) {
-          walk(item, nearestNodeId, parentField);
+          walk(item, nearestNodeId, parentField, depth + 1);
         }
         return;
       }
@@ -1310,7 +1321,7 @@ export function scanDialogueReverseReferences(
               }
             }
           } else if (val && typeof val === "object") {
-            walk(val, currentNodeId, k);
+            walk(val, currentNodeId, k, depth + 1);
           }
         }
       }

@@ -548,7 +548,78 @@ export function parseJsonLossless(text: string): unknown {
   return JSON.parse(safe);
 }
 
+function stringifyJsonIterative(root: unknown, space?: string | number): string {
+  const indentUnit =
+    typeof space === "number"
+      ? " ".repeat(Math.max(0, Math.min(10, Math.floor(space))))
+      : typeof space === "string"
+        ? space.slice(0, 10)
+        : "";
+  const parts: string[] = [];
+  type Frame =
+    | { kind: "val"; val: unknown; depth: number }
+    | { kind: "raw"; text: string };
+  const stack: Frame[] = [{ kind: "val", val: root, depth: 0 }];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame.kind === "raw") {
+      parts.push(frame.text);
+      continue;
+    }
+    const { val, depth } = frame;
+    if (val === null || val === undefined || typeof val === "function" || typeof val === "symbol") {
+      parts.push("null");
+    } else if (typeof val === "boolean" || typeof val === "string") {
+      parts.push(JSON.stringify(val));
+    } else if (typeof val === "number") {
+      parts.push(Number.isFinite(val) ? String(val) : "null");
+    } else if (Array.isArray(val)) {
+      if (val.length === 0) {
+        parts.push("[]");
+      } else {
+        const childIndent = indentUnit ? `\n${indentUnit.repeat(depth + 1)}` : "";
+        const closeIndent = indentUnit ? `\n${indentUnit.repeat(depth)}` : "";
+        parts.push("[");
+        stack.push({ kind: "raw", text: `${closeIndent}]` });
+        for (let i = val.length - 1; i >= 0; i -= 1) {
+          stack.push({ kind: "val", val: val[i], depth: depth + 1 });
+          if (childIndent) stack.push({ kind: "raw", text: childIndent });
+          if (i > 0) stack.push({ kind: "raw", text: "," });
+        }
+      }
+    } else if (typeof val === "object") {
+      const entries = Object.entries(val as Record<string, unknown>).filter(
+        ([, v]) => v !== undefined && typeof v !== "function" && typeof v !== "symbol",
+      );
+      if (entries.length === 0) {
+        parts.push("{}");
+      } else {
+        const childIndent = indentUnit ? `\n${indentUnit.repeat(depth + 1)}` : "";
+        const closeIndent = indentUnit ? `\n${indentUnit.repeat(depth)}` : "";
+        const colon = indentUnit ? ": " : ":";
+        parts.push("{");
+        stack.push({ kind: "raw", text: `${closeIndent}}` });
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          const [k, v] = entries[i];
+          stack.push({ kind: "val", val: v, depth: depth + 1 });
+          stack.push({ kind: "raw", text: `${childIndent}${JSON.stringify(k)}${colon}` });
+          if (i > 0) stack.push({ kind: "raw", text: "," });
+        }
+      }
+    }
+  }
+  return parts.join("");
+}
+
 export function stringifyJsonLossless(value: unknown, space?: string | number): string {
-  const serialized = JSON.stringify(value, null, space);
-  return serialized === undefined ? "" : restoreUnsafeJsonIntegers(serialized);
+  try {
+    const serialized = JSON.stringify(value, null, space);
+    return serialized === undefined ? "" : restoreUnsafeJsonIntegers(serialized);
+  } catch (err) {
+    if (err instanceof RangeError) {
+      return restoreUnsafeJsonIntegers(stringifyJsonIterative(value, space));
+    }
+    throw err;
+  }
 }

@@ -1,14 +1,30 @@
-import { useState, type FormEvent } from "react";
-import { AlignLeft, Braces, FileText, Folder, Table, X } from "lucide-react";
-import type { EntryKind } from "../../types/workspace";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  AlignLeft,
+  BookmarkPlus,
+  Braces,
+  FileText,
+  Folder,
+  Table,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { EntryKind, FileKind } from "../../types/workspace";
 import type { Translator } from "../../lib/i18n";
+import {
+  deleteCustomTemplate,
+  getTemplatesForKind,
+  renderTemplateContent,
+  saveCustomTemplate,
+} from "../../lib/templates";
 import { Modal } from "./Modal";
 
 export interface EntryModalProps {
   mode: "create" | "rename";
   initialName?: string;
   initialKind?: EntryKind;
-  onConfirm: (name: string, kind: EntryKind) => void | Promise<void>;
+  currentDocSample?: { kind: FileKind; name: string; content: string };
+  onConfirm: (name: string, kind: EntryKind, initialContent?: string) => void | Promise<void>;
   onCancel: () => void;
   t: Translator;
 }
@@ -25,21 +41,93 @@ export function EntryModal({
   mode,
   initialName = "",
   initialKind = "md",
+  currentDocSample,
   onConfirm,
   onCancel,
   t,
 }: EntryModalProps) {
   const [name, setName] = useState(initialName);
   const [kind, setKind] = useState<EntryKind>(initialKind);
+  const [templateTick, setTemplateTick] = useState(0);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [customTplName, setCustomTplName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const isCreate = mode === "create";
 
+  const templates = useMemo(
+    () => (isCreate && kind !== "folder" ? getTemplatesForKind(kind) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isCreate, kind, templateTick],
+  );
+
+  useEffect(() => {
+    setSelectedTemplateId(templates[0]?.id ?? "");
+    setSavingTemplate(false);
+  }, [kind, templates]);
+
+  const activeTemplate = useMemo(
+    () => templates.find((tpl) => tpl.id === selectedTemplateId) ?? templates[0],
+    [selectedTemplateId, templates],
+  );
+
+  const canSaveCurrentAsTemplate = Boolean(
+    isCreate &&
+      kind !== "folder" &&
+      currentDocSample &&
+      currentDocSample.kind === kind &&
+      currentDocSample.content.trim().length > 0,
+  );
+
+  const handleSaveCustomTemplate = () => {
+    if (!canSaveCurrentAsTemplate || !currentDocSample || kind === "folder") return;
+    const tplTitle = customTplName.trim() || currentDocSample.name;
+    const saved = saveCustomTemplate({
+      name: tplTitle,
+      kind,
+      content: currentDocSample.content,
+    });
+    setTemplateTick((v) => v + 1);
+    setSelectedTemplateId(saved.id);
+    setCustomTplName("");
+    setSavingTemplate(false);
+  };
+
+  const handleDeleteCustomTemplate = () => {
+    if (!activeTemplate || activeTemplate.builtin) return;
+    deleteCustomTemplate(activeTemplate.id);
+    setTemplateTick((v) => v + 1);
+  };
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim() || submitting) return;
+    const trimmed = name.trim();
+    if (!trimmed || submitting) return;
     setSubmitting(true);
     try {
-      await onConfirm(name.trim(), kind);
+      let finalName = trimmed;
+      let initialContent: string | undefined;
+      if (isCreate && kind !== "folder" && activeTemplate) {
+        if (activeTemplate.suggestedExt) {
+          const lower = finalName.toLowerCase();
+          if (activeTemplate.suggestedExt === ".env") {
+            if (lower !== ".env" && !lower.startsWith(".env.")) {
+              finalName = finalName.includes(".") ? finalName : `${finalName}.env`;
+            }
+          } else if (!finalName.includes(".")) {
+            finalName = `${finalName}${activeTemplate.suggestedExt}`;
+          }
+        }
+        const rendered = renderTemplateContent(activeTemplate.content, { title: finalName });
+        if (rendered.length > 0) {
+          initialContent = rendered;
+        }
+      }
+      if (initialContent !== undefined) {
+        await onConfirm(finalName, kind, initialContent);
+      } else {
+        await onConfirm(finalName, kind);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -73,7 +161,11 @@ export function EntryModal({
             className="field-input"
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder={t("输入名称")}
+            placeholder={
+              activeTemplate?.suggestedExt
+                ? t("输入名称（将自动补全 {ext}）", { ext: activeTemplate.suggestedExt })
+                : t("输入名称")
+            }
           />
         </label>
 
@@ -99,6 +191,88 @@ export function EntryModal({
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {isCreate && kind !== "folder" && templates.length > 0 && (
+          <div className="field-group">
+            <div className="entry-template-label-row">
+              <span className="field-label">{t("文档模板")}</span>
+              {canSaveCurrentAsTemplate && !savingTemplate && (
+                <button
+                  type="button"
+                  className="entry-template-link"
+                  onClick={() => {
+                    setCustomTplName(
+                      currentDocSample?.name.replace(/\.[^.]+$/, "") ?? "",
+                    );
+                    setSavingTemplate(true);
+                  }}
+                >
+                  <BookmarkPlus size={12} strokeWidth={2} />
+                  <span>{t("将当前文档存为模板")}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="entry-template-row">
+              <select
+                className="field-select"
+                aria-label={t("文档模板")}
+                value={activeTemplate?.id ?? ""}
+                onChange={(event) => setSelectedTemplateId(event.target.value)}
+              >
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.builtin ? t(tpl.name) : `${t("自定义")} · ${tpl.name}`}
+                  </option>
+                ))}
+              </select>
+              {activeTemplate && !activeTemplate.builtin && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={t("删除此自定义模板")}
+                  aria-label={t("删除此自定义模板")}
+                  onClick={handleDeleteCustomTemplate}
+                >
+                  <Trash2 size={14} strokeWidth={1.9} />
+                </button>
+              )}
+            </div>
+
+            {savingTemplate && (
+              <div className="entry-template-save-box">
+                <input
+                  type="text"
+                  className="field-input"
+                  value={customTplName}
+                  onChange={(e) => setCustomTplName(e.target.value)}
+                  placeholder={t("输入模板名称")}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleSaveCustomTemplate();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={handleSaveCustomTemplate}
+                >
+                  {t("保存模板")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setSavingTemplate(false)}
+                >
+                  {t("取消")}
+                </button>
+              </div>
+            )}
           </div>
         )}
 
