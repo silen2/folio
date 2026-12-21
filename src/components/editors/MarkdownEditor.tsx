@@ -1,11 +1,14 @@
 import {
   isValidElement,
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type MouseEvent,
+  type MutableRefObject,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -119,8 +122,18 @@ import {
   slugifyHeading,
   slugifyPlainText,
   stripMarkdownHeadingInline,
+  type MarkdownHeadingItem,
   type ScrollLineAnchor,
 } from "../../lib/markdownCore";
+import {
+  LARGE_MD_CHUNK_CHARS,
+  findChunkIndexAtOffset,
+  findChunkIndexForSourceLine,
+  hasPotentialMarkdownMath,
+  partitionMarkdownForPreview,
+  shouldUseChunkedMarkdownPreview,
+  type MarkdownPreviewChunk,
+} from "../../lib/markdownChunks";
 import { splitHighlightSegments } from "../../lib/search";
 import {
   deleteMdTableColumn,
@@ -308,9 +321,10 @@ function createRehypeSearchHighlight(
   caseSensitive: boolean,
   regex: boolean,
   wholeWord = false,
+  startIndex = 0,
 ) {
   return () => (tree: HastNode) => {
-    let matchCounter = 0;
+    let matchCounter = startIndex;
 
     const visit = (node: HastNode) => {
       if (!node.children || node.children.length === 0) return;
@@ -398,8 +412,11 @@ function extractHastText(node: HastNode): string {
   return "";
 }
 
-function rehypeHeadingSlugs() {
-  return (tree: HastNode) => {
+function createRehypeHeadingSlugs(
+  precomputedSlugsByLine?: ReadonlyMap<number, string>,
+  lineOffset = 0,
+) {
+  return () => (tree: HastNode) => {
     // Plain-text slug allocator avoids double-stripping Markdown syntax inside code spans.
     // First reserve all pre-existing IDs (such as remark-gfm's `footnote-label`) so generated IDs
     // never collide; then assign top-level headings first so duplicate suffixes match Outline/TOC 1:1.
@@ -414,6 +431,29 @@ function rehypeHeadingSlugs() {
     };
     reserveExisting(tree);
 
+    const assignHeadingSlug = (node: HastNode) => {
+      const rawLine = node.position?.start?.line;
+      const precomputed =
+        precomputedSlugsByLine && typeof rawLine === "number"
+          ? precomputedSlugsByLine.get(rawLine + lineOffset)
+          : undefined;
+      if (precomputed) {
+        node.properties = node.properties ?? {};
+        if (!node.properties.id) {
+          node.properties.id = precomputed;
+        }
+        allocSlug.reserve(precomputed);
+        return;
+      }
+      const text = extractHastText(node).trim();
+      if (text) {
+        node.properties = node.properties ?? {};
+        if (!node.properties.id) {
+          node.properties.id = allocSlug(text);
+        }
+      }
+    };
+
     const nestedHeadings: HastNode[] = [];
     const visit = (node: HastNode, inContainer: boolean) => {
       const isHeading = node.type === "element" && node.tagName && /^h[1-6]$/.test(node.tagName);
@@ -421,13 +461,7 @@ function rehypeHeadingSlugs() {
         if (inContainer) {
           nestedHeadings.push(node);
         } else {
-          const text = extractHastText(node).trim();
-          if (text) {
-            node.properties = node.properties ?? {};
-            if (!node.properties.id) {
-              node.properties.id = allocSlug(text);
-            }
-          }
+          assignHeadingSlug(node);
         }
       }
       const nextInContainer =
@@ -438,16 +472,12 @@ function rehypeHeadingSlugs() {
     };
     visit(tree, false);
     for (const node of nestedHeadings) {
-      const text = extractHastText(node).trim();
-      if (text) {
-        node.properties = node.properties ?? {};
-        if (!node.properties.id) {
-          node.properties.id = allocSlug(text);
-        }
-      }
+      assignHeadingSlug(node);
     }
   };
 }
+
+const rehypeHeadingSlugs = createRehypeHeadingSlugs();
 
 export interface OutlineHeading {
   index: number;
@@ -457,21 +487,36 @@ export interface OutlineHeading {
   slug: string;
 }
 
-export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
+interface MarkdownDocAnalysis {
+  allHeadings: MarkdownHeadingItem[];
+  outlineHeadings: OutlineHeading[];
+  definedRefLabels: ReadonlySet<string>;
+}
+
+function analyzeMarkdownDoc(markdown: string): MarkdownDocAnalysis {
   const lines = markdown.split(/\r?\n/);
   const { labels: definedRefLabels } = collectDefinedMarkdownRefLabels(
     lines,
     findFrontmatterEndLine(lines),
   );
-  return extractMarkdownHeadingsCore(markdown, definedRefLabels)
-    .filter((h) => h.level <= 3)
-    .map((h, idx) => ({
-      index: idx,
-      level: h.level as 1 | 2 | 3,
-      text: stripMarkdownHeadingInline(h.text, definedRefLabels),
-      line: h.line,
-      slug: h.slug,
-    }));
+  const allHeadings = extractMarkdownHeadingsCore(markdown, definedRefLabels);
+  const outlineHeadings: OutlineHeading[] = [];
+  for (const h of allHeadings) {
+    if (h.level <= 3) {
+      outlineHeadings.push({
+        index: outlineHeadings.length,
+        level: h.level as 1 | 2 | 3,
+        text: stripMarkdownHeadingInline(h.text, definedRefLabels),
+        line: h.line,
+        slug: h.slug,
+      });
+    }
+  }
+  return { allHeadings, outlineHeadings, definedRefLabels };
+}
+
+export function extractMarkdownHeadings(markdown: string): OutlineHeading[] {
+  return analyzeMarkdownDoc(markdown).outlineHeadings;
 }
 
 export function computeActiveHeadingIndex(
@@ -516,12 +561,13 @@ function CodeBlockCard({
       : "";
   const langMatch = /language-([\w-]+)/.exec(className);
   const language = langMatch ? langMatch[1] : "text";
-  const rawCode =
-    codeChild && codeChild.props?.children != null
-      ? extractReactText(codeChild.props.children).replace(/\n$/, "")
-      : "";
+  const isMermaid = language.toLowerCase() === "mermaid";
 
-  if (language.toLowerCase() === "mermaid") {
+  if (isMermaid) {
+    const rawCode =
+      codeChild && codeChild.props?.children != null
+        ? extractReactText(codeChild.props.children).replace(/\n$/, "")
+        : "";
     return (
       <div data-source-line={sourceLine}>
         <MermaidBlock code={rawCode} resolvedTheme={resolvedTheme} t={t} />
@@ -530,6 +576,10 @@ function CodeBlockCard({
   }
 
   const handleCopy = async () => {
+    const rawCode =
+      codeChild && codeChild.props?.children != null
+        ? extractReactText(codeChild.props.children).replace(/\n$/, "")
+        : "";
     try {
       await navigator.clipboard?.writeText(rawCode);
       setCopied(true);
@@ -695,6 +745,147 @@ function FrontmatterCard({
   );
 }
 
+export interface MarkdownPreviewHandle {
+  isChunked: () => boolean;
+  scrollToHeading: (line: number, slug: string) => void;
+  getScrollAnchors: () => ScrollLineAnchor[];
+  getVisibleSourceLine: (threshold?: number) => number | null;
+}
+
+const CHUNK_OVERSCAN_BEFORE = 3;
+const CHUNK_OVERSCAN_AFTER = 4;
+
+const MarkdownChunkView = memo(function MarkdownChunkView({
+  chunk,
+  refDefsBlock,
+  definedRefLabels,
+  headingSlugsByLine,
+  components,
+  remarkRehypeOptions,
+  urlTransform,
+  fastMode,
+  activeQuery,
+  activeCase,
+  activeRegex,
+  activeWholeWord,
+  searchStartIndex,
+  onMeasure,
+}: {
+  chunk: MarkdownPreviewChunk;
+  refDefsBlock: string;
+  definedRefLabels: ReadonlySet<string>;
+  headingSlugsByLine: ReadonlyMap<number, string>;
+  components: Record<string, unknown>;
+  remarkRehypeOptions: { footnoteLabel: string; footnoteBackLabel: string };
+  urlTransform: (url: string, key: string, node?: HastNode) => string;
+  fastMode: boolean;
+  activeQuery: string;
+  activeCase: boolean;
+  activeRegex: boolean;
+  activeWholeWord: boolean;
+  searchStartIndex: number;
+  onMeasure: (chunkIndex: number, height: number) => void;
+}) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+    const report = () => {
+      const h = el.getBoundingClientRect().height || el.offsetHeight;
+      if (h > 0) onMeasure(chunk.index, h);
+    };
+    report();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [chunk.index, onMeasure]);
+
+  const chunkBody = useMemo(() => {
+    const withWiki = chunk.hasWikiLink
+      ? preprocessWikiLinks(chunk.text, definedRefLabels)
+      : chunk.text;
+    if (refDefsBlock && chunk.hasBracket) {
+      return `${withWiki}\n\n${refDefsBlock}`;
+    }
+    return withWiki;
+  }, [chunk.hasBracket, chunk.hasWikiLink, chunk.text, definedRefLabels, refDefsBlock]);
+
+  const remarkPlugins = useMemo(
+    () => (chunk.hasPotentialMath ? [remarkGfm, remarkMath] : [remarkGfm]),
+    [chunk.hasPotentialMath],
+  );
+
+  const rehypePlugins = useMemo(() => {
+    const plugins: unknown[] = [
+      rehypeGithubAlerts,
+      createRehypeHeadingSlugs(headingSlugsByLine, chunk.lineOffset),
+      createRehypeSourceLines(chunk.lineOffset),
+    ];
+    if (chunk.hasPotentialMath) {
+      plugins.push([rehypeKatex, { throwOnError: false, strict: false }]);
+    }
+    if (!fastMode && chunk.hasCodeBlock) {
+      plugins.push([
+        rehypeHighlight,
+        {
+          detect: false,
+          ignoreMissing: true,
+          plainText: ["mermaid"],
+          languages: CURATED_HLJS_LANGUAGES,
+        },
+      ]);
+    }
+    if (activeQuery) {
+      plugins.push(
+        createRehypeSearchHighlight(
+          activeQuery,
+          activeCase,
+          activeRegex,
+          activeWholeWord,
+          searchStartIndex,
+        ),
+      );
+    }
+    return plugins;
+  }, [
+    activeCase,
+    activeQuery,
+    activeRegex,
+    activeWholeWord,
+    chunk.hasCodeBlock,
+    chunk.hasPotentialMath,
+    chunk.lineOffset,
+    fastMode,
+    headingSlugsByLine,
+    searchStartIndex,
+  ]);
+
+  const fullStartLine = chunk.lineOffset + 1;
+  const fullEndLine = chunk.lineOffset + (chunk.endLine - chunk.startLine + 1);
+
+  return (
+    <div
+      ref={wrapperRef}
+      className="md-preview-chunk"
+      data-chunk-index={chunk.index}
+      data-chunk-start-line={fullStartLine}
+      data-chunk-end-line={fullEndLine}
+    >
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins as never}
+        remarkRehypeOptions={remarkRehypeOptions}
+        rehypePlugins={rehypePlugins as never}
+        urlTransform={urlTransform as never}
+        components={components as never}
+      >
+        {chunkBody}
+      </ReactMarkdown>
+    </div>
+  );
+});
+
 export function MarkdownPreviewArticle({
   value,
   resolvedTheme = "light",
@@ -706,6 +897,10 @@ export function MarkdownPreviewArticle({
   searchHighlight,
   onPreviewMatchCount,
   fastMode = false,
+  scrollContainerRef,
+  previewHandleRef,
+  precomputedHeadings,
+  precomputedRefLabels,
   t,
 }: {
   value: string;
@@ -718,6 +913,10 @@ export function MarkdownPreviewArticle({
   searchHighlight?: MarkdownSearchHighlight;
   onPreviewMatchCount?: (count: number) => void;
   fastMode?: boolean;
+  scrollContainerRef?: RefObject<HTMLElement>;
+  previewHandleRef?: MutableRefObject<MarkdownPreviewHandle | null>;
+  precomputedHeadings?: readonly MarkdownHeadingItem[];
+  precomputedRefLabels?: ReadonlySet<string>;
   t: Translator;
 }) {
   const articleRef = useRef<HTMLElement>(null);
@@ -732,7 +931,354 @@ export function MarkdownPreviewArticle({
     () => (parsedFrontmatter ? findFrontmatterEndLine(value.replace(/\r\n/g, "\n").split("\n")) : 0),
     [parsedFrontmatter, value],
   );
-  const markdownBody = useMemo(() => preprocessWikiLinks(rawBody), [rawBody]);
+
+  const shouldChunk = useMemo(() => shouldUseChunkedMarkdownPreview(rawBody), [rawBody]);
+  const partition = useMemo(
+    () =>
+      shouldChunk
+        ? partitionMarkdownForPreview(
+            rawBody,
+            frontmatterLineOffset,
+            precomputedHeadings,
+            precomputedRefLabels,
+          )
+        : null,
+    [shouldChunk, rawBody, frontmatterLineOffset, precomputedHeadings, precomputedRefLabels],
+  );
+  const isChunkedActive = Boolean(partition && partition.chunks.length > 1);
+  const chunks = partition?.chunks ?? [];
+
+  const markdownBody = useMemo(
+    () => (isChunkedActive ? "" : preprocessWikiLinks(rawBody, precomputedRefLabels)),
+    [isChunkedActive, precomputedRefLabels, rawBody],
+  );
+  const nonChunkHasMath = useMemo(
+    () => (isChunkedActive ? false : hasPotentialMarkdownMath(markdownBody)),
+    [isChunkedActive, markdownBody],
+  );
+
+  // Windowed virtualized chunk state (used only when isChunkedActive)
+  const measuredHeightsRef = useRef<Map<number, number>>(new Map());
+  const prevChunksRef = useRef<readonly MarkdownPreviewChunk[]>([]);
+  const prevChunkFileRef = useRef<string | undefined>(filePath);
+  const visibleFirstChunkRef = useRef<number>(0);
+  const programmaticJumpUntilRef = useRef<number>(0);
+  const pendingJumpRef = useRef<{ line: number; slug: string; chunkIdx: number } | null>(null);
+  const [jumpNonce, setJumpNonce] = useState(0);
+  const [windowRange, setWindowRange] = useState<{ start: number; end: number }>({
+    start: 0,
+    end: CHUNK_OVERSCAN_AFTER + 2,
+  });
+
+  // Preserve measured heights for unchanged chunks on edits; clear on file switch
+  useMemo(() => {
+    if (!isChunkedActive) {
+      measuredHeightsRef.current.clear();
+      prevChunksRef.current = [];
+      prevChunkFileRef.current = filePath;
+      return;
+    }
+    if (prevChunkFileRef.current !== filePath) {
+      measuredHeightsRef.current.clear();
+      prevChunkFileRef.current = filePath;
+    } else if (prevChunksRef.current.length > 0) {
+      const nextMap = new Map<number, number>();
+      const prev = prevChunksRef.current;
+      const limit = Math.min(prev.length, chunks.length);
+      for (let i = 0; i < limit; i += 1) {
+        if (prev[i].text === chunks[i].text) {
+          const h = measuredHeightsRef.current.get(i);
+          if (h !== undefined) nextMap.set(i, h);
+        }
+      }
+      measuredHeightsRef.current = nextMap;
+    }
+    prevChunksRef.current = chunks;
+  }, [chunks, filePath, isChunkedActive]);
+
+  const chunksRef = useRef(chunks);
+  chunksRef.current = chunks;
+  const frontmatterLineOffsetRef = useRef(frontmatterLineOffset);
+  frontmatterLineOffsetRef.current = frontmatterLineOffset;
+
+  const getScrollContainer = useCallback((): HTMLElement | null => {
+    if (scrollContainerRef?.current) return scrollContainerRef.current;
+    const article = articleRef.current;
+    if (!article) return null;
+    const known = article.closest<HTMLElement>(".markdown-preview-scroll, .compare-pane-scroll");
+    if (known) return known;
+    let cur = article.parentElement;
+    while (cur) {
+      const style = window.getComputedStyle(cur);
+      if (style.overflowY === "auto" || style.overflowY === "scroll") return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }, [scrollContainerRef]);
+
+  const getChunkHeight = useCallback((idx: number): number => {
+    const ch = chunksRef.current[idx];
+    if (!ch) return 0;
+    return measuredHeightsRef.current.get(idx) ?? ch.estimatedHeight;
+  }, []);
+
+  const computeChunkTops = useCallback((): number[] => {
+    const list = chunksRef.current;
+    const tops = new Array<number>(list.length);
+    let acc = 0;
+    for (let i = 0; i < list.length; i += 1) {
+      tops[i] = acc;
+      acc += measuredHeightsRef.current.get(i) ?? list[i].estimatedHeight;
+    }
+    return tops;
+  }, []);
+
+  const getArticleHeaderOffset = useCallback((scroller: HTMLElement | null): number => {
+    const article = articleRef.current;
+    if (!article) return 0;
+    const firstChunkEl = article.querySelector<HTMLElement>("[data-chunk-index]");
+    if (firstChunkEl && scroller) {
+      const firstIdx = Number.parseInt(firstChunkEl.dataset.chunkIndex ?? "0", 10);
+      if (firstIdx === 0) {
+        const sRect = scroller.getBoundingClientRect();
+        const fRect = firstChunkEl.getBoundingClientRect();
+        return Math.max(0, fRect.top - sRect.top + scroller.scrollTop);
+      }
+    }
+    const fmEl = article.querySelector<HTMLElement>(".frontmatter-card");
+    const padTop = Number.parseFloat(window.getComputedStyle(article).paddingTop) || 38;
+    return padTop + (fmEl ? fmEl.offsetHeight + 18 : 0);
+  }, []);
+
+  const handleChunkMeasure = useCallback(
+    (chunkIndex: number, actualHeight: number) => {
+      const list = chunksRef.current;
+      const ch = list[chunkIndex];
+      if (!ch) return;
+      const prevHeight = measuredHeightsRef.current.get(chunkIndex) ?? ch.estimatedHeight;
+      if (Math.abs(actualHeight - prevHeight) < 1) return;
+      measuredHeightsRef.current.set(chunkIndex, actualHeight);
+
+      // Compensate scrollTop when an offscreen chunk strictly above the viewport changes height
+      if (
+        chunkIndex < visibleFirstChunkRef.current &&
+        Date.now() > programmaticJumpUntilRef.current
+      ) {
+        const scroller = getScrollContainer();
+        if (scroller && scroller.scrollTop > 0) {
+          scroller.scrollTop += actualHeight - prevHeight;
+        }
+      }
+    },
+    [getScrollContainer],
+  );
+
+  // Keep visible window synchronized with scroll container
+  useEffect(() => {
+    if (!isChunkedActive) return;
+    const scroller = getScrollContainer();
+    const total = chunks.length;
+
+    const syncWindow = () => {
+      const list = chunksRef.current;
+      if (list.length === 0) return;
+      const tops = computeChunkTops();
+      const scrollTop = scroller ? scroller.scrollTop : 0;
+      const viewportH = scroller && scroller.clientHeight > 0 ? scroller.clientHeight : 900;
+      const headerOffset = getArticleHeaderOffset(scroller);
+      const relTop = Math.max(0, scrollTop - headerOffset);
+      const firstVis = findChunkIndexAtOffset(tops, relTop);
+      const lastVis = findChunkIndexAtOffset(tops, relTop + viewportH);
+      visibleFirstChunkRef.current = firstVis;
+      const nextStart = Math.max(0, firstVis - CHUNK_OVERSCAN_BEFORE);
+      const nextEnd = Math.min(list.length - 1, lastVis + CHUNK_OVERSCAN_AFTER);
+      setWindowRange((prev) =>
+        prev.start === nextStart && prev.end === nextEnd ? prev : { start: nextStart, end: nextEnd },
+      );
+    };
+
+    syncWindow();
+    if (!scroller) {
+      setWindowRange({
+        start: 0,
+        end: Math.min(total - 1, CHUNK_OVERSCAN_AFTER + 2),
+      });
+      return;
+    }
+
+    let rafId = 0;
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncWindow();
+      });
+    };
+
+    scroller.addEventListener("scroll", scheduleSync, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(scheduleSync);
+      ro.observe(scroller);
+    }
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      scroller.removeEventListener("scroll", scheduleSync);
+      ro?.disconnect();
+    };
+  }, [chunks.length, computeChunkTops, filePath, getArticleHeaderOffset, getScrollContainer, isChunkedActive]);
+
+  const scrollToHeadingInChunks = useCallback(
+    (line: number, slug: string) => {
+      const list = chunksRef.current;
+      if (list.length === 0) return;
+      const chunkIdx = findChunkIndexForSourceLine(list, line, frontmatterLineOffsetRef.current);
+      if (chunkIdx < 0) return;
+      programmaticJumpUntilRef.current = Date.now() + 650;
+      const scroller = getScrollContainer();
+      const tops = computeChunkTops();
+      const headerOffset = getArticleHeaderOffset(scroller);
+      if (scroller) {
+        scroller.scrollTop = Math.max(0, headerOffset + (tops[chunkIdx] ?? 0));
+      }
+      visibleFirstChunkRef.current = chunkIdx;
+      pendingJumpRef.current = { line, slug, chunkIdx };
+      const nextStart = Math.max(0, chunkIdx - CHUNK_OVERSCAN_BEFORE);
+      const nextEnd = Math.min(list.length - 1, chunkIdx + CHUNK_OVERSCAN_AFTER);
+      setWindowRange({ start: nextStart, end: nextEnd });
+      setJumpNonce((n) => n + 1);
+    },
+    [computeChunkTops, getArticleHeaderOffset, getScrollContainer],
+  );
+
+  // Fulfill pending jump right after the target chunk mounts
+  useEffect(() => {
+    const pending = pendingJumpRef.current;
+    if (!pending || !isChunkedActive) return;
+    const article = articleRef.current;
+    if (!article) return;
+    const chunkEl = article.querySelector<HTMLElement>(
+      `.md-preview-chunk[data-chunk-index="${pending.chunkIdx}"]`,
+    );
+    if (!chunkEl) return;
+
+    const byLine = chunkEl.querySelector<HTMLElement>(
+      `h1[data-source-line="${pending.line}"], h2[data-source-line="${pending.line}"], h3[data-source-line="${pending.line}"], h4[data-source-line="${pending.line}"], h5[data-source-line="${pending.line}"], h6[data-source-line="${pending.line}"], [data-source-line="${pending.line}"]`,
+    );
+    const byId =
+      !byLine && pending.slug
+        ? Array.from(chunkEl.querySelectorAll<HTMLElement>("[id]")).find(
+            (el) => el.id === pending.slug,
+          )
+        : null;
+    const target = byLine ?? byId ?? chunkEl;
+    pendingJumpRef.current = null;
+    if (typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ behavior: "auto", block: "start" });
+    }
+  }, [isChunkedActive, jumpNonce, windowRange]);
+
+  // Expose imperative handle to MarkdownEditor for O(log N) scroll spy, sync scroll & jumping
+  useLayoutEffect(() => {
+    if (!previewHandleRef) return;
+    previewHandleRef.current = {
+      isChunked: () => isChunkedActive,
+      scrollToHeading: scrollToHeadingInChunks,
+      getScrollAnchors: () => {
+        if (!isChunkedActive) return [];
+        const scroller = getScrollContainer();
+        const article = articleRef.current;
+        const list = chunksRef.current;
+        if (!scroller || !article || list.length === 0) return [];
+        const tops = computeChunkTops();
+        const headerOffset = getArticleHeaderOffset(scroller);
+        const sRect = scroller.getBoundingClientRect();
+        const anchors: ScrollLineAnchor[] = [];
+
+        const mountedMap = new Map<number, HTMLElement>();
+        article.querySelectorAll<HTMLElement>(".md-preview-chunk[data-chunk-index]").forEach((el) => {
+          const idx = Number.parseInt(el.dataset.chunkIndex ?? "-1", 10);
+          if (idx >= 0) mountedMap.set(idx, el);
+        });
+
+        for (let i = 0; i < list.length; i += 1) {
+          const ch = list[i];
+          const mountedEl = mountedMap.get(i);
+          if (mountedEl) {
+            const nodes = mountedEl.querySelectorAll<HTMLElement>("[data-source-line]");
+            let addedFromMounted = false;
+            for (const node of nodes) {
+              const ln = Number.parseInt(node.dataset.sourceLine ?? "", 10);
+              if (!Number.isFinite(ln) || ln < 1) continue;
+              const top = Math.max(0, node.getBoundingClientRect().top - sRect.top + scroller.scrollTop);
+              if (anchors.length === 0 || ln > anchors[anchors.length - 1].line) {
+                anchors.push({ line: ln, top });
+                addedFromMounted = true;
+              }
+            }
+            if (addedFromMounted) continue;
+          }
+          const line = ch.lineOffset + 1;
+          const top = Math.max(0, headerOffset + (tops[i] ?? 0));
+          if (anchors.length === 0 || line > anchors[anchors.length - 1].line) {
+            anchors.push({ line, top });
+          }
+        }
+        return anchors;
+      },
+      getVisibleSourceLine: (threshold = 72) => {
+        if (!isChunkedActive) return null;
+        const scroller = getScrollContainer();
+        const article = articleRef.current;
+        const list = chunksRef.current;
+        if (!scroller || !article || list.length === 0) return null;
+        const tops = computeChunkTops();
+        const headerOffset = getArticleHeaderOffset(scroller);
+        const relThresholdY = Math.max(0, scroller.scrollTop + threshold - headerOffset);
+        const chunkIdx = findChunkIndexAtOffset(tops, relThresholdY);
+        const scrollerTop = scroller.getBoundingClientRect().top;
+
+        let bestLine: number | null = null;
+        const scanStart = Math.max(0, chunkIdx - 1);
+        const scanEnd = Math.min(list.length - 1, chunkIdx + 1);
+        for (let c = scanStart; c <= scanEnd; c += 1) {
+          const chunkEl = article.querySelector<HTMLElement>(
+            `.md-preview-chunk[data-chunk-index="${c}"]`,
+          );
+          if (!chunkEl) continue;
+          const nodes = chunkEl.querySelectorAll<HTMLElement>("[data-source-line]");
+          for (const node of nodes) {
+            const relTop = node.getBoundingClientRect().top - scrollerTop;
+            if (relTop <= threshold) {
+              const ln = Number.parseInt(node.dataset.sourceLine ?? "", 10);
+              if (Number.isFinite(ln) && ln >= 1) bestLine = ln;
+            } else {
+              break;
+            }
+          }
+        }
+        if (bestLine !== null) return bestLine;
+
+        const ch = list[chunkIdx];
+        if (!ch) return 1;
+        const h = Math.max(1, getChunkHeight(chunkIdx));
+        const frac = Math.max(0, Math.min(1, (relThresholdY - (tops[chunkIdx] ?? 0)) / h));
+        const span = Math.max(0, ch.endLine - ch.startLine);
+        return Math.round(ch.lineOffset + 1 + frac * span);
+      },
+    };
+    return () => {
+      if (previewHandleRef.current) previewHandleRef.current = null;
+    };
+  }, [
+    computeChunkTops,
+    getArticleHeaderOffset,
+    getChunkHeight,
+    getScrollContainer,
+    isChunkedActive,
+    previewHandleRef,
+    scrollToHeadingInChunks,
+  ]);
 
   const handleArticleClick = (event: MouseEvent<HTMLElement>) => {
     const anchor = (event.target as Element).closest("a") as HTMLAnchorElement | null;
@@ -777,6 +1323,16 @@ export function MarkdownPreviewArticle({
       );
       if (targetHeading && typeof targetHeading.scrollIntoView === "function") {
         targetHeading.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      // In chunked mode, resolve anchors pointing to offscreen headings across the full document
+      if (isChunkedActive && partition) {
+        for (const [line, slug] of partition.headingSlugsByLine.entries()) {
+          if (slug === decoded || slug === rawAnchor || slug === targetSlug) {
+            scrollToHeadingInChunks(line, slug);
+            return;
+          }
+        }
       }
       return;
     }
@@ -787,6 +1343,27 @@ export function MarkdownPreviewArticle({
 
   const stableOpenImage = useCallback((src: string, alt?: string) => {
     onOpenImageRef.current?.(src, alt);
+  }, []);
+
+  const stableUrlTransform = useCallback((url: string, key: string, node?: HastNode) => {
+    if (key === "href" && url.startsWith(WIKILINK_PROTOCOL)) return url;
+    const trimmed = url.trim();
+    if (
+      (key === "href" || key === "src") &&
+      (/^file:\/\//i.test(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed))
+    ) {
+      return trimmed;
+    }
+    if (
+      key === "src" &&
+      node?.tagName === "img" &&
+      /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon);base64,/i.test(
+        trimmed,
+      )
+    ) {
+      return trimmed;
+    }
+    return defaultUrlTransform(url);
   }, []);
 
   const components = useMemo(
@@ -914,7 +1491,33 @@ export function MarkdownPreviewArticle({
   const activeRegex = Boolean(searchHighlight?.regex);
   const activeWholeWord = Boolean(searchHighlight?.wholeWord);
 
-  const remarkPlugins = useMemo(() => [remarkGfm, remarkMath], []);
+  // Full-document chunked search index (so Ctrl+F in Preview Mode works across unmounted chunks)
+  const chunkSearchPlan = useMemo(() => {
+    if (!isChunkedActive || !activeQuery) return null;
+    const counts = new Array<number>(chunks.length);
+    const offsets = new Array<number>(chunks.length);
+    let total = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      offsets[i] = total;
+      const segs = splitHighlightSegments(chunks[i].text, activeQuery, {
+        caseSensitive: activeCase,
+        regex: activeRegex,
+        wholeWord: activeWholeWord,
+      });
+      let count = 0;
+      for (const s of segs) {
+        if (s.match) count += 1;
+      }
+      counts[i] = count;
+      total += count;
+    }
+    return { counts, offsets, total };
+  }, [activeCase, activeQuery, activeRegex, activeWholeWord, chunks, isChunkedActive]);
+
+  const remarkPlugins = useMemo(
+    () => (nonChunkHasMath ? [remarkGfm, remarkMath] : [remarkGfm]),
+    [nonChunkHasMath],
+  );
 
   const remarkRehypeOptions = useMemo(
     () => ({
@@ -929,8 +1532,10 @@ export function MarkdownPreviewArticle({
       rehypeGithubAlerts,
       rehypeHeadingSlugs,
       createRehypeSourceLines(frontmatterLineOffset),
-      [rehypeKatex, { throwOnError: false, strict: false }],
     ];
+    if (nonChunkHasMath) {
+      plugins.push([rehypeKatex, { throwOnError: false, strict: false }]);
+    }
     if (!fastMode) {
       plugins.push([
         rehypeHighlight,
@@ -948,13 +1553,109 @@ export function MarkdownPreviewArticle({
       );
     }
     return plugins;
-  }, [activeCase, activeQuery, activeRegex, activeWholeWord, fastMode, frontmatterLineOffset]);
+  }, [
+    activeCase,
+    activeQuery,
+    activeRegex,
+    activeWholeWord,
+    fastMode,
+    frontmatterLineOffset,
+    nonChunkHasMath,
+  ]);
 
   const lastScrollNavKeyRef = useRef<string>("");
 
   useEffect(() => {
     const root = articleRef.current;
     if (!root) return;
+
+    if (isChunkedActive) {
+      if (!activeQuery || !chunkSearchPlan) {
+        onPreviewMatchCount?.(0);
+        lastScrollNavKeyRef.current = "";
+        return;
+      }
+      onPreviewMatchCount?.(chunkSearchPlan.total);
+      if (chunkSearchPlan.total <= 0) {
+        root.querySelectorAll<HTMLElement>("mark.md-search-mark.is-active").forEach((m) => {
+          m.classList.remove("is-active");
+        });
+        return;
+      }
+      const globalIdx = Math.max(
+        0,
+        Math.min(searchHighlight?.activeIndex ?? 0, chunkSearchPlan.total - 1),
+      );
+      // Locate owning chunk via binary search over prefix offsets
+      let lo = 0;
+      let hi = chunkSearchPlan.offsets.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (chunkSearchPlan.offsets[mid] <= globalIdx) lo = mid;
+        else hi = mid - 1;
+      }
+      // Advance if empty chunks share the same offset
+      let targetChunkIdx = lo;
+      while (
+        targetChunkIdx < chunkSearchPlan.counts.length - 1 &&
+        chunkSearchPlan.counts[targetChunkIdx] === 0
+      ) {
+        targetChunkIdx += 1;
+      }
+
+      const navKey = `${activeQuery}\0${activeCase ? 1 : 0}\0${activeRegex ? 1 : 0}\0${activeWholeWord ? 1 : 0}\0${globalIdx}\0${searchHighlight?.focusNonce ?? 0}`;
+      const shouldScroll = navKey !== lastScrollNavKeyRef.current;
+
+      const chunkEl = root.querySelector<HTMLElement>(
+        `.md-preview-chunk[data-chunk-index="${targetChunkIdx}"]`,
+      );
+      if (!chunkEl) {
+        if (shouldScroll) {
+          programmaticJumpUntilRef.current = Date.now() + 650;
+          const scroller = getScrollContainer();
+          const tops = computeChunkTops();
+          const headerOffset = getArticleHeaderOffset(scroller);
+          if (scroller) {
+            scroller.scrollTop = Math.max(0, headerOffset + (tops[targetChunkIdx] ?? 0));
+          }
+          visibleFirstChunkRef.current = targetChunkIdx;
+          setWindowRange({
+            start: Math.max(0, targetChunkIdx - CHUNK_OVERSCAN_BEFORE),
+            end: Math.min(chunks.length - 1, targetChunkIdx + CHUNK_OVERSCAN_AFTER),
+          });
+        }
+        return;
+      }
+
+      root.querySelectorAll<HTMLElement>("mark.md-search-mark.is-active").forEach((m) => {
+        m.classList.remove("is-active");
+      });
+      const chunkMarks = chunkEl.querySelectorAll<HTMLElement>("mark.md-search-mark");
+      const localIdx =
+        chunkMarks.length > 0
+          ? Math.max(
+              0,
+              Math.min(globalIdx - chunkSearchPlan.offsets[targetChunkIdx], chunkMarks.length - 1),
+            )
+          : -1;
+      if (localIdx >= 0) {
+        const target = chunkMarks[localIdx];
+        target.classList.add("is-active");
+        if (shouldScroll) {
+          lastScrollNavKeyRef.current = navKey;
+          if (typeof target.scrollIntoView === "function") {
+            target.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }
+      } else if (shouldScroll) {
+        lastScrollNavKeyRef.current = navKey;
+        if (typeof chunkEl.scrollIntoView === "function") {
+          chunkEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }
+      return;
+    }
+
     const marks = root.querySelectorAll<HTMLElement>("mark.md-search-mark");
     onPreviewMatchCount?.(marks.length);
 
@@ -984,46 +1685,81 @@ export function MarkdownPreviewArticle({
     activeQuery,
     activeRegex,
     activeWholeWord,
+    chunkSearchPlan,
+    chunks.length,
+    computeChunkTops,
     fastMode,
+    getArticleHeaderOffset,
+    getScrollContainer,
+    isChunkedActive,
     onPreviewMatchCount,
     searchHighlight?.activeIndex,
     searchHighlight?.focusNonce,
     value,
+    windowRange,
   ]);
 
+  const effectiveStart = Math.max(0, Math.min(windowRange.start, Math.max(0, chunks.length - 1)));
+  const effectiveEnd = Math.max(effectiveStart, Math.min(windowRange.end, Math.max(0, chunks.length - 1)));
+
   return (
-    <article ref={articleRef} className="markdown-article" onClick={handleArticleClick}>
+    <article
+      ref={articleRef}
+      className={`markdown-article${isChunkedActive ? " is-chunked" : ""}`}
+      onClick={handleArticleClick}
+    >
       {parsedFrontmatter && (
         <FrontmatterCard entries={parsedFrontmatter.entries} t={t} />
       )}
-      <ReactMarkdown
-        remarkPlugins={remarkPlugins as never}
-        remarkRehypeOptions={remarkRehypeOptions}
-        rehypePlugins={rehypePlugins as never}
-        urlTransform={(url, key, node) => {
-          if (key === "href" && url.startsWith(WIKILINK_PROTOCOL)) return url;
-          const trimmed = url.trim();
-          if (
-            (key === "href" || key === "src") &&
-            (/^file:\/\//i.test(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed))
-          ) {
-            return trimmed;
+      {isChunkedActive && partition ? (
+        chunks.map((chunk) => {
+          const isMounted = chunk.index >= effectiveStart && chunk.index <= effectiveEnd;
+          if (!isMounted) {
+            const h = measuredHeightsRef.current.get(chunk.index) ?? chunk.estimatedHeight;
+            return (
+              <div
+                key={chunk.index}
+                className="md-chunk-placeholder"
+                data-chunk-index={chunk.index}
+                data-chunk-start-line={chunk.lineOffset + 1}
+                style={{ height: `${Math.round(h)}px` }}
+                aria-hidden="true"
+              />
+            );
           }
-          if (
-            key === "src" &&
-            node?.tagName === "img" &&
-            /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon);base64,/i.test(
-              trimmed,
-            )
-          ) {
-            return trimmed;
-          }
-          return defaultUrlTransform(url);
-        }}
-        components={components as never}
-      >
-        {markdownBody}
-      </ReactMarkdown>
+          const chunkHasMatch =
+            !activeQuery || !chunkSearchPlan || chunkSearchPlan.counts[chunk.index] > 0;
+          return (
+            <MarkdownChunkView
+              key={chunk.index}
+              chunk={chunk}
+              refDefsBlock={partition.refDefsBlock}
+              definedRefLabels={partition.definedRefLabels}
+              headingSlugsByLine={partition.headingSlugsByLine}
+              components={components as Record<string, unknown>}
+              remarkRehypeOptions={remarkRehypeOptions}
+              urlTransform={stableUrlTransform}
+              fastMode={fastMode}
+              activeQuery={chunkHasMatch ? activeQuery : ""}
+              activeCase={activeCase}
+              activeRegex={activeRegex}
+              activeWholeWord={activeWholeWord}
+              searchStartIndex={chunkSearchPlan?.offsets[chunk.index] ?? 0}
+              onMeasure={handleChunkMeasure}
+            />
+          );
+        })
+      ) : (
+        <ReactMarkdown
+          remarkPlugins={remarkPlugins as never}
+          remarkRehypeOptions={remarkRehypeOptions}
+          rehypePlugins={rehypePlugins as never}
+          urlTransform={stableUrlTransform as never}
+          components={components as never}
+        >
+          {markdownBody}
+        </ReactMarkdown>
+      )}
     </article>
   );
 }
@@ -1258,22 +1994,29 @@ export function MarkdownEditor({
       .join("|");
   }, [filePath, openTabs]);
 
-  const [debouncedPreviewValue, setDebouncedPreviewValue] = useState(value);
+  const isLargeMarkdown = value.length >= LARGE_MD_CHUNK_CHARS;
+  const shouldDebouncePreview = (fastMode || isLargeMarkdown) && viewMode !== "preview";
+  const [debouncedPreviewState, setDebouncedPreviewState] = useState<{
+    filePath: string | undefined;
+    value: string;
+  }>({ filePath, value });
   const prevPreviewFileRef = useRef<string | undefined>(filePath);
   useEffect(() => {
     const fileSwitched = prevPreviewFileRef.current !== filePath;
     prevPreviewFileRef.current = filePath;
-    if (!fastMode || viewMode === "preview" || fileSwitched) {
-      setDebouncedPreviewValue(value);
+    if (!shouldDebouncePreview || fileSwitched) {
+      setDebouncedPreviewState({ filePath, value });
       return;
     }
     const timer = window.setTimeout(() => {
-      setDebouncedPreviewValue(value);
-    }, 350);
+      setDebouncedPreviewState({ filePath, value });
+    }, fastMode ? 350 : 250);
     return () => window.clearTimeout(timer);
-  }, [fastMode, filePath, value, viewMode]);
+  }, [fastMode, filePath, shouldDebouncePreview, value]);
   const effectivePreviewValue =
-    !fastMode || viewMode === "preview" ? value : debouncedPreviewValue;
+    !shouldDebouncePreview || debouncedPreviewState.filePath !== filePath
+      ? value
+      : debouncedPreviewState.value;
 
   // Scan workspace backlinks lazily & debounced whenever the Outline drawer is open
   useEffect(() => {
@@ -1319,20 +2062,85 @@ export function MarkdownEditor({
     };
   }, [fastMode, filePath, otherOpenMdFingerprint, outlineOpen, workspaceRoot, workspaceTree]);
 
-  const headings = useMemo(() => extractMarkdownHeadings(value), [value]);
+  const previewHandleRef = useRef<MarkdownPreviewHandle | null>(null);
+  const outlineListRef = useRef<HTMLDivElement>(null);
+  const [outlineScrollTop, setOutlineScrollTop] = useState(0);
+  const [outlineViewportHeight, setOutlineViewportHeight] = useState(480);
+
+  // Single shared document analysis (all headings + outline H1-H3 + defined ref labels)
+  // Runs against `effectivePreviewValue` so large docs don't re-scan 40k lines on every keystroke.
+  const docAnalysis = useMemo(
+    () => analyzeMarkdownDoc(effectivePreviewValue),
+    [effectivePreviewValue],
+  );
+  const headings = docAnalysis.outlineHeadings;
+
+  // Cached heading elements & scroll anchors for non-chunked docs (eliminates O(H*DOM) & scroll reflow storms)
+  const cachedHeadingElsRef = useRef<Array<HTMLElement | null> | null>(null);
+  const cachedLineAnchorsRef = useRef<ScrollLineAnchor[] | null>(null);
+
+  useEffect(() => {
+    cachedHeadingElsRef.current = null;
+    cachedLineAnchorsRef.current = null;
+  }, [effectivePreviewValue, fastMode, splitRatio, viewMode]);
+
+  useEffect(() => {
+    const preview = previewRef.current;
+    if (!preview || viewMode === "text" || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      cachedLineAnchorsRef.current = null;
+    });
+    ro.observe(preview);
+    return () => ro.disconnect();
+  }, [viewMode]);
+
+  // Measure outline scroll container height when open & virtualized
+  const OUTLINE_VIRTUAL_THRESHOLD = 120;
+  const OUTLINE_ROW_PITCH = 31;
+  const outlineVirtualized = outlineOpen && headings.length > OUTLINE_VIRTUAL_THRESHOLD;
+
+  useEffect(() => {
+    if (!outlineVirtualized) return;
+    const el = outlineListRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = el.clientHeight;
+      if (h > 0) setOutlineViewportHeight(h);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [outlineVirtualized]);
 
   const resolveHeadingElements = useCallback(
     (container: HTMLElement): Array<HTMLElement | null> => {
-      const fallbackNodes = Array.from(
-        container.querySelectorAll<HTMLElement>("h1, h2, h3"),
-      ).filter((el) => !el.closest(".footnotes"));
-      return headings.map((h, idx) => {
-        const byLine = container.querySelector<HTMLElement>(
-          `h${h.level}[data-source-line="${h.line}"]`,
-        );
-        if (byLine && !byLine.closest(".footnotes")) return byLine;
-        return fallbackNodes[idx] ?? null;
+      if (cachedHeadingElsRef.current && cachedHeadingElsRef.current.length === headings.length) {
+        const firstNonNull = cachedHeadingElsRef.current.find(Boolean);
+        if (!firstNonNull || firstNonNull.isConnected) {
+          return cachedHeadingElsRef.current;
+        }
+      }
+      // Single O(DOM) pass building a lookup map instead of O(H * DOM) repeated querySelector calls
+      const fallbackNodes: HTMLElement[] = [];
+      const byTagAndLine = new Map<string, HTMLElement>();
+      const allHeadingEls = container.querySelectorAll<HTMLElement>("h1, h2, h3");
+      for (const el of allHeadingEls) {
+        if (el.closest(".footnotes")) continue;
+        fallbackNodes.push(el);
+        const line = el.dataset.sourceLine;
+        if (line) {
+          const key = `${el.tagName.toLowerCase()}:${line}`;
+          if (!byTagAndLine.has(key)) byTagAndLine.set(key, el);
+        }
+      }
+      const resolved = headings.map((h, idx) => {
+        const matched = byTagAndLine.get(`h${h.level}:${h.line}`);
+        return matched ?? fallbackNodes[idx] ?? null;
       });
+      cachedHeadingElsRef.current = resolved;
+      return resolved;
     },
     [headings],
   );
@@ -1343,6 +2151,37 @@ export function MarkdownEditor({
       setActiveHeadingIndex(-1);
       return;
     }
+    if (previewHandleRef.current?.isChunked()) {
+      if (
+        container.scrollHeight > container.clientHeight + 4 &&
+        container.scrollTop + container.clientHeight >= container.scrollHeight - 8
+      ) {
+        const lastIdx = headings.length - 1;
+        setActiveHeadingIndex((prev) => (prev === lastIdx ? prev : lastIdx));
+        return;
+      }
+      const visibleLine = previewHandleRef.current.getVisibleSourceLine(72);
+      if (visibleLine === null) {
+        setActiveHeadingIndex(0);
+        return;
+      }
+      // Binary search last heading with h.line <= visibleLine in O(log H)
+      let lo = 0;
+      let hi = headings.length - 1;
+      let active = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (headings[mid].line <= visibleLine) {
+          active = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      setActiveHeadingIndex((prev) => (prev === active ? prev : active));
+      return;
+    }
+
     const targets = resolveHeadingElements(container);
     if (!targets.some(Boolean)) {
       setActiveHeadingIndex(-1);
@@ -1359,7 +2198,7 @@ export function MarkdownEditor({
       container.scrollHeight,
     );
     setActiveHeadingIndex((prev) => (prev === nextIdx ? prev : nextIdx));
-  }, [headings.length, resolveHeadingElements]);
+  }, [headings, resolveHeadingElements]);
 
   const updateReadingProgress = useCallback(() => {
     const container = previewRef.current;
@@ -1384,11 +2223,26 @@ export function MarkdownEditor({
 
   useEffect(() => {
     if (!outlineOpen || activeHeadingIndex < 0) return;
+    if (outlineVirtualized) {
+      const listEl = outlineListRef.current;
+      if (!listEl) return;
+      const itemTop = activeHeadingIndex * OUTLINE_ROW_PITCH;
+      const itemBottom = itemTop + OUTLINE_ROW_PITCH;
+      if (itemTop < listEl.scrollTop) {
+        listEl.scrollTop = itemTop;
+        setOutlineScrollTop(itemTop);
+      } else if (itemBottom > listEl.scrollTop + listEl.clientHeight) {
+        const nextTop = Math.max(0, itemBottom - listEl.clientHeight);
+        listEl.scrollTop = nextTop;
+        setOutlineScrollTop(nextTop);
+      }
+      return;
+    }
     const activeBtn = outlineRefs.current.get(activeHeadingIndex);
     if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
       activeBtn.scrollIntoView({ block: "nearest" });
     }
-  }, [activeHeadingIndex, outlineOpen]);
+  }, [activeHeadingIndex, outlineOpen, outlineVirtualized]);
 
   useEffect(() => {
     return () => {
@@ -1418,6 +2272,12 @@ export function MarkdownEditor({
   };
 
   const collectPreviewLineAnchors = useCallback((): ScrollLineAnchor[] => {
+    if (previewHandleRef.current?.isChunked()) {
+      return previewHandleRef.current.getScrollAnchors();
+    }
+    if (cachedLineAnchorsRef.current) {
+      return cachedLineAnchorsRef.current;
+    }
     const preview = previewRef.current;
     if (!preview) return [];
     const previewRect = preview.getBoundingClientRect();
@@ -1431,6 +2291,7 @@ export function MarkdownEditor({
         anchors.push({ line, top });
       }
     }
+    cachedLineAnchorsRef.current = anchors;
     return anchors;
   }, []);
 
@@ -1568,6 +2429,13 @@ export function MarkdownEditor({
     clickLockUntilRef.current = Date.now() + 450;
     const container = previewRef.current;
     if (!container) return;
+    if (previewHandleRef.current?.isChunked()) {
+      const heading = headings[headingIndex];
+      if (heading) {
+        previewHandleRef.current.scrollToHeading(heading.line, heading.slug);
+      }
+      return;
+    }
     const targets = resolveHeadingElements(container);
     const el = targets[headingIndex];
     if (el && typeof el.scrollIntoView === "function") {
@@ -1588,8 +2456,10 @@ export function MarkdownEditor({
       lastLocalDocRef.current = lfValue;
       return;
     }
+    // Fast-path: skip materializing full CodeMirror doc string on local edits
+    if (lfValue === lastLocalDocRef.current) return;
     const currentDoc = view.state.doc.toString();
-    if (lfValue !== currentDoc && lfValue !== lastLocalDocRef.current) {
+    if (lfValue !== currentDoc) {
       lastLocalDocRef.current = lfValue;
       const diff = computeMinimalTextDiff(currentDoc, lfValue);
       suppressExternalEmitRef.current = true;
@@ -1641,12 +2511,23 @@ export function MarkdownEditor({
     if (viewMode === "preview") return null;
     // Fast-path: if the document has no table separator pipes at all, skip full-doc CommonMark scan
     if (!lfValue.includes("|")) return null;
-    // Fast-path on non-table lines: only scan when the cursor's current or adjacent line contains `|` or `-`
+    // O(1) locality guard: only scan when the cursor line or an immediately adjacent line
+    // has a pipe `|` or delimiter dashes (avoids full-document scans on normal prose cursor moves).
     const lineStart = lfValue.lastIndexOf("\n", Math.max(0, cursorOffset - 1)) + 1;
     const rawEnd = lfValue.indexOf("\n", cursorOffset);
     const lineEnd = rawEnd < 0 ? lfValue.length : rawEnd;
     const curLine = lfValue.slice(lineStart, lineEnd);
-    if (!curLine.includes("|") && !curLine.trim()) return null;
+    const trimmedCur = curLine.trim();
+    if (!trimmedCur) return null;
+    const isTableCandidateLine = (ln: string) =>
+      ln.includes("|") || /^:?-{1,}:?$/.test(ln.trim());
+    if (!isTableCandidateLine(curLine)) {
+      const prevLineEnd = lineStart > 0 ? lineStart - 1 : -1;
+      const prevLineStart =
+        prevLineEnd > 0 ? lfValue.lastIndexOf("\n", prevLineEnd - 1) + 1 : 0;
+      const prevLine = prevLineEnd >= 0 ? lfValue.slice(prevLineStart, prevLineEnd) : "";
+      if (!isTableCandidateLine(prevLine)) return null;
+    }
     return findMarkdownTableAtOffset(lfValue, cursorOffset);
   }, [cursorOffset, lfValue, viewMode]);
 
@@ -2840,6 +3721,10 @@ export function MarkdownEditor({
               workspaceRoot={workspaceRoot}
               filePath={filePath}
               fastMode={fastMode}
+              scrollContainerRef={previewRef}
+              previewHandleRef={previewHandleRef}
+              precomputedHeadings={docAnalysis.allHeadings}
+              precomputedRefLabels={docAnalysis.definedRefLabels}
               onOpenLink={onOpenLink}
               onOpenImage={onOpenImage}
               onToggleTask={handleToggleTask}
@@ -2878,71 +3763,121 @@ export function MarkdownEditor({
                 <X size={13} strokeWidth={2} />
               </button>
             </div>
-            <div className="markdown-outline-list">
-              {headings.length > 0 ? (
-                headings.map((item) => {
-                  const isActive = item.index === activeHeadingIndex;
-                  return (
-                    <button
-                      key={`${item.index}-${item.text}`}
-                      ref={(node) => {
-                        if (node) outlineRefs.current.set(item.index, node);
-                        else outlineRefs.current.delete(item.index);
-                      }}
-                      type="button"
-                      tabIndex={outlineOpen ? 0 : -1}
-                      className={`outline-item level-${item.level} ${isActive ? "is-active" : ""}`}
-                      aria-current={isActive ? "location" : undefined}
-                      title={item.text}
-                      onClick={() => jumpToHeading(item.index)}
-                    >
-                      {item.text}
-                    </button>
-                  );
-                })
-              ) : (
-                <div className="outline-empty">{t("暂无标题")}</div>
-              )}
-
-              {filePath && workspaceTree && (
-                <div className="md-backlinks-section">
-                  <button
-                    type="button"
-                    className="md-backlinks-header"
-                    onClick={() => setBacklinksOpen((v) => !v)}
-                  >
-                    {backlinksOpen ? (
-                      <ChevronDown size={12.5} strokeWidth={2} />
-                    ) : (
-                      <ChevronRight size={12.5} strokeWidth={2} />
-                    )}
-                    <span>
-                      {t("反向链接")} ({backlinks.length})
-                    </span>
-                  </button>
-                  {backlinksOpen && (
-                    <div className="md-backlinks-list">
-                      {backlinks.length === 0 ? (
-                        <div className="md-backlinks-empty">
-                          {t("暂无其他文档链接到本篇")}
+            <div
+              ref={outlineListRef}
+              className="markdown-outline-list"
+              onScroll={
+                outlineVirtualized
+                  ? (e) => setOutlineScrollTop(e.currentTarget.scrollTop)
+                  : undefined
+              }
+            >
+              {outlineOpen && (
+                <>
+                  {headings.length > 0 ? (
+                    outlineVirtualized ? (() => {
+                      const totalHeight = headings.length * OUTLINE_ROW_PITCH;
+                      const overscan = 12;
+                      const startIdx = Math.max(
+                        0,
+                        Math.floor(outlineScrollTop / OUTLINE_ROW_PITCH) - overscan,
+                      );
+                      const endIdx = Math.min(
+                        headings.length,
+                        Math.ceil((outlineScrollTop + outlineViewportHeight) / OUTLINE_ROW_PITCH) +
+                          overscan,
+                      );
+                      return (
+                        <div
+                          className="markdown-outline-virtual-viewport"
+                          style={{ height: `${totalHeight}px` }}
+                        >
+                          {headings.slice(startIdx, endIdx).map((item) => {
+                            const isActive = item.index === activeHeadingIndex;
+                            return (
+                              <button
+                                key={`${item.index}-${item.line}`}
+                                type="button"
+                                tabIndex={0}
+                                className={`outline-item level-${item.level} ${isActive ? "is-active" : ""}`}
+                                style={{ top: `${item.index * OUTLINE_ROW_PITCH}px` }}
+                                aria-current={isActive ? "location" : undefined}
+                                title={item.text}
+                                onClick={() => jumpToHeading(item.index)}
+                              >
+                                {item.text}
+                              </button>
+                            );
+                          })}
                         </div>
-                      ) : (
-                        backlinks.map((hit) => (
+                      );
+                    })() : (
+                      headings.map((item) => {
+                        const isActive = item.index === activeHeadingIndex;
+                        return (
                           <button
-                            key={hit.sourcePath}
+                            key={`${item.index}-${item.text}`}
+                            ref={(node) => {
+                              if (node) outlineRefs.current.set(item.index, node);
+                              else outlineRefs.current.delete(item.index);
+                            }}
                             type="button"
-                            className="md-backlink-item"
-                            title={hit.excerpt}
-                            onClick={() => onOpenBacklink?.(hit.sourcePath, hit.line)}
+                            tabIndex={0}
+                            className={`outline-item level-${item.level} ${isActive ? "is-active" : ""}`}
+                            aria-current={isActive ? "location" : undefined}
+                            title={item.text}
+                            onClick={() => jumpToHeading(item.index)}
                           >
-                            <span className="md-backlink-name">{hit.sourceName}</span>
-                            <span className="md-backlink-line">L{hit.line}</span>
+                            {item.text}
                           </button>
-                        ))
+                        );
+                      })
+                    )
+                  ) : (
+                    <div className="outline-empty">{t("暂无标题")}</div>
+                  )}
+
+                  {filePath && workspaceTree && (
+                    <div className="md-backlinks-section">
+                      <button
+                        type="button"
+                        className="md-backlinks-header"
+                        onClick={() => setBacklinksOpen((v) => !v)}
+                      >
+                        {backlinksOpen ? (
+                          <ChevronDown size={12.5} strokeWidth={2} />
+                        ) : (
+                          <ChevronRight size={12.5} strokeWidth={2} />
+                        )}
+                        <span>
+                          {t("反向链接")} ({backlinks.length})
+                        </span>
+                      </button>
+                      {backlinksOpen && (
+                        <div className="md-backlinks-list">
+                          {backlinks.length === 0 ? (
+                            <div className="md-backlinks-empty">
+                              {t("暂无其他文档链接到本篇")}
+                            </div>
+                          ) : (
+                            backlinks.map((hit) => (
+                              <button
+                                key={hit.sourcePath}
+                                type="button"
+                                className="md-backlink-item"
+                                title={hit.excerpt}
+                                onClick={() => onOpenBacklink?.(hit.sourcePath, hit.line)}
+                              >
+                                <span className="md-backlink-name">{hit.sourceName}</span>
+                                <span className="md-backlink-line">L{hit.line}</span>
+                              </button>
+                            ))
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
-                </div>
+                </>
               )}
             </div>
           </aside>

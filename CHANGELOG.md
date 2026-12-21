@@ -2,6 +2,22 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.14.2 (2026-12-21)
+
+### 🎨 体验与视觉优化
+- **超长 Markdown 窗口化分块预览与长目录虚拟化**：
+  - 新增 CommonMark 安全分块引擎（`markdownChunks.ts`）：超过 `80 KB` 或 `1,200 行` 的 Markdown 自动在安全顶层边界切分为独立区块，仅挂载当前视口及预渲染窗口（约 5–8 块），离屏区块以轻量高度占位渲染并通过 `ResizeObserver` 补偿上滑高度变化，实测 40,652 行（2.30 MB / 1,679 代码块）报告从十几秒卡死优化至秒级流畅打开且保留完整代码高亮。
+  - 无段落级数学公式特征的分块自动跳过 `remark-math` / `rehype-katex` 扫描；全局标题 slug、跨分块引用链接 `[text][ref]`、`#anchor` 锚点跳转与预览内 `Ctrl+F` 跨分块全量搜索/定位全部完整保持，`SplitCompareView` 分页对比同步受益。
+  - 右侧目录大纲在闭合态不再挂载标题按钮，展开且标题超过 `120` 条时自动启用固定行高虚拟滚动，上千条标题亦可 60fps 滑动并一键跳转至离屏分块。
+
+### 🐛 Bug 修复
+- **消除大文档 DOM 查询、滚动回流与状态栏分配风暴**：
+  - 修复 `MarkdownEditor` 标题滚动追踪在每帧对全部标题循环执行 `container.querySelector` 导致的 `O(H × DOM)` 卡死问题（分块态改为 `O(log C + log H)` 二分定位，非分块态改为单次遍历缓存 `Map`），并缓存分栏同步滚动的 `[data-source-line]` 锚点。
+  - 修复 `activeMdTable` 守卫条件误用 `&&` 导致每次移动光标都全量扫描整篇文档的问题；本地编辑时跳过冗余 `view.state.doc.toString()` 拷贝；`<CodeBlockCard>` 改为点击「复制」时懒提取纯文本。
+  - 将 `StatusBar` 的行数统计、阅读时长估算、换行符与 JSON 校验改为零正则单趟扫描 + `useMemo` 缓存，并为 `extractFrontmatter`、`preprocessWikiLinks` 与 `collectDefinedMarkdownRefLabels` 补齐快速路径。
+
+---
+
 ## v0.14.1 (2026-12-20)
 
 ### 🐛 Bug 修复

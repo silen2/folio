@@ -426,8 +426,34 @@
   padding: 30px 34px 76px;
 }
 
-.markdown-article > :first-child {
+.markdown-article > :first-child,
+.markdown-article > .md-preview-chunk:first-child > :first-child {
   margin-top: 0;
+}
+
+.md-preview-chunk {
+  display: flow-root;
+  contain: layout style;
+}
+
+.md-chunk-placeholder {
+  width: 100%;
+  pointer-events: none;
+  contain: strict;
+}
+
+.markdown-outline-virtual-viewport {
+  position: relative;
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.markdown-outline-virtual-viewport .outline-item {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 29px;
+  box-sizing: border-box;
 }
 
 .markdown-article h1,

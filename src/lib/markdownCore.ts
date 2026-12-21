@@ -4453,6 +4453,25 @@ export function collectDefinedMarkdownRefLabels(
 ): { labels: Set<string>; defLineIndices: Set<number> } {
   const labels = new Set<string>();
   const defLineIndices = new Set<number>();
+  // Fast-path: every CommonMark reference link definition contains `]:` followed by
+  // whitespace or EOL (e.g. `[id]: https://...` or `[id]:\n  https://...`).
+  let hasRefColon = false;
+  for (let i = startLine; i < lines.length; i += 1) {
+    const ln = lines[i];
+    let scan = ln.indexOf("]:");
+    while (scan >= 0) {
+      const after = ln[scan + 2];
+      if (after === undefined || after === " " || after === "\t") {
+        hasRefColon = true;
+        break;
+      }
+      scan = ln.indexOf("]:", scan + 2);
+    }
+    if (hasRefColon) break;
+  }
+  if (!hasRefColon) {
+    return { labels, defLineIndices };
+  }
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();

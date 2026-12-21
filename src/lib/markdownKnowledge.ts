@@ -646,12 +646,16 @@ function protectCodeSpansWithPlaceholders(line: string): {
  * Rewrites [[DocName]], [[DocName#Heading]], and [[DocName|Alias]] outside code blocks,
  * math blocks/spans, indented code blocks, HTML blocks/comments, and standard/reference Markdown links into `folio-wikilink://`.
  */
-export function preprocessWikiLinks(markdown: string): string {
-  if (!markdown) return "";
+export function preprocessWikiLinks(
+  markdown: string,
+  precomputedDefinedRefLabels?: ReadonlySet<string>,
+): string {
+  if (!markdown || !markdown.includes("[[")) return markdown;
   const lineEnding = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
   const startLine = findFrontmatterEndLine(lines);
-  const { labels: definedRefLabels } = collectDefinedMarkdownRefLabels(lines, startLine);
+  const definedRefLabels =
+    precomputedDefinedRefLabels ?? collectDefinedMarkdownRefLabels(lines, startLine).labels;
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();

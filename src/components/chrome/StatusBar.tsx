@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { EditorView } from "@codemirror/view";
 import { BookOpen, Check, Minus, Monitor, Moon, Plus, Sun } from "lucide-react";
 import type {
@@ -170,12 +170,52 @@ function readCurrentSelectionStats(): SelectionStats | null {
   return domText ? computeSelectionStatsFromTexts([domText]) : null;
 }
 
+function countLinesFast(text: string): number {
+  if (!text) return 0;
+  let lines = 1;
+  let idx = -1;
+  while ((idx = text.indexOf("\n", idx + 1)) !== -1) {
+    lines += 1;
+  }
+  return lines;
+}
+
+function hasNonWhitespaceFast(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code > 32 && code !== 0xfeff && code !== 0x3000) return true;
+  }
+  return false;
+}
+
 function estimateReadingMinutes(text: string): number {
-  const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? []).length;
-  const words = (
-    text.replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, " ").match(/[A-Za-z0-9_]+/g) ?? []
-  ).length;
-  return Math.max(1, Math.ceil((cjk / 350) + (words / 220)));
+  let cjk = 0;
+  let words = 0;
+  let inLatinWord = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0xac00 && code <= 0xd7af)
+    ) {
+      cjk += 1;
+      inLatinWord = false;
+    } else if (
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x30 && code <= 0x39) ||
+      code === 0x5f
+    ) {
+      if (!inLatinWord) {
+        words += 1;
+        inLatinWord = true;
+      }
+    } else {
+      inLatinWord = false;
+    }
+  }
+  return Math.max(1, Math.ceil(cjk / 350 + words / 220));
 }
 
 export function StatusBar({
@@ -283,17 +323,24 @@ export function StatusBar({
     ((contentZoom - MIN_CONTENT_ZOOM) / (MAX_CONTENT_ZOOM - MIN_CONTENT_ZOOM)) * 100;
   const zoomDefaultTickPct =
     ((DEFAULT_CONTENT_ZOOM - MIN_CONTENT_ZOOM) / (MAX_CONTENT_ZOOM - MIN_CONTENT_ZOOM)) * 100;
-  const lineCount = content ? content.split(/\r?\n/).length : 0;
+  const lineCount = useMemo(() => countLinesFast(content), [content]);
   const charCount = content.length;
-  const jsonValid: boolean | null =
-    fileKind !== "json"
-      ? null
-      : content.length <= 2 * 1024 * 1024
-        ? isValidJson(content, filePath)
-        : null;
+  const readingMinutes = useMemo(
+    () => (fileKind === "md" && hasNonWhitespaceFast(content) ? estimateReadingMinutes(content) : null),
+    [content, fileKind],
+  );
+  const jsonValid: boolean | null = useMemo(
+    () =>
+      fileKind !== "json"
+        ? null
+        : content.length <= 2 * 1024 * 1024
+          ? isValidJson(content, filePath)
+          : null,
+    [content, fileKind, filePath],
+  );
   const delimiterLabel =
     csvTable?.delimiter === "\t" ? "Tab" : csvTable?.delimiter ?? ",";
-  const eol: LineEnding = detectEol(content);
+  const eol: LineEnding = useMemo(() => detectEol(content), [content]);
   const eolLabel = eol === "\r\n" ? "CRLF" : "LF";
   const canToggleEol = Boolean(fileKind && onToggleEol && !isXlsxPath(filePath ?? ""));
 
@@ -323,9 +370,9 @@ export function StatusBar({
               <>
                 <span className="statusbar-item">{t("{lines} 行", { lines: lineCount })}</span>
                 <span className="statusbar-item">{t("{chars} 字符", { chars: charCount })}</span>
-                {fileKind === "md" && content.trim().length > 0 && (
+                {readingMinutes !== null && (
                   <span className="statusbar-item">
-                    {t("约 {minutes} 分钟阅读", { minutes: estimateReadingMinutes(content) })}
+                    {t("约 {minutes} 分钟阅读", { minutes: readingMinutes })}
                   </span>
                 )}
               </>

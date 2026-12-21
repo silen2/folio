@@ -23,7 +23,7 @@ flowchart TB
 
     subgraph Domain["纯逻辑领域引擎与 Web Workers（src/lib & src/workers）"]
         CoreLib["核心引擎<br/>paths / tabs / search / quickOpen / localHistory / preferences / i18n"]
-        MdLib["Markdown 引擎<br/>markdownCore / markdownHelpers / markdownKnowledge / markdownTable / pangu / exportDoc"]
+        MdLib["Markdown 引擎<br/>markdownCore / markdownChunks / markdownHelpers / markdownKnowledge / markdownTable / pangu / exportDoc"]
         JsonLib["JSON 引擎<br/>jsonShared(BigInt) / jsonFormats / jsonTools / jsonPath / jsonSchema / jsonConversions / jsonTable / jsonReverseGen / javaJsonTools / godotLocalization"]
         CsvLib["表格与纯文本引擎<br/>csv / csvWorkbench / excelWorkbook(fflate) / rainbowCsv / bbcode / plainText* / textDiff(Myers)"]
         Workers["后台 Web Workers<br/>jsonWorker (≥400 KB) · csvWorker (≥200 KB)"]
@@ -125,7 +125,7 @@ stateDiagram-v2
 ## 4. 四大格式引擎与大文件性能策略
 
 ### 4.1 Markdown 引擎
-- **统一 CommonMark / GFM / `remark-math` v6 状态机（`markdownCore.ts`）**：Frontmatter、嵌套容器（引用 + 列表 + GFM 多段脚注）、围栏/缩进代码、HTML 块（Types 1/3–7）、展示公式、行内代码/公式/HTML 标签跨行分区器、引用链接定义与标题 slug 分配器，被大纲、TOC、任务切换、WikiLink、健康体检、表格与盘古之白共享。
+- **统一 CommonMark / GFM / `remark-math` v6 状态机（`markdownCore.ts`）与窗口化分块预览（`markdownChunks.ts`）**：Frontmatter、嵌套容器（引用 + 列表 + GFM 多段脚注）、围栏/缩进代码、HTML 块（Types 1/3–7）、展示公式、行内代码/公式/HTML 标签跨行分区器、引用链接定义与标题 slug 分配器，被大纲、TOC、任务切换、WikiLink、健康体检、表格与盘古之白共享；超过 `80 KB` / `1,200 行` 的长文档通过 `markdownChunks.ts` 安全切块并配合窗口化挂载与虚拟目录大纲保持 60fps 渲染与跨分块搜索/跳转。
 - **预览渲染管道（`MarkdownEditor.tsx`）**：`extractFrontmatter` → `preprocessWikiLinks` → `ReactMarkdown`（`remark-gfm` + `remark-math`）→ `rehypeGithubAlerts` → `rehypeHeadingSlugs` → `createRehypeSourceLines` → `rehypeKatex` → `rehypeHighlight`（极速模式跳过）→ `createRehypeSearchHighlight`。
 - **知识图谱与导出**：`[[WikiLink]]` 补全与反链面板、`[[TOC]]` 占位更新、`MarkdownHealthModal`（支持工作区外独立文档与未读全防误删保护）、`MermaidBlock`（单队列渲染、O(N) SVG ID 命名空间隔离、全屏灯箱与 SVG/2x PNG 导出）、`exportDoc.ts`（独立离线 HTML + 微信/飞书/技术三档富文本内联样式 + 深色打印自适应）。
 

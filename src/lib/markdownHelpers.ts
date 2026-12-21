@@ -37,6 +37,8 @@ export interface ParsedFrontmatter {
 const unquoteYamlScalar = unquoteYamlFlowScalar;
 
 export function extractFrontmatter(markdown: string): ParsedFrontmatter | null {
+  // Fast-path: documents not starting with `---` (optionally after UTF-8 BOM) have no YAML frontmatter.
+  if (!markdown || !/^\uFEFF?---[ \t]*(?:\r?\n|$)/.test(markdown.slice(0, 128))) return null;
   const allLines = markdown.split(/\r?\n/);
   const fmEnd = findFrontmatterEndLine(allLines);
   if (fmEnd <= 1) return null;

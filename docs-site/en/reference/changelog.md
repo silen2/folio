@@ -2,6 +2,22 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.14.2 (2026-12-21)
+
+### 🎨 Experience & Polish
+- **Windowed Chunked Preview & Virtualized Outline for Massive Markdown Documents**:
+  - Introduced a CommonMark-safe section chunker (`markdownChunks.ts`): Markdown documents exceeding `80 KB` or `1,200 lines` are automatically partitioned at safe top-level boundaries, mounting only the active viewport window (~5–8 chunks) with measured-height placeholders and upward `ResizeObserver` scroll compensation — turning multi-second freezes on 40,000+ line (2.3 MB / 1,679 code blocks) reports into instant responsive reading with full syntax highlighting preserved.
+  - Chunks without paragraph-level math syntax automatically skip `remark-math` / `rehype-katex`; global heading slugs, cross-chunk reference links (`[text][ref]`), `#anchor` jumps, and full-document preview `Ctrl+F` search/jumping work seamlessly across unmounted chunks (including inside Split Compare).
+  - The Outline drawer unmounts heading buttons while closed and switches to fixed-height virtual scrolling above `120` headings so 1,900+ heading outlines scroll smoothly at 60fps and jump straight to offscreen chunks.
+
+### 🐛 Bug Fixes
+- **Eliminated Large-Document DOM Query, Layout Thrashing & StatusBar Allocation Storms**:
+  - Replaced the `O(H × DOM)` per-frame `container.querySelector` heading-tracking loop in `MarkdownEditor` with `O(log C + log H)` binary search in chunked mode and single-pass cached `Map` lookup in standard mode, and cached `[data-source-line]` split sync-scroll anchors.
+  - Fixed the `activeMdTable` guard bug (`&&`) that triggered full-document table scans on every prose cursor move, skipped redundant `view.state.doc.toString()` materialization during local CodeMirror edits, and deferred `<CodeBlockCard>` plain-text extraction until clicking Copy.
+  - Replaced unmemoized full-document regex scans in `StatusBar` with zero-allocation single-pass `useMemo` counters, and added fast-paths to `extractFrontmatter`, `preprocessWikiLinks`, and `collectDefinedMarkdownRefLabels`.
+
+---
+
 ## v0.14.1 (2026-12-20)
 
 ### 🐛 Bug Fixes
