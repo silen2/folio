@@ -1,16 +1,14 @@
-import { isJsoncPath, isJsonlPath } from "./paths";
 import { formatJsonWithDetectedIndent } from "./jsonTools";
 import {
-  hasJsoncCommentOutsideString,
-  isKnownJsoncFilePath,
+  detectJsonDialectCore,
+  type JsonDialect,
   parseJsonLossless,
   stringifyJsonLossless,
   stripJsoncCommentsAndTrailingCommas,
 } from "./jsonShared";
 
 export { stripJsoncCommentsAndTrailingCommas };
-
-export type JsonDialect = "json" | "jsonl" | "jsonc";
+export type { JsonDialect };
 
 export interface JsonlLineError {
   line: number;
@@ -64,55 +62,7 @@ export function parseJsonlDocument(text: string): {
 }
 
 export function detectJsonDialect(filePath?: string, text?: string): JsonDialect {
-  if (filePath && isJsonlPath(filePath)) return "jsonl";
-  if (filePath && (isJsoncPath(filePath) || isKnownJsoncFilePath(filePath))) return "jsonc";
-  if (!text || !text.trim()) return "json";
-
-  try {
-    JSON.parse(text);
-    return "json";
-  } catch {
-    // Only fall back to JSONC when actual comments exist outside strings (aligned with diagnoseJsonSyntax & isValidJson)
-    if (hasJsoncCommentOutsideString(text)) {
-      try {
-        JSON.parse(stripJsoncCommentsAndTrailingCommas(text));
-        return "jsonc";
-      } catch {
-        // Continue to JSONL check
-      }
-    }
-    // Check if 2+ lines parse individually as JSON records (excluding wrapped broken JSON arrays/objects)
-    const nonEmpty = text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (nonEmpty.length >= 2) {
-      const firstLine = nonEmpty[0];
-      const lastLine = nonEmpty[nonEmpty.length - 1];
-      const looksLikeWrappedContainer =
-        (firstLine === "[" && lastLine === "]") || (firstLine === "{" && lastLine === "}");
-      if (!looksLikeWrappedContainer) {
-        let firstLineValid = false;
-        let validCount = 0;
-        const sampleLimit = Math.min(nonEmpty.length, 10);
-        for (let i = 0; i < sampleLimit; i += 1) {
-          try {
-            const val = JSON.parse(nonEmpty[i]);
-            if (val !== undefined) {
-              if (i === 0) firstLineValid = true;
-              validCount += 1;
-            }
-          } catch {
-            // ignore
-          }
-        }
-        if (firstLineValid && validCount >= Math.max(2, Math.ceil(sampleLimit * 0.7))) {
-          return "jsonl";
-        }
-      }
-    }
-  }
-  return "json";
+  return detectJsonDialectCore(filePath, text);
 }
 
 export function parseJsonFlexible(text: string, filePath?: string): FlexibleJsonParseResult {

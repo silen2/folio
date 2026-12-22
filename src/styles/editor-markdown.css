@@ -442,6 +442,12 @@
   contain: strict;
 }
 
+@media print {
+  .md-chunk-placeholder {
+    display: none !important;
+  }
+}
+
 .markdown-outline-virtual-viewport {
   position: relative;
   width: 100%;

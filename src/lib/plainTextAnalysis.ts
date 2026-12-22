@@ -401,7 +401,8 @@ interface ParsedConfigValueMeta {
   value: string;
   decodedValue: string;
   hasUnicodeEscape: boolean;
-  quote?: '"' | "'";
+  hasControlEscape?: boolean;
+  quote?: '"' | "'" | '"""' | "'''";
   inlineComment: string;
 }
 
@@ -409,16 +410,25 @@ function parseDoubleQuotedInner(inner: string): {
   value: string;
   decodedValue: string;
   hasUnicodeEscape: boolean;
+  hasControlEscape: boolean;
 } {
   let rawOut = "";
   let decodedOut = "";
   let hasUnicode = false;
+  let hasControlEscape = false;
   for (let i = 0; i < inner.length; i += 1) {
     if (inner[i] === "\\" && i + 1 < inner.length) {
       const next = inner[i + 1];
       if (next === "\\" || next === '"') {
         rawOut += next;
         decodedOut += next;
+        i += 1;
+        continue;
+      }
+      if (next === "n" || next === "r" || next === "t" || next === "b" || next === "f") {
+        hasControlEscape = true;
+        rawOut += `\\${next}`;
+        decodedOut += `\\${next}`;
         i += 1;
         continue;
       }
@@ -435,7 +445,12 @@ function parseDoubleQuotedInner(inner: string): {
     rawOut += inner[i];
     decodedOut += inner[i];
   }
-  return { value: rawOut, decodedValue: decodedOut, hasUnicodeEscape: hasUnicode };
+  return {
+    value: rawOut,
+    decodedValue: decodedOut,
+    hasUnicodeEscape: hasUnicode,
+    hasControlEscape,
+  };
 }
 
 function parseConfigValueMeta(raw: string): ParsedConfigValueMeta {
@@ -472,6 +487,7 @@ function parseConfigValueMeta(raw: string): ParsedConfigValueMeta {
             value: parsed.value,
             decodedValue: parsed.decodedValue,
             hasUnicodeEscape: parsed.hasUnicodeEscape,
+            hasControlEscape: parsed.hasControlEscape || undefined,
             quote: q,
             inlineComment,
           };
@@ -545,6 +561,11 @@ function findKvSeparator(text: string): number {
     }
     if ((ch === '"' || ch === "'") && (i === 0 || /[\s.]/.test(text[i - 1]))) {
       quote = ch;
+      continue;
+    }
+    // Java `.properties` escaped separators or whitespace inside keys (e.g. `http\://example.com = My Site`)
+    if (ch === "\\" && i + 1 < text.length && /[=:\\\s]/.test(text[i + 1])) {
+      i += 1;
       continue;
     }
     if (ch === "=" && eqIdx < 0) {
@@ -643,7 +664,8 @@ export interface KvConfigEntry {
   rawValue: string;
   decodedValue: string;
   hasUnicodeEscape: boolean;
-  rawQuote?: '"' | "'";
+  hasControlEscape?: boolean;
+  rawQuote?: '"' | "'" | '"""' | "'''";
   inlineComment?: string;
   multiline?: boolean;
 }
@@ -738,6 +760,40 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
           });
           continue;
         }
+        const rawInner = rhsRaw.slice(3, Math.max(3, closeOnFirst - 3));
+        const trailing = rhsRaw.slice(closeOnFirst);
+        if (trailing.trim().length === 0 || /^\s+[#;]/.test(trailing)) {
+          const inlineComment = /^\s+[#;]/.test(trailing) ? trailing : "";
+          if (delim === '"""') {
+            const parsed = parseDoubleQuotedInner(rawInner);
+            current.entries.push({
+              line: startLineNum,
+              endLine: startLineNum,
+              section: current.name,
+              key,
+              rawValue: parsed.value,
+              decodedValue: parsed.decodedValue,
+              hasUnicodeEscape: parsed.hasUnicodeEscape,
+              hasControlEscape: parsed.hasControlEscape || undefined,
+              rawQuote: '"""',
+              inlineComment: inlineComment || undefined,
+            });
+          } else {
+            const hasUnicode = hasUnescapedUnicodeEscape(rawInner);
+            current.entries.push({
+              line: startLineNum,
+              endLine: startLineNum,
+              section: current.name,
+              key,
+              rawValue: rawInner,
+              decodedValue: hasUnicode ? decodeUnicodeEscapes(rawInner) : rawInner,
+              hasUnicodeEscape: hasUnicode,
+              rawQuote: "'''",
+              inlineComment: inlineComment || undefined,
+            });
+          }
+          continue;
+        }
       } else if (rhsRaw.startsWith("[") || rhsRaw.startsWith("{")) {
         let depth = countTomlContainerDepthDelta(rhsRaw);
         if (depth > 0) {
@@ -787,6 +843,7 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
       rawValue: meta.value,
       decodedValue: meta.decodedValue,
       hasUnicodeEscape: meta.hasUnicodeEscape,
+      hasControlEscape: meta.hasControlEscape,
       rawQuote: meta.quote,
       inlineComment: meta.inlineComment || undefined,
     });
@@ -798,16 +855,26 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
 
 function escapeDoubleQuotedKvValue(
   raw: string,
-  options?: { encodeUnicode?: boolean; preserveUnicodeEscapes?: boolean },
+  options?: {
+    encodeUnicode?: boolean;
+    preserveUnicodeEscapes?: boolean;
+    preserveControlEscapes?: boolean;
+  },
 ): string {
   let out = "";
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
     if (ch === "\r") {
-      if (raw[i + 1] === "\n") i += 1;
-      out += "\\n";
+      if (raw[i + 1] === "\n") {
+        i += 1;
+        out += "\\n";
+      } else {
+        out += "\\r";
+      }
     } else if (ch === "\n") {
       out += "\\n";
+    } else if (ch === "\t") {
+      out += "\\t";
     } else if (ch === '"') {
       out += '\\"';
     } else if (ch === "\\") {
@@ -818,6 +885,13 @@ function escapeDoubleQuotedKvValue(
       ) {
         out += raw.slice(i, i + 6);
         i += 5;
+      } else if (
+        options?.preserveControlEscapes &&
+        i + 1 < raw.length &&
+        /[nrtbf]/.test(raw[i + 1])
+      ) {
+        out += raw.slice(i, i + 2);
+        i += 1;
       } else {
         out += "\\\\";
       }
@@ -864,22 +938,43 @@ export function updateKvConfigEntryValue(
     const escaped = escapeDoubleQuotedKvValue(nextValue, {
       encodeUnicode: options?.encodeUnicode,
       preserveUnicodeEscapes: entry.hasUnicodeEscape,
+      preserveControlEscapes: entry.hasControlEscape,
     });
     formattedVal = `"${escaped}"`;
+  } else if (entry.rawQuote === '"""') {
+    const escaped = escapeDoubleQuotedKvValue(nextValue, {
+      encodeUnicode: options?.encodeUnicode,
+      preserveUnicodeEscapes: entry.hasUnicodeEscape,
+      preserveControlEscapes: entry.hasControlEscape,
+    });
+    formattedVal = `"""${escaped}"""`;
   } else if (entry.rawQuote === "'") {
     if (encodedVal.includes("'")) {
       const escaped = escapeDoubleQuotedKvValue(nextValue, {
         encodeUnicode: options?.encodeUnicode,
         preserveUnicodeEscapes: entry.hasUnicodeEscape,
+        preserveControlEscapes: entry.hasControlEscape,
       });
       formattedVal = `"${escaped}"`;
     } else {
       formattedVal = `'${encodedVal}'`;
     }
+  } else if (entry.rawQuote === "'''") {
+    if (encodedVal.includes("'''") || encodedVal.endsWith("'")) {
+      const escaped = escapeDoubleQuotedKvValue(nextValue, {
+        encodeUnicode: options?.encodeUnicode,
+        preserveUnicodeEscapes: entry.hasUnicodeEscape,
+        preserveControlEscapes: entry.hasControlEscape,
+      });
+      formattedVal = `"""${escaped}"""`;
+    } else {
+      formattedVal = `'''${encodedVal}'''`;
+    }
   } else if (/(?:^|\s)[#;]/.test(encodedVal) || /^\s|\s$/.test(encodedVal)) {
     const escaped = escapeDoubleQuotedKvValue(nextValue, {
       encodeUnicode: options?.encodeUnicode,
       preserveUnicodeEscapes: entry.hasUnicodeEscape,
+      preserveControlEscapes: entry.hasControlEscape,
     });
     formattedVal = `"${escaped}"`;
   }

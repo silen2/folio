@@ -134,6 +134,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [recording, setRecording] = useState<keyof ShortcutSettings>();
+  const [shortcutConflict, setShortcutConflict] = useState("");
   const [fontSizeDraft, setFontSizeDraft] = useState(String(appearance.fontSize));
   const [lineHeightDraft, setLineHeightDraft] = useState(String(appearance.lineHeight));
 
@@ -181,8 +182,10 @@ export function SettingsModal({
       "Ctrl+\\",
       "Ctrl+=",
       "Ctrl++",
+      "Ctrl+Shift++",
       "Ctrl+-",
       "Ctrl+_",
+      "Ctrl+Shift+_",
       "Ctrl+0",
       "Ctrl+G",
       "Ctrl+H",
@@ -190,6 +193,16 @@ export function SettingsModal({
       "Ctrl+Shift+T",
       "Ctrl+Tab",
       "Ctrl+Shift+Tab",
+      "Ctrl+C",
+      "Ctrl+V",
+      "Ctrl+X",
+      "Ctrl+A",
+      "Ctrl+Z",
+      "Ctrl+Y",
+      "Ctrl+Shift+Z",
+      "Ctrl+D",
+      "Alt+Z",
+      "F2",
       "F11",
       "Ctrl+1",
       "Ctrl+2",
@@ -202,14 +215,23 @@ export function SettingsModal({
       "Ctrl+9",
     ]);
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === "Escape") {
+        setShortcutConflict("");
         setRecording(undefined);
         return;
       }
-      if (event.key === "Backspace" || event.key === "Delete") {
+      if (
+        (event.key === "Backspace" || event.key === "Delete") &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
         onChangeShortcut(recording, "");
+        setShortcutConflict("");
         setRecording(undefined);
         return;
       }
@@ -217,15 +239,25 @@ export function SettingsModal({
       if (!canRecordShortcut(event)) return;
       const recorded = normaliseShortcut(event);
       const sibling = recording === "find" ? shortcuts.projectFind : shortcuts.find;
-      if (reservedGlobal.has(recorded) || (sibling && recorded === sibling)) {
+      if (reservedGlobal.has(recorded)) {
+        setShortcutConflict(
+          t("快捷键 {key} 已被系统或核心编辑功能占用，请换用其他组合键。", { key: recorded }),
+        );
         return;
       }
+      if (sibling && recorded === sibling) {
+        setShortcutConflict(
+          t("快捷键 {key} 已被另一项搜索快捷键占用，请换用其他组合键。", { key: recorded }),
+        );
+        return;
+      }
+      setShortcutConflict("");
       onChangeShortcut(recording, recorded);
       setRecording(undefined);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onChangeShortcut, recording, shortcuts.find, shortcuts.projectFind]);
+  }, [onChangeShortcut, recording, shortcuts.find, shortcuts.projectFind, t]);
 
   const navItems: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "appearance", label: "外观", icon: Palette },
@@ -257,6 +289,7 @@ export function SettingsModal({
                 className={`settings-nav-item ${tab === item.id ? "is-active" : ""}`}
                 onClick={() => {
                   setRecording(undefined);
+                  setShortcutConflict("");
                   setTab(item.id);
                 }}
               >
@@ -848,7 +881,10 @@ export function SettingsModal({
                     type="button"
                     className={`shortcut-recorder ${recording === "find" ? "is-recording" : ""}`}
                     aria-pressed={recording === "find"}
-                    onClick={() => setRecording("find")}
+                    onClick={() => {
+                      setShortcutConflict("");
+                      setRecording("find");
+                    }}
                   >
                     {recording === "find" ? t("请按下快捷键…") : shortcuts.find || t("未设置")}
                   </button>
@@ -863,13 +899,22 @@ export function SettingsModal({
                     type="button"
                     className={`shortcut-recorder ${recording === "projectFind" ? "is-recording" : ""}`}
                     aria-pressed={recording === "projectFind"}
-                    onClick={() => setRecording("projectFind")}
+                    onClick={() => {
+                      setShortcutConflict("");
+                      setRecording("projectFind");
+                    }}
                   >
                     {recording === "projectFind"
                       ? t("请按下快捷键…")
                       : shortcuts.projectFind || t("未设置")}
                   </button>
                 </div>
+
+                {shortcutConflict && (
+                  <p className="settings-hint" role="alert" style={{ color: "var(--danger)" }}>
+                    {shortcutConflict}
+                  </p>
+                )}
 
                 <p className="settings-hint">
                   {t("支持 Ctrl / Shift / Alt 组合与功能键。按 Esc 取消，按 Backspace 或 Delete 清空。")}

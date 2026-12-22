@@ -932,9 +932,21 @@ export function CsvExportModal({
         const idx = table.keys.indexOf(k);
         return idx >= 0 ? table.headers[idx] : k;
       }),
+      ...(table.rawHeaders
+        ? {
+            rawHeaders: visibleColKeys.map((k) => {
+              const idx = table.keys.indexOf(k);
+              return idx >= 0 ? (table.rawHeaders![idx] ?? table.headers[idx]) : k;
+            }),
+          }
+        : {}),
     };
     return serializeCsv(visibleTable, sourceRows, hasHeader, ",");
   }, [batchSize, format, hasHeader, inferJsonTypes, jsonMode, primaryKeyCol, sourceRows, t, table, tableName, visibleColKeys]);
+
+  const hasExportPayload =
+    visibleColKeys.length > 0 &&
+    (format === "xlsx" ? sourceRows.length > 0 || hasHeader : outputText.length > 0);
 
   const previewSlice = useMemo(() => {
     const lines = outputText.split("\n");
@@ -942,6 +954,7 @@ export function CsvExportModal({
   }, [outputText]);
 
   const handleCopy = async () => {
+    if (!hasExportPayload) return;
     try {
       await navigator.clipboard?.writeText(outputText);
       setCopied(true);
@@ -953,6 +966,7 @@ export function CsvExportModal({
   };
 
   const handleSaveFile = async () => {
+    if (!hasExportPayload) return;
     if (format === "xlsx") {
       try {
         const { buildXlsxBase64FromCsvTable } = await import("../../lib/excelWorkbook");
@@ -1165,12 +1179,22 @@ export function CsvExportModal({
 
         <div className="csv-modal-footer">
           {format !== "xlsx" && (
-            <button type="button" className="btn btn-sm" onClick={() => void handleCopy()}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!hasExportPayload}
+              onClick={() => void handleCopy()}
+            >
               {copied ? <Check size={13} strokeWidth={2.2} /> : <Copy size={13} strokeWidth={1.9} />}
               <span>{copied ? t("已复制") : t("一键复制")}</span>
             </button>
           )}
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleSaveFile()}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={!hasExportPayload}
+            onClick={() => void handleSaveFile()}
+          >
             <Download size={13} strokeWidth={1.9} />
             <span>{t("导出文件…")}</span>
           </button>
@@ -1202,10 +1226,12 @@ const CHART_COLORS = [
 
 function escapeSvgText(text: string): string {
   return text
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
 function charVisualUnits(ch: string): number {
@@ -1266,31 +1292,43 @@ function buildStandaloneChartSvg(
     const valueW = 166;
     const barAreaW = width - labelW - valueW - 28;
     const height = padTop + data.length * rowH + padBottom;
-    const total = data.reduce((acc, d) => acc + d.value, 0) || 1;
-    const maxPos = Math.max(...data.map((d) => (d.value > 0 ? d.value : 0)), 0);
-    const maxNeg = Math.max(...data.map((d) => (d.value < 0 ? -d.value : 0)), 0);
-    const span = hasNegative ? Math.max(maxPos + maxNeg, 1) : Math.max(maxPos, 1);
-    const zeroX = hasNegative ? labelW + (maxNeg / span) * barAreaW : labelW;
+    const safeValues = data.map((d) => (Number.isFinite(d.value) ? d.value : 0));
+    const total = safeValues.reduce((acc, v) => acc + v, 0) || 1;
+    const maxPos = Math.max(...safeValues.map((v) => (v > 0 ? v : 0)), 0);
+    const maxNeg = Math.max(...safeValues.map((v) => (v < 0 ? -v : 0)), 0);
+    const rawSpan = hasNegative ? maxPos + maxNeg : maxPos;
+    const span = rawSpan > 0 ? rawSpan : 1;
+    let zeroX = labelW;
+    if (hasNegative) {
+      if (maxPos > 0 && maxNeg > 0) {
+        zeroX = Math.max(labelW + 4, Math.min(labelW + barAreaW - 4, labelW + (maxNeg / span) * barAreaW));
+      } else if (maxNeg > 0) {
+        zeroX = labelW + barAreaW;
+      }
+    }
+    const leftRoom = Math.max(0, zeroX - labelW);
+    const rightRoom = Math.max(0, labelW + barAreaW - zeroX);
 
     const rowsSvg = data
       .map((d, idx) => {
+        const val = safeValues[idx];
         const y = padTop + idx * rowH;
-        const pct = ((d.value / total) * 100).toFixed(1);
-        const valueText = hasNegative ? formatVal(d.value) : `${formatVal(d.value)} (${pct}%)`;
+        const pct = ((val / total) * 100).toFixed(1);
+        const valueText = hasNegative ? formatVal(val) : `${formatVal(val)} (${pct}%)`;
         let rectX = labelW;
         let rectW = 0;
         let fill = d.color;
         if (hasNegative) {
-          if (d.value > 0) {
+          if (val > 0 && maxPos > 0 && rightRoom > 0) {
             rectX = zeroX;
-            rectW = Math.max(4, (d.value / span) * barAreaW);
-          } else if (d.value < 0) {
-            rectW = Math.max(4, (-d.value / span) * barAreaW);
+            rectW = Math.min(rightRoom, Math.max(Math.min(4, rightRoom), (val / maxPos) * rightRoom));
+          } else if (val < 0 && maxNeg > 0 && leftRoom > 0) {
+            rectW = Math.min(leftRoom, Math.max(Math.min(4, leftRoom), (-val / maxNeg) * leftRoom));
             rectX = zeroX - rectW;
             fill = "#ef4444";
           }
         } else {
-          rectW = d.value > 0 ? Math.max(4, (d.value / span) * barAreaW) : 0;
+          rectW = val > 0 ? Math.min(barAreaW, Math.max(4, (val / span) * barAreaW)) : 0;
         }
         return `
   <g transform="translate(0,${y})">
@@ -1417,19 +1455,23 @@ export function CsvGroupByModal({
 
   const chartData = useMemo<ChartDatum[]>(() => {
     const scored = buckets
-      .map((b) => ({
-        label: b.isEmpty ? "∅ (NULL / Empty)" : b.value,
-        rawValue: b.value,
-        isEmpty: b.isEmpty,
-        value: useSumMetric ? (b.sum ?? 0) : b.count,
-        count: b.count,
-      }))
+      .map((b) => {
+        const rawVal = useSumMetric ? (b.sum ?? 0) : b.count;
+        return {
+          label: b.isEmpty ? "∅ (NULL / Empty)" : b.value,
+          rawValue: b.value,
+          isEmpty: b.isEmpty,
+          value: Number.isFinite(rawVal) ? rawVal : 0,
+          count: b.count,
+        };
+      })
       .sort((a, b) => Math.abs(b.value) - Math.abs(a.value) || b.value - a.value);
 
     const hasNeg = scored.some((item) => item.value < 0);
-    const total = hasNeg
-      ? scored.reduce((acc, item) => acc + Math.abs(item.value), 0) || 1
-      : scored.reduce((acc, item) => acc + item.value, 0) || 1;
+    const rawTotal = hasNeg
+      ? scored.reduce((acc, item) => acc + Math.abs(item.value), 0)
+      : scored.reduce((acc, item) => acc + item.value, 0);
+    const total = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 1;
     const MAX_SLICES = 12;
     const head = scored.slice(0, MAX_SLICES);
     const tail = scored.slice(MAX_SLICES);
@@ -1439,7 +1481,8 @@ export function CsvGroupByModal({
       color: CHART_COLORS[idx % CHART_COLORS.length],
     }));
     if (tail.length > 0) {
-      const otherVal = tail.reduce((acc, item) => acc + item.value, 0);
+      const otherValRaw = tail.reduce((acc, item) => acc + item.value, 0);
+      const otherVal = Number.isFinite(otherValRaw) ? otherValRaw : 0;
       const otherCount = tail.reduce((acc, item) => acc + item.count, 0);
       if (otherVal !== 0 || !useSumMetric) {
         merged.push({
@@ -1463,22 +1506,61 @@ export function CsvGroupByModal({
   );
 
   const pieData = useMemo<ChartDatum[]>(() => {
-    const positives = chartData.filter((d) => d.value > 0);
+    const positives = buckets
+      .map((b) => {
+        const rawVal = useSumMetric ? (b.sum ?? 0) : b.count;
+        return {
+          label: b.isEmpty ? "∅ (NULL / Empty)" : b.value,
+          rawValue: b.value,
+          isEmpty: b.isEmpty,
+          value: Number.isFinite(rawVal) ? rawVal : 0,
+          count: b.count,
+        };
+      })
+      .filter((item) => item.value > 0)
+      .sort((a, b) => b.value - a.value);
     const pieTotal = positives.reduce((acc, d) => acc + d.value, 0);
-    if (pieTotal <= 0) return [];
-    return positives.map((d) => ({
-      ...d,
-      ratio: d.value / pieTotal,
+    if (!Number.isFinite(pieTotal) || pieTotal <= 0) return [];
+    const MAX_SLICES = 12;
+    const head = positives.slice(0, MAX_SLICES);
+    const tail = positives.slice(MAX_SLICES);
+    const result: ChartDatum[] = head.map((item, idx) => ({
+      ...item,
+      ratio: item.value / pieTotal,
+      color: CHART_COLORS[idx % CHART_COLORS.length],
     }));
-  }, [chartData]);
+    if (tail.length > 0) {
+      const otherValRaw = tail.reduce((acc, item) => acc + item.value, 0);
+      const otherVal = Number.isFinite(otherValRaw) ? otherValRaw : 0;
+      const otherCount = tail.reduce((acc, item) => acc + item.count, 0);
+      if (otherVal > 0) {
+        result.push({
+          label: t("其他 ({count} 项)", { count: tail.length }),
+          rawValue: "",
+          isEmpty: false,
+          isOther: true,
+          value: otherVal,
+          count: otherCount,
+          ratio: otherVal / pieTotal,
+          color: CHART_COLORS[12],
+        });
+      }
+    }
+    return result;
+  }, [buckets, t, useSumMetric]);
 
   const maxCount = buckets[0]?.count ?? 1;
   const maxPosVal = Math.max(...chartData.map((d) => (d.value > 0 ? d.value : 0)), 0);
   const maxNegVal = Math.max(...chartData.map((d) => (d.value < 0 ? -d.value : 0)), 0);
-  const barSpan = hasNegativeBar ? Math.max(maxPosVal + maxNegVal, 1) : Math.max(maxPosVal, 1);
+  const rawBarSpan = hasNegativeBar ? maxPosVal + maxNegVal : maxPosVal;
+  const barSpan = rawBarSpan > 0 ? rawBarSpan : 1;
   const totalPieVal = pieData.reduce((acc, d) => acc + d.value, 0) || 1;
   const formatNum = (n: number) =>
-    Number.isInteger(n) ? n.toLocaleString() : n.toFixed(2);
+    Number.isInteger(n)
+      ? n.toLocaleString()
+      : Math.abs(n) > 0 && Math.abs(n) < 0.01
+        ? n.toPrecision(3)
+        : n.toFixed(2);
 
   const groupHeader =
     table.headers[table.keys.indexOf(groupColKey)] || groupColKey;
@@ -1682,7 +1764,19 @@ export function CsvGroupByModal({
                 {(() => {
                   const barX = 168;
                   const barMaxW = 312;
-                  const zeroX = hasNegativeBar ? barX + (maxNegVal / barSpan) * barMaxW : barX;
+                  let zeroX = barX;
+                  if (hasNegativeBar) {
+                    if (maxPosVal > 0 && maxNegVal > 0) {
+                      zeroX = Math.max(
+                        barX + 4,
+                        Math.min(barX + barMaxW - 4, barX + (maxNegVal / barSpan) * barMaxW),
+                      );
+                    } else if (maxNegVal > 0) {
+                      zeroX = barX + barMaxW;
+                    }
+                  }
+                  const leftRoom = Math.max(0, zeroX - barX);
+                  const rightRoom = Math.max(0, barX + barMaxW - zeroX);
                   return (
                     <>
                       {chartData.map((d, idx) => {
@@ -1691,16 +1785,25 @@ export function CsvGroupByModal({
                         let barW = 0;
                         let barFill = d.color;
                         if (hasNegativeBar) {
-                          if (d.value > 0) {
+                          if (d.value > 0 && maxPosVal > 0 && rightRoom > 0) {
                             rectX = zeroX;
-                            barW = Math.max(4, (d.value / barSpan) * barMaxW);
-                          } else if (d.value < 0) {
-                            barW = Math.max(4, (-d.value / barSpan) * barMaxW);
+                            barW = Math.min(
+                              rightRoom,
+                              Math.max(Math.min(4, rightRoom), (d.value / maxPosVal) * rightRoom),
+                            );
+                          } else if (d.value < 0 && maxNegVal > 0 && leftRoom > 0) {
+                            barW = Math.min(
+                              leftRoom,
+                              Math.max(Math.min(4, leftRoom), (-d.value / maxNegVal) * leftRoom),
+                            );
                             rectX = zeroX - barW;
                             barFill = "#ef4444";
                           }
                         } else {
-                          barW = d.value > 0 ? Math.max(4, (d.value / barSpan) * barMaxW) : 0;
+                          barW =
+                            d.value > 0
+                              ? Math.min(barMaxW, Math.max(4, (d.value / barSpan) * barMaxW))
+                              : 0;
                         }
                         const isHovered = hoveredIdx === idx;
                         const valDisplay = hasNegativeBar

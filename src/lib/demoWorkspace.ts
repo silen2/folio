@@ -142,7 +142,7 @@ function isValidDemoEntryName(name: string): boolean {
     name.includes("/") ||
     name.includes("\\") ||
     name.includes(":") ||
-    /[<>:"|?*\x00-\x1f\x7f]/.test(name)
+    /[<>:"|?*\x00-\x1f\x7f-\x9f]/.test(name)
   ) {
     return false;
   }
@@ -317,6 +317,10 @@ export function demoCreateEntry(path: string, isDir: boolean): void {
   if (hasDemoFileAncestor(normalized)) {
     throw new Error("Cannot create an entry inside an existing file.");
   }
+  const parent = parentDir(normalized);
+  if (!samePath(parent, DEMO_WORKSPACE_ROOT) && !hasDemoDirOrImplicit(parent)) {
+    throw new Error("Parent directory does not exist.");
+  }
   if (findDemoFileKey(normalized) !== undefined || hasDemoDirOrImplicit(normalized)) {
     throw new Error("A file or folder with this name already exists.");
   }
@@ -334,9 +338,8 @@ export function demoRenameEntry(path: string, newName: string): string {
   if (!isValidDemoEntryName(newName)) {
     throw new Error("The new name must not contain a path or invalid characters.");
   }
-  const sep = path.includes("/") && !path.includes("\\") ? "/" : "\\";
   const normalized = normalizeDemoPath(path);
-  const trimmedPath = sep === "/" ? normalized.replaceAll("\\", "/") : normalized;
+  const trimmedPath = normalized;
   if (
     samePath(trimmedPath, DEMO_WORKSPACE_ROOT) ||
     !isPathInsideWorkspace(DEMO_WORKSPACE_ROOT, trimmedPath) ||
@@ -344,8 +347,8 @@ export function demoRenameEntry(path: string, newName: string): string {
   ) {
     throw new Error("Cannot rename the workspace root or paths outside the demo workspace.");
   }
-  const parent = trimmedPath.split(sep).slice(0, -1).join(sep);
-  const nextPath = parent ? `${parent}${sep}${newName}` : newName;
+  const parent = trimmedPath.split("\\").slice(0, -1).join("\\");
+  const nextPath = parent ? `${parent}\\${newName}` : newName;
   const isCaseOnly = samePath(trimmedPath, nextPath);
   const matchedFileKey = findDemoFileKey(trimmedPath);
   if (matchedFileKey !== undefined) {

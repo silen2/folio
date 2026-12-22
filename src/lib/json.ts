@@ -1,5 +1,6 @@
 import Papa from "papaparse";
 import type { JsonTransform } from "../types/workspace";
+import { tLib } from "./i18n";
 import {
   minifyAndEscapeJson,
   repairDirtyJson,
@@ -153,7 +154,7 @@ export function jsonToCsv(
   }
 
   if (!records || records.length === 0) {
-    throw new Error("JSON 内容为空或无法转换为表格行。");
+    throw new Error(tLib("JSON 内容为空或无法转换为表格行。"));
   }
 
   if (records.every(isPlainRecord)) {
@@ -168,7 +169,7 @@ export function jsonToCsv(
       }
     }
     if (columns.length === 0) {
-      throw new Error("JSON 对象不包含可导出的字段。");
+      throw new Error(tLib("JSON 对象不包含可导出的字段。"));
     }
     const matrix = [
       columns,

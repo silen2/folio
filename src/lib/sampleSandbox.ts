@@ -698,7 +698,7 @@ function isValidSandboxEntryName(name: string): boolean {
     name.includes("/") ||
     name.includes("\\") ||
     name.includes(":") ||
-    /[<>:"|?*\x00-\x1f\x7f]/.test(name)
+    /[<>:"|?*\x00-\x1f\x7f-\x9f]/.test(name)
   ) {
     return false;
   }
@@ -719,6 +719,10 @@ export function sandboxCreateEntry(path: string, isDir: boolean): void {
   }
   if (hasSandboxFileAncestor(normalized)) {
     throw new Error("Cannot create an entry inside an existing file.");
+  }
+  const parent = parentDir(normalized);
+  if (!samePath(parent, SANDBOX_WORKSPACE_ROOT) && !hasSandboxDir(parent)) {
+    throw new Error("Parent directory does not exist.");
   }
   const normKey = normalizePathKey(normalized);
   if (findSandboxKey(normalized) || hasSandboxDir(normalized)) {

@@ -234,6 +234,48 @@ export function TabBar({
           return makeDetachTarget();
         }
 
+        const pairIndices = currComparePair
+          ? [
+              currentTabs.findIndex((t) => t.node.path === currComparePair[0]),
+              currentTabs.findIndex((t) => t.node.path === currComparePair[1]),
+            ]
+          : [-1, -1];
+        const hasAdjacentComparePair =
+          pairIndices[0] >= 0 &&
+          pairIndices[1] >= 0 &&
+          Math.abs(pairIndices[0] - pairIndices[1]) === 1;
+        const pairFirstPath = hasAdjacentComparePair
+          ? currentTabs[Math.min(pairIndices[0], pairIndices[1])].node.path
+          : null;
+        const pairLastPath = hasAdjacentComparePair
+          ? currentTabs[Math.max(pairIndices[0], pairIndices[1])].node.path
+          : null;
+
+        const resolveBoundaryReorder = (
+          targetPath: string,
+          mode: "before" | "after",
+          cursorX: number,
+        ): TabDropTarget | null => {
+          if (
+            !sourceInCompare &&
+            hasAdjacentComparePair &&
+            pairFirstPath &&
+            pairLastPath &&
+            isPathInPair(currComparePair, targetPath)
+          ) {
+            const capsuleRect = splitGroupRef.current?.getBoundingClientRect();
+            const placeBeforeCapsule = capsuleRect
+              ? cursorX < (capsuleRect.left + capsuleRect.right) / 2
+              : mode === "before";
+            const boundaryPath = placeBeforeCapsule ? pairFirstPath : pairLastPath;
+            const boundaryMode: "before" | "after" = placeBeforeCapsule ? "before" : "after";
+            return isNoOpReorder(boundaryPath, boundaryMode)
+              ? null
+              : { targetPath: boundaryPath, mode: boundaryMode };
+          }
+          return isNoOpReorder(targetPath, mode) ? null : { targetPath, mode };
+        };
+
         for (const entry of entries) {
           if (clientX >= entry.rect.left && clientX <= entry.rect.right) {
             if (entry.path === sourcePath) return null;
@@ -248,7 +290,7 @@ export function TabBar({
               }
             }
             const mode: "before" | "after" = ratio < 0.5 ? "before" : "after";
-            return isNoOpReorder(entry.path, mode) ? null : { targetPath: entry.path, mode };
+            return resolveBoundaryReorder(entry.path, mode, clientX);
           }
         }
 
@@ -257,10 +299,10 @@ export function TabBar({
         if (firstRight) {
           if (
             firstRight.path !== sourcePath &&
-            !isSameComparePair(currComparePair, sourcePath, firstRight.path) &&
-            !isNoOpReorder(firstRight.path, "before")
+            !isSameComparePair(currComparePair, sourcePath, firstRight.path)
           ) {
-            return { targetPath: firstRight.path, mode: "before" };
+            const resolved = resolveBoundaryReorder(firstRight.path, "before", clientX);
+            if (resolved) return resolved;
           }
           return makeDetachTarget();
         }
@@ -268,10 +310,10 @@ export function TabBar({
         if (lastEntry && clientX > lastEntry.rect.right) {
           if (
             lastEntry.path !== sourcePath &&
-            !isSameComparePair(currComparePair, sourcePath, lastEntry.path) &&
-            !isNoOpReorder(lastEntry.path, "after")
+            !isSameComparePair(currComparePair, sourcePath, lastEntry.path)
           ) {
-            return { targetPath: lastEntry.path, mode: "after" };
+            const resolved = resolveBoundaryReorder(lastEntry.path, "after", clientX);
+            if (resolved) return resolved;
           }
           return makeDetachTarget();
         }

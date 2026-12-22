@@ -619,8 +619,12 @@ export function SearchModal({
                   ) : contextLines.length > 0 ? (
                     <div className="search-preview-lines">
                       {contextLines.map((item) => {
+                        const previewSnippet =
+                          item.text.length > 600
+                            ? buildCenteredSnippet(item.text, query, searchOptions, 400)
+                            : { snippet: item.text, truncatedStart: false, truncatedEnd: false };
                         const segments = splitHighlightSegments(
-                          item.text,
+                          previewSnippet.snippet,
                           query,
                           searchOptions,
                         );
@@ -642,13 +646,21 @@ export function SearchModal({
                               {item.text.length === 0 ? (
                                 "\u00A0"
                               ) : (
-                                segments.map((seg, idx) =>
-                                  seg.match ? (
-                                    <mark key={idx}>{seg.text}</mark>
-                                  ) : (
-                                    <span key={idx}>{seg.text}</span>
-                                  ),
-                                )
+                                <>
+                                  {previewSnippet.truncatedStart && (
+                                    <span className="search-ellipsis">…</span>
+                                  )}
+                                  {segments.map((seg, idx) =>
+                                    seg.match ? (
+                                      <mark key={idx}>{seg.text}</mark>
+                                    ) : (
+                                      <span key={idx}>{seg.text}</span>
+                                    ),
+                                  )}
+                                  {previewSnippet.truncatedEnd && (
+                                    <span className="search-ellipsis">…</span>
+                                  )}
+                                </>
                               )}
                             </span>
                           </button>
@@ -664,14 +676,37 @@ export function SearchModal({
                       >
                         <span className="search-preview-gutter">{activeMatch.line}</span>
                         <span className="search-preview-code">
-                          {splitHighlightSegments(activeMatch.text, query, searchOptions).map(
-                            (seg, idx) =>
-                              seg.match ? (
-                                <mark key={idx}>{seg.text}</mark>
-                              ) : (
-                                <span key={idx}>{seg.text}</span>
-                              ),
-                          )}
+                          {(() => {
+                            const fallbackSnippet =
+                              activeMatch.text.length > 600
+                                ? buildCenteredSnippet(activeMatch.text, query, searchOptions, 400)
+                                : {
+                                    snippet: activeMatch.text,
+                                    truncatedStart: false,
+                                    truncatedEnd: false,
+                                  };
+                            return (
+                              <>
+                                {fallbackSnippet.truncatedStart && (
+                                  <span className="search-ellipsis">…</span>
+                                )}
+                                {splitHighlightSegments(
+                                  fallbackSnippet.snippet,
+                                  query,
+                                  searchOptions,
+                                ).map((seg, idx) =>
+                                  seg.match ? (
+                                    <mark key={idx}>{seg.text}</mark>
+                                  ) : (
+                                    <span key={idx}>{seg.text}</span>
+                                  ),
+                                )}
+                                {fallbackSnippet.truncatedEnd && (
+                                  <span className="search-ellipsis">…</span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </span>
                       </button>
                     </div>

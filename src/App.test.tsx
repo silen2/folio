@@ -260,13 +260,13 @@ describe("App end-to-end workspace flows", () => {
       expect(screen.getByRole("tab", { name: "settings.json" })).toBeInTheDocument();
     });
 
-    // Select README.md (currently in default split mode) -> right-click: 分页对比 must be disabled
+    // Select README.md (currently in default split mode) -> right-click: 分页对比 is enabled consistently with Ctrl+\ and drag-to-compare
     fireEvent.click(screen.getByRole("tab", { name: "README.md" }));
     fireEvent.contextMenu(screen.getByRole("tab", { name: "README.md" }));
-    expect(screen.getByRole("menuitem", { name: "分页对比" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "分页对比" })).not.toBeDisabled();
     fireEvent.keyDown(window, { key: "Escape" });
 
-    // Switch README.md to 阅读 mode -> right-click: 分页对比 is now enabled
+    // Switch README.md to 阅读 mode -> right-click: 分页对比 stays enabled
     fireEvent.click(screen.getByRole("button", { name: "阅读" }));
     fireEvent.contextMenu(screen.getByRole("tab", { name: "README.md" }));
     const compareItem = screen.getByRole("menuitem", { name: "分页对比" });

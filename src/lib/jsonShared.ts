@@ -71,6 +71,8 @@ export function isKnownJsoncFilePath(filePath?: string): boolean {
   );
 }
 
+export type JsonDialect = "json" | "jsonl" | "jsonc";
+
 export function isContentDetectedJsonl(content: string): boolean {
   const nonEmpty = content
     .split(/\r?\n/)
@@ -82,18 +84,56 @@ export function isContentDetectedJsonl(content: string): boolean {
   if ((first === "[" && last === "]") || (first === "{" && last === "}")) {
     return false;
   }
-  const sample = nonEmpty.slice(0, 5);
+  const sampleLimit = Math.min(nonEmpty.length, 10);
+  let firstLineValid = false;
+  let validCount = 0;
   let validContainerLines = 0;
-  for (const line of sample) {
-    if (!line.startsWith("{") && !line.startsWith("[")) continue;
+  for (let i = 0; i < sampleLimit; i += 1) {
+    const line = nonEmpty[i];
     try {
       const parsed: unknown = JSON.parse(line);
-      if (parsed && typeof parsed === "object") validContainerLines += 1;
+      if (parsed !== undefined) {
+        if (i === 0) firstLineValid = true;
+        validCount += 1;
+        if (parsed && typeof parsed === "object" && (line.startsWith("{") || line.startsWith("["))) {
+          validContainerLines += 1;
+        }
+      }
     } catch {
       // Allow some malformed lines in content-detected JSONL
     }
   }
-  return validContainerLines >= 2;
+  return (
+    firstLineValid &&
+    (validContainerLines >= 2 || validCount >= Math.max(2, Math.ceil(sampleLimit * 0.7)))
+  );
+}
+
+export function detectJsonDialectCore(filePath?: string, text?: string): JsonDialect {
+  if (filePath) {
+    const lower = filePath.toLowerCase();
+    if (lower.endsWith(".jsonl") || lower.endsWith(".ndjson")) return "jsonl";
+    if (isKnownJsoncFilePath(filePath)) return "jsonc";
+  }
+  if (!text || !text.trim()) return "json";
+
+  try {
+    JSON.parse(text);
+    return "json";
+  } catch {
+    if (hasJsoncCommentOutsideString(text)) {
+      try {
+        JSON.parse(stripJsoncCommentsAndTrailingCommas(text));
+        return "jsonc";
+      } catch {
+        // Continue to JSONL check
+      }
+    }
+    if (isContentDetectedJsonl(text)) {
+      return "jsonl";
+    }
+  }
+  return "json";
 }
 
 export function isValidJson(content: string, filePath?: string): boolean {

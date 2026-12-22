@@ -1,3 +1,4 @@
+import { tLib } from "./i18n";
 import {
   isPlainObject,
   isUnsafeJsonIntToken,
@@ -117,14 +118,17 @@ export function jsonToYaml(value: unknown): string {
   return out.endsWith("\n") ? `${out}\n...` : out;
 }
 
-function stripYamlInlineComment(raw: string): string {
+function stripYamlInlineComment(
+  raw: string,
+  initialFlow?: { bracketDepth: number; braceDepth: number },
+): string {
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
   let atTokenStart = true;
   let afterFlowOrQuoted = false;
-  let bracketDepth = 0;
-  let braceDepth = 0;
+  let bracketDepth = initialFlow?.bracketDepth ?? 0;
+  let braceDepth = initialFlow?.braceDepth ?? 0;
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
     if (inDouble) {
@@ -289,7 +293,89 @@ function splitYamlFlowItems(inner: string): string[] {
   return parts;
 }
 
-function parseYamlScalar(raw: string): unknown {
+function findFlowCollectionClose(str: string): number {
+  const openCh = str[0];
+  if (openCh !== "[" && openCh !== "{") return -1;
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let atTokenStart = true;
+  let afterFlowOrQuoted = false;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') {
+        inDouble = false;
+        atTokenStart = false;
+        afterFlowOrQuoted = true;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'" && str[i + 1] === "'") {
+        i += 1;
+      } else if (ch === "'") {
+        inSingle = false;
+        atTokenStart = false;
+        afterFlowOrQuoted = true;
+      }
+      continue;
+    }
+    if (atTokenStart && ch === '"') {
+      inDouble = true;
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
+    } else if (atTokenStart && ch === "'") {
+      inSingle = true;
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
+    } else if (ch === " " || ch === "\t") {
+      // preserve flags
+    } else if (atTokenStart && ch === "[") {
+      bracketDepth += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (atTokenStart && ch === "{") {
+      braceDepth += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (ch === "]") {
+      bracketDepth -= 1;
+      if (bracketDepth < 0) return -1;
+      atTokenStart = false;
+      afterFlowOrQuoted = true;
+      if (bracketDepth === 0 && braceDepth === 0) return i;
+    } else if (ch === "}") {
+      braceDepth -= 1;
+      if (braceDepth < 0) return -1;
+      atTokenStart = false;
+      afterFlowOrQuoted = true;
+      if (bracketDepth === 0 && braceDepth === 0) return i;
+    } else if (ch === ",") {
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (
+      ch === ":" &&
+      (i + 1 === str.length || str[i + 1] === " " || str[i + 1] === "\t" || afterFlowOrQuoted)
+    ) {
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else {
+      atTokenStart = false;
+      afterFlowOrQuoted = false;
+    }
+  }
+  return -1;
+}
+
+function parseYamlScalar(
+  raw: string,
+  resolveAlias?: (token: string) => { matched: boolean; value: unknown },
+): unknown {
   const cleaned = stripYamlInlineComment(raw).trim();
   if (cleaned === "" || cleaned === "null" || cleaned === "Null" || cleaned === "NULL" || cleaned === "~") {
     return null;
@@ -298,6 +384,10 @@ function parseYamlScalar(raw: string): unknown {
   if (cleaned === "false" || cleaned === "False" || cleaned === "FALSE") return false;
   if (cleaned === "[]") return [];
   if (cleaned === "{}") return {};
+  if (resolveAlias) {
+    const aliasRes = resolveAlias(cleaned);
+    if (aliasRes.matched) return aliasRes.value;
+  }
   if (cleaned.startsWith('"')) {
     let closeIdx = -1;
     let escaped = false;
@@ -313,12 +403,12 @@ function parseYamlScalar(raw: string): unknown {
       }
     }
     if (closeIdx !== cleaned.length - 1) {
-      throw new Error(`YAML 双引号字符串未闭合或存在无效尾随内容：${cleaned.slice(0, 48)}`);
+      throw new Error(tLib("YAML 双引号字符串未闭合或存在无效尾随内容：{snippet}", { snippet: cleaned.slice(0, 48) }));
     }
     try {
       return parseJsonLossless(cleaned);
     } catch {
-      throw new Error(`YAML 双引号字符串转义语法无效：${cleaned.slice(0, 48)}`);
+      throw new Error(tLib("YAML 双引号字符串转义语法无效：{snippet}", { snippet: cleaned.slice(0, 48) }));
     }
   }
   if (cleaned.startsWith("'")) {
@@ -334,18 +424,19 @@ function parseYamlScalar(raw: string): unknown {
       }
     }
     if (closeIdx !== cleaned.length - 1) {
-      throw new Error(`YAML 单引号字符串未闭合或存在无效尾随内容：${cleaned.slice(0, 48)}`);
+      throw new Error(tLib("YAML 单引号字符串未闭合或存在无效尾随内容：{snippet}", { snippet: cleaned.slice(0, 48) }));
     }
     return cleaned.slice(1, -1).replace(/''/g, "'");
   }
-  if (
-    (cleaned.startsWith("[") && cleaned.endsWith("]")) ||
-    (cleaned.startsWith("{") && cleaned.endsWith("}"))
-  ) {
+  if (cleaned.startsWith("[") || cleaned.startsWith("{")) {
+    const closeIdx = findFlowCollectionClose(cleaned);
+    if (closeIdx !== cleaned.length - 1) {
+      throw new Error(tLib("YAML 流式集合括号未闭合或存在无效尾随内容：{snippet}", { snippet: cleaned.slice(0, 48) }));
+    }
     try {
       return parseJsonLossless(cleaned);
     } catch {
-      // Fallback for YAML flow arrays with unquoted or single-quoted items: ['a, b', c, 3]
+      // Fallback for YAML flow arrays with unquoted, single-quoted, or alias items: ['a, b', *ref, 3]
       if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
         const inner = cleaned.slice(1, -1).trim();
         if (!inner) return [];
@@ -353,9 +444,9 @@ function parseYamlScalar(raw: string): unknown {
         if (parts.length > 0 && parts[parts.length - 1].trim() === "") {
           parts.pop();
         }
-        return parts.map((part) => parseYamlScalar(part));
+        return parts.map((part) => parseYamlScalar(part, resolveAlias));
       }
-      // Fallback for YAML flow objects: {a: 1, b: 'x, y'} or {'a':1, 'b':2}
+      // Fallback for YAML flow objects: {a: 1, b: 'x, y', c: *ref}
       if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
         const inner = cleaned.slice(1, -1).trim();
         if (!inner) return {};
@@ -363,20 +454,28 @@ function parseYamlScalar(raw: string): unknown {
         for (const entry of splitYamlFlowItems(inner)) {
           if (!entry.trim()) continue;
           const colon = findYamlKeyColon(entry, true);
-          if (colon > 0) {
-            setOwnProp(
-              obj,
-              unquoteYamlKey(entry.slice(0, colon)),
-              parseYamlScalar(entry.slice(colon + 1)),
-            );
+          if (colon <= 0) {
+            throw new Error(tLib("YAML 流式对象缺少键值分隔符：{snippet}", { snippet: entry.trim().slice(0, 48) }));
+          }
+          const k = unquoteYamlKey(entry.slice(0, colon));
+          const v = parseYamlScalar(entry.slice(colon + 1), resolveAlias);
+          if (k === "<<") {
+            const sources = Array.isArray(v) ? v : [v];
+            for (const src of sources) {
+              if (!isPlainObject(src)) continue;
+              for (const [mk, mv] of Object.entries(src)) {
+                if (!Object.prototype.hasOwnProperty.call(obj, mk)) {
+                  setOwnProp(obj, mk, mv);
+                }
+              }
+            }
+          } else {
+            setOwnProp(obj, k, v);
           }
         }
         return obj;
       }
     }
-  }
-  if (cleaned.startsWith("[") || cleaned.startsWith("{")) {
-    throw new Error(`YAML 流式集合括号未闭合或存在无效尾随内容：${cleaned.slice(0, 48)}`);
   }
   if (/^0x[0-9a-fA-F]+$/.test(cleaned)) {
     const num = Number.parseInt(cleaned.slice(2), 16);
@@ -565,7 +664,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
 
   const assertNoTabIndent = (line: YamlRawLine, lineIndex: number) => {
     if (!line.isIgnored && line.content.startsWith("\t")) {
-      throw new Error(`YAML 不允许使用 Tab 缩进（第 ${lineIndex + 1} 行）`);
+      throw new Error(tLib("YAML 不允许使用 Tab 缩进（第 {line} 行）", { line: lineIndex + 1 }));
     }
   };
 
@@ -693,11 +792,13 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     expandedNodes += 1;
     if (expandedNodes > MAX_YAML_EXPANSION_NODES) {
       throw new Error(
-        `YAML 锚点展开节点数超过安全上限（${MAX_YAML_EXPANSION_NODES.toLocaleString()}），已中止以防内存耗尽`,
+        tLib("YAML 锚点展开节点数超过安全上限（{limit}），已中止以防内存耗尽", {
+          limit: MAX_YAML_EXPANSION_NODES.toLocaleString(),
+        }),
       );
     }
     if (depth > MAX_YAML_SERIALIZE_DEPTH) {
-      throw new Error(`YAML 嵌套层级超过安全上限（${MAX_YAML_SERIALIZE_DEPTH} 层）`);
+      throw new Error(tLib("YAML 嵌套层级超过安全上限（{depth} 层）", { depth: MAX_YAML_SERIALIZE_DEPTH }));
     }
     if (Array.isArray(val)) return val.map((item) => cloneYamlValue(item, depth + 1));
     if (isPlainObject(val)) {
@@ -769,20 +870,23 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     let acc = initial;
     let bal = countFlowBalance(acc);
     if (bal.bracket < 0 || bal.brace < 0) {
-      throw new Error(`YAML 流式集合括号不匹配（第 ${Math.min(idx, lines.length)} 行）`);
+      throw new Error(tLib("YAML 流式集合括号不匹配（第 {line} 行）", { line: Math.min(idx, lines.length) }));
     }
     while ((bal.bracket > 0 || bal.brace > 0) && idx < lines.length && !isDocBoundary(lines[idx])) {
-      const nextRaw = stripYamlInlineComment(lines[idx].content).trim();
+      const nextRaw = stripYamlInlineComment(lines[idx].content, {
+        bracketDepth: bal.bracket,
+        braceDepth: bal.brace,
+      }).trim();
       idx += 1;
       if (!nextRaw) continue;
       acc += ` ${nextRaw}`;
       bal = countFlowBalance(acc);
       if (bal.bracket < 0 || bal.brace < 0) {
-        throw new Error(`YAML 流式集合括号不匹配（第 ${Math.min(idx, lines.length)} 行）`);
+        throw new Error(tLib("YAML 流式集合括号不匹配（第 {line} 行）", { line: Math.min(idx, lines.length) }));
       }
     }
     if (bal.bracket !== 0 || bal.brace !== 0) {
-      throw new Error(`YAML 流式集合括号未闭合（第 ${Math.min(idx + 1, lines.length)} 行）`);
+      throw new Error(tLib("YAML 流式集合括号未闭合（第 {line} 行）", { line: Math.min(idx + 1, lines.length) }));
     }
     return acc;
   };
@@ -804,7 +908,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     if (!aliasMatch) return { matched: false, value: undefined };
     const name = aliasMatch[1];
     if (!anchors.has(name)) {
-      throw new Error(`YAML 引用了未定义的锚点 *${name}`);
+      throw new Error(tLib("YAML 引用了未定义的锚点 *{name}", { name }));
     }
     return { matched: true, value: cloneYamlValue(anchors.get(name)) };
   };
@@ -852,43 +956,19 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     if (cleanedVal.startsWith("[") || cleanedVal.startsWith("{")) {
       const bal = countFlowBalance(cleanedVal);
       if (bal.bracket < 0 || bal.brace < 0) {
-        throw new Error(`YAML 流式集合括号不匹配（第 ${Math.min(idx, lines.length)} 行）`);
+        throw new Error(tLib("YAML 流式集合括号不匹配（第 {line} 行）", { line: Math.min(idx, lines.length) }));
       }
       if (bal.bracket > 0 || bal.brace > 0) {
         const joined = readMultilineFlowCollection(cleanedVal);
-        // Resolve *alias tokens inside flow arrays (e.g. `<<: [*a, *b]`)
-        if (joined.startsWith("[") && joined.endsWith("]")) {
-          const inner = joined.slice(1, -1).trim();
-          const items = inner ? splitYamlFlowItems(inner) : [];
-          if (items.length > 0 && items[items.length - 1].trim() === "") items.pop();
-          return finalize(
-            items.map((item) => {
-              const t = item.trim();
-              const al = resolveYamlAlias(t);
-              return al.matched ? al.value : parseYamlScalar(t);
-            }),
-          );
-        }
-        return finalize(parseYamlScalar(joined));
-      }
-      if (cleanedVal.startsWith("[") && cleanedVal.endsWith("]") && cleanedVal.includes("*")) {
-        const inner = cleanedVal.slice(1, -1).trim();
-        const items = inner ? splitYamlFlowItems(inner) : [];
-        if (items.length > 0 && items[items.length - 1].trim() === "") items.pop();
-        return finalize(
-          items.map((item) => {
-            const t = item.trim();
-            const al = resolveYamlAlias(t);
-            return al.matched ? al.value : parseYamlScalar(t);
-          }),
-        );
+        return finalize(parseYamlScalar(joined, resolveYamlAlias));
       }
       if (
         (cleanedVal.startsWith("[") && !cleanedVal.endsWith("]")) ||
         (cleanedVal.startsWith("{") && !cleanedVal.endsWith("}"))
       ) {
-        throw new Error(`YAML 流式集合语法无效（第 ${Math.min(idx, lines.length)} 行）`);
+        throw new Error(tLib("YAML 流式集合语法无效（第 {line} 行）", { line: Math.min(idx, lines.length) }));
       }
+      return finalize(parseYamlScalar(cleanedVal, resolveYamlAlias));
     }
 
     // Multiline plain scalar continuation (indented lines that are neither seq items nor mappings)
@@ -908,11 +988,11 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
         idx += 1;
       }
       if (parts.length > 1) {
-        return finalize(parseYamlScalar(parts.join(" ")));
+        return finalize(parseYamlScalar(parts.join(" "), resolveYamlAlias));
       }
     }
 
-    return finalize(parseYamlScalar(cleanedVal));
+    return finalize(parseYamlScalar(cleanedVal, resolveYamlAlias));
   };
 
   const parseBlock = (minIndent: number): unknown => {
@@ -998,8 +1078,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
           }
           arr.push(obj);
         } else {
-          const aliasRes = resolveYamlAlias(cleanedRest);
-          arr.push(aliasRes.matched ? aliasRes.value : parseYamlScalar(rest));
+          arr.push(parseValueAfterKey(seqIndent, rest));
         }
       }
       return arr;
@@ -1022,7 +1101,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
           if (rootBlock) {
             return readBlockScalar(mapIndent, rootBlock, true);
           }
-          return parseYamlScalar(cur.content);
+          return parseValueAfterKey(mapIndent, cur.content);
         }
         break;
       }
@@ -1075,7 +1154,10 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     if (idx < lines.length && !isDocBoundary(lines[idx])) {
       assertNoTabIndent(lines[idx], idx);
       throw new Error(
-        `YAML 语法或缩进错误（第 ${idx + 1} 行）：${lines[idx].content.slice(0, 48)}`,
+        tLib("YAML 语法或缩进错误（第 {line} 行）：{snippet}", {
+          line: idx + 1,
+          snippet: lines[idx].content.slice(0, 48),
+        }),
       );
     }
     if (idx < lines.length && lines[idx].isDocEnd) {

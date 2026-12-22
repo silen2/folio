@@ -649,11 +649,12 @@ function protectCodeSpansWithPlaceholders(line: string): {
 export function preprocessWikiLinks(
   markdown: string,
   precomputedDefinedRefLabels?: ReadonlySet<string>,
+  options?: { skipFrontmatter?: boolean },
 ): string {
   if (!markdown || !markdown.includes("[[")) return markdown;
   const lineEnding = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
-  const startLine = findFrontmatterEndLine(lines);
+  const startLine = options?.skipFrontmatter === false ? 0 : findFrontmatterEndLine(lines);
   const definedRefLabels =
     precomputedDefinedRefLabels ?? collectDefinedMarkdownRefLabels(lines, startLine).labels;
   const fence = createFenceState();

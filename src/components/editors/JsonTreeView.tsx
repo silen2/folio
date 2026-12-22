@@ -1476,6 +1476,7 @@ export function JsonTreeView({
     { path: string; name: string; content: string }[]
   >([]);
   const [localReloadTick, setLocalReloadTick] = useState(0);
+  const csvWriteQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
 
   const openCsvContents = useMemo(() => {
     if (!openTabs || boundCsvFiles.length === 0) return [] as Array<{ path: string; content: string }>;
@@ -1590,9 +1591,10 @@ export function JsonTreeView({
       return;
     }
     let cancelled = false;
+    const controller = new AbortController();
     const reqValue = value;
     const reqPath = filePath;
-    void parseJsonFlexibleAsync(reqValue, reqPath)
+    void parseJsonFlexibleAsync(reqValue, reqPath, controller.signal)
       .then((res) => {
         if (cancelled) return;
         const result: NonNullable<typeof syncParsed> = !res.ok
@@ -1624,6 +1626,7 @@ export function JsonTreeView({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
     // Intentionally exclude asyncParsed from deps; we only want to skip redundant worker parses
     // when an optimistic in-place edit already synchronized asyncParsed to the incoming value.
@@ -2258,36 +2261,68 @@ export function JsonTreeView({
     createIfMissing: boolean,
   ): Promise<boolean> => {
     if (!editingLoc || !locIndex) return false;
-    try {
-      const openTab = openTabs?.find(
-        (tab) => normalizePathKey(tab.node.path) === normalizePathKey(targetFilePath),
-      );
-      const existingContent =
-        openTab?.content ??
-        loadedCsvData.find((f) => normalizePathKey(f.path) === normalizePathKey(targetFilePath))
-          ?.content ??
-        (await readTextFile(targetFilePath));
+    const targetKey = normalizePathKey(targetFilePath);
+    const codeToWrite = editingLoc.code;
+    const keyColumn = locIndex.keyColumn;
 
-      const res = updateCsvLocalizationCell(existingContent, {
-        keyColumn: locIndex.keyColumn,
-        code: editingLoc.code,
-        updates,
-        createIfMissing,
-      });
+    const prevTask = csvWriteQueueRef.current.get(targetKey) ?? Promise.resolve();
+    const runWrite = async (): Promise<boolean> => {
+      try {
+        const openTab = (openTabsRef.current ?? []).find(
+          (tab) => normalizePathKey(tab.node.path) === targetKey,
+        );
+        let existingContent: string;
+        if (openTab !== undefined) {
+          existingContent = openTab.content;
+        } else {
+          try {
+            existingContent = await readTextFile(targetFilePath);
+          } catch (readErr) {
+            const cached = loadedCsvData.find((f) => normalizePathKey(f.path) === targetKey)?.content;
+            if (cached !== undefined) {
+              existingContent = cached;
+            } else {
+              throw readErr;
+            }
+          }
+        }
 
-      if (onSyncExternalFile) {
-        await onSyncExternalFile(targetFilePath, res.content);
+        const res = updateCsvLocalizationCell(existingContent, {
+          keyColumn,
+          code: codeToWrite,
+          updates,
+          createIfMissing,
+        });
+
+        if (onSyncExternalFile) {
+          await onSyncExternalFile(targetFilePath, res.content);
+        }
+        setLoadedCsvData((prev) =>
+          prev.map((item) =>
+            normalizePathKey(item.path) === targetKey ? { ...item, content: res.content } : item,
+          ),
+        );
+        setLocalReloadTick((v) => v + 1);
+        onNotify(
+          res.created
+            ? t("已向 CSV 新增译文：{code}", { code: codeToWrite })
+            : t("已更新 CSV 译文：{code}", { code: codeToWrite }),
+        );
+        return true;
+      } catch (reason) {
+        onNotify(t("写回 CSV 失败：{reason}", { reason: String(reason) }));
+        return false;
       }
-      setLocalReloadTick((v) => v + 1);
-      onNotify(
-        res.created
-          ? t("已向 CSV 新增译文：{code}", { code: editingLoc.code })
-          : t("已更新 CSV 译文：{code}", { code: editingLoc.code }),
-      );
-      return true;
-    } catch (reason) {
-      onNotify(t("写回 CSV 失败：{reason}", { reason: String(reason) }));
-      return false;
+    };
+
+    const nextTask = prevTask.then(runWrite, runWrite);
+    csvWriteQueueRef.current.set(targetKey, nextTask);
+    try {
+      return await nextTask;
+    } finally {
+      if (csvWriteQueueRef.current.get(targetKey) === nextTask) {
+        csvWriteQueueRef.current.delete(targetKey);
+      }
     }
   };
 

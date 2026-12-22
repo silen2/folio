@@ -1,9 +1,9 @@
 import {
+  detectJsonDialectCore,
   formatJsonPathSegment as formatSegmentPath,
   getOwnProp,
   hasJsoncCommentOutsideString,
   incrementSmartTokenBigInt,
-  isContentDetectedJsonl,
   isKnownJsoncFilePath,
   isPlainObject,
   isRawBigIntSentinel,
@@ -15,7 +15,7 @@ import {
   unwrapRawBigIntSentinel,
   wrapRawBigIntSentinel,
 } from "./jsonShared";
-import { isJsoncPath, isJsonlPath } from "./paths";
+import { isJsoncPath } from "./paths";
 
 export interface JsonDiagnostic {
   line: number;
@@ -524,7 +524,8 @@ export function isEscapedJsonStringPayload(text: string): boolean {
 export function diagnoseJsonSyntax(text: string, filePath?: string): JsonDiagnostic | null {
   if (!text.trim()) return null;
 
-  if ((filePath && isJsonlPath(filePath)) || isContentDetectedJsonl(text)) {
+  const dialect = detectJsonDialectCore(filePath, text);
+  if (dialect === "jsonl") {
     const lines = text.split(/\r?\n/);
     let runningOffset = 0;
     for (let i = 0; i < lines.length; i += 1) {
@@ -551,7 +552,8 @@ export function diagnoseJsonSyntax(text: string, filePath?: string): JsonDiagnos
     return null;
   }
 
-  const isExplicitJsonc = Boolean(filePath && (isJsoncPath(filePath) || isKnownJsoncFilePath(filePath)));
+  const isExplicitJsonc =
+    dialect === "jsonc" || Boolean(filePath && (isJsoncPath(filePath) || isKnownJsoncFilePath(filePath)));
   const allowJsoncFallback = isExplicitJsonc || hasJsoncCommentOutsideString(text);
   const strippedTarget = allowJsoncFallback ? stripJsoncCommentsAndTrailingCommas(text, true) : text;
   const isJsonc = allowJsoncFallback;

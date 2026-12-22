@@ -2,6 +2,33 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.14.3 (2026-12-22)
+
+### 🐛 Bug Fixes
+- **Massive Markdown Chunked Preview Export, Footnotes & Edge-Case Fixes**:
+  - Fixed HTML export, rich-text copy, and PDF printing on massive Markdown documents (`>= 80 KB` or `>= 1,200 lines`) truncating offscreen chunks and emitting empty placeholders — all chunks now mount cleanly before export/print and `.md-chunk-placeholder` elements are stripped.
+  - Fixed `collectDefinedMarkdownRefLabels` fast-path missing valid spaceless CommonMark reference definitions (e.g. `[id]:https://...`) and CRLF endings, preventing cascading heading/WikiLink/Pangu breakage.
+  - Added full cross-chunk GFM footnote parsing, unified numbering, bottom `<section class="footnotes">` rendering, and back-reference jumping; fixed container-prefixed reference definitions leaking into chunks, unclosed trailing fences swallowing ref defs, fence state transitions after HTML/comment/math blocks, backticks inside HTML comments breaking math detection, double blank lines splitting list continuations, auto-numbered `1.` list resets, CRLF preview search, chunk height cache invalidation, `SplitCompareView` swap state leakage, chunked task checkbox fallback, standard split sync-scroll `ResizeObserver` target, and offscreen WikiLink heading jumps.
+- **YAML / TOML / XML / KV / JSON / Godot Parser & Runtime Fixes**:
+  - Fixed YAML multiline flow strings containing `#` after `,`/`:`, added root/sequence multiline flow collections, sequence anchors (`&a`), flow object aliases (`*ref`), and strict rejection of malformed `{1, 2}` / `[1]+[2]`.
+  - Fixed TOML 1.0 repeated sub-tables under `[[array]]` (`[array.sub]`), triple-quoted strings inside arrays/inline tables, and `#` comments in multiline arrays; fixed XML formatting/minifying with inter-tag spaces and comments, apostrophes inside `<!DOCTYPE>` comments, Unicode XML tag/attribute names, and `<root/ >` rejection.
+  - Fixed KV double-quoted `\n`/`\t`/`\r` escape corruption on unchanged Enter, single-line TOML `"""..."""`, and Java `.properties` escaped separators (`http\://`); aligned `diagnoseJsonSyntax` with `detectJsonDialect` (`.jsonc` and primitive JSONL); isolated JSON Worker timeout restarts so concurrent/newly opened tabs replay cleanly.
+  - Fixed Godot BBCode parsing inside bracketed prompts (`[Press [b]E[/b] to open]`), multi-CSV localization write-back cache staleness & write serialization, JSONPath `$..[?(@.msg =~ /\[/)]` recursive regex filters, and Godot dictionary-style choices & numeric `next_ids`.
+- **CSV / Excel, Local History, Image Compression & App Shell Fixes**:
+  - Fixed lossy `.xlsx` save confirmation breaking pending Close/Switch Workspace/Install Update flows, concurrent sheet edits being rolled back during async `.xlsx` saves, stale byte sizes & lossy warnings after save, CSV column reordering bypassing `.xlsx` formula invalidation, and filtered 2D paste missing `rawHeaders` expansion.
+  - Hardened `translateExcelSharedFormula` against structured refs (`[@Q1]`) and sheet names (`S1!A1`), added whole-column/row range translation (`A:A`, `1:1`) and 1,048,576 max-row bounds; fixed GroupBy `Infinity` overflow, small-decimal bar collapse, asymmetric diverging bar clamping, mixed-sign Pie chart positive retention, SVG XML control-char escaping, and disabled empty-result export actions.
+  - Updated `imageCompress.ts` to detect and preserve animated APNG (`acTL`) and animated WebP (`VP8X`/`ANIM`) as well as ultra-tall screenshots (`> 16,383 px`); upgraded `localHistory.ts` global cap pruning and path migration/deletion to use a `by_created` IndexedDB cursor instead of `store.getAll()`.
+  - Fixed swapped pinned+unpinned Split Compare capsule boundary drops accidentally detaching compare mode, and unified tab context-menu Split Compare availability with `Ctrl+\` and drag-to-compare.
+- **Rust Backend Security, Performance & Cold-Start Single-Instance Fixes**:
+  - Hardened Rust binary/text export paths (blocking trailing directory syntax, `..`, symlinks/NTFS junctions, directory overwrites, and enforcing the 100 MB text export cap); sped up `decode_text_bytes` with 64 KB prefix sampling, `HashSet` character lookup, and single full-buffer decoding; bounded minified single-line search snippets in Rust (`400` chars) and `SearchModal` preview (`600` chars).
+  - Added a Rust pending open-target queue (`drain_pending_open_targets`) so cold-start multi-file single-instance launches never drop secondary files; fixed `rename_workspace_entry` nonexistent-source handling & transient retries, `resolve_cli_targets` leading-space / `--` / `-`-prefixed files, async `reveal_in_explorer` & Windows drive-root quoting, `watcher.rs` ignore-cache cap & directory-move invalidation, `desktop.ts` virtual-sandbox guards, and virtual FS parity.
+
+### 🎨 Experience & Polish
+- **Shortcut Recorder & Narrow Diff Header Polish**: Protected core editing keys (`Ctrl+C/V/X/A/Z/Y/D`, `Alt+Z`, `F2`, etc.), added IME & `Ctrl+Backspace` guards, and surfaced inline conflict alerts in `SettingsModal`; wrapped all 4 `SplitCompareView` diff headers in scrollable action strips with pinned Swap/Close icons.
+- **4-Locale Localization, Template Escaping & Release CI Hardening**: Localized `ErrorBoundary`, underlying YAML/JSON/Excel parser errors, and built-in Markdown/CSV template bodies (plus `ko` column in L10n CSV) across all 4 locales; fixed `"Text"` label in `EntryModal`, added format-aware `{{title}}` escaping, 128 KB custom-template size/quota feedback, and `.env.<custom>` naming; synced the English homepage Bento card, fixed `changelog.ts` section classification & fenced headings, and added tag-vs-manifest version assertions in `release.yml`.
+
+---
+
 ## v0.14.2 (2026-12-21)
 
 ### 🎨 Experience & Polish

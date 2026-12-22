@@ -15,10 +15,10 @@ function escapeHtml(text: string): string {
 export function cleanArticleForExport(article: HTMLElement): { html: string; text: string } {
   const clone = article.cloneNode(true) as HTMLElement;
 
-  // Strip interactive editor/preview chrome & code language headers
+  // Strip interactive editor/preview chrome, code language headers, and virtualized spacers
   clone
     .querySelectorAll(
-      ".code-block-copy, .md-code-copy, .md-code-header, .mermaid-toolbar, .md-mermaid-toggle, .md-image-loading, .frontmatter-toggle-btn, .mermaid-lightbox-backdrop",
+      ".code-block-copy, .md-code-copy, .md-code-header, .mermaid-toolbar, .md-mermaid-toggle, .md-image-loading, .frontmatter-toggle-btn, .mermaid-lightbox-backdrop, .md-chunk-placeholder",
     )
     .forEach((node) => node.remove());
 

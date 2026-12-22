@@ -2,6 +2,33 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.14.3 (2026-12-22)
+
+### 🐛 Bug 修复
+- **超大 Markdown 分块预览导出、脚注与边界全面修复**：
+  - 修复超大 Markdown（`>= 80 KB` 或 `>= 1,200 行`）导出 HTML、复制富文本与打印 PDF 仅输出当前视口分块并夹带占位块的问题（导出/复制/打印前自动全量挂载全部分块并剥离 `.md-chunk-placeholder`）。
+  - 修复 `collectDefinedMarkdownRefLabels` 快速路径漏判无空格 CommonMark 引用定义（如 `[id]:https://...`）与 CRLF 换行的问题，避免大纲/WikiLink/盘古之白连带错乱。
+  - 新增跨分块 GFM 脚注全篇解析、统一编号与文档末尾 `<section class="footnotes">` 统一渲染及反向跳转；修复容器前缀引用定义渲染成垃圾块、未闭合尾围栏倾倒引用定义、HTML 块/注释/数学块紧贴代码围栏、`hasPotentialMarkdownMath` 注释内反引号、双空行列表项拆块、自动编号列表切分重置序号、CRLF 预览搜索、分块高度缓存失效、`SplitCompareView` 交换串状态、任务复选框局部回退、非分块分栏同步滚动 `ResizeObserver` 目标错误以及 WikiLink 离屏标题跳转。
+- **YAML / TOML / XML / KV / JSON / Godot 深度解析修复**：
+  - 修复 YAML 多行流式集合 `,` / `:` 后含 `#` 引号串被截断、根级/数组项多行流式集合与锚点 `&a` / 流式对象别名 `*ref` 缺失及 `{1, 2}` / `[1]+[2]` 畸形输入误放行。
+  - 修复 TOML 1.0 `[[array]]` 下重复子表 `[array.sub]` 被误拒、数组/内联表内三引号与多行数组 `#` 注释校验问题；修复 XML 格式化遇到标签间空格/注释、DOCTYPE 注释内单引号、Unicode 标签/属性名及 `<root/ >` 边界问题。
+  - 修复 KV 双引号值含 `\n`/`\t`/`\r` 零修改回车被双转义、单行 TOML `"""..."""` 及 Java `.properties` 转义分隔符 `http\://` 解析错误；统一 `diagnoseJsonSyntax` 与 `detectJsonDialect` 判定（修复 `.jsonc` 与纯基本类型 JSONL 误报）；JSON Worker 超时重启仅中止超时请求并无感重放其余并发请求。
+  - 修复 Godot BBCode 方括号文案 `[Press [b]E[/b] to open]` 误吞标签、多 CSV 写回陈旧缓存与并发竞态、JSONPath `$..[?(@.msg =~ /\[/)]` 递归正则过滤，以及 Godot 剧情试读字典型选项与数字型 `next_ids` 支持。
+- **CSV / Excel、本地历史、图片压缩与标签壳层修复**：
+  - 修复未保存有损 `.xlsx` 触发「仍要保存」确认弹窗后中断关闭/切工作区/安装更新流程、异步保存期间并发改动工作表状态被回滚、保存后未更新字节数与警告标志的问题；修复 CSV 列重排绕过 `.xlsx` 公式清理与筛选态 2D 粘贴漏扩 `rawHeaders`。
+  - 修复 `translateExcelSharedFormula` 误改结构化引用 `[@Q1]` / 表名 `S1!A1` 与漏移整列/整行区间（`A:A` / `1:1`）及 1,048,576 最大行校验；修复 CSV 分组图 `Infinity` 溢出、小数柱坍塌、非对称零轴越界、正负混合超 12 组饼图丢正数及 SVG XML 控制字符转义，并在空数据集时禁用导出按钮。
+  - 修复 `imageCompress.ts` 压扁动态 APNG / 动态 WebP 及超长滚动截图（`> 16,383 px`）画布空白风险；将 `localHistory.ts` 全局 400 条上限裁剪与路径迁移/删除改为 `by_created` 索引游标，避免每次保存全库反序列化拉爆内存。
+  - 修复固定+非固定标签交换对比后拖拽其他标签贴靠胶囊边缘意外拆开对比的问题；统一标签右键「分页对比」与 `Ctrl+\` / 拖拽对比的启用范围。
+- **Rust 后端安全、性能与单实例冷启动加固**：
+  - 加固 Rust 文本/二进制导出路径校验（拦截尾部目录语法、`..`、符号链接/NTFS Junction、目录覆盖与 100 MB 文本上限）；`decode_text_bytes` 改为 64 KB 前缀采样 + `HashSet` 查表 + 单次全量解码；`search_workspace` 与 `SearchModal` 上下文预览限制超长压缩单行（400/600 字符）防止 IPC 与高亮卡顿。
+  - 新增 Rust 单实例待消费队列（`drain_pending_open_targets`），根治冷启动同时打开多文件时第二个文件被丢弃的竞态；修复 `rename_workspace_entry` 不存在同名静默成功及缺少瞬态重试、`resolve_cli_targets` 破坏前导空格与 `-` 前缀文件、`reveal_in_explorer` 异步化及 Windows 盘符根引号转义、`watcher.rs` 忽略缓存上限与目录移动失效，以及 `desktop.ts` 虚拟沙盒守卫与虚拟 FS 父目录/C1 控制字符一致性。
+
+### 🎨 体验与视觉优化
+- **快捷键录制与 Diff 窄屏顶栏打磨**：`SettingsModal` 快捷键录制器补充核心编辑键保护（`Ctrl+C/V/X/A/Z/Y/D`、`Alt+Z`、`F2` 等）、IME 防护、`Ctrl+Backspace` 防误清并新增内联冲突提示；`SplitCompareView` 四种 Diff 模式顶栏接入横向滚动操作条并固定右侧交换/关闭按钮。
+- **全量国际化、模板转义与发布链路加固**：为 `ErrorBoundary` 兜底页、底层 YAML/JSON/Excel 解析错误与内置 Markdown/CSV 模板正文（含多语言表 `ko` 列）补齐四语本地化，修复新建弹窗中文态显示 `"Text"` 的遗漏并按格式自动转义模板 `{{title}}`、限制自定义模板 128 KB 体积上限并支持 `.env.<custom>`；同步更新英文首页 Bento 卡片、修正 `changelog.ts` 章节分类与围栏跳过，并在 CI 发布流水线新增标签与四处版本号一致性断言。
+
+---
+
 ## v0.14.2 (2026-12-21)
 
 ### 🎨 体验与视觉优化

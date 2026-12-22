@@ -1,3 +1,4 @@
+import { tLib } from "./i18n";
 import { toPascalCase } from "./javaJsonTools";
 import { isSnowflakeLikeId } from "./csvWorkbench";
 import { isPlainRecord, isRawBigIntSentinel, setOwnProp, unwrapRawBigIntSentinel } from "./jsonShared";
@@ -397,7 +398,7 @@ export function generateGdscriptFromJson(
     rootObjects = data.filter(isPlainRecord);
   }
   if (rootObjects.length === 0) {
-    throw new Error("JSON 根节点需为对象或对象数组才能生成 GDScript 类。");
+    throw new Error(tLib("JSON 根节点需为对象或对象数组才能生成 GDScript 类。"));
   }
 
   const mainClass = buildClass(rootName, rootObjects, false);
@@ -520,7 +521,7 @@ export function generateTypeScriptFromJson(
   } else if (Array.isArray(data) && data.some(isPlainRecord)) {
     emitInterface(rootName, data.filter(isPlainRecord));
   } else {
-    throw new Error("JSON 根节点需为对象或对象数组才能生成 TypeScript 接口。");
+    throw new Error(tLib("JSON 根节点需为对象或对象数组才能生成 TypeScript 接口。"));
   }
 
   return interfaces.reverse().join("\n\n");
@@ -554,12 +555,12 @@ export function generateSqlDdlFromJson(
     rows = Array.isArray(nested) ? (nested as Record<string, unknown>[]) : [data];
   }
   if (rows.length === 0) {
-    throw new Error("JSON 根节点需包含对象记录才能生成建表 SQL。");
+    throw new Error(tLib("JSON 根节点需包含对象记录才能生成建表 SQL。"));
   }
 
   const fields = mergeObjectShapes(rows.slice(0, 500));
   if (fields.length === 0) {
-    throw new Error("JSON 对象不包含可推断的字段列，无法生成建表 SQL。");
+    throw new Error(tLib("JSON 对象不包含可推断的字段列，无法生成建表 SQL。"));
   }
   const colLines: string[] = [];
   const usedCols = new Set<string>();

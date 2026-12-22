@@ -578,11 +578,15 @@ function hasOwnLeafProseFields(obj: Record<string, unknown>): boolean {
   });
 }
 
+function isJumpIdArray(v: unknown): boolean {
+  return Array.isArray(v) && v.length > 0 && v.every((el) => toDialogueIdString(el) !== null);
+}
+
 function hasStrongJumpFields(obj: Record<string, unknown>): boolean {
   return Object.entries(obj).some(([k, v]) => {
     const lower = k.toLowerCase();
     if (STRONG_JUMP_KEYS.has(lower)) {
-      return typeof v === "string" || typeof v === "number" || isStringArray(v);
+      return typeof v === "string" || typeof v === "number" || isJumpIdArray(v);
     }
     return false;
   });
@@ -1122,9 +1126,14 @@ export function extractPlaythroughStep(
   // Choices / Options (case-insensitive, matching buildDialogueNodeGraph CHOICE_OPTION_KEYS)
   const choices: PlaythroughChoice[] = [];
   for (const key of ["choices", "options", "branches", "branch", "answers", "responses", "replies"]) {
-    const arr = lowerEntries.get(key);
-    if (!Array.isArray(arr)) continue;
-    for (const item of arr) {
+    const rawOptions = lowerEntries.get(key);
+    const items = Array.isArray(rawOptions)
+      ? rawOptions
+      : isPlainObject(rawOptions)
+        ? Object.values(rawOptions)
+        : null;
+    if (!items) continue;
+    for (const item of items) {
       if (!isPlainObject(item)) continue;
       let rawLabel = "";
       for (const lk of ["text_code", "text_key", "code", "text", "label", "title"]) {

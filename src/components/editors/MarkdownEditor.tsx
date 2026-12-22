@@ -12,6 +12,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import {
   autocompletion,
@@ -132,6 +133,7 @@ import {
   hasPotentialMarkdownMath,
   partitionMarkdownForPreview,
   shouldUseChunkedMarkdownPreview,
+  type MarkdownFootnoteEntry,
   type MarkdownPreviewChunk,
 } from "../../lib/markdownChunks";
 import { splitHighlightSegments } from "../../lib/search";
@@ -755,11 +757,211 @@ export interface MarkdownPreviewHandle {
 const CHUNK_OVERSCAN_BEFORE = 3;
 const CHUNK_OVERSCAN_AFTER = 4;
 
+function isFootnotesSectionNode(node: HastNode): boolean {
+  if (node.type !== "element" || node.tagName !== "section") return false;
+  if (node.properties?.dataFootnotes !== undefined) return true;
+  const cls = node.properties?.className;
+  if (Array.isArray(cls)) return cls.some((c) => String(c) === "footnotes");
+  return typeof cls === "string" && cls.split(/\s+/).includes("footnotes");
+}
+
+/**
+ * Strips per-chunk generated `<section class="footnotes">` (rendered once globally at article end)
+ * and rewrites superscript `<a data-footnote-ref>` labels to their true full-document 1..N index.
+ */
+function createRehypeChunkFootnotes(footnoteNumberById: ReadonlyMap<string, number>) {
+  return () => (tree: HastNode) => {
+    const visit = (node: HastNode) => {
+      if (!node.children || node.children.length === 0) return;
+      const nextChildren: HastNode[] = [];
+      for (const child of node.children) {
+        if (isFootnotesSectionNode(child)) continue;
+        if (
+          child.type === "element" &&
+          child.tagName === "a" &&
+          child.properties?.dataFootnoteRef !== undefined
+        ) {
+          const href = typeof child.properties.href === "string" ? child.properties.href : "";
+          const match = /^#(?:user-content-)?fn-(.+)$/i.exec(href);
+          if (match) {
+            let fnId = match[1];
+            try {
+              fnId = decodeURIComponent(fnId);
+            } catch {
+              // Keep raw
+            }
+            const globalNum = footnoteNumberById.get(fnId.toLowerCase());
+            if (globalNum !== undefined) {
+              child.children = [{ type: "text", value: String(globalNum) }];
+            }
+          }
+        }
+        visit(child);
+        nextChildren.push(child);
+      }
+      node.children = nextChildren;
+    };
+    visit(tree);
+  };
+}
+
+function rehypeKeepOnlyFootnotes() {
+  return (tree: HastNode) => {
+    if (!tree.children) return;
+    tree.children = tree.children.filter((child) => isFootnotesSectionNode(child));
+  };
+}
+
+/**
+ * Normalizes CRLF and strips non-visible Markdown syntax (link destinations, fence info strings,
+ * HTML comments, mermaid/math blocks, alert tags) so chunk-level preview search counts align
+ * closely with rendered DOM `<mark>` elements.
+ */
+function normalizeChunkTextForPreviewSearch(rawText: string): string {
+  const lf = rawText.includes("\r") ? rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n") : rawText;
+  const lines = lf.split("\n");
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let inMermaid = false;
+  let inDisplayMath = false;
+
+  for (const line of lines) {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!inFence && !inDisplayMath && fenceMatch) {
+      const ch = fenceMatch[1][0];
+      const info = fenceMatch[2] ?? "";
+      if (ch !== "`" || !info.includes("`")) {
+        inFence = true;
+        fenceChar = ch;
+        fenceLen = fenceMatch[1].length;
+        inMermaid = /^\s*mermaid(?:\s|$)/i.test(info);
+        out.push("");
+        continue;
+      }
+    } else if (inFence) {
+      const closeMatch = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*$`).exec(line);
+      if (closeMatch) {
+        inFence = false;
+        inMermaid = false;
+        out.push("");
+        continue;
+      }
+      if (inMermaid) {
+        out.push("");
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+
+    if (/^ {0,3}\$\$(?:\s*)$/.test(line)) {
+      inDisplayMath = !inDisplayMath;
+      out.push("");
+      continue;
+    }
+    if (inDisplayMath) {
+      out.push("");
+      continue;
+    }
+
+    // Strip HTML comments, GitHub alert markers, inline link destinations, and inline math
+    let cleaned = line
+      .replace(/<!--[\s\S]*?-->/g, " ")
+      .replace(/^(\s*(?:>\s*)+)\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+|$)/i, "$1")
+      .replace(/!?\[([^[\]\r\n]*)\]\((?:[^()\s]+(?:\([^()]*\)[^()\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, "$1")
+      .replace(/(?<!\\)\$[^$\n]+(?<!\\)\$/g, " ");
+    if (/^ {0,3}\[\^[^\]\s]+\]:/.test(cleaned)) {
+      cleaned = "";
+    }
+    out.push(cleaned);
+  }
+  return out.join("\n");
+}
+
+const UnifiedFootnotesSection = memo(function UnifiedFootnotesSection({
+  footnotes,
+  refDefsBlock,
+  components,
+  remarkRehypeOptions,
+  urlTransform,
+  fastMode,
+  activeQuery,
+  activeCase,
+  activeRegex,
+  activeWholeWord,
+}: {
+  footnotes: readonly MarkdownFootnoteEntry[];
+  refDefsBlock: string;
+  components: Record<string, unknown>;
+  remarkRehypeOptions: { footnoteLabel: string; footnoteBackLabel: string };
+  urlTransform: (url: string, key: string, node?: HastNode) => string;
+  fastMode: boolean;
+  activeQuery: string;
+  activeCase: boolean;
+  activeRegex: boolean;
+  activeWholeWord: boolean;
+}) {
+  const fnMarkdown = useMemo(() => {
+    if (footnotes.length === 0) return "";
+    const stubLine = footnotes.map((fn) => `[^${fn.rawId}]`).join(" ");
+    const defs = footnotes.map((fn) => fn.definitionText).join("\n\n");
+    return refDefsBlock ? `${stubLine}\n\n${defs}\n\n${refDefsBlock}` : `${stubLine}\n\n${defs}`;
+  }, [footnotes, refDefsBlock]);
+
+  const hasMath = useMemo(() => hasPotentialMarkdownMath(fnMarkdown), [fnMarkdown]);
+  const remarkPlugins = useMemo(
+    () => (hasMath ? [remarkGfm, remarkMath] : [remarkGfm]),
+    [hasMath],
+  );
+  const rehypePlugins = useMemo(() => {
+    const plugins: unknown[] = [rehypeKeepOnlyFootnotes];
+    if (hasMath) {
+      plugins.push([rehypeKatex, { throwOnError: false, strict: false }]);
+    }
+    if (!fastMode) {
+      plugins.push([
+        rehypeHighlight,
+        {
+          detect: false,
+          ignoreMissing: true,
+          plainText: ["mermaid"],
+          languages: CURATED_HLJS_LANGUAGES,
+        },
+      ]);
+    }
+    if (activeQuery) {
+      plugins.push(
+        createRehypeSearchHighlight(activeQuery, activeCase, activeRegex, activeWholeWord),
+      );
+    }
+    return plugins;
+  }, [activeCase, activeQuery, activeRegex, activeWholeWord, fastMode, hasMath]);
+
+  if (!fnMarkdown) return null;
+  return (
+    <div className="md-unified-footnotes">
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins as never}
+        remarkRehypeOptions={remarkRehypeOptions}
+        rehypePlugins={rehypePlugins as never}
+        urlTransform={urlTransform as never}
+        components={components as never}
+      >
+        {fnMarkdown}
+      </ReactMarkdown>
+    </div>
+  );
+});
+
 const MarkdownChunkView = memo(function MarkdownChunkView({
   chunk,
   refDefsBlock,
   definedRefLabels,
   headingSlugsByLine,
+  footnoteNumberById,
+  footnoteRawIdById,
   components,
   remarkRehypeOptions,
   urlTransform,
@@ -775,6 +977,8 @@ const MarkdownChunkView = memo(function MarkdownChunkView({
   refDefsBlock: string;
   definedRefLabels: ReadonlySet<string>;
   headingSlugsByLine: ReadonlyMap<number, string>;
+  footnoteNumberById: ReadonlyMap<string, number>;
+  footnoteRawIdById: ReadonlyMap<string, string>;
   components: Record<string, unknown>;
   remarkRehypeOptions: { footnoteLabel: string; footnoteBackLabel: string };
   urlTransform: (url: string, key: string, node?: HastNode) => string;
@@ -800,17 +1004,35 @@ const MarkdownChunkView = memo(function MarkdownChunkView({
     const ro = new ResizeObserver(report);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [chunk.index, onMeasure]);
+  }, [chunk.index, chunk.text, onMeasure]);
 
   const chunkBody = useMemo(() => {
     const withWiki = chunk.hasWikiLink
-      ? preprocessWikiLinks(chunk.text, definedRefLabels)
+      ? preprocessWikiLinks(chunk.text, definedRefLabels, { skipFrontmatter: false })
       : chunk.text;
+    if (chunk.endsInOpenBlock) return withWiki;
+    const trailers: string[] = [];
     if (refDefsBlock && chunk.hasBracket) {
-      return `${withWiki}\n\n${refDefsBlock}`;
+      trailers.push(refDefsBlock);
     }
-    return withWiki;
-  }, [chunk.hasBracket, chunk.hasWikiLink, chunk.text, definedRefLabels, refDefsBlock]);
+    if (chunk.referencedFootnotes.length > 0) {
+      const stubs = chunk.referencedFootnotes.map((id) => {
+        const rawId = footnoteRawIdById.get(id) ?? id;
+        return `[^${rawId}]: .`;
+      });
+      trailers.push(stubs.join("\n"));
+    }
+    return trailers.length > 0 ? `${withWiki}\n\n${trailers.join("\n\n")}` : withWiki;
+  }, [
+    chunk.endsInOpenBlock,
+    chunk.hasBracket,
+    chunk.hasWikiLink,
+    chunk.referencedFootnotes,
+    chunk.text,
+    definedRefLabels,
+    footnoteRawIdById,
+    refDefsBlock,
+  ]);
 
   const remarkPlugins = useMemo(
     () => (chunk.hasPotentialMath ? [remarkGfm, remarkMath] : [remarkGfm]),
@@ -823,6 +1045,9 @@ const MarkdownChunkView = memo(function MarkdownChunkView({
       createRehypeHeadingSlugs(headingSlugsByLine, chunk.lineOffset),
       createRehypeSourceLines(chunk.lineOffset),
     ];
+    if (footnoteNumberById.size > 0) {
+      plugins.push(createRehypeChunkFootnotes(footnoteNumberById));
+    }
     if (chunk.hasPotentialMath) {
       plugins.push([rehypeKatex, { throwOnError: false, strict: false }]);
     }
@@ -858,6 +1083,7 @@ const MarkdownChunkView = memo(function MarkdownChunkView({
     chunk.hasPotentialMath,
     chunk.lineOffset,
     fastMode,
+    footnoteNumberById,
     headingSlugsByLine,
     searchStartIndex,
   ]);
@@ -949,7 +1175,10 @@ export function MarkdownPreviewArticle({
   const chunks = partition?.chunks ?? [];
 
   const markdownBody = useMemo(
-    () => (isChunkedActive ? "" : preprocessWikiLinks(rawBody, precomputedRefLabels)),
+    () =>
+      isChunkedActive
+        ? ""
+        : preprocessWikiLinks(rawBody, precomputedRefLabels, { skipFrontmatter: false }),
     [isChunkedActive, precomputedRefLabels, rawBody],
   );
   const nonChunkHasMath = useMemo(
@@ -957,49 +1186,31 @@ export function MarkdownPreviewArticle({
     [isChunkedActive, markdownBody],
   );
 
+  const footnoteRawIdById = useMemo(() => {
+    const map = new Map<string, string>();
+    if (partition) {
+      for (const fn of partition.footnotes) map.set(fn.id, fn.rawId);
+    }
+    return map;
+  }, [partition]);
+
   // Windowed virtualized chunk state (used only when isChunkedActive)
   const measuredHeightsRef = useRef<Map<number, number>>(new Map());
   const prevChunksRef = useRef<readonly MarkdownPreviewChunk[]>([]);
   const prevChunkFileRef = useRef<string | undefined>(filePath);
+  const lastLayoutMetricsRef = useRef<{ width: number; fontSize: string }>({
+    width: 0,
+    fontSize: "",
+  });
   const visibleFirstChunkRef = useRef<number>(0);
   const programmaticJumpUntilRef = useRef<number>(0);
   const pendingJumpRef = useRef<{ line: number; slug: string; chunkIdx: number } | null>(null);
   const [jumpNonce, setJumpNonce] = useState(0);
+  const [forceRenderAll, setForceRenderAll] = useState(false);
   const [windowRange, setWindowRange] = useState<{ start: number; end: number }>({
     start: 0,
     end: CHUNK_OVERSCAN_AFTER + 2,
   });
-
-  // Preserve measured heights for unchanged chunks on edits; clear on file switch
-  useMemo(() => {
-    if (!isChunkedActive) {
-      measuredHeightsRef.current.clear();
-      prevChunksRef.current = [];
-      prevChunkFileRef.current = filePath;
-      return;
-    }
-    if (prevChunkFileRef.current !== filePath) {
-      measuredHeightsRef.current.clear();
-      prevChunkFileRef.current = filePath;
-    } else if (prevChunksRef.current.length > 0) {
-      const nextMap = new Map<number, number>();
-      const prev = prevChunksRef.current;
-      const limit = Math.min(prev.length, chunks.length);
-      for (let i = 0; i < limit; i += 1) {
-        if (prev[i].text === chunks[i].text) {
-          const h = measuredHeightsRef.current.get(i);
-          if (h !== undefined) nextMap.set(i, h);
-        }
-      }
-      measuredHeightsRef.current = nextMap;
-    }
-    prevChunksRef.current = chunks;
-  }, [chunks, filePath, isChunkedActive]);
-
-  const chunksRef = useRef(chunks);
-  chunksRef.current = chunks;
-  const frontmatterLineOffsetRef = useRef(frontmatterLineOffset);
-  frontmatterLineOffsetRef.current = frontmatterLineOffset;
 
   const getScrollContainer = useCallback((): HTMLElement | null => {
     if (scrollContainerRef?.current) return scrollContainerRef.current;
@@ -1015,6 +1226,120 @@ export function MarkdownPreviewArticle({
     }
     return null;
   }, [scrollContainerRef]);
+
+  // StrictMode-safe height reconciliation & full state reset on filePath change
+  useLayoutEffect(() => {
+    if (!isChunkedActive) {
+      measuredHeightsRef.current.clear();
+      prevChunksRef.current = [];
+      prevChunkFileRef.current = filePath;
+      pendingJumpRef.current = null;
+      return;
+    }
+    if (prevChunkFileRef.current !== filePath) {
+      measuredHeightsRef.current.clear();
+      prevChunkFileRef.current = filePath;
+      visibleFirstChunkRef.current = 0;
+      pendingJumpRef.current = null;
+      lastScrollNavKeyRef.current = "";
+      const scroller = getScrollContainer();
+      if (scroller) scroller.scrollTop = 0;
+      setWindowRange({
+        start: 0,
+        end: Math.min(chunks.length - 1, CHUNK_OVERSCAN_AFTER + 2),
+      });
+    } else if (prevChunksRef.current.length > 0) {
+      const nextMap = new Map<number, number>();
+      const prev = prevChunksRef.current;
+      const limit = Math.min(prev.length, chunks.length);
+      for (let i = 0; i < limit; i += 1) {
+        if (prev[i].text === chunks[i].text) {
+          const h = measuredHeightsRef.current.get(i);
+          if (h !== undefined) nextMap.set(i, h);
+        }
+      }
+      measuredHeightsRef.current = nextMap;
+    }
+    prevChunksRef.current = chunks;
+  }, [chunks, filePath, getScrollContainer, isChunkedActive]);
+
+  // Invalidate stale offscreen measured heights when article width or --content-zoom fontSize changes
+  useEffect(() => {
+    if (!isChunkedActive) return;
+    const article = articleRef.current;
+    if (!article) return;
+    const checkMetrics = () => {
+      const width = Math.round(article.getBoundingClientRect().width);
+      const fontSize = window.getComputedStyle(article).fontSize;
+      const prev = lastLayoutMetricsRef.current;
+      if (prev.width > 0 && (Math.abs(prev.width - width) > 4 || prev.fontSize !== fontSize)) {
+        measuredHeightsRef.current.clear();
+      }
+      lastLayoutMetricsRef.current = { width, fontSize };
+    };
+    checkMetrics();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(checkMetrics);
+    ro.observe(article);
+    return () => ro.disconnect();
+  }, [isChunkedActive]);
+
+  // Automatically mount all chunks for native print / PDF export, and support programmatic full-render export
+  useEffect(() => {
+    if (!isChunkedActive) {
+      setForceRenderAll(false);
+      return;
+    }
+    const handleBeforePrint = () => {
+      try {
+        flushSync(() => setForceRenderAll(true));
+      } catch {
+        setForceRenderAll(true);
+      }
+    };
+    const handleAfterPrint = () => {
+      setForceRenderAll(false);
+    };
+    const handlePrepareExport = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        resolve?: (payload: { article: HTMLElement; restore: () => void }) => void;
+      }>).detail;
+      const article = articleRef.current;
+      if (!detail?.resolve || !article || !article.closest(".markdown-preview-scroll")) return;
+      ev.preventDefault();
+      try {
+        flushSync(() => setForceRenderAll(true));
+      } catch {
+        setForceRenderAll(true);
+      }
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          const currentArticle = articleRef.current;
+          if (!currentArticle) {
+            setForceRenderAll(false);
+            return;
+          }
+          detail.resolve!({
+            article: currentArticle,
+            restore: () => setForceRenderAll(false),
+          });
+        });
+      });
+    };
+    window.addEventListener("beforeprint", handleBeforePrint);
+    window.addEventListener("afterprint", handleAfterPrint);
+    window.addEventListener("folio:prepare-md-export", handlePrepareExport);
+    return () => {
+      window.removeEventListener("beforeprint", handleBeforePrint);
+      window.removeEventListener("afterprint", handleAfterPrint);
+      window.removeEventListener("folio:prepare-md-export", handlePrepareExport);
+    };
+  }, [isChunkedActive]);
+
+  const chunksRef = useRef(chunks);
+  chunksRef.current = chunks;
+  const frontmatterLineOffsetRef = useRef(frontmatterLineOffset);
+  frontmatterLineOffsetRef.current = frontmatterLineOffset;
 
   const getChunkHeight = useCallback((idx: number): number => {
     const ch = chunksRef.current[idx];
@@ -1176,7 +1501,45 @@ export function MarkdownPreviewArticle({
     if (typeof target.scrollIntoView === "function") {
       target.scrollIntoView({ behavior: "auto", block: "start" });
     }
+    // Re-enable upward scroll compensation shortly after landing so async images/Mermaid above keep heading steady
+    programmaticJumpUntilRef.current = Date.now() + 60;
   }, [isChunkedActive, jumpNonce, windowRange]);
+
+  // Handle cross-document / same-document WikiLink heading jumps (`[[#Heading]]`, `[[Doc#Heading]]`)
+  useEffect(() => {
+    const onScrollMdHeading = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ heading?: string }>).detail;
+      const headingQuery = detail?.heading?.trim();
+      const article = articleRef.current;
+      if (!headingQuery || !article || !article.closest(".markdown-preview-scroll")) return;
+      const targetSlug = slugifyHeading(headingQuery);
+      const lowerQuery = headingQuery.toLowerCase();
+
+      const mountedHeadings = Array.from(
+        article.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+      );
+      const mountedMatch = mountedHeadings.find(
+        (el) =>
+          el.id === targetSlug ||
+          slugifyPlainText(el.textContent ?? "") === targetSlug ||
+          (el.textContent ?? "").trim().toLowerCase() === lowerQuery,
+      );
+      if (mountedMatch && typeof mountedMatch.scrollIntoView === "function") {
+        mountedMatch.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      if (isChunkedActive && partition) {
+        for (const [line, slug] of partition.headingSlugsByLine.entries()) {
+          if (slug === targetSlug || slug === headingQuery) {
+            scrollToHeadingInChunks(line, slug);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener("folio:scroll-md-heading", onScrollMdHeading);
+    return () => window.removeEventListener("folio:scroll-md-heading", onScrollMdHeading);
+  }, [isChunkedActive, partition, scrollToHeadingInChunks]);
 
   // Expose imperative handle to MarkdownEditor for O(log N) scroll spy, sync scroll & jumping
   useLayoutEffect(() => {
@@ -1325,8 +1688,16 @@ export function MarkdownPreviewArticle({
         targetHeading.scrollIntoView({ behavior: "smooth", block: "start" });
         return;
       }
-      // In chunked mode, resolve anchors pointing to offscreen headings across the full document
+      // In chunked mode, resolve anchors pointing to offscreen headings or footnote back-references
       if (isChunkedActive && partition) {
+        const fnRefMatch = /^(?:user-content-)?fnref-(.+?)(?:-\d+)?$/i.exec(decoded);
+        if (fnRefMatch) {
+          const refLine = partition.footnoteFirstRefLineById.get(fnRefMatch[1].toLowerCase());
+          if (refLine !== undefined) {
+            scrollToHeadingInChunks(refLine, decoded);
+            return;
+          }
+        }
         for (const [line, slug] of partition.headingSlugsByLine.entries()) {
           if (slug === decoded || slug === rawAnchor || slug === targetSlug) {
             scrollToHeadingInChunks(line, slug);
@@ -1469,6 +1840,10 @@ export function MarkdownPreviewArticle({
                   ? Number.parseInt(liEl.dataset.sourceLine ?? "", 10)
                   : NaN;
                 const sourceLine = Number.isFinite(parsedLine) && parsedLine >= 1 ? parsedLine : undefined;
+                if (isChunkedActive) {
+                  onToggleTaskRef.current?.(-1, sourceLine);
+                  return;
+                }
                 const boxes = Array.from(
                   container.querySelectorAll<HTMLInputElement>('input.md-task-checkbox'),
                 );
@@ -1483,7 +1858,7 @@ export function MarkdownPreviewArticle({
         return <input {...rest} type={type} checked={checked} disabled={disabled} readOnly />;
       },
     }),
-    [filePath, hasTaskToggle, resolvedTheme, stableOpenImage, t, workspaceRoot],
+    [filePath, hasTaskToggle, isChunkedActive, resolvedTheme, stableOpenImage, t, workspaceRoot],
   );
 
   const activeQuery = searchHighlight && searchHighlight.query.length > 0 ? searchHighlight.query : "";
@@ -1491,7 +1866,7 @@ export function MarkdownPreviewArticle({
   const activeRegex = Boolean(searchHighlight?.regex);
   const activeWholeWord = Boolean(searchHighlight?.wholeWord);
 
-  // Full-document chunked search index (so Ctrl+F in Preview Mode works across unmounted chunks)
+  // Full-document chunked search index (CRLF-normalized & stripped of non-visible Markdown syntax)
   const chunkSearchPlan = useMemo(() => {
     if (!isChunkedActive || !activeQuery) return null;
     const counts = new Array<number>(chunks.length);
@@ -1499,7 +1874,8 @@ export function MarkdownPreviewArticle({
     let total = 0;
     for (let i = 0; i < chunks.length; i += 1) {
       offsets[i] = total;
-      const segs = splitHighlightSegments(chunks[i].text, activeQuery, {
+      const probeText = normalizeChunkTextForPreviewSearch(chunks[i].text);
+      const segs = splitHighlightSegments(probeText, activeQuery, {
         caseSensitive: activeCase,
         regex: activeRegex,
         wholeWord: activeWholeWord,
@@ -1644,13 +2020,13 @@ export function MarkdownPreviewArticle({
         if (shouldScroll) {
           lastScrollNavKeyRef.current = navKey;
           if (typeof target.scrollIntoView === "function") {
-            target.scrollIntoView({ behavior: "smooth", block: "center" });
+            target.scrollIntoView({ behavior: "auto", block: "center" });
           }
         }
       } else if (shouldScroll) {
         lastScrollNavKeyRef.current = navKey;
         if (typeof chunkEl.scrollIntoView === "function") {
-          chunkEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          chunkEl.scrollIntoView({ behavior: "auto", block: "center" });
         }
       }
       return;
@@ -1712,43 +2088,60 @@ export function MarkdownPreviewArticle({
         <FrontmatterCard entries={parsedFrontmatter.entries} t={t} />
       )}
       {isChunkedActive && partition ? (
-        chunks.map((chunk) => {
-          const isMounted = chunk.index >= effectiveStart && chunk.index <= effectiveEnd;
-          if (!isMounted) {
-            const h = measuredHeightsRef.current.get(chunk.index) ?? chunk.estimatedHeight;
+        <>
+          {chunks.map((chunk) => {
+            const isMounted =
+              forceRenderAll || (chunk.index >= effectiveStart && chunk.index <= effectiveEnd);
+            if (!isMounted) {
+              const h = measuredHeightsRef.current.get(chunk.index) ?? chunk.estimatedHeight;
+              return (
+                <div
+                  key={chunk.index}
+                  className="md-chunk-placeholder"
+                  data-chunk-index={chunk.index}
+                  data-chunk-start-line={chunk.lineOffset + 1}
+                  style={{ height: `${Math.round(h)}px` }}
+                  aria-hidden="true"
+                />
+              );
+            }
             return (
-              <div
+              <MarkdownChunkView
                 key={chunk.index}
-                className="md-chunk-placeholder"
-                data-chunk-index={chunk.index}
-                data-chunk-start-line={chunk.lineOffset + 1}
-                style={{ height: `${Math.round(h)}px` }}
-                aria-hidden="true"
+                chunk={chunk}
+                refDefsBlock={partition.refDefsBlock}
+                definedRefLabels={partition.definedRefLabels}
+                headingSlugsByLine={partition.headingSlugsByLine}
+                footnoteNumberById={partition.footnoteNumberById}
+                footnoteRawIdById={footnoteRawIdById}
+                components={components as Record<string, unknown>}
+                remarkRehypeOptions={remarkRehypeOptions}
+                urlTransform={stableUrlTransform}
+                fastMode={fastMode}
+                activeQuery={activeQuery}
+                activeCase={activeCase}
+                activeRegex={activeRegex}
+                activeWholeWord={activeWholeWord}
+                searchStartIndex={chunkSearchPlan?.offsets[chunk.index] ?? 0}
+                onMeasure={handleChunkMeasure}
               />
             );
-          }
-          const chunkHasMatch =
-            !activeQuery || !chunkSearchPlan || chunkSearchPlan.counts[chunk.index] > 0;
-          return (
-            <MarkdownChunkView
-              key={chunk.index}
-              chunk={chunk}
+          })}
+          {partition.footnotes.length > 0 && (
+            <UnifiedFootnotesSection
+              footnotes={partition.footnotes}
               refDefsBlock={partition.refDefsBlock}
-              definedRefLabels={partition.definedRefLabels}
-              headingSlugsByLine={partition.headingSlugsByLine}
               components={components as Record<string, unknown>}
               remarkRehypeOptions={remarkRehypeOptions}
               urlTransform={stableUrlTransform}
               fastMode={fastMode}
-              activeQuery={chunkHasMatch ? activeQuery : ""}
+              activeQuery={activeQuery}
               activeCase={activeCase}
               activeRegex={activeRegex}
               activeWholeWord={activeWholeWord}
-              searchStartIndex={chunkSearchPlan?.offsets[chunk.index] ?? 0}
-              onMeasure={handleChunkMeasure}
             />
-          );
-        })
+          )}
+        </>
       ) : (
         <ReactMarkdown
           remarkPlugins={remarkPlugins as never}
@@ -2091,8 +2484,10 @@ export function MarkdownEditor({
       cachedLineAnchorsRef.current = null;
     });
     ro.observe(preview);
+    const articleEl = preview.querySelector<HTMLElement>(".markdown-article");
+    if (articleEl) ro.observe(articleEl);
     return () => ro.disconnect();
-  }, [viewMode]);
+  }, [filePath, viewMode]);
 
   // Measure outline scroll container height when open & virtualized
   const OUTLINE_VIRTUAL_THRESHOLD = 120;
@@ -2511,8 +2906,9 @@ export function MarkdownEditor({
     if (viewMode === "preview") return null;
     // Fast-path: if the document has no table separator pipes at all, skip full-doc CommonMark scan
     if (!lfValue.includes("|")) return null;
-    // O(1) locality guard: only scan when the cursor line or an immediately adjacent line
-    // has a pipe `|` or delimiter dashes (avoids full-document scans on normal prose cursor moves).
+    // Locality guard: walk upward only through the current contiguous non-blank block
+    // (stopping on blank line or block interrupter) so pipeless GFM table body rows stay supported
+    // while avoiding full-document scans on ordinary prose cursor moves.
     const lineStart = lfValue.lastIndexOf("\n", Math.max(0, cursorOffset - 1)) + 1;
     const rawEnd = lfValue.indexOf("\n", cursorOffset);
     const lineEnd = rawEnd < 0 ? lfValue.length : rawEnd;
@@ -2521,13 +2917,24 @@ export function MarkdownEditor({
     if (!trimmedCur) return null;
     const isTableCandidateLine = (ln: string) =>
       ln.includes("|") || /^:?-{1,}:?$/.test(ln.trim());
-    if (!isTableCandidateLine(curLine)) {
-      const prevLineEnd = lineStart > 0 ? lineStart - 1 : -1;
-      const prevLineStart =
-        prevLineEnd > 0 ? lfValue.lastIndexOf("\n", prevLineEnd - 1) + 1 : 0;
-      const prevLine = prevLineEnd >= 0 ? lfValue.slice(prevLineStart, prevLineEnd) : "";
-      if (!isTableCandidateLine(prevLine)) return null;
+    let hasBlockTableSignal = isTableCandidateLine(curLine);
+    if (!hasBlockTableSignal) {
+      let scanEnd = lineStart > 0 ? lineStart - 1 : -1;
+      let steps = 0;
+      while (scanEnd >= 0 && steps < 200) {
+        const scanStart = scanEnd > 0 ? lfValue.lastIndexOf("\n", scanEnd - 1) + 1 : 0;
+        const ln = lfValue.slice(scanStart, scanEnd);
+        const tr = ln.trim();
+        if (!tr || /^ {0,3}(?:`{3,}|~{3,}|#{1,6}(?:\s|$)|>)/.test(ln)) break;
+        if (isTableCandidateLine(ln)) {
+          hasBlockTableSignal = true;
+          break;
+        }
+        scanEnd = scanStart > 0 ? scanStart - 1 : -1;
+        steps += 1;
+      }
     }
+    if (!hasBlockTableSignal) return null;
     return findMarkdownTableAtOffset(lfValue, cursorOffset);
   }, [cursorOffset, lfValue, viewMode]);
 
@@ -3239,6 +3646,7 @@ export function MarkdownEditor({
         return;
       }
     }
+    if (idx < 0) return;
     const byIndex = toggleTaskListCheckbox(currentVal, idx);
     if (byIndex !== currentVal) {
       onChangeRef.current(byIndex);

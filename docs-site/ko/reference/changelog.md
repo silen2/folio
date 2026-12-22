@@ -2,6 +2,32 @@
 
 이 문서에는 **Folio**의 모든 버전별 새 기능, 사용성·시각 개선 및 버그 수정 내역이 기록되어 있습니다. 새 버전이 배포되면 GitHub Releases 페이지와 앱 내 변경 기록에도 동일한 내용이 동기화됩니다.
 
+## v0.14.3 (2026-12-22)
+
+### 🐛 버그 수정
+- **초대용량 Markdown 분할 미리보기 내보내기·각주 및 경계 오류 전면 수정**:
+  - 대용량 Markdown(`80 KB` 또는 `1,200줄` 이상)에서 HTML 내보내기, 리치 텍스트 복사, PDF 인쇄 시 화면 밖 청크가 잘리던 문제를 수정했습니다(실행 전 전체 청크를 마운트하고 `.md-chunk-placeholder` 제거).
+  - `collectDefinedMarkdownRefLabels` 고속 경로가 공백 없는 CommonMark 참조 정의(`[id]:https://...`)와 CRLF 줄바꿈을 놓치던 문제를 수정했습니다.
+  - 청크 간 GFM 각주 전역 수집·통합 번호 매기기·하단 `<section class="footnotes">` 렌더링 및 역점프를 구현하고, 컨테이너 접두사 참조 정의 누출, 미닫힘 코드 펜스, HTML/주석/수식 직후 펜스 전환, HTML 주석 내 백틱으로 인한 수식 무효화, 이중 빈 줄 목록 분리, CRLF 검색, 높이 캐시 무효화, 분할 비교 스왑 상태 혼선, 비분할 동기 스크롤 `ResizeObserver` 대상 오류, 화면 밖 WikiLink 제목 이동을 수정했습니다.
+- **YAML / TOML / XML / KV / JSON / Godot 파서 및 런타임 수정**:
+  - YAML 여러 줄 플로우 컬렉션의 `#` 포함 따옴표 문자열, 루트/배열 항목 여러 줄 플로우와 앵커 `&a`·플로우 객체 별칭 `*ref`, `{1, 2}` / `[1]+[2]` 오류 차단을 수정했습니다.
+  - TOML 1.0 `[[array]]` 하위 반복 서브 테이블(`[array.sub]`), 배열/인라인 테이블 내 삼중 따옴표 및 `#` 주석을 수정하고, XML 태그 간 공백·주석 포맷팅, `<!DOCTYPE>` 주석 내 따옴표, Unicode 태그/속성명, `<root/ >` 차단을 반영했습니다.
+  - KV 큰따옴표 값 `\n`/`\t`/`\r`의 무변경 Enter 이중 이스케이프 손상, 단일 행 TOML `"""..."""`, Java `.properties` 이스케이프 구분자(`http\://`)를 수정했습니다. `diagnoseJsonSyntax`와 `detectJsonDialect` 판별을 통일하고 JSON Worker 타임아웃 시 다른 요청을 끊지 않고 재실행하도록 개선했습니다.
+  - Godot BBCode 대괄호 프롬프트(`[Press [b]E[/b] to open]`), 다중 CSV 쓰기 캐시 만료·동시성 충돌, JSONPath `$..[?(@.msg =~ /\[/)]`, 딕셔너리형 `choices` 및 숫자형 `next_ids`를 수정했습니다.
+- **CSV / Excel, 로컬 히스토리, 이미지 압축 및 탭 셸 수정**:
+  - 손실 `.xlsx` 저장 확인 후 닫기/워크스페이스 전환/업데이트 설치 흐름이 중단되던 문제, 비동기 저장 중 시트 변경 롤백, 저장 후 용량/경고 미갱신, CSV 열 순서 변경 시 `.xlsx` 수식 초기화 누락, 필터 상태 2D 붙여넣기 `rawHeaders` 누락을 수정했습니다.
+  - `translateExcelSharedFormula`에서 구조화 참조 `[@Q1]`와 시트 이름 `S1!A1`을 보호하고 전체 열/행 범위(`A:A`/`1:1`) 및 최대 1,048,576행 제한을 추가했습니다. CSV 그룹 차트의 `Infinity` 오버플로, 소수 막대 붕괴, 비대칭 영축 초과, 음수·양수 혼합 원형 차트 양수 누락, SVG 제어 문자 이스케이프, 빈 결과 내보내기 버튼 비활성화를 수정했습니다.
+  - `imageCompress.ts`가 애니메이션 APNG/WebP와 초장문 스크롤 캡처(`> 16,383 px`)를 원본 유지하도록 개선하고, `localHistory.ts`의 전역 상한 정리와 경로 이동/삭제를 `by_created` 커서로 전환해 저장 시 메모리 급증을 해소했습니다. 고정+비고정 탭 비교 경계 드롭 분리 버그와 우클릭 비교 활성화 조건도 통일했습니다.
+- **Rust 백엔드 보안·성능 및 단일 인스턴스 콜드 스타트 보강**:
+  - Rust 바이너리/텍스트 내보내기 경로 검증(후행 디렉터리 구문, `..`, 심볼릭 링크/NTFS 정션, 디렉터리 덮어쓰기, 100 MB 텍스트 상한)을 강화하고 `decode_text_bytes`를 64 KB 접두사 샘플링 + `HashSet` + 단일 전체 디코딩으로 고속화했으며, 검색 스니펫 길이를 Rust(400자)와 `SearchModal`(600자)에서 제한했습니다.
+  - Rust 단일 인스턴스 대기 큐(`drain_pending_open_targets`)를 추가해 콜드 스타트 다중 파일 열기 유실을 방지하고, `rename_workspace_entry` 존재 확인·재시도, `resolve_cli_targets` 선행 공백/`--`/`-` 파일 지원, 비동기 `reveal_in_explorer` 및 Windows 드라이브 루트 따옴표 수정, `watcher.rs` 캐시 상한·디렉터리 이동 무효화, 가상 샌드박스 가드를 추가했습니다.
+
+### 🎨 사용성 개선 및 최적화
+- **단축키 녹화 및 좁은 화면 Diff 헤더 개선**: `SettingsModal` 단축키 녹화기에서 핵심 편집 키(`Ctrl+C/V/X/A/Z/Y/D`, `Alt+Z`, `F2` 등)를 보호하고 IME·`Ctrl+Backspace` 가드 및 인라인 충돌 안내를 추가했으며, `SplitCompareView` 4종 Diff 헤더에 가로 스크롤 액션 스트립과 고정 전환/닫기 버튼을 적용했습니다.
+- **4개 국어 현지화·템플릿 이스케이프 및 릴리스 CI 보강**: `ErrorBoundary`, 하위 YAML/JSON/Excel 오류, 내장 Markdown/CSV 템플릿 본문(다국어 표 `ko` 열 포함)에 4개 국어 번역을 완비하고 새 파일 대화상자 레이블 수정, 형식별 `{{title}}` 이스케이프, 사용자 템플릿 128 KB 상한 안내, `.env.<custom>` 지원, 영문 홈 Bento 카드 동기화, `changelog.ts` 분류 개선 및 `release.yml` 버전 일치 검증을 추가했습니다.
+
+---
+
 ## v0.14.2 (2026-12-21)
 
 ### 🎨 사용성 개선 및 최적화

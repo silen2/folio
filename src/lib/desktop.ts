@@ -146,7 +146,7 @@ export async function readTextFileWithEncoding(
 }
 
 export async function readBinaryFileBase64(path: string): Promise<string> {
-  if (!isDesktopRuntime()) {
+  if (!isDesktopRuntime() || isVirtualSandboxPath(path)) {
     throw new Error("Reading binary workbooks requires the installed desktop app.");
   }
   return invoke<string>("read_binary_file_base64", { path });
@@ -157,7 +157,7 @@ export async function writeWorkspaceBinaryFileBase64(
   path: string,
   base64Data: string,
 ): Promise<void> {
-  if (!isDesktopRuntime()) {
+  if (!isDesktopRuntime() || isVirtualSandboxPath(root) || isVirtualSandboxPath(path)) {
     throw new Error("Saving binary workbooks requires the installed desktop app.");
   }
   return invoke<void>("write_binary_file_base64", { root, path, base64Data });
@@ -168,7 +168,12 @@ export async function copyImageToWorkspaceAssets(
   sourcePath: string,
   targetDir: string,
 ): Promise<string> {
-  if (!isDesktopRuntime()) {
+  if (
+    !isDesktopRuntime() ||
+    isVirtualSandboxPath(root) ||
+    isVirtualSandboxPath(sourcePath) ||
+    isVirtualSandboxPath(targetDir)
+  ) {
     throw new Error("Copying dropped images requires the installed desktop app.");
   }
   return invoke<string>("copy_image_to_workspace_assets", { root, sourcePath, targetDir });
@@ -191,7 +196,7 @@ export async function readWorkspaceImage(root: string, path: string): Promise<st
   const cached = IMAGE_DATA_CACHE.get(cacheKey);
   if (cached) return cached;
 
-  if (!isDesktopRuntime()) {
+  if (!isDesktopRuntime() || isVirtualSandboxPath(root) || isVirtualSandboxPath(path)) {
     throw new Error("Local workspace images require the desktop runtime.");
   }
 
@@ -210,7 +215,7 @@ export async function saveWorkspaceImage(
   fileName: string,
   base64Data: string,
 ): Promise<string> {
-  if (!isDesktopRuntime()) {
+  if (!isDesktopRuntime() || isVirtualSandboxPath(root) || isVirtualSandboxPath(dir)) {
     throw new Error("Saving pasted images requires the installed desktop app.");
   }
   return invoke<string>("save_workspace_image", {
@@ -370,6 +375,16 @@ export async function onWorkspaceChanged(
     });
   } catch {
     return () => {};
+  }
+}
+
+export async function drainPendingOpenTargets(): Promise<DropTarget[]> {
+  if (!isDesktopRuntime()) return [];
+  try {
+    const targets = await invoke<DropTarget[]>("drain_pending_open_targets");
+    return Array.isArray(targets) ? targets : [];
+  } catch {
+    return [];
   }
 }
 

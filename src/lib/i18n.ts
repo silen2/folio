@@ -2,6 +2,8 @@ import type { Locale } from "../types/workspace";
 import { jaJP } from "./locales/jaJP";
 import { koKR } from "./locales/koKR";
 
+export type { Locale };
+
 export const SUPPORTED_LOCALES: readonly Locale[] = [
   "zh-CN",
   "en-US",
@@ -1296,6 +1298,34 @@ const enUS: Record<string, string> = {
   "请按从小到大的数组索引顺序依次合并新增元素": "Merge added array items from smallest to largest index",
   "请选择两张有效的工作表进行对比": "Select two valid worksheets to compare",
   "饼图仅支持正数占比，请切换到柱状图或取消选择数值列": "Pie charts require positive values; switch to Bar Chart or clear the metric column",
+  "快捷键 {key} 已被系统或核心编辑功能占用，请换用其他组合键。": "Shortcut {key} is reserved by system or core editing actions. Please choose another combination.",
+  "快捷键 {key} 已被另一项搜索快捷键占用，请换用其他组合键。": "Shortcut {key} is already assigned to the other search action. Please choose another combination.",
+  "模板内容过大（上限 128 KB），无法保存为自定义模板。": "Template content exceeds the 128 KB limit and cannot be saved.",
+  "本地模板存储空间已满，请删除旧模板后再试。": "Local template storage is full. Please delete old templates and try again.",
+  "界面渲染发生异常": "Rendering Error",
+  "Folio 已拦截本次未捕获异常以防止窗口白屏。你可以尝试恢复当前视图或重新加载应用。": "Folio caught an unexpected error to prevent a blank window. You can try recovering the current view or reloading the window.",
+  "尝试恢复视图": "Try Recovering View",
+  "重新加载窗口": "Reload Window",
+  "YAML 双引号字符串未闭合或存在无效尾随内容：{snippet}": "Unterminated YAML double-quoted string or invalid trailing content: {snippet}",
+  "YAML 双引号字符串转义语法无效：{snippet}": "Invalid escape sequence in YAML double-quoted string: {snippet}",
+  "YAML 单引号字符串未闭合或存在无效尾随内容：{snippet}": "Unterminated YAML single-quoted string or invalid trailing content: {snippet}",
+  "YAML 流式集合括号未闭合或存在无效尾随内容：{snippet}": "Unterminated YAML flow collection or invalid trailing content: {snippet}",
+  "YAML 流式对象缺少键值分隔符：{snippet}": "Missing key-value separator in YAML flow mapping: {snippet}",
+  "YAML 不允许使用 Tab 缩进（第 {line} 行）": "Tab indentation is not allowed in YAML (line {line})",
+  "YAML 锚点展开节点数超过安全上限（{limit}），已中止以防内存耗尽": "YAML alias expansion exceeded the safety limit ({limit} nodes) and was aborted",
+  "YAML 嵌套层级超过安全上限（{depth} 层）": "YAML nesting depth exceeded the safety limit ({depth} levels)",
+  "YAML 流式集合括号不匹配（第 {line} 行）": "Mismatched YAML flow collection brackets (line {line})",
+  "YAML 流式集合括号未闭合（第 {line} 行）": "Unclosed YAML flow collection (line {line})",
+  "YAML 引用了未定义的锚点 *{name}": "YAML references undefined anchor *{name}",
+  "YAML 流式集合语法无效（第 {line} 行）": "Invalid YAML flow collection syntax (line {line})",
+  "YAML 语法或缩进错误（第 {line} 行）：{snippet}": "YAML syntax or indentation error (line {line}): {snippet}",
+  "JSON 根节点需为对象或对象数组才能生成 GDScript 类。": "JSON root must be an object or array of objects to generate GDScript classes.",
+  "JSON 根节点需为对象或对象数组才能生成 TypeScript 接口。": "JSON root must be an object or array of objects to generate TypeScript interfaces.",
+  "JSON 根节点需包含对象记录才能生成建表 SQL。": "JSON root must contain object records to generate CREATE TABLE SQL.",
+  "JSON 对象不包含可推断的字段列，无法生成建表 SQL。": "JSON object contains no inferable columns for CREATE TABLE SQL.",
+  "JSON 内容为空或无法转换为表格行。": "JSON content is empty or cannot be converted to table rows.",
+  "JSON 对象不包含可导出的字段。": "JSON object contains no exportable fields.",
+  "Excel 工作簿解压后体积超过安全上限（{mb} MB）": "Decompressed Excel workbook exceeds the safety limit ({mb} MB)",
 };
 
 export const LOCALE_DICTIONARIES: Record<Exclude<Locale, "zh-CN">, Record<string, string>> = {
@@ -1303,6 +1333,18 @@ export const LOCALE_DICTIONARIES: Record<Exclude<Locale, "zh-CN">, Record<string
   "ja-JP": jaJP,
   "ko-KR": koKR,
 };
+
+export function getRuntimeLocale(): Locale {
+  try {
+    const stored = globalThis.localStorage?.getItem("better-md.locale");
+    if (stored === "zh-CN" || stored === "en-US" || stored === "ja-JP" || stored === "ko-KR") {
+      return stored;
+    }
+  } catch {
+    // Ignore worker / sandboxed storage errors
+  }
+  return "zh-CN";
+}
 
 export function translate(
   locale: Locale,
@@ -1316,4 +1358,8 @@ export function translate(
     (result, [name, value]) => result.replaceAll(`{${name}}`, String(value)),
     base,
   );
+}
+
+export function tLib(key: string, values?: Record<string, string | number>): string {
+  return translate(getRuntimeLocale(), key, values);
 }

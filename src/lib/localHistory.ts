@@ -62,7 +62,7 @@ function openHistoryDb(): Promise<IDBDatabase> {
   cachedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     let req: IDBOpenDBRequest;
     try {
-      req = indexedDB.open(DB_NAME, 1);
+      req = indexedDB.open(DB_NAME, 2);
     } catch (err) {
       cachedDbPromise = null;
       reject(err);
@@ -70,9 +70,16 @@ function openHistoryDb(): Promise<IDBDatabase> {
     }
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        const store = db.createObjectStore(STORE_NAME, { keyPath: "id" });
-        store.createIndex("by_file", "fileKey", { unique: false });
+      const store = db.objectStoreNames.contains(STORE_NAME)
+        ? req.transaction?.objectStore(STORE_NAME)
+        : db.createObjectStore(STORE_NAME, { keyPath: "id" });
+      if (store) {
+        if (!store.indexNames.contains("by_file")) {
+          store.createIndex("by_file", "fileKey", { unique: false });
+        }
+        if (!store.indexNames.contains("by_created")) {
+          store.createIndex("by_created", "createdAt", { unique: false });
+        }
       }
     };
     req.onsuccess = () => {
@@ -220,19 +227,27 @@ export async function recordLocalSnapshot(
             droppedIds.push(stale.id);
           }
 
-          // Enforce global cross-file snapshot budget so IndexedDB cannot grow unboundedly
-          const allReq = store.getAll();
-          allReq.onsuccess = () => {
-            const allRows = ((allReq.result as LocalHistoryEntry[] | undefined) ?? []).sort(
-              compareSnapshotsDesc,
-            );
-            if (allRows.length > MAX_GLOBAL_IDB_SNAPSHOTS) {
-              const globalOverflow = allRows.slice(MAX_GLOBAL_IDB_SNAPSHOTS);
-              for (const stale of globalOverflow) {
-                store.delete(stale.id);
-                droppedIds.push(stale.id);
+          // Enforce global cross-file snapshot budget via count() + by_created key cursor
+          // so we never deserialize all snapshot bodies into RAM on every save.
+          const countReq = store.count();
+          countReq.onsuccess = () => {
+            const totalCount = countReq.result ?? 0;
+            let overflow = totalCount - MAX_GLOBAL_IDB_SNAPSHOTS;
+            if (overflow <= 0) return;
+            const keyCursorReq = store.indexNames.contains("by_created")
+              ? store.index("by_created").openKeyCursor(null, "next")
+              : store.openKeyCursor(null, "next");
+            keyCursorReq.onsuccess = () => {
+              const cursor = keyCursorReq.result;
+              if (!cursor || overflow <= 0) return;
+              const pk = String(cursor.primaryKey);
+              if (pk !== entry.id) {
+                store.delete(cursor.primaryKey);
+                droppedIds.push(pk);
+                overflow -= 1;
               }
-            }
+              cursor.continue();
+            };
           };
         };
         byFileReq.onerror = () => reject(byFileReq.error ?? new Error("Failed to read snapshots"));
@@ -297,14 +312,16 @@ export async function migrateLocalHistoryPaths(
         return;
       }
       const store = tx.objectStore(STORE_NAME);
-      const req = store.getAll();
+      const req = store.openCursor();
       req.onsuccess = () => {
-        const all = (req.result as LocalHistoryEntry[] | undefined) ?? [];
-        for (const item of all) {
-          if (!isSameOrDescendantPath(oldPath, item.filePath, isDir)) continue;
+        const cursor = req.result;
+        if (!cursor) return;
+        const item = cursor.value as LocalHistoryEntry;
+        if (isSameOrDescendantPath(oldPath, item.filePath, isDir)) {
           const nextFilePath = rewriteMovedPath(item.filePath, oldPath, newPath, isDir);
-          store.put({ ...item, filePath: nextFilePath, fileKey: normalizePathKey(nextFilePath) });
+          cursor.update({ ...item, filePath: nextFilePath, fileKey: normalizePathKey(nextFilePath) });
         }
+        cursor.continue();
       };
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("Failed to migrate snapshots"));
@@ -335,14 +352,15 @@ export async function deleteLocalHistoryPaths(targetPath: string, isDir: boolean
         return;
       }
       const store = tx.objectStore(STORE_NAME);
-      const req = store.getAll();
+      const req = store.openCursor();
       req.onsuccess = () => {
-        const all = (req.result as LocalHistoryEntry[] | undefined) ?? [];
-        for (const item of all) {
-          if (isSameOrDescendantPath(targetPath, item.filePath, isDir)) {
-            store.delete(item.id);
-          }
+        const cursor = req.result;
+        if (!cursor) return;
+        const item = cursor.value as LocalHistoryEntry;
+        if (isSameOrDescendantPath(targetPath, item.filePath, isDir)) {
+          cursor.delete();
         }
+        cursor.continue();
       };
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("Failed to prune snapshots"));

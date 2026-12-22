@@ -75,7 +75,7 @@ export const SAFE_CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,24})$/;
 export function stripGodotBbcodeToPlainText(input: string): string {
   if (!input || !input.includes("[")) return input;
   return input.replace(
-    /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=[^\]]*|\s+[^\]]*)?\]/g,
+    /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=[^\]\[]*|\s+[^\]\[]*)?\]/g,
     (whole, slash: string, rawTag: string) => {
       const tag = rawTag.toLowerCase();
       if (!slash && BBCODE_SELF_CLOSING_TAGS.has(tag)) {
@@ -143,7 +143,7 @@ export function parseGodotBbcode(input: string): BbcodeParseResult {
     target.push(...tokenizeInlineText(chunk));
   };
 
-  const tagRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=([^\]]*)|(\s+[^\]]*))?\]/g;
+  const tagRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=([^\]\[]*)|(\s+[^\]\[]*))?\]/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
 
@@ -258,7 +258,7 @@ export function parseGodotBbcode(input: string): BbcodeParseResult {
 export function validateGodotBbcodeTags(text: string): string | null {
   if (!text.includes("[")) return null;
   const stack: string[] = [];
-  const tokenRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=([^\]]*)|(\s+[^\]]*))?\]/g;
+  const tokenRe = /\[(\/?)([a-zA-Z_][a-zA-Z0-9_]*)(?:=([^\]\[]*)|(\s+[^\]\[]*))?\]/g;
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(text)) !== null) {
     const [full, slash, rawName, eqArg, spaceAttrs] = match;

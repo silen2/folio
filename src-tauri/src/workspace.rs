@@ -8,7 +8,10 @@ use std::{
     io::Write,
     path::{Component, Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -132,7 +135,7 @@ pub struct StartupFile {
     pub path: String,
     pub workspace: String,
 }
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DropTarget {
     pub workspace: String,
     pub file: Option<String>,
@@ -186,9 +189,22 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
 
     const COMMON_ZH: &str = "的一是不了人我在有他这中大为来上国个到说们时要就出会可也你对生能子那得于着下自之年过发后作里用道行所然家种事成方多经么去法学如都同现当没动面起看定天分还进好小部其些主样理心她本前开但因只从想实日军者意无力它与长把机十民第公此已工使情明性知全三又关点正业外将两高间由问很最重并物手应战向头文体政美相见被利什二等产或新己制身果加西斯月话合回特代内信表化老给世位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口认条平系气题活尔更别打女变四神总何电数安少报才结反受目太量再感建务做接必场件计管期市直德资命山金指克许统区保至队形社便空决治展马科司五基眼书非则听白却界达光放强即像难且权思王象完设式色路记南品住告类求据程北边死张该交规万取拉格望觉术领共确传师观清今切院让识候带导争运笑飞风步改收根干造言联持组每济车亲极林服快办议往元英士证近失转夫令准布始怎呢存未远叫台单影具罗字爱击流备兵连调深商算质团集百需价花党华城石级整府离况亚请技际约示复病息究线似官火断精满支视消越器容照须九增研写称企八功吗包片史委乎查轻易于早曾除农找装广显吧阿李标谈吃图念六引历首医局突专费号另周语编姓注订错译词句段页码值列额态";
     const COMMON_KO: &str = "이가을를은는의에하다로고지요안녕세계대사키한글어보기삭제저장번호이름내용시간상태수량메모값열행문서설정추가수정파일폴더목록선택검색변환내보내기가져오기오류경고확인취소닫기열기복사붙여넣기실행취소다시실행제목본문줄칸표데이터결과합계평균최소최대중복공백필터정렬고정숨기기번역언어한국어일본어영어중국어";
+    const ENCODING_DETECT_SAMPLE_BYTES: usize = 64 * 1024;
 
-    // Score CJK legacy encodings (GB18030/GBK, Shift-JIS, EUC-KR) alongside lossy UTF-8 so
-    // UTF-8 files with isolated truncated/corrupt bytes aren't misdecoded into GB18030 mojibake.
+    static COMMON_ZH_SET: OnceLock<HashSet<char>> = OnceLock::new();
+    static COMMON_KO_SET: OnceLock<HashSet<char>> = OnceLock::new();
+    let zh_set = COMMON_ZH_SET.get_or_init(|| COMMON_ZH.chars().collect());
+    let ko_set = COMMON_KO_SET.get_or_init(|| COMMON_KO.chars().collect());
+
+    let is_whole = bytes.len() <= ENCODING_DETECT_SAMPLE_BYTES;
+    let sample = if is_whole {
+        bytes
+    } else {
+        &bytes[..ENCODING_DETECT_SAMPLE_BYTES]
+    };
+
+    // Score CJK legacy encodings (GB18030/GBK, Shift-JIS, EUC-KR) alongside lossy UTF-8
+    // on a bounded 64 KB prefix sample, then decode the full buffer ONCE with the winner.
     let candidates: &[(&'static encoding_rs::Encoding, &str)] = &[
         (encoding_rs::GB18030, "gb18030"),
         (encoding_rs::SHIFT_JIS, "shift-jis"),
@@ -196,10 +212,14 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         (encoding_rs::UTF_8, "utf-8"),
     ];
 
-    let mut best: Option<(i64, String, String)> = None;
+    let mut best: Option<(i64, &'static encoding_rs::Encoding, &'static str, Option<String>)> = None;
     for &(enc, label) in candidates {
-        let (cow, _, had_errors) = enc.decode(bytes);
-        let text = cow.into_owned();
+        let mut decoder = enc.new_decoder();
+        let max_len = decoder
+            .max_utf8_buffer_length(sample.len())
+            .unwrap_or(sample.len().saturating_mul(3).saturating_add(16));
+        let mut text = String::with_capacity(max_len);
+        let (_, _, had_errors) = decoder.decode_to_string(sample, &mut text, is_whole);
         let mut score: i64 = if had_errors { -10_000 } else { 1_000 };
         let mut kana_count = 0i64;
         let mut common_ko_count = 0i64;
@@ -219,13 +239,13 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
                 '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | '\u{30FC}' => kana_count += 1,
                 '\u{AC00}'..='\u{D7AF}' => {
                     hangul_count += 1;
-                    if COMMON_KO.contains(ch) {
+                    if ko_set.contains(&ch) {
                         common_ko_count += 1;
                     }
                 }
                 '\u{4E00}'..='\u{9FFF}' => {
                     cjk_count += 1;
-                    if COMMON_ZH.contains(ch) {
+                    if zh_set.contains(&ch) {
                         common_zh_count += 1;
                     }
                 }
@@ -274,17 +294,24 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
 
         let is_better = match &best {
             None => true,
-            Some((best_score, _, _)) => score > *best_score,
+            Some((best_score, _, _, _)) => score > *best_score,
         };
         if is_better {
-            best = Some((score, label.to_string(), text));
+            best = Some((score, enc, label, if is_whole { Some(text) } else { None }));
         }
     }
 
-    let (_, encoding, content) = best.unwrap_or_else(|| {
-        let (cow, _, _) = encoding_rs::UTF_8.decode(bytes);
-        (0, "utf-8".into(), cow.into_owned())
-    });
+    let (encoding, content) = match best {
+        Some((_, _, label, Some(whole_text))) => (label.to_string(), whole_text),
+        Some((_, enc, label, None)) => {
+            let (cow, _, _) = enc.decode(bytes);
+            (label.to_string(), cow.into_owned())
+        }
+        None => {
+            let (cow, _, _) = encoding_rs::UTF_8.decode(bytes);
+            ("utf-8".into(), cow.into_owned())
+        }
+    };
     DecodedTextFile {
         content,
         encoding,
@@ -1035,7 +1062,16 @@ pub async fn write_binary_file_base64(
     .map_err(|err| err.to_string())?
 }
 
-pub fn export_binary_file_to_path(path: &Path, base64_data: &str) -> Result<(), String> {
+fn validate_export_target_path(path: &Path) -> Result<(PathBuf, String), String> {
+    if has_trailing_dir_syntax(path) {
+        return Err("Export target path must not end with a directory separator or '.'.".into());
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err("Export target path must not contain parent '..' segments.".into());
+    }
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -1043,28 +1079,45 @@ pub fn export_binary_file_to_path(path: &Path, base64_data: &str) -> Result<(), 
     if !valid_entry_name(file_name) {
         return Err("Export target file name contains invalid or reserved characters.".into());
     }
-    let ext = path
-        .extension()
-        .map(|ext| ext.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    if !matches!(ext.as_str(), "xlsx" | "png" | "svg") {
-        return Err("Binary export target must use .xlsx, .png, or .svg.".into());
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or("Export target directory does not exist.")?;
+    if !parent.is_dir() {
+        return Err("Export target directory does not exist.".into());
     }
-    if let Some(parent) = path.parent() {
-        if !parent.exists() {
-            return Err("Export target directory does not exist.".into());
-        }
+    let canon_parent = parent
+        .canonicalize()
+        .map_err(|_| "Export target directory does not exist.".to_string())?;
+    let resolved_target = canon_parent.join(file_name);
+    if is_symlink_or_junction(path) || is_symlink_or_junction(&resolved_target) {
+        return Err("Refusing to overwrite a symbolic link or junction.".into());
     }
-    if let Ok(meta) = fs::symlink_metadata(path) {
+    if let Ok(meta) = fs::symlink_metadata(&resolved_target) {
         if meta.file_type().is_symlink() {
             return Err("Refusing to overwrite a symbolic link.".into());
         }
+        if meta.is_dir() {
+            return Err("Refusing to overwrite an existing directory.".into());
+        }
+    }
+    let ext = resolved_target
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    Ok((resolved_target, ext))
+}
+
+pub fn export_binary_file_to_path(path: &Path, base64_data: &str) -> Result<(), String> {
+    let (resolved_target, ext) = validate_export_target_path(path)?;
+    if !matches!(ext.as_str(), "xlsx" | "png" | "svg") {
+        return Err("Binary export target must use .xlsx, .png, or .svg.".into());
     }
     let bytes = decode_base64(base64_data)?;
     if bytes.len() as u64 > MAX_BINARY_FILE_BYTES {
         return Err("Exported binary file exceeds the 50 MB limit.".into());
     }
-    atomic_write_bytes(path, ".folio-exp-bin-", &bytes)
+    atomic_write_bytes(&resolved_target, ".folio-exp-bin-", &bytes)
 }
 
 #[tauri::command]
@@ -1081,17 +1134,7 @@ pub fn export_text_file_to_path_with_encoding(
     content: &str,
     encoding: Option<&str>,
 ) -> Result<(), String> {
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("Export target must have a valid file name.")?;
-    if !valid_entry_name(file_name) {
-        return Err("Export target file name contains invalid or reserved characters.".into());
-    }
-    let ext = path
-        .extension()
-        .map(|ext| ext.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+    let (resolved_target, ext) = validate_export_target_path(path)?;
     if !matches!(
         ext.as_str(),
         "html"
@@ -1118,18 +1161,14 @@ pub fn export_text_file_to_path_with_encoding(
                 .into(),
         );
     }
-    if let Some(parent) = path.parent() {
-        if !parent.exists() {
-            return Err("Export target directory does not exist.".into());
-        }
-    }
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err("Refusing to overwrite a symbolic link.".into());
-        }
+    if content.len() as u64 > MAX_TEXT_FILE_BYTES {
+        return Err("Exported text file exceeds the 100 MB limit.".into());
     }
     let bytes = encode_text_bytes(content, encoding)?;
-    atomic_write_bytes(path, ".folio-exp-", &bytes)
+    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+        return Err("Exported text file exceeds the 100 MB limit.".into());
+    }
+    atomic_write_bytes(&resolved_target, ".folio-exp-", &bytes)
 }
 
 #[cfg(test)]
@@ -1150,9 +1189,8 @@ pub async fn export_text_file(
     .map_err(|err| err.to_string())?
 }
 
-#[tauri::command]
-pub fn reveal_in_explorer(path: String) -> Result<(), String> {
-    let raw = Path::new(&path);
+fn reveal_in_explorer_sync(path: &str) -> Result<(), String> {
+    let raw = Path::new(path);
     if !raw.exists() {
         return Err("Target file or folder does not exist.".into());
     }
@@ -1161,15 +1199,15 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let escaped = clean.to_string_lossy().replace('"', "");
         if clean.is_file() {
+            let escaped = clean.to_string_lossy().replace('"', "");
             Command::new("explorer.exe")
                 .raw_arg(format!("/select,\"{escaped}\""))
                 .spawn()
                 .map_err(|error| error.to_string())?;
         } else {
             Command::new("explorer.exe")
-                .raw_arg(format!("\"{escaped}\""))
+                .arg(&clean)
                 .spawn()
                 .map_err(|error| error.to_string())?;
         }
@@ -1199,6 +1237,13 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         Ok(())
     }
+}
+
+#[tauri::command]
+pub async fn reveal_in_explorer(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || reveal_in_explorer_sync(&path))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 fn percent_encode_external_url(url: &str) -> String {
@@ -1773,9 +1818,16 @@ pub fn rename_workspace_entry_in_workspace(
     if !valid_entry_name(new_name) {
         return Err("The new name must not contain a path or invalid characters.".into());
     }
+    let raw_has_trailing_dir = has_trailing_dir_syntax(path);
     let normalized_input =
         reject_symlink_or_parent_traversal(root, path, "Refusing to rename a symbolic link.")?;
     let (canon_root, path) = resolve_workspace_path(root, &normalized_input)?;
+    let src_meta = path
+        .symlink_metadata()
+        .map_err(|_| "The source file or folder does not exist.".to_string())?;
+    if src_meta.is_file() && raw_has_trailing_dir {
+        return Err("Target file path must not end with a directory separator or '.'.".into());
+    }
     let parent = path
         .parent()
         .ok_or("The target path has no parent directory.")?;
@@ -1801,7 +1853,7 @@ pub fn rename_workspace_entry_in_workspace(
     if !same_underlying_entry && target_meta.is_some() {
         return Err("A file or folder with this name already exists.".into());
     }
-    if path.is_file() {
+    if src_meta.is_file() {
         if supported(&target, &allowed_extensions()).is_none() {
             return Err("Files must use a supported format (.md, .markdown, .json, .jsonl, .ndjson, .jsonc, .csv, .tsv, .xlsx, .txt, .log, .ini, .cfg, .conf, .properties, .env, .sql, .yaml, .yml, .toml, or .xml).".into());
         }
@@ -1814,13 +1866,13 @@ pub fn rename_workspace_entry_in_workspace(
         while temp.symlink_metadata().is_ok() {
             temp = parent.join(format!(".folio-rename-{}.tmp", next_temp_suffix()));
         }
-        fs::rename(&path, &temp).map_err(|error| error.to_string())?;
-        if let Err(err) = fs::rename(&temp, &target) {
-            let _ = fs::rename(&temp, &path);
-            return Err(err.to_string());
+        rename_with_transient_retry(&path, &temp)?;
+        if let Err(err) = rename_with_transient_retry(&temp, &target) {
+            let _ = rename_with_transient_retry(&temp, &path);
+            return Err(err);
         }
     } else {
-        fs::rename(&path, &target).map_err(|error| error.to_string())?;
+        rename_with_transient_retry(&path, &target)?;
     }
     Ok(rebase_to_logical_root(root, &canon_root, &target))
 }
@@ -1918,6 +1970,8 @@ enum LineMatcher {
     Regex(regex::Regex),
 }
 
+const MAX_SEARCH_SNIPPET_CHARS: usize = 400;
+
 impl LineMatcher {
     fn build(query: &str, case_sensitive: bool, is_regex: bool) -> Result<Option<Self>, String> {
         if query.trim().is_empty() {
@@ -1936,13 +1990,59 @@ impl LineMatcher {
         }
     }
 
-    fn is_match(&self, line: &str) -> bool {
+    fn find_match_start(&self, line: &str) -> Option<usize> {
         match self {
-            Self::PlainInsensitive(needle) => line.to_lowercase().contains(needle),
-            Self::PlainSensitive(needle) => line.contains(needle),
-            Self::Regex(re) => re.is_match(line),
+            Self::PlainInsensitive(needle) => {
+                let lowered = line.to_lowercase();
+                let pos = lowered.find(needle)?;
+                if line.len() == lowered.len() && line.is_char_boundary(pos) {
+                    Some(pos)
+                } else {
+                    let char_offset = lowered[..pos].chars().count();
+                    Some(
+                        line.char_indices()
+                            .nth(char_offset)
+                            .map(|(byte_idx, _)| byte_idx)
+                            .unwrap_or(0),
+                    )
+                }
+            }
+            Self::PlainSensitive(needle) => line.find(needle),
+            Self::Regex(re) => re.find(line).map(|m| m.start()),
         }
     }
+}
+
+fn truncate_search_line_snippet(line: &str, match_byte_start: usize, max_chars: usize) -> String {
+    if line.len() <= max_chars {
+        return line.to_string();
+    }
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    if chars.len() <= max_chars {
+        return line.to_string();
+    }
+    let match_char_idx = chars
+        .binary_search_by_key(&match_byte_start, |(byte_idx, _)| *byte_idx)
+        .unwrap_or_else(|idx| idx.min(chars.len().saturating_sub(1)));
+    let before = max_chars / 3;
+    let start_char = match_char_idx.saturating_sub(before);
+    let end_char = (start_char + max_chars).min(chars.len());
+    let start_char = end_char.saturating_sub(max_chars);
+    let start_byte = chars[start_char].0;
+    let end_byte = if end_char < chars.len() {
+        chars[end_char].0
+    } else {
+        line.len()
+    };
+    let mut out = String::with_capacity(end_byte - start_byte + 8);
+    if start_char > 0 {
+        out.push('…');
+    }
+    out.push_str(&line[start_byte..end_byte]);
+    if end_char < chars.len() {
+        out.push('…');
+    }
+    out
 }
 
 struct SearchWalkContext<'a> {
@@ -2019,11 +2119,15 @@ fn collect_files_with_matcher(
             }
             if let Ok(decoded) = read_text_file_decoded(&item) {
                 for (index, line) in decoded.content.lines().enumerate() {
-                    if ctx.matcher.is_match(line) {
+                    if let Some(match_start) = ctx.matcher.find_match_start(line) {
                         ctx.results.push(SearchResult {
                             path: item.to_string_lossy().into_owned(),
                             line: index + 1,
-                            text: line.to_string(),
+                            text: truncate_search_line_snippet(
+                                line,
+                                match_start,
+                                MAX_SEARCH_SNIPPET_CHARS,
+                            ),
                         });
                         if ctx.results.len() >= MAX_SEARCH_RESULTS {
                             break;
@@ -2174,13 +2278,17 @@ pub async fn resolve_drop_target(
 pub fn resolve_cli_targets(args: &[String], cwd: Option<&str>) -> Vec<DropTarget> {
     let mut targets = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut after_double_dash = false;
 
     for raw in args.iter().skip(1) {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('-') {
+        if raw.is_empty() {
             continue;
         }
-        let candidate = PathBuf::from(trimmed);
+        if !after_double_dash && raw == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        let candidate = PathBuf::from(raw);
         let resolved_input = if candidate.is_absolute() {
             candidate
         } else if let Some(base) = cwd {
@@ -2188,6 +2296,10 @@ pub fn resolve_cli_targets(args: &[String], cwd: Option<&str>) -> Vec<DropTarget
         } else {
             candidate
         };
+        // Skip CLI flags unless after `--` or matching an existing path on disk (e.g. `-draft.md`)
+        if !after_double_dash && raw.starts_with('-') && !resolved_input.exists() {
+            continue;
+        }
         if let Ok(target) = resolve_drop_path(&resolved_input) {
             let dedup_key = format!(
                 "{}|{}",
@@ -4224,6 +4336,90 @@ mod tests {
         let err = create_workspace_entry_in_workspace(&root, &root.join("bad.exe"), false)
             .expect_err("unsupported extension should fail");
         assert!(err.contains(".yaml") && err.contains(".toml") && err.contains(".xml"));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn v0143_export_guards_decode_sampling_search_snippet_rename_and_cli_targets() {
+        let root = fixture();
+
+        // 1. Export guards reject trailing slash, parent traversal (`..`), and directory overwrite
+        let existing_dir = root.join("docs");
+        assert!(export_text_file_to_path(&root.join("out.md/"), "# x").is_err());
+        assert!(export_text_file_to_path(&root.join("docs/../out.md"), "# x").is_err());
+        let dir_as_md = root.join("folder.md");
+        fs::create_dir(&dir_as_md).expect("create dir named folder.md");
+        assert!(export_text_file_to_path(&dir_as_md, "# x").is_err());
+        assert!(export_binary_file_to_path(&existing_dir, "iVBORw0KGgo=").is_err());
+        assert!(export_text_file_to_path(&root.join("ok.md"), "# valid").is_ok());
+
+        // 2. Large (> 64 KB) GB18030 file decodes cleanly via prefix sampling without corrupting tail
+        let mut long_zh = String::new();
+        for idx in 0..4_000 {
+            let _ = writeln!(&mut long_zh, "第 {idx} 行：这是用于测试大文件编码采样识别的中文段落。");
+        }
+        let (gb_bytes, _, _) = encoding_rs::GB18030.encode(&long_zh);
+        assert!(gb_bytes.len() > 80_000);
+        let decoded = decode_text_bytes(&gb_bytes);
+        assert_eq!(decoded.encoding, "gb18030");
+        assert_eq!(decoded.content, long_zh);
+
+        // 3. Search truncates huge single-line matches around the match without breaking UTF-8
+        let huge_line = format!(
+            "{}TARGET_TOKEN{}",
+            "前".repeat(1_000),
+            "后".repeat(1_000)
+        );
+        fs::write(root.join("minified.txt"), &huge_line).expect("write huge line");
+        let mut search_results = Vec::new();
+        collect_files_with_options(
+            &root,
+            &allowed_extensions(),
+            "TARGET_TOKEN",
+            true,
+            false,
+            &mut search_results,
+        )
+        .expect("search huge line");
+        assert_eq!(search_results.len(), 1);
+        assert!(search_results[0].text.contains("TARGET_TOKEN"));
+        assert!(
+            search_results[0].text.chars().count() <= MAX_SEARCH_SNIPPET_CHARS + 2,
+            "snippet should stay bounded, got {} chars",
+            search_results[0].text.chars().count()
+        );
+
+        // 4. rename_workspace_entry rejects nonexistent source even when new_name == current_name
+        assert!(
+            rename_workspace_entry_in_workspace(&root, &root.join("missing.md"), "missing.md")
+                .is_err()
+        );
+        assert!(
+            rename_workspace_entry_in_workspace(&root, &root.join("README.md/"), "README2.md")
+                .is_err()
+        );
+
+        // 5. resolve_cli_targets preserves leading spaces, supports `--`, and opens existing `-draft.md`
+        let leading_space = root.join(" spaced.md");
+        let dash_file = root.join("-draft.md");
+        fs::write(&leading_space, "# space").expect("write spaced file");
+        fs::write(&dash_file, "# dash").expect("write dash file");
+        let args = vec![
+            "folio.exe".to_string(),
+            "--unknown-flag".to_string(),
+            "-draft.md".to_string(),
+            "--".to_string(),
+            " spaced.md".to_string(),
+        ];
+        let targets = resolve_cli_targets(&args, Some(&root.to_string_lossy()));
+        assert_eq!(targets.len(), 2);
+        assert!(targets
+            .iter()
+            .any(|t| t.file.as_deref().is_some_and(|f| f.ends_with("-draft.md"))));
+        assert!(targets
+            .iter()
+            .any(|t| t.file.as_deref().is_some_and(|f| f.ends_with(" spaced.md"))));
+
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

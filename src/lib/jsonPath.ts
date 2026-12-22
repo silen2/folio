@@ -483,19 +483,38 @@ function splitJsonPathUnionTokens(inner: string): string[] | null {
 function findMatchingBracketClose(text: string, openIdx: number): number {
   let depth = 0;
   let quote: string | null = null;
+  let inRegex = false;
+  let inRegexClass = false;
   for (let i = openIdx; i < text.length; i += 1) {
     const ch = text[i];
+    if (inRegex) {
+      if (ch === "\\" && i + 1 < text.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === "[") inRegexClass = true;
+      else if (ch === "]" && inRegexClass) inRegexClass = false;
+      else if (ch === "/" && !inRegexClass) inRegex = false;
+      continue;
+    }
     if (quote) {
       if (ch === "\\" && i + 1 < text.length) {
         i += 1;
-      } else if (ch === quote) {
-        quote = null;
+        continue;
       }
+      if (ch === quote) quote = null;
       continue;
     }
     if (ch === "'" || ch === '"') {
       quote = ch;
-    } else if (ch === "[") {
+      continue;
+    }
+    if (ch === "/" && /=~\s*$/.test(text.slice(openIdx, i))) {
+      inRegex = true;
+      inRegexClass = false;
+      continue;
+    }
+    if (ch === "[") {
       depth += 1;
     } else if (ch === "]") {
       depth -= 1;
@@ -553,49 +572,7 @@ function parseJsonPathSegments(trimmed: string): JsonPathSegment[] | null {
     }
 
     if (trimmed[cursor] === "[") {
-      let depth = 0;
-      let quote: string | null = null;
-      let inRegex = false;
-      let inRegexClass = false;
-      let closeIdx = -1;
-      for (let i = cursor; i < trimmed.length; i += 1) {
-        const ch = trimmed[i];
-        if (inRegex) {
-          if (ch === "\\" && i + 1 < trimmed.length) {
-            i += 1;
-            continue;
-          }
-          if (ch === "[") inRegexClass = true;
-          else if (ch === "]" && inRegexClass) inRegexClass = false;
-          else if (ch === "/" && !inRegexClass) inRegex = false;
-          continue;
-        }
-        if (quote) {
-          if (ch === "\\" && i + 1 < trimmed.length) {
-            i += 1;
-            continue;
-          }
-          if (ch === quote) quote = null;
-          continue;
-        }
-        if (ch === "'" || ch === '"') {
-          quote = ch;
-          continue;
-        }
-        if (ch === "/" && /=~\s*$/.test(trimmed.slice(cursor, i))) {
-          inRegex = true;
-          inRegexClass = false;
-          continue;
-        }
-        if (ch === "[") depth += 1;
-        else if (ch === "]") {
-          depth -= 1;
-          if (depth === 0) {
-            closeIdx = i;
-            break;
-          }
-        }
-      }
+      const closeIdx = findMatchingBracketClose(trimmed, cursor);
       if (closeIdx < 0) return null;
       const inner = trimmed.slice(cursor + 1, closeIdx).trim();
       cursor = closeIdx + 1;

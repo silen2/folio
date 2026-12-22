@@ -81,7 +81,6 @@ import {
   serializeCsv,
 } from "./lib/csv";
 import { formatPanguSpacing } from "./lib/pangu";
-import { slugifyHeading, slugifyPlainText } from "./lib/markdownCore";
 import {
   compileSearchRegex,
   findAllMatchesInText,
@@ -92,6 +91,7 @@ import {
   type TextMatch,
 } from "./lib/search";
 import {
+  areXlsxSheetsEqual,
   arrangeTabsForCompare,
   canStartCompare,
   getClosableAllTabPaths,
@@ -137,6 +137,7 @@ import {
   currentDesktopWindow,
   deleteWorkspaceEntry,
   directoryExists,
+  drainPendingOpenTargets,
   filterExistingDirectories,
   getStartupFile,
   getStartupTargets,
@@ -352,7 +353,16 @@ export function App() {
     message: string;
     confirmLabel: string;
     onConfirm: () => void;
+    onCancel?: () => void;
   } | null>(null);
+  const dismissSafetyConfirm = useCallback(() => {
+    setSafetyConfirm((prev) => {
+      if (prev?.onCancel) {
+        queueMicrotask(prev.onCancel);
+      }
+      return null;
+    });
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("appearance");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -710,7 +720,7 @@ export function App() {
             setShortcutsOpen(false);
             setQuickOpenVisible(false);
             setCommandPaletteOpen(false);
-            setSafetyConfirm(null);
+            dismissSafetyConfirm();
             setContextMenu(undefined);
             setEntryModal(undefined);
             setDeleteTarget(undefined);
@@ -1136,11 +1146,37 @@ export function App() {
 
   const handleReorderTabs = useCallback(
     (fromPath: string, toPath: string, placement?: "before" | "after") => {
-      const next = reorderTabs(tabsRef.current, fromPath, toPath, placement);
+      const currTabs = tabsRef.current;
+      const activePair = comparePairRef.current;
+      let effectiveToPath = toPath;
+      let effectivePlacement = placement;
+
+      if (
+        activePair &&
+        !samePath(fromPath, activePair[0]) &&
+        !samePath(fromPath, activePair[1]) &&
+        (samePath(toPath, activePair[0]) || samePath(toPath, activePair[1]))
+      ) {
+        const oldIdx0 = currTabs.findIndex((tab) => samePath(tab.node.path, activePair[0]));
+        const oldIdx1 = currTabs.findIndex((tab) => samePath(tab.node.path, activePair[1]));
+        if (oldIdx0 >= 0 && oldIdx1 >= 0 && Math.abs(oldIdx0 - oldIdx1) === 1) {
+          const firstIdx = Math.min(oldIdx0, oldIdx1);
+          const secondIdx = Math.max(oldIdx0, oldIdx1);
+          const targetIdx = currTabs.findIndex((tab) => samePath(tab.node.path, toPath));
+          if (targetIdx === secondIdx && placement === "before") {
+            effectiveToPath = currTabs[firstIdx].node.path;
+            effectivePlacement = "before";
+          } else if (targetIdx === firstIdx && placement === "after") {
+            effectiveToPath = currTabs[secondIdx].node.path;
+            effectivePlacement = "after";
+          }
+        }
+      }
+
+      const next = reorderTabs(currTabs, fromPath, effectiveToPath, effectivePlacement);
       tabsRef.current = next;
       setTabs(next);
 
-      const activePair = comparePairRef.current;
       if (activePair) {
         const idx0 = next.findIndex((tab) => samePath(tab.node.path, activePair[0]));
         const idx1 = next.findIndex((tab) => samePath(tab.node.path, activePair[1]));
@@ -1331,7 +1367,7 @@ export function App() {
       setShortcutsOpen(false);
       setQuickOpenVisible(false);
       setCommandPaletteOpen(false);
-      setSafetyConfirm(null);
+      dismissSafetyConfirm();
       setContextMenu(undefined);
       setEntryModal(undefined);
       setDeleteTarget(undefined);
@@ -1853,8 +1889,16 @@ export function App() {
     void onSingleInstanceOpen((targets) => {
       if (active) handleSingleInstanceRef.current(targets);
     }).then((stop) => {
-      if (!active) stop();
-      else unlisten = stop;
+      if (!active) {
+        stop();
+        return;
+      }
+      unlisten = stop;
+      void drainPendingOpenTargets().then((queued) => {
+        if (active && queued.length > 0) {
+          handleSingleInstanceRef.current(queued);
+        }
+      });
     });
 
     return () => {
@@ -2070,7 +2114,7 @@ export function App() {
     setShortcutsOpen(false);
     setQuickOpenVisible(false);
     setCommandPaletteOpen(false);
-    setSafetyConfirm(null);
+    dismissSafetyConfirm();
     setEntryModal(undefined);
     setDeleteTarget(undefined);
     setLocalHistoryOpen(false);
@@ -2136,50 +2180,72 @@ export function App() {
       );
       if (!isTabDirty(target) && !wasMissingOnDisk) return true;
 
+      let activeTarget = target;
       if (
-        isXlsxPath(target.node.path) &&
-        target.xlsxWorkbook &&
-        target.xlsxLossyWarning &&
-        !target.xlsxLossyConfirmed
+        isXlsxPath(activeTarget.node.path) &&
+        activeTarget.xlsxWorkbook &&
+        activeTarget.xlsxLossyWarning &&
+        !activeTarget.xlsxLossyConfirmed
       ) {
         if (silent) {
           return false;
         }
-        setSafetyConfirm({
-          title: t("确认保存 Excel 工作簿"),
-          message: t(
-            "此 Excel 文件包含公式、日期格式或原有工作簿样式。Folio 仅按纯单元格值重建并保存 .xlsx，继续保存将移除原公式与样式，确定要覆盖保存吗？",
-          ),
-          confirmLabel: t("仍要保存"),
-          onConfirm: () => {
-            setSafetyConfirm(null);
-            updateTabByPath(target.node.path, (tab) => ({
-              ...tab,
-              xlsxLossyConfirmed: true,
-            }));
-            void saveTabByPath(target.node.path, false);
-          },
+        const confirmed = await new Promise<boolean>((resolve) => {
+          let settled = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            resolve(ok);
+          };
+          setSafetyConfirm({
+            title: t("确认保存 Excel 工作簿"),
+            message: t(
+              "此 Excel 文件包含公式、日期格式或原有工作簿样式。Folio 仅按纯单元格值重建并保存 .xlsx，继续保存将移除原公式与样式，确定要覆盖保存吗？",
+            ),
+            confirmLabel: t("仍要保存"),
+            onConfirm: () => {
+              setSafetyConfirm(null);
+              finish(true);
+            },
+            onCancel: () => {
+              finish(false);
+            },
+          });
         });
-        return false;
+        if (!confirmed) {
+          return false;
+        }
+        updateTabByPath(activeTarget.node.path, (tab) => ({
+          ...tab,
+          xlsxLossyConfirmed: true,
+        }));
+        const refreshed = tabsRef.current.find((tab) =>
+          samePath(tab.node.path, activeTarget.node.path),
+        );
+        if (!refreshed) return false;
+        activeTarget = refreshed;
       }
 
       const runSave = async (): Promise<boolean> => {
-        const snapshot = target.content;
+        const snapshot = activeTarget.content;
+        const activeEncoding = activeTarget.encoding ?? targetEncoding;
         savingPathsRef.current.add(pathKey);
         recentSelfSavesRef.current.set(pathKey, Date.now());
         window.clearTimeout(saveStateTimerRef.current);
         setSaveState("saving");
         try {
-          const saveRoot = isPathInsideWorkspace(currentRoot, target.node.path)
+          const saveRoot = isPathInsideWorkspace(currentRoot, activeTarget.node.path)
             ? currentRoot
-            : parentDir(target.node.path);
-          if (isXlsxPath(target.node.path) && target.xlsxWorkbook) {
-            const mergedSheets = mergeActiveXlsxSheets(target);
+            : parentDir(activeTarget.node.path);
+          if (isXlsxPath(activeTarget.node.path) && activeTarget.xlsxWorkbook) {
+            const savedActiveSheetName = activeTarget.xlsxWorkbook.activeSheet;
+            const mergedSheets = mergeActiveXlsxSheets(activeTarget);
             const { buildXlsxBase64FromWorkbookSheets, parseXlsxBase64 } = await import(
               "./lib/excelWorkbook"
             );
             const base64 = buildXlsxBase64FromWorkbookSheets(mergedSheets);
-            await writeWorkspaceBinaryFileBase64(saveRoot, target.node.path, base64);
+            const approxBytes = Math.floor((base64.replace(/=+$/, "").length * 3) / 4);
+            await writeWorkspaceBinaryFileBase64(saveRoot, activeTarget.node.path, base64);
             recentSelfSavesRef.current.set(pathKey, Date.now());
             // Canonicalize saved baseline identically to what the file watcher reads back from disk
             const canonicalSavedSheets = parseXlsxBase64(base64).sheets;
@@ -2187,22 +2253,29 @@ export function App() {
               canonicalSavedSheets.length === mergedSheets.length
                 ? canonicalSavedSheets
                 : mergedSheets.map((s) => ({ ...s }));
-            updateTabByPath(target.node.path, (tab) => {
+            updateTabByPath(activeTarget.node.path, (tab) => {
+              const liveSheets = tab.xlsxWorkbook ? mergeActiveXlsxSheets(tab) : [];
+              const workbookUnchanged = Boolean(
+                tab.xlsxWorkbook &&
+                  tab.content === snapshot &&
+                  tab.xlsxWorkbook.activeSheet === savedActiveSheetName &&
+                  areXlsxSheetsEqual(liveSheets, mergedSheets),
+              );
               const activeSheetName =
-                tab.xlsxWorkbook?.activeSheet ?? target.xlsxWorkbook!.activeSheet;
+                tab.xlsxWorkbook?.activeSheet ?? savedActiveSheetName;
               const savedActiveCsv =
                 savedSheetsCopy.find((s) => s.name === activeSheetName)?.csv ?? snapshot;
               return {
                 ...tab,
-                content:
-                  tab.content === snapshot ? savedActiveCsv : tab.content,
+                content: workbookUnchanged ? savedActiveCsv : tab.content,
                 savedContent: savedActiveCsv,
+                byteSize: approxBytes,
+                xlsxLossyWarning: false,
                 xlsxWorkbook: tab.xlsxWorkbook
                   ? {
-                      sheets:
-                        tab.content === snapshot
-                          ? savedSheetsCopy.map((s) => ({ ...s }))
-                          : tab.xlsxWorkbook.sheets,
+                      sheets: workbookUnchanged
+                        ? savedSheetsCopy.map((s) => ({ ...s }))
+                        : tab.xlsxWorkbook.sheets,
                       activeSheet: activeSheetName,
                     }
                   : tab.xlsxWorkbook,
@@ -2221,15 +2294,15 @@ export function App() {
             scheduleSaveStateIdle();
             return true;
           }
-          await writeWorkspaceTextFile(saveRoot, target.node.path, snapshot, targetEncoding);
+          await writeWorkspaceTextFile(saveRoot, activeTarget.node.path, snapshot, activeEncoding);
           recentSelfSavesRef.current.set(pathKey, Date.now());
-          if (!isVirtualSandboxPath(target.node.path)) {
-            void recordLocalSnapshot(target.node.path, snapshot, silent ? "autosave" : "save");
+          if (!isVirtualSandboxPath(activeTarget.node.path)) {
+            void recordLocalSnapshot(activeTarget.node.path, snapshot, silent ? "autosave" : "save");
           }
-          updateTabByPath(target.node.path, (tab) => ({
+          updateTabByPath(activeTarget.node.path, (tab) => ({
             ...tab,
             savedContent: snapshot,
-            savedEncoding: targetEncoding,
+            savedEncoding: activeEncoding,
             byteSize: estimateUtf8Bytes(snapshot),
             externalChange: undefined,
             dismissedExternalChange: undefined,
@@ -2359,7 +2432,7 @@ export function App() {
       setShortcutsOpen(false);
       setQuickOpenVisible(false);
       setCommandPaletteOpen(false);
-      setSafetyConfirm(null);
+      dismissSafetyConfirm();
       setEntryModal(undefined);
       setDeleteTarget(undefined);
       setLocalHistoryOpen(false);
@@ -4364,20 +4437,10 @@ export function App() {
   const handleOpenMarkdownLinkFrom = (sourcePath: string, href: string) => {
     if (href.startsWith("folio-wikilink://")) {
       const scrollToHeadingInArticle = (headingQuery: string) => {
-        const targetSlug = slugifyHeading(headingQuery);
-        const lowerQuery = headingQuery.trim().toLowerCase();
-        const headings = Array.from(
-          document.querySelectorAll<HTMLElement>(
-            ".markdown-article h1, .markdown-article h2, .markdown-article h3, .markdown-article h4, .markdown-article h5, .markdown-article h6",
-          ),
+        // Dispatch to active MarkdownPreviewArticle first so chunked docs mount & jump to offscreen headings
+        window.dispatchEvent(
+          new CustomEvent("folio:scroll-md-heading", { detail: { heading: headingQuery } }),
         );
-        const target = headings.find(
-          (el) =>
-            el.id === targetSlug ||
-            slugifyPlainText(el.textContent ?? "") === targetSlug ||
-            (el.textContent ?? "").trim().toLowerCase() === lowerQuery,
-        );
-        target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
       };
       void import("./lib/markdownKnowledge").then(({ parseWikiLinkHref, resolveWikiLinkTarget }) => {
         const wiki = parseWikiLinkHref(href);
@@ -4530,21 +4593,70 @@ export function App() {
     showToolFeedback(t("已优化 {count} 处中英文间距", { count: result.changes }), "success", "pangu");
   }, [content, current, isComparingActive, setActiveContent, showToolFeedback, t]);
 
+  const prepareFullMarkdownArticleForExport = useCallback(async (): Promise<{
+    article: HTMLElement | null;
+    restore: () => void;
+  }> => {
+    const liveArticle = document.querySelector<HTMLElement>(
+      ".markdown-preview-scroll .markdown-article",
+    );
+    if (!liveArticle) return { article: null, restore: () => {} };
+    if (!liveArticle.classList.contains("is-chunked")) {
+      return { article: liveArticle, restore: () => {} };
+    }
+    const prepared = await new Promise<{ article: HTMLElement; restore: () => void } | null>(
+      (resolve) => {
+        let settled = false;
+        const finish = (val: { article: HTMLElement; restore: () => void } | null) => {
+          if (settled) return;
+          settled = true;
+          resolve(val);
+        };
+        const ev = new CustomEvent("folio:prepare-md-export", {
+          cancelable: true,
+          detail: { resolve: finish },
+        });
+        window.dispatchEvent(ev);
+        if (!ev.defaultPrevented) {
+          finish({ article: liveArticle, restore: () => {} });
+        } else {
+          window.setTimeout(() => finish({ article: liveArticle, restore: () => {} }), 2500);
+        }
+      },
+    );
+    if (!prepared) return { article: liveArticle, restore: () => {} };
+    // Briefly allow newly mounted local workspace images to resolve before serializing
+    const waitStart = Date.now();
+    while (
+      prepared.article.querySelector(".md-image-loading") &&
+      Date.now() - waitStart < 1200
+    ) {
+      await new Promise((r) => window.setTimeout(r, 40));
+    }
+    return prepared;
+  }, []);
+
   const handleExportPdf = useCallback(() => {
     if (!current || current.extension !== "md" || isComparingActive) return;
+    const runPrint = async () => {
+      const { restore } = await prepareFullMarkdownArticleForExport();
+      try {
+        window.print();
+      } finally {
+        window.setTimeout(restore, 80);
+      }
+    };
     if (viewMode === "text") {
       updateActiveTab((tab) => ({ ...tab, viewMode: "preview" }));
-      window.setTimeout(() => window.print(), 140);
+      window.setTimeout(() => void runPrint(), 140);
       return;
     }
-    window.print();
-  }, [current, isComparingActive, updateActiveTab, viewMode]);
+    void runPrint();
+  }, [current, isComparingActive, prepareFullMarkdownArticleForExport, updateActiveTab, viewMode]);
 
   const handleExportHtml = useCallback(async () => {
     if (!current || current.extension !== "md" || isComparingActive) return;
-    const article = document.querySelector<HTMLElement>(
-      ".markdown-preview-scroll .markdown-article",
-    );
+    const { article, restore } = await prepareFullMarkdownArticleForExport();
     if (!article) {
       showToolFeedback(t("请先切换到阅读或分栏模式再导出"), "warning");
       return;
@@ -4552,6 +4664,7 @@ export function App() {
     try {
       const { cleanArticleForExport, buildStandaloneHtmlDocument } = await import("./lib/exportDoc");
       const { html } = cleanArticleForExport(article);
+      restore();
       const baseTitle = current.name.replace(/\.md$/i, "");
       const doc = buildStandaloneHtmlDocument(baseTitle, html, prefs.resolvedTheme, prefs.locale);
       const savedPath = await saveExportedTextFile({
@@ -4565,9 +4678,18 @@ export function App() {
         showToolFeedback(t("已导出 HTML：{name}", { name: baseName(savedPath) }), "success", "export");
       }
     } catch (reason) {
+      restore();
       showToolFeedback(t("导出失败：{reason}", { reason: String(reason) }), "warning");
     }
-  }, [current, isComparingActive, prefs.resolvedTheme, showToolFeedback, t]);
+  }, [
+    current,
+    isComparingActive,
+    prefs.locale,
+    prefs.resolvedTheme,
+    prepareFullMarkdownArticleForExport,
+    showToolFeedback,
+    t,
+  ]);
 
   const handlePasteMarkdownImage = useCallback(
     async ({ base64Data, ext }: { base64Data: string; ext: string }): Promise<string | null> => {
@@ -4647,9 +4769,7 @@ export function App() {
   const handleCopyRichText = useCallback(
     async (preset: "tech" | "wechat" | "feishu" = "tech") => {
       if (!current || current.extension !== "md" || isComparingActive) return;
-      const article = document.querySelector<HTMLElement>(
-        ".markdown-preview-scroll .markdown-article",
-      );
+      const { article, restore } = await prepareFullMarkdownArticleForExport();
       if (!article) {
         showToolFeedback(t("请先切换到阅读或分栏模式再导出"), "warning");
         return;
@@ -4664,9 +4784,11 @@ export function App() {
         );
       } catch (reason) {
         showToolFeedback(t("复制富文本失败：{reason}", { reason: String(reason) }), "warning");
+      } finally {
+        restore();
       }
     },
-    [current, isComparingActive, showToolFeedback, t],
+    [current, isComparingActive, prepareFullMarkdownArticleForExport, showToolFeedback, t],
   );
 
   const handleInsertOrUpdateMdToc = useCallback(() => {
@@ -6321,8 +6443,9 @@ export function App() {
                       onRowsChange={(rows) => {
                         writeCsv(csvTable, rows);
                       }}
-                      onChangeTable={(nextTable) => {
+                      onChangeTable={(nextTable, meta) => {
                         const structureChanged =
+                          Boolean(meta?.structureChanged) ||
                           nextTable.keys.length !== csvTable.keys.length ||
                           nextTable.rows.length !== csvTable.rows.length ||
                           nextTable.keys.some((k, idx) => k !== csvTable.keys[idx]);
@@ -6975,6 +7098,7 @@ export function App() {
       {entryModal && (
         <EntryModal
           mode={entryModal.mode}
+          locale={prefs.locale}
           initialName={entryModal.mode === "rename" ? entryModal.node.name : ""}
           initialKind={
             entryModal.mode === "rename"
@@ -7063,7 +7187,7 @@ export function App() {
           confirmLabel={safetyConfirm.confirmLabel}
           danger
           onConfirm={safetyConfirm.onConfirm}
-          onCancel={() => setSafetyConfirm(null)}
+          onCancel={dismissSafetyConfirm}
           t={t}
         />
       )}

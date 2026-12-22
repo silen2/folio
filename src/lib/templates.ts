@@ -1,4 +1,6 @@
 import type { FileKind } from "../types/workspace";
+import type { Locale } from "./i18n";
+import { estimateUtf8Bytes } from "./largeFile";
 
 export interface DocumentTemplate {
   id: string;
@@ -9,7 +11,12 @@ export interface DocumentTemplate {
   suggestedExt?: string;
 }
 
+export type SaveCustomTemplateResult =
+  | { ok: true; template: DocumentTemplate }
+  | { ok: false; error: "too-large" | "storage-full" };
+
 const CUSTOM_TEMPLATES_STORAGE_KEY = "folio.custom-templates.v1";
+export const MAX_CUSTOM_TEMPLATE_BYTES = 128 * 1024;
 
 export const BUILTIN_DOCUMENT_TEMPLATES: readonly DocumentTemplate[] = [
   // Markdown
@@ -168,9 +175,9 @@ status: draft
     name: "多语言词条表",
     kind: "csv",
     builtin: true,
-    content: `keys,zh,en,ja
-UI_CONFIRM,确认,Confirm,確認
-UI_CANCEL,取消,Cancel,キャンセル
+    content: `keys,zh,en,ja,ko
+UI_CONFIRM,确认,Confirm,確認,확인
+UI_CANCEL,取消,Cancel,キャンセル,취소
 `,
   },
 
@@ -234,6 +241,204 @@ LOG_LEVEL=info
   },
 ];
 
+const LOCALIZED_BUILTIN_CONTENT: Partial<Record<Locale, Record<string, string>>> = {
+  "en-US": {
+    "builtin-md-tech-design": `---
+title: {{title}}
+date: {{date}}
+status: draft
+---
+
+# {{title}}
+
+## 1. Background & Goals
+
+- Context:
+- Core Objectives:
+
+## 2. Architecture & Design
+
+### 2.1 Module Breakdown
+
+### 2.2 Data Structures & Interfaces
+
+## 3. Risks & Rollback Plan
+
+- [ ] Performance and edge-case verification
+- [ ] Backward compatibility and rollback path
+`,
+    "builtin-md-meeting": `# {{title}}
+
+- **Date**: {{date}}
+- **Attendees**:
+- **Topic**:
+
+## Discussion Points
+
+1. 
+
+## Decisions
+
+- 
+
+## Action Items
+
+- [ ] @owner — Task description (Due date)
+`,
+    "builtin-md-weekly": `# {{title}} ({{date}})
+
+## Completed This Week
+
+- 
+
+## In Progress
+
+- 
+
+## Next Week's Plan
+
+- 
+
+## Risks & Blockers
+
+- 
+`,
+    "builtin-csv-tasks": `id,title,owner,status,priority,due_date
+1,Sample Task,,todo,medium,{{date}}
+`,
+  },
+  "ja-JP": {
+    "builtin-md-tech-design": `---
+title: {{title}}
+date: {{date}}
+status: draft
+---
+
+# {{title}}
+
+## 1. 背景と目的
+
+- 背景：
+- 目的：
+
+## 2. アーキテクチャと設計
+
+### 2.1 モジュール構成
+
+### 2.2 データ構造とインターフェース
+
+## 3. リスク評価とロールバック計画
+
+- [ ] パフォーマンスと境界ケースの検証
+- [ ] 既存データ互換性とロールバック手順
+`,
+    "builtin-md-meeting": `# {{title}}
+
+- **日付**：{{date}}
+- **参加者**：
+- **議題**：
+
+## 議論ポイント
+
+1. 
+
+## 決定事項
+
+- 
+
+## アクションアイテム
+
+- [ ] @担当者 — タスク内容（期限）
+`,
+    "builtin-md-weekly": `# {{title}} ({{date}})
+
+## 今週の完了事項
+
+- 
+
+## 進行中
+
+- 
+
+## 来週の予定
+
+- 
+
+## リスク・相談事項
+
+- 
+`,
+    "builtin-csv-tasks": `id,title,owner,status,priority,due_date
+1,サンプルタスク,,todo,medium,{{date}}
+`,
+  },
+  "ko-KR": {
+    "builtin-md-tech-design": `---
+title: {{title}}
+date: {{date}}
+status: draft
+---
+
+# {{title}}
+
+## 1. 배경 및 목표
+
+- 배경:
+- 핵심 목표:
+
+## 2. 아키텍처 및 설계
+
+### 2.1 모듈 구성
+
+### 2.2 데이터 구조 및 인터페이스
+
+## 3. 리스크 및 롤백 계획
+
+- [ ] 성능 및 경계 조건 검증
+- [ ] 기존 데이터 호환성 및 롤백 경로
+`,
+    "builtin-md-meeting": `# {{title}}
+
+- **날짜**: {{date}}
+- **참석자**:
+- **주제**:
+
+## 논의 사항
+
+1. 
+
+## 결정 사항
+
+- 
+
+## 실행 항목 (Action Items)
+
+- [ ] @담당자 — 작업 설명 (마감일)
+`,
+    "builtin-md-weekly": `# {{title}} ({{date}})
+
+## 이번 주 완료
+
+- 
+
+## 진행 중
+
+- 
+
+## 다음 주 계획
+
+- 
+
+## 리스크 및 협의 필요 사항
+
+- 
+`,
+    "builtin-csv-tasks": `id,title,owner,status,priority,due_date
+1,예시 작업,,todo,medium,{{date}}
+`,
+  },
+};
+
 export function loadCustomTemplates(storage?: Storage): DocumentTemplate[] {
   const store = storage ?? (typeof window !== "undefined" ? window.localStorage : undefined);
   if (!store) return [];
@@ -242,34 +447,40 @@ export function loadCustomTemplates(storage?: Storage): DocumentTemplate[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is DocumentTemplate =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        typeof (item as DocumentTemplate).id === "string" &&
-        typeof (item as DocumentTemplate).name === "string" &&
-        typeof (item as DocumentTemplate).content === "string" &&
-        ["md", "json", "csv", "text"].includes((item as DocumentTemplate).kind),
-    ).map((item) => ({ ...item, builtin: false }));
+    return parsed
+      .filter(
+        (item): item is DocumentTemplate =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as DocumentTemplate).id === "string" &&
+          typeof (item as DocumentTemplate).name === "string" &&
+          typeof (item as DocumentTemplate).content === "string" &&
+          ["md", "json", "csv", "text"].includes((item as DocumentTemplate).kind),
+      )
+      .map((item) => ({ ...item, builtin: false }));
   } catch {
     return [];
   }
 }
 
-function persistCustomTemplates(list: DocumentTemplate[], storage?: Storage): void {
+function persistCustomTemplates(list: DocumentTemplate[], storage?: Storage): boolean {
   const store = storage ?? (typeof window !== "undefined" ? window.localStorage : undefined);
-  if (!store) return;
+  if (!store) return true;
   try {
     store.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(list.slice(0, 60)));
+    return true;
   } catch {
-    // Ignore storage quota errors cleanly
+    return false;
   }
 }
 
-export function saveCustomTemplate(
+export function trySaveCustomTemplate(
   input: { name: string; kind: FileKind; content: string; suggestedExt?: string },
   storage?: Storage,
-): DocumentTemplate {
+): SaveCustomTemplateResult {
+  if (estimateUtf8Bytes(input.content) > MAX_CUSTOM_TEMPLATE_BYTES) {
+    return { ok: false, error: "too-large" };
+  }
   const existing = loadCustomTemplates(storage);
   const created: DocumentTemplate = {
     id: `custom-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
@@ -279,8 +490,20 @@ export function saveCustomTemplate(
     builtin: false,
     ...(input.suggestedExt ? { suggestedExt: input.suggestedExt } : {}),
   };
-  persistCustomTemplates([created, ...existing], storage);
-  return created;
+  const persisted = persistCustomTemplates([created, ...existing], storage);
+  if (!persisted) {
+    return { ok: false, error: "storage-full" };
+  }
+  return { ok: true, template: created };
+}
+
+export function saveCustomTemplate(
+  input: { name: string; kind: FileKind; content: string; suggestedExt?: string },
+  storage?: Storage,
+): DocumentTemplate {
+  const res = trySaveCustomTemplate(input, storage);
+  if (res.ok) return res.template;
+  throw new Error(res.error);
 }
 
 export function deleteCustomTemplate(id: string, storage?: Storage): void {
@@ -291,23 +514,111 @@ export function deleteCustomTemplate(id: string, storage?: Storage): void {
   );
 }
 
-export function getTemplatesForKind(kind: FileKind, storage?: Storage): DocumentTemplate[] {
-  const builtin = BUILTIN_DOCUMENT_TEMPLATES.filter((t) => t.kind === kind);
+export function getTemplatesForKind(
+  kind: FileKind,
+  storage?: Storage,
+  locale: Locale = "zh-CN",
+): DocumentTemplate[] {
+  const overrides = LOCALIZED_BUILTIN_CONTENT[locale];
+  const builtin = BUILTIN_DOCUMENT_TEMPLATES.filter((t) => t.kind === kind).map((tpl) => {
+    const localizedBody = overrides?.[tpl.id];
+    return localizedBody !== undefined ? { ...tpl, content: localizedBody } : tpl;
+  });
   const custom = loadCustomTemplates(storage).filter((t) => t.kind === kind);
   return [...builtin, ...custom];
 }
 
+function escapeXmlAttrText(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function escapeJsonStringInner(value: string): string {
+  return JSON.stringify(value).slice(1, -1);
+}
+
+function formatYamlScalarTitle(value: string): string {
+  const singleLine = value.replace(/[\r\n]+/g, " ");
+  if (
+    !singleLine ||
+    /^\s|\s$/.test(singleLine) ||
+    /^(?:true|false|null|~)$/i.test(singleLine) ||
+    /^[-?:,[\]{}#&*!|>'"%@`]/.test(singleLine) ||
+    /:\s|\s#/.test(singleLine) ||
+    /["\\]/.test(singleLine)
+  ) {
+    return JSON.stringify(singleLine);
+  }
+  return singleLine;
+}
+
 export function renderTemplateContent(
   templateContent: string,
-  vars: { title: string; date?: string },
+  vars: { title: string; date?: string; format?: "xml" | "json" | "yaml" | "md" | "csv" | "toml" | "env" | "text" },
 ): string {
   if (!templateContent) return "";
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const dateStr =
     vars.date ?? `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const cleanTitle = vars.title.replace(/\.[^.]+$/, "").trim() || vars.title;
-  return templateContent
-    .replaceAll("{{title}}", cleanTitle)
-    .replaceAll("{{date}}", dateStr);
+
+  const rawTitle = vars.title;
+  const lowerTitle = rawTitle.toLowerCase();
+  const cleanTitle =
+    lowerTitle.startsWith(".env")
+      ? rawTitle.trim()
+      : rawTitle.replace(/\.[^.]+$/, "").trim() || rawTitle;
+
+  const inferredFormat =
+    vars.format ??
+    (lowerTitle.endsWith(".xml") || lowerTitle.endsWith(".svg") || templateContent.trimStart().startsWith("<?xml")
+      ? "xml"
+      : lowerTitle.endsWith(".json") || lowerTitle.endsWith(".jsonc") || lowerTitle.endsWith(".jsonl")
+        ? "json"
+        : lowerTitle.endsWith(".yaml") || lowerTitle.endsWith(".yml")
+          ? "yaml"
+          : lowerTitle.endsWith(".md") || lowerTitle.endsWith(".markdown")
+            ? "md"
+            : lowerTitle.endsWith(".toml")
+              ? "toml"
+              : lowerTitle.startsWith(".env") || lowerTitle.endsWith(".env")
+                ? "env"
+                : "text");
+
+  let rendered = templateContent;
+  if (inferredFormat === "xml") {
+    rendered = rendered.replaceAll("{{title}}", escapeXmlAttrText(cleanTitle));
+  } else if (inferredFormat === "json") {
+    rendered = rendered.replaceAll("{{title}}", escapeJsonStringInner(cleanTitle));
+  } else if (inferredFormat === "md" && rendered.startsWith("---\n")) {
+    const fmEnd = rendered.indexOf("\n---\n", 4);
+    if (fmEnd !== -1) {
+      const fm = rendered
+        .slice(0, fmEnd)
+        .replace(/^(\s*[^#\s][^:\n]*:\s*)\{\{title\}\}([ \t]*)$/gm, (_m, p1: string, p2: string) => {
+          return `${p1}${formatYamlScalarTitle(cleanTitle)}${p2}`;
+        })
+        .replaceAll("{{title}}", cleanTitle.replace(/[\r\n]+/g, " "));
+      const body = rendered.slice(fmEnd).replaceAll("{{title}}", cleanTitle);
+      rendered = fm + body;
+    } else {
+      rendered = rendered.replaceAll("{{title}}", cleanTitle);
+    }
+  } else if (inferredFormat === "yaml") {
+    rendered = rendered
+      .replace(/^(\s*[^#\s][^:\n]*:\s*)\{\{title\}\}([ \t]*)$/gm, (_m, p1: string, p2: string) => {
+        return `${p1}${formatYamlScalarTitle(cleanTitle)}${p2}`;
+      })
+      .replaceAll("{{title}}", cleanTitle.replace(/[\r\n]+/g, " "));
+  } else if (inferredFormat === "toml" || inferredFormat === "env") {
+    rendered = rendered.replaceAll("{{title}}", cleanTitle.replace(/[\r\n]+/g, " "));
+  } else {
+    rendered = rendered.replaceAll("{{title}}", cleanTitle);
+  }
+
+  return rendered.replaceAll("{{date}}", dateStr);
 }

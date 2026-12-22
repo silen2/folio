@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import type { EntryKind, FileKind } from "../../types/workspace";
-import type { Translator } from "../../lib/i18n";
+import type { Locale, Translator } from "../../lib/i18n";
 import {
   extractSuggestedTemplateExt,
   hasValidEntryExtension,
@@ -20,12 +20,13 @@ import {
   deleteCustomTemplate,
   getTemplatesForKind,
   renderTemplateContent,
-  saveCustomTemplate,
+  trySaveCustomTemplate,
 } from "../../lib/templates";
 import { Modal } from "./Modal";
 
 export interface EntryModalProps {
   mode: "create" | "rename";
+  locale?: Locale;
   initialName?: string;
   initialKind?: EntryKind;
   currentDocSample?: { kind: FileKind; name: string; content: string };
@@ -38,12 +39,13 @@ const ENTRY_OPTIONS: { kind: EntryKind; label: string; icon: typeof FileText }[]
   { kind: "md", label: "Markdown", icon: FileText },
   { kind: "json", label: "JSON", icon: Braces },
   { kind: "csv", label: "CSV", icon: Table },
-  { kind: "text", label: "Text", icon: AlignLeft },
+  { kind: "text", label: "纯文本", icon: AlignLeft },
   { kind: "folder", label: "文件夹", icon: Folder },
 ];
 
 export function EntryModal({
   mode,
+  locale = "zh-CN",
   initialName = "",
   initialKind = "md",
   currentDocSample,
@@ -57,13 +59,14 @@ export function EntryModal({
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [customTplName, setCustomTplName] = useState("");
+  const [templateError, setTemplateError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const isCreate = mode === "create";
 
   const templates = useMemo(
-    () => (isCreate && kind !== "folder" ? getTemplatesForKind(kind) : []),
+    () => (isCreate && kind !== "folder" ? getTemplatesForKind(kind, undefined, locale) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isCreate, kind, templateTick],
+    [isCreate, kind, locale, templateTick],
   );
 
   const prevKindRef = useRef<EntryKind>(kind);
@@ -72,6 +75,7 @@ export function EntryModal({
       prevKindRef.current = kind;
       setSelectedTemplateId(templates[0]?.id ?? "");
       setSavingTemplate(false);
+      setTemplateError("");
       return;
     }
     setSelectedTemplateId((prev) =>
@@ -96,13 +100,22 @@ export function EntryModal({
     if (!canSaveCurrentAsTemplate || !currentDocSample || kind === "folder") return;
     const tplTitle = customTplName.trim() || currentDocSample.name;
     const suggestedExt = extractSuggestedTemplateExt(currentDocSample.name, kind);
-    const saved = saveCustomTemplate({
+    const result = trySaveCustomTemplate({
       name: tplTitle,
       kind,
       content: currentDocSample.content,
       suggestedExt,
     });
-    setSelectedTemplateId(saved.id);
+    if (!result.ok) {
+      setTemplateError(
+        result.error === "too-large"
+          ? t("模板内容过大（上限 128 KB），无法保存为自定义模板。")
+          : t("本地模板存储空间已满，请删除旧模板后再试。"),
+      );
+      return;
+    }
+    setTemplateError("");
+    setSelectedTemplateId(result.template.id);
     setTemplateTick((v) => v + 1);
     setCustomTplName("");
     setSavingTemplate(false);
@@ -125,7 +138,11 @@ export function EntryModal({
       if (isCreate && kind !== "folder" && activeTemplate) {
         if (activeTemplate.suggestedExt) {
           if (activeTemplate.suggestedExt === ".env") {
-            if (!isEnvFileName(finalName) && !hasValidEntryExtension(finalName, kind)) {
+            if (
+              !isEnvFileName(finalName) &&
+              !/^\.env\.[A-Za-z0-9._-]+$/i.test(finalName) &&
+              !hasValidEntryExtension(finalName, kind)
+            ) {
               finalName = `${finalName}.env`;
             }
           } else if (!hasValidEntryExtension(finalName, kind)) {
@@ -220,6 +237,7 @@ export function EntryModal({
                     setCustomTplName(
                       currentDocSample?.name.replace(/\.[^.]+$/, "") ?? "",
                     );
+                    setTemplateError("");
                     setSavingTemplate(true);
                   }}
                 >
@@ -286,11 +304,19 @@ export function EntryModal({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => setSavingTemplate(false)}
+                  onClick={() => {
+                    setSavingTemplate(false);
+                    setTemplateError("");
+                  }}
                 >
                   {t("取消")}
                 </button>
               </div>
+            )}
+            {templateError && (
+              <p className="settings-hint" role="alert" style={{ color: "var(--danger)", marginTop: 4 }}>
+                {templateError}
+              </p>
             )}
           </div>
         )}

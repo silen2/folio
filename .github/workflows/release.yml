@@ -27,6 +27,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify release tag and manifest version parity
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^app-v(.+)$') {
+            throw "Release tag '$tag' does not match app-vX.Y.Z"
+          }
+          $ver = $Matches[1]
+          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauriVer = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargoRaw = Get-Content src-tauri/Cargo.toml -Raw
+          $cargoVer = if ($cargoRaw -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { "" }
+          $changelog = Get-Content CHANGELOG.md -Raw
+          if ($pkgVer -ne $ver -or $tauriVer -ne $ver -or $cargoVer -ne $ver) {
+            throw "Version mismatch! tag=$ver package.json=$pkgVer tauri.conf.json=$tauriVer Cargo.toml=$cargoVer"
+          }
+          if ($changelog -notmatch "(?m)^##\s+v$([regex]::Escape($ver))\b") {
+            throw "CHANGELOG.md is missing section for v$ver"
+          }
+          Write-Host "Verified release version v$ver across all manifests and CHANGELOG.md"
+
       - name: Extract release notes from CHANGELOG.md
         id: release_notes
         run: node scripts/extract-release-notes.mjs

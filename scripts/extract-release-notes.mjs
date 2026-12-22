@@ -89,10 +89,23 @@ function extractFromChangelog(version) {
 
 function fallbackFromGitLog() {
   try {
-    const tags = execSync("git tag --list app-v* --sort=-v:refname", { encoding: "utf8" })
-      .split(/\r?\n/)
-      .filter(Boolean);
-    const range = tags.length >= 2 ? `${tags[1]}..HEAD` : "-n 10";
+    let range = "-n 10";
+    try {
+      const prevTag = execSync('git describe --tags --abbrev=0 --match "app-v*" HEAD^', {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (prevTag) {
+        range = `${prevTag}..HEAD`;
+      }
+    } catch {
+      const tags = execSync("git tag --list app-v* --sort=-v:refname", { encoding: "utf8" })
+        .split(/\r?\n/)
+        .filter(Boolean);
+      if (tags.length >= 2) {
+        range = `${tags[1]}..HEAD`;
+      }
+    }
     const log = execSync(`git log ${range} --pretty=format:"- %s"`, { encoding: "utf8" }).trim();
     if (log) {
       return `### 更新内容\n${log}`;

@@ -85,9 +85,6 @@ export function canStartCompare(tabs: OpenTab[], targetPath: string): boolean {
   if (tabs.length < 2) return false;
   const target = tabs.find((tab) => tab.node.path === targetPath);
   if (!target) return false;
-  if (target.node.extension === "md") {
-    return target.viewMode === "preview";
-  }
   return Boolean(target.node.extension);
 }
 

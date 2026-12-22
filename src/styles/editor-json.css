@@ -1726,12 +1726,24 @@
   flex-wrap: wrap;
 }
 
+.compare-pane-header.json-diff-header .compare-pane-title {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.compare-pane-header.json-diff-header .compare-pane-actions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .json-diff-stats {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   margin-left: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .json-diff-body {

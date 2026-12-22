@@ -319,7 +319,7 @@ const tomlStreamLanguage = StreamLanguage.define<TomlState>({
 });
 
 interface XmlState {
-  mode: "text" | "tag" | "comment" | "cdata" | "doctype";
+  mode: "text" | "tag" | "comment" | "cdata" | "doctype" | "doctype-comment";
   attrQuote: '"' | "'" | null;
   doctypeDepth: number;
 }
@@ -357,6 +357,13 @@ const xmlStreamLanguage = StreamLanguage.define<XmlState>({
         return "string";
       }
       if (stream.eatSpace()) return null;
+      if (stream.match(/^<!--/)) {
+        if (!stream.match(/^[\s\S]*?-->/)) {
+          state.mode = "doctype-comment";
+          stream.skipToEnd();
+        }
+        return "comment";
+      }
       const ch = stream.peek();
       if (ch === '"' || ch === "'") {
         state.attrQuote = stream.next() as '"' | "'";
@@ -389,6 +396,14 @@ const xmlStreamLanguage = StreamLanguage.define<XmlState>({
       stream.next();
       return "meta";
     }
+    if (state.mode === "doctype-comment") {
+      if (stream.match(/^[\s\S]*?-->/)) {
+        state.mode = "doctype";
+      } else {
+        stream.skipToEnd();
+      }
+      return "comment";
+    }
     if (state.mode === "tag") {
       if (state.attrQuote) {
         while (!stream.eol()) {
@@ -416,7 +431,7 @@ const xmlStreamLanguage = StreamLanguage.define<XmlState>({
         return "string";
       }
       if (stream.eat("=")) return "operator";
-      if (stream.match(/^[A-Za-z_][\w:.-]*/)) return "propertyName";
+      if (stream.match(/^[\p{L}_:][\p{L}\p{N}_:.-]*/u)) return "propertyName";
       stream.next();
       return null;
     }
@@ -444,7 +459,7 @@ const xmlStreamLanguage = StreamLanguage.define<XmlState>({
       state.doctypeDepth = 0;
       return "meta";
     }
-    if (stream.match(/^<\/?[A-Za-z_][\w:.-]*/)) {
+    if (stream.match(/^<\/?[\p{L}_:][\p{L}\p{N}_:.-]*/u)) {
       state.mode = "tag";
       return "tagName";
     }

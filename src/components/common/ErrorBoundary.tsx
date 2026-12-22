@@ -1,4 +1,27 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { translate } from "../../lib/i18n";
+import { preferenceKeys } from "../../lib/preferences";
+import type { Locale } from "../../types/workspace";
+
+function detectFallbackLocale(): Locale {
+  try {
+    const stored = window.localStorage.getItem(preferenceKeys.locale);
+    if (stored === "zh-CN" || stored === "en-US" || stored === "ja-JP" || stored === "ko-KR") {
+      return stored;
+    }
+  } catch {
+    // Ignore restricted storage access
+  }
+  try {
+    const lang = (navigator.language || "").toLowerCase();
+    if (lang.startsWith("ja")) return "ja-JP";
+    if (lang.startsWith("ko")) return "ko-KR";
+    if (lang.startsWith("en")) return "en-US";
+  } catch {
+    // Ignore navigator lookup issues
+  }
+  return "zh-CN";
+}
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -32,6 +55,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       return this.props.children;
     }
 
+    const locale = detectFallbackLocale();
+    const tr = (key: string) => translate(locale, key);
     const message = this.state.error.message || String(this.state.error);
     return (
       <div
@@ -58,7 +83,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           }}
         >
           <h2 style={{ margin: "0 0 8px", fontSize: "17px", fontWeight: 650 }}>
-            界面渲染发生异常 / Rendering Error
+            {tr("界面渲染发生异常")}
           </h2>
           <p
             style={{
@@ -68,7 +93,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               color: "var(--text-secondary, #475569)",
             }}
           >
-            Folio 已拦截本次未捕获异常以防止窗口白屏。你可以尝试恢复当前视图或重新加载应用。
+            {tr("Folio 已拦截本次未捕获异常以防止窗口白屏。你可以尝试恢复当前视图或重新加载应用。")}
           </p>
           <pre
             style={{
@@ -100,7 +125,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 cursor: "pointer",
               }}
             >
-              尝试恢复视图
+              {tr("尝试恢复视图")}
             </button>
             <button
               type="button"
@@ -116,7 +141,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 cursor: "pointer",
               }}
             >
-              重新加载窗口
+              {tr("重新加载窗口")}
             </button>
           </div>
         </div>

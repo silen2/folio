@@ -406,7 +406,7 @@ describe("tab split compare helpers", () => {
     csvHasHeader: true,
   });
 
-  it("enables compare for reading-mode markdown and structured non-markdown tabs when at least 2 tabs are open", () => {
+  it("enables compare for any open document tab when at least 2 tabs are open", () => {
     const a = makeTab("D:/ws/a.md", "md", "preview");
     const b = makeTab("D:/ws/b.md", "md", "split");
     const c = makeTab("D:/ws/c.txt", "text", "preview");
@@ -414,7 +414,7 @@ describe("tab split compare helpers", () => {
 
     expect(canStartCompare([a], a.node.path)).toBe(false);
     expect(canStartCompare([a, b], a.node.path)).toBe(true);
-    expect(canStartCompare([a, b], b.node.path)).toBe(false);
+    expect(canStartCompare([a, b], b.node.path)).toBe(true);
     expect(canStartCompare([a, c], c.node.path)).toBe(true);
     expect(canStartCompare([a, d], d.node.path)).toBe(true);
   });

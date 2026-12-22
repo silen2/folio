@@ -129,7 +129,7 @@ export interface CsvEditorProps {
   searchHighlightCell?: { rowId: string; key: string };
   gridRef: RefObject<AgGridReact<CsvGridRow>>;
   onRowsChange: (rows: CsvGridRow[]) => void;
-  onChangeTable?: (nextTable: CsvTable) => void;
+  onChangeTable?: (nextTable: CsvTable, meta?: { structureChanged?: boolean }) => void;
   onChangeDelimiter?: (delimiter: string | undefined) => void;
   onConvertDelimiter?: (delimiter: string) => void;
   onToggleHeader: () => void;
@@ -645,7 +645,7 @@ export function CsvEditor({
       }
       ownMutationPendingRef.current = true;
       if (onChangeTable) {
-        onChangeTable(finalTable);
+        onChangeTable(finalTable, { structureChanged: keysChanged || rowsStructureChanged });
       } else {
         onRowsChange(finalTable.rows);
       }
@@ -1541,6 +1541,7 @@ export function CsvEditor({
     const maxPasteCols = matrix.reduce((m, r) => Math.max(m, r.length), 0);
     const nextKeys = [...table.keys];
     const nextHeaders = [...table.headers];
+    const nextRawHeaders = table.rawHeaders ? [...table.rawHeaders] : undefined;
     const effectiveVisColKeys = [...visibleColKeys];
     let addedCols = 0;
     if (effectiveHiddenColKeys.size === 0 && startVisCol + maxPasteCols > effectiveVisColKeys.length) {
@@ -1549,9 +1550,11 @@ export function CsvEditor({
         let idx = nextKeys.length;
         while (usedKeys.has(`column_${idx}`)) idx += 1;
         const newKey = `column_${idx}`;
+        const newHeader = `Column ${nextHeaders.length + 1}`;
         usedKeys.add(newKey);
         nextKeys.push(newKey);
-        nextHeaders.push(`Column ${nextHeaders.length + 1}`);
+        nextHeaders.push(newHeader);
+        nextRawHeaders?.push(newHeader);
         effectiveVisColKeys.push(newKey);
         addedCols += 1;
       }
@@ -1596,7 +1599,13 @@ export function CsvEditor({
 
     if (
       updatedCells > 0 &&
-      commitTableMutation({ ...table, keys: nextKeys, headers: nextHeaders, rows: nextRows })
+      commitTableMutation({
+        ...table,
+        keys: nextKeys,
+        headers: nextHeaders,
+        ...(nextRawHeaders ? { rawHeaders: nextRawHeaders } : {}),
+        rows: nextRows,
+      })
     ) {
       onNotify?.(t("已粘贴 {cells} 个单元格", { cells: updatedCells }), "success");
     }

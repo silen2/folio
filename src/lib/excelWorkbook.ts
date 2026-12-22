@@ -3,6 +3,7 @@ import Papa from "papaparse";
 import type { CsvGridRow, CsvTable, XlsxWorkbookSheet } from "../types/workspace";
 import { isSnowflakeLikeId } from "./csvWorkbench";
 import { sanitizeWorksheetTitle } from "./csv";
+import { tLib } from "./i18n";
 
 export interface XlsxWorkbookParseResult {
   sheets: XlsxWorkbookSheet[];
@@ -732,25 +733,88 @@ export function translateExcelSharedFormula(
       continue;
     }
 
+    if (ch === "[") {
+      let j = i + 1;
+      let depth = 1;
+      while (j < len && depth > 0) {
+        if (formula[j] === "'" && j + 1 < len) {
+          j += 2;
+          continue;
+        }
+        if (formula[j] === "[") depth += 1;
+        else if (formula[j] === "]") depth -= 1;
+        j += 1;
+      }
+      out += formula.slice(i, j);
+      i = j;
+      continue;
+    }
+
     const prevCh = i > 0 ? formula[i - 1] : "";
     const validStart = !prevCh || !/[A-Za-z0-9_.]/.test(prevCh);
+    const MAX_EXCEL_ROWS = 1_048_576;
     if (validStart && (ch === "$" || /[A-Za-z]/.test(ch))) {
-      const m = /^(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![A-Za-z0-9_(])/.exec(formula.slice(i));
+      const slice = formula.slice(i);
+      const m = /^(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![A-Za-z0-9_(!])/.exec(slice);
       if (m) {
         const colAbs = m[1];
         const colLetters = m[2];
         const rowAbs = m[3];
         const rowNum = Number.parseInt(m[4], 10);
         const colIdx = colLetterToIndex(colLetters);
-        if (colIdx >= 0 && Number.isFinite(rowNum)) {
+        if (colIdx >= 0 && Number.isFinite(rowNum) && rowNum <= MAX_EXCEL_ROWS) {
           const nextCol = colAbs === "$" ? colIdx : colIdx + dCol;
           const nextRow = rowAbs === "$" ? rowNum : rowNum + dRow;
-          if (nextCol >= 0 && nextCol < MAX_EXCEL_COLS && nextRow >= 1) {
+          if (nextCol >= 0 && nextCol < MAX_EXCEL_COLS && nextRow >= 1 && nextRow <= MAX_EXCEL_ROWS) {
             out += `${colAbs}${colIndexToLetter(nextCol)}${rowAbs}${nextRow}`;
           } else {
             out += "#REF!";
           }
           i += m[0].length;
+          continue;
+        }
+      }
+      const colRange = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(!])/.exec(slice);
+      if (colRange) {
+        const c1 = colLetterToIndex(colRange[2]);
+        const c2 = colLetterToIndex(colRange[4]);
+        if (c1 >= 0 && c2 >= 0) {
+          const nextC1 = colRange[1] === "$" ? c1 : c1 + dCol;
+          const nextC2 = colRange[3] === "$" ? c2 : c2 + dCol;
+          if (nextC1 >= 0 && nextC1 < MAX_EXCEL_COLS && nextC2 >= 0 && nextC2 < MAX_EXCEL_COLS) {
+            out += `${colRange[1]}${colIndexToLetter(nextC1)}:${colRange[3]}${colIndexToLetter(nextC2)}`;
+          } else {
+            out += "#REF!";
+          }
+          i += colRange[0].length;
+          continue;
+        }
+      }
+    }
+    if (validStart && prevCh !== ":" && (ch === "$" || /[1-9]/.test(ch))) {
+      const rowRange = /^(\$?)([1-9]\d*):(\$?)([1-9]\d*)(?![A-Za-z0-9_(!.])/.exec(formula.slice(i));
+      if (rowRange) {
+        const r1 = Number.parseInt(rowRange[2], 10);
+        const r2 = Number.parseInt(rowRange[4], 10);
+        if (
+          Number.isFinite(r1) &&
+          Number.isFinite(r2) &&
+          r1 <= MAX_EXCEL_ROWS &&
+          r2 <= MAX_EXCEL_ROWS
+        ) {
+          const nextR1 = rowRange[1] === "$" ? r1 : r1 + dRow;
+          const nextR2 = rowRange[3] === "$" ? r2 : r2 + dRow;
+          if (
+            nextR1 >= 1 &&
+            nextR1 <= MAX_EXCEL_ROWS &&
+            nextR2 >= 1 &&
+            nextR2 <= MAX_EXCEL_ROWS
+          ) {
+            out += `${rowRange[1]}${nextR1}:${rowRange[3]}${nextR2}`;
+          } else {
+            out += "#REF!";
+          }
+          i += rowRange[0].length;
           continue;
         }
       }
@@ -926,7 +990,9 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
       declaredUnzippedBytes += Math.max(0, file.originalSize || 0);
       if (declaredUnzippedBytes > MAX_UNZIPPED_XLSX_BYTES) {
         throw new Error(
-          `Excel 工作簿解压后体积超过安全上限（${Math.round(MAX_UNZIPPED_XLSX_BYTES / (1024 * 1024))} MB）`,
+          tLib("Excel 工作簿解压后体积超过安全上限（{mb} MB）", {
+            mb: Math.round(MAX_UNZIPPED_XLSX_BYTES / (1024 * 1024)),
+          }),
         );
       }
       return true;
@@ -937,7 +1003,9 @@ export function parseXlsxBase64(base64: string): XlsxWorkbookParseResult {
     actualUnzippedBytes += data.byteLength;
     if (actualUnzippedBytes > MAX_UNZIPPED_XLSX_BYTES) {
       throw new Error(
-        `Excel 工作簿解压后体积超过安全上限（${Math.round(MAX_UNZIPPED_XLSX_BYTES / (1024 * 1024))} MB）`,
+        tLib("Excel 工作簿解压后体积超过安全上限（{mb} MB）", {
+          mb: Math.round(MAX_UNZIPPED_XLSX_BYTES / (1024 * 1024)),
+        }),
       );
     }
   }

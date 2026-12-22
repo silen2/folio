@@ -60,7 +60,7 @@ function parseXmlTagAttributes(
     while (pos < len && /\s/.test(attrText[pos])) pos += 1;
     if (pos >= len) break;
 
-    const nameMatch = /^[A-Za-z_][\w:.-]*/.exec(attrText.slice(pos));
+    const nameMatch = /^[\p{L}_:][\p{L}\p{N}_:.-]*/u.exec(attrText.slice(pos));
     if (!nameMatch) {
       return { error: `Invalid XML attribute syntax in <${tagName}>` };
     }
@@ -162,7 +162,7 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
     }
 
     if (input.startsWith("<!", i)) {
-      // DOCTYPE / ENTITY declaration (may contain nested [...] internal subset)
+      // DOCTYPE / ENTITY declaration (may contain nested [...] internal subset and <!-- ... --> comments)
       let j = i + 2;
       let bracketDepth = 0;
       let quote: string | null = null;
@@ -170,6 +170,13 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
         const ch = input[j];
         if (quote) {
           if (ch === quote) quote = null;
+        } else if (input.startsWith("<!--", j)) {
+          const commentClose = input.indexOf("-->", j + 4);
+          if (commentClose === -1) {
+            return { tokens, error: { message: "Unclosed XML comment (<!--)", line: lineNumberAt(input, j) } };
+          }
+          j = commentClose + 3;
+          continue;
         } else if (ch === '"' || ch === "'") {
           quote = ch;
         } else if (ch === "[") {
@@ -221,14 +228,14 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
 
     if (inner.startsWith("/")) {
       const name = inner.slice(1);
-      if (!/^[A-Za-z_][\w:.-]*$/.test(name)) {
+      if (!/^[\p{L}_:][\p{L}\p{N}_:.-]*$/u.test(name)) {
         return { tokens, error: { message: `Invalid closing tag </${name.trim()}>`, line: startLine } };
       }
       tokens.push({ kind: "close", raw: `</${name}>`, tagName: name, line: startLine });
     } else {
-      const selfClosing = inner.endsWith("/");
-      const body = selfClosing ? inner.slice(0, -1).trimEnd() : inner;
-      const nameMatch = /^([A-Za-z_][\w:.-]*)/.exec(body);
+      const selfClosing = rawInner.endsWith("/");
+      const body = selfClosing ? rawInner.slice(0, -1).trimEnd() : inner;
+      const nameMatch = /^([\p{L}_:][\p{L}\p{N}_:.-]*)/u.exec(body);
       if (!nameMatch) {
         return { tokens, error: { message: `Invalid tag name in ${raw.slice(0, 24)}`, line: startLine } };
       }
@@ -410,7 +417,13 @@ function hasSignificantInlineOrMixedContent(children: XmlNode[]): boolean {
   if (children.length === 0) return false;
   let hasChildElementOrStruct = false;
   let hasNonWsTextOrCdata = false;
-  let hasInlineSpaceBetweenNodes = false;
+  let hasNewlineWhitespace = false;
+  let hasInlineSpaceBetweenElements = false;
+
+  const firstChild = children[0];
+  const lastChild = children[children.length - 1];
+  const hasLeadingPaddingWs = firstChild.kind === "text" && firstChild.raw.trim().length === 0;
+  const hasTrailingPaddingWs = lastChild.kind === "text" && lastChild.raw.trim().length === 0;
 
   for (let i = 0; i < children.length; i += 1) {
     const child = children[i];
@@ -421,17 +434,29 @@ function hasSignificantInlineOrMixedContent(children: XmlNode[]): boolean {
     } else if (child.kind === "text") {
       if (child.raw.trim().length > 0) {
         hasNonWsTextOrCdata = true;
-      } else if (child.raw.length > 0 && !/[\r\n]/.test(child.raw)) {
-        // Pure horizontal whitespace without line breaks (e.g. `<msg>   </msg>` or `<span>a</span> <span>b</span>`)
-        hasInlineSpaceBetweenNodes = true;
+      } else if (child.raw.length > 0) {
+        if (/[\r\n]/.test(child.raw)) {
+          hasNewlineWhitespace = true;
+        } else if (!hasLeadingPaddingWs && !hasTrailingPaddingWs && i > 0 && i < children.length - 1) {
+          const prev = children[i - 1];
+          const next = children[i + 1];
+          if (
+            prev.kind === "element" &&
+            next.kind === "element" &&
+            (prev.children.length > 0 || next.children.length > 0)
+          ) {
+            // Preserve inline inter-element space such as `<span>Hello</span> <span>world</span>`
+            hasInlineSpaceBetweenElements = true;
+          }
+        }
       }
     }
   }
 
   // Leaf text/CDATA-only element (no nested elements/comments)
   if (!hasChildElementOrStruct) return true;
-  // Mixed content (text/CDATA alongside child elements) or inline single-line space between sibling elements
-  if (hasNonWsTextOrCdata || hasInlineSpaceBetweenNodes) return true;
+  // Mixed content (text/CDATA alongside child elements) or inline single-line space between non-empty sibling elements
+  if (hasNonWsTextOrCdata || (!hasNewlineWhitespace && hasInlineSpaceBetweenElements)) return true;
   return false;
 }
 
@@ -626,6 +651,31 @@ function splitTomlTopLevel(inner: string, sep: "," | "="): string[] {
       if (ch === "'") quote = null;
       continue;
     }
+    if (inner.startsWith('"""', i) || inner.startsWith("'''", i)) {
+      const delim = inner.slice(i, i + 3);
+      i += 3;
+      let mlEsc = false;
+      while (i < inner.length) {
+        if (delim === '"""' && mlEsc) {
+          mlEsc = false;
+          i += 1;
+          continue;
+        }
+        if (delim === '"""' && inner[i] === "\\") {
+          mlEsc = true;
+          i += 1;
+          continue;
+        }
+        if (inner.startsWith(delim, i)) {
+          let run = 3;
+          while (inner[i + run] === delim[0]) run += 1;
+          i += Math.min(run, 5) - 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       quote = ch;
     } else if (ch === "[") {
@@ -697,7 +747,12 @@ function validateTomlInlineTablesInValue(expr: string): string | null {
       i += 1;
       continue;
     }
-    if (ch === "#") break;
+    if (ch === "#") {
+      const nl = expr.indexOf("\n", i + 1);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
     if (ch === "{") {
       // Find matching '}'
       let depth = 1;
@@ -712,8 +767,40 @@ function validateTomlInlineTablesInValue(expr: string): string | null {
           else if (c === '"') innerQ = null;
         } else if (innerQ === "'") {
           if (c === "'") innerQ = null;
+        } else if (expr.startsWith('"""', j) || expr.startsWith("'''", j)) {
+          const delim = expr.slice(j, j + 3);
+          j += 3;
+          let mlEsc = false;
+          while (j < expr.length) {
+            if (delim === '"""' && mlEsc) {
+              mlEsc = false;
+              j += 1;
+              continue;
+            }
+            if (delim === '"""' && expr[j] === "\\") {
+              mlEsc = true;
+              j += 1;
+              continue;
+            }
+            if (expr.startsWith(delim, j)) {
+              let run = 3;
+              while (expr[j + run] === delim[0]) run += 1;
+              j += Math.min(run, 5);
+              break;
+            }
+            j += 1;
+          }
+          continue;
         } else if (c === '"' || c === "'") {
           innerQ = c;
+        } else if (c === "#") {
+          const nl = expr.indexOf("\n", j + 1);
+          if (nl === -1) {
+            j = expr.length;
+            break;
+          }
+          j = nl + 1;
+          continue;
         } else if (c === "{") {
           depth += 1;
         } else if (c === "}") {
@@ -762,8 +849,8 @@ export function validateTomlText(text: string): TomlValidationResult {
   let sectionCount = 0;
   let keyCount = 0;
   let currentSection = "";
-  const definedTables = new Set<string>();
-  const arrayTablePaths = new Set<string>();
+  const definedTables = new Map<string, string[]>();
+  const arrayTablePaths = new Map<string, string[]>();
   let seenKeysInSection = new Set<string>();
   let multilineQuote: '"""' | "'''" | null = null;
   let multilineStartLine = 0;
@@ -771,6 +858,9 @@ export function validateTomlText(text: string): TomlValidationResult {
   let braceDepth = 0;
   let openContainerLine = 0;
   let pendingValueBuffer = "";
+
+  const isStrictDescendant = (candidate: string[], prefix: string[]): boolean =>
+    candidate.length > prefix.length && prefix.every((seg, idx) => candidate[idx] === seg);
 
   const updateDelimiters = (segment: string, lineNo: number): string | null => {
     let quote: '"' | "'" | null = null;
@@ -851,9 +941,16 @@ export function validateTomlText(text: string): TomlValidationResult {
     const raw = lines[i];
 
     if (multilineQuote) {
+      if (pendingValueBuffer) {
+        pendingValueBuffer += `\n${raw}`;
+      }
       const err = updateDelimiters(raw, lineNo);
       if (err) return { ok: false, error: err, line: lineNo };
       if (!multilineQuote && bracketDepth === 0 && braceDepth === 0 && pendingValueBuffer) {
+        if (pendingValueBuffer.includes("{")) {
+          const inlineErr = validateTomlInlineTablesInValue(pendingValueBuffer);
+          if (inlineErr) return { ok: false, error: inlineErr, line: lineNo };
+        }
         pendingValueBuffer = "";
       }
       continue;
@@ -865,8 +962,8 @@ export function validateTomlText(text: string): TomlValidationResult {
     if (bracketDepth > 0 || braceDepth > 0) {
       const err = updateDelimiters(trimmed, lineNo);
       if (err) return { ok: false, error: err, line: lineNo };
-      pendingValueBuffer += ` ${trimmed}`;
-      if (bracketDepth === 0 && braceDepth === 0) {
+      pendingValueBuffer += `\n${raw}`;
+      if (!multilineQuote && bracketDepth === 0 && braceDepth === 0) {
         if (pendingValueBuffer.includes("{")) {
           const inlineErr = validateTomlInlineTablesInValue(pendingValueBuffer);
           if (inlineErr) return { ok: false, error: inlineErr, line: lineNo };
@@ -897,14 +994,37 @@ export function validateTomlText(text: string): TomlValidationResult {
       const canonicalHeader = JSON.stringify(headerSegments);
       const displayHeader = headerSegments.join(".");
       if (isArrayTable) {
-        if (definedTables.has(canonicalHeader)) {
+        const alreadyArrayTable = arrayTablePaths.has(canonicalHeader);
+        let hasImplicitStaticSubtable = false;
+        if (!alreadyArrayTable) {
+          for (const segs of definedTables.values()) {
+            if (isStrictDescendant(segs, headerSegments)) {
+              hasImplicitStaticSubtable = true;
+              break;
+            }
+          }
+        }
+        if (definedTables.has(canonicalHeader) || hasImplicitStaticSubtable) {
           return {
             ok: false,
             error: `Cannot redefine table [${displayHeader}] as array of tables [[${displayHeader}]]`,
             line: lineNo,
           };
         }
-        arrayTablePaths.add(canonicalHeader);
+        // Each new [[array]] element starts a fresh namespace for its nested sub-tables (TOML 1.0)
+        if (alreadyArrayTable) {
+          for (const [k, segs] of [...definedTables.entries()]) {
+            if (isStrictDescendant(segs, headerSegments)) {
+              definedTables.delete(k);
+            }
+          }
+          for (const [k, segs] of [...arrayTablePaths.entries()]) {
+            if (isStrictDescendant(segs, headerSegments)) {
+              arrayTablePaths.delete(k);
+            }
+          }
+        }
+        arrayTablePaths.set(canonicalHeader, headerSegments);
         currentSection = `[[${displayHeader}]]#${lineNo}`;
       } else {
         if (definedTables.has(canonicalHeader) || arrayTablePaths.has(canonicalHeader)) {
@@ -914,7 +1034,7 @@ export function validateTomlText(text: string): TomlValidationResult {
             line: lineNo,
           };
         }
-        definedTables.add(canonicalHeader);
+        definedTables.set(canonicalHeader, headerSegments);
         currentSection = displayHeader;
       }
       seenKeysInSection = new Set<string>();

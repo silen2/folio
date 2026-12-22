@@ -4,6 +4,10 @@ mod ignore_rules;
 mod watcher;
 mod workspace;
 
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 use tauri::{Emitter, Manager};
 use watcher::{unwatch_workspace, watch_workspace, WorkspaceWatcher};
 use workspace::{
@@ -13,8 +17,24 @@ use workspace::{
     read_text_file_with_encoding, read_workspace_image, rename_workspace_entry,
     resolve_cli_targets, resolve_drop_target, reveal_in_explorer, save_workspace_image,
     scan_workspace, search_workspace, startup_file, startup_targets, write_binary_file_base64,
-    write_text_file,
+    write_text_file, DropTarget,
 };
+
+#[derive(Default)]
+struct PendingOpenTargets {
+    frontend_ready: AtomicBool,
+    queued: Mutex<Vec<DropTarget>>,
+}
+
+#[tauri::command]
+fn drain_pending_open_targets(state: tauri::State<'_, PendingOpenTargets>) -> Vec<DropTarget> {
+    state.frontend_ready.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = state.queued.lock() {
+        std::mem::take(&mut *guard)
+    } else {
+        Vec::new()
+    }
+}
 
 fn main() {
     let mut builder = tauri::Builder::default();
@@ -39,7 +59,21 @@ fn main() {
             };
             let targets = resolve_cli_targets(&args, cwd_opt);
             if !targets.is_empty() {
-                if let Some(window) = target_window.as_ref() {
+                let pending = app.state::<PendingOpenTargets>();
+                if !pending.frontend_ready.load(Ordering::SeqCst) {
+                    if let Ok(mut guard) = pending.queued.lock() {
+                        for item in &targets {
+                            let dup = guard.iter().any(|existing| {
+                                existing.workspace.eq_ignore_ascii_case(&item.workspace)
+                                    && existing.file.as_deref().map(str::to_lowercase)
+                                        == item.file.as_deref().map(str::to_lowercase)
+                            });
+                            if !dup {
+                                guard.push(item.clone());
+                            }
+                        }
+                    }
+                } else if let Some(window) = target_window.as_ref() {
                     let _ = app.emit_to(window.label(), "single-instance-open", &targets);
                 } else {
                     let _ = app.emit("single-instance-open", &targets);
@@ -50,6 +84,7 @@ fn main() {
 
     builder
         .manage(WorkspaceWatcher::default())
+        .manage(PendingOpenTargets::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
@@ -80,6 +115,7 @@ fn main() {
             search_workspace,
             startup_file,
             startup_targets,
+            drain_pending_open_targets,
             resolve_drop_target,
             reveal_in_explorer,
             open_external_url

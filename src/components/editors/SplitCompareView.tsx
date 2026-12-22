@@ -132,6 +132,7 @@ function ComparePaneContent({
   if (kind === "md") {
     return (
       <MarkdownPreviewArticle
+        key={tab.node.path}
         value={tab.content}
         resolvedTheme={resolvedTheme}
         workspaceRoot={workspaceRoot}
@@ -515,43 +516,45 @@ export function SplitCompareView({
             className="compare-pane-actions"
             onMouseDown={(event) => event.stopPropagation()}
           >
+            <div className="compare-pane-action-strip">
+              <button
+                type="button"
+                className={`compare-action-btn ${kvDecodeUnicode ? "is-active" : ""}`}
+                aria-pressed={kvDecodeUnicode}
+                title={t("自动解码 \\uXXXX (Java Properties)")}
+                onClick={() => setKvDecodeUnicode((v) => !v)}
+              >
+                <span>\uXXXX</span>
+              </button>
+              <button
+                type="button"
+                className={`compare-action-btn ${onlyDiffChanges ? "is-active" : ""}`}
+                aria-pressed={onlyDiffChanges}
+                onClick={() => setOnlyDiffChanges((v) => !v)}
+              >
+                <span>{t("仅看差异")}</span>
+              </button>
+              <button
+                type="button"
+                className="compare-action-btn"
+                onClick={() => setDiffMode("text")}
+              >
+                <GitCompareArrows size={12.5} strokeWidth={1.9} />
+                <span>{t("文本 Diff")}</span>
+              </button>
+              <button
+                type="button"
+                className="compare-action-btn is-active"
+                aria-pressed="true"
+                onClick={() => setDiffMode("split")}
+              >
+                <SlidersHorizontal size={12.5} strokeWidth={1.9} />
+                <span>{t("配置 Diff")}</span>
+              </button>
+            </div>
             <button
               type="button"
-              className={`compare-action-btn ${kvDecodeUnicode ? "is-active" : ""}`}
-              aria-pressed={kvDecodeUnicode}
-              title={t("自动解码 \\uXXXX (Java Properties)")}
-              onClick={() => setKvDecodeUnicode((v) => !v)}
-            >
-              <span>\uXXXX</span>
-            </button>
-            <button
-              type="button"
-              className={`compare-action-btn ${onlyDiffChanges ? "is-active" : ""}`}
-              aria-pressed={onlyDiffChanges}
-              onClick={() => setOnlyDiffChanges((v) => !v)}
-            >
-              <span>{t("仅看差异")}</span>
-            </button>
-            <button
-              type="button"
-              className="compare-action-btn"
-              onClick={() => setDiffMode("text")}
-            >
-              <GitCompareArrows size={12.5} strokeWidth={1.9} />
-              <span>{t("文本 Diff")}</span>
-            </button>
-            <button
-              type="button"
-              className="compare-action-btn is-active"
-              aria-pressed="true"
-              onClick={() => setDiffMode("split")}
-            >
-              <SlidersHorizontal size={12.5} strokeWidth={1.9} />
-              <span>{t("配置 Diff")}</span>
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("交换左右栏")}
               aria-label={t("交换左右栏")}
               onClick={onSwapPanes}
@@ -560,7 +563,7 @@ export function SplitCompareView({
             </button>
             <button
               type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("退出对比")}
               aria-label={t("退出对比")}
               onClick={onExitCompare}
@@ -707,81 +710,83 @@ export function SplitCompareView({
             className="compare-pane-actions"
             onMouseDown={(event) => event.stopPropagation()}
           >
-            <select
-              className="csv-stats-select"
-              aria-label={t("对齐方式")}
-              value={csvTableDiff.activeKeyHeader ?? "__row__"}
-              onChange={(e) => {
-                const v = e.target.value;
-                setCsvDiffKeyHeader(v === "__row__" ? null : v);
-                setActiveCsvDiffIdx(0);
-              }}
-            >
-              <option value="__row__">{t("按行号对齐")}</option>
-              {csvTableDiff.sharedKeyCandidates.map((col) => (
-                <option key={col} value={col}>
-                  {t("按主键「{col}」对齐", { col })}
-                </option>
-              ))}
-            </select>
+            <div className="compare-pane-action-strip">
+              <select
+                className="csv-stats-select"
+                aria-label={t("对齐方式")}
+                value={csvTableDiff.activeKeyHeader ?? "__row__"}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setCsvDiffKeyHeader(v === "__row__" ? null : v);
+                  setActiveCsvDiffIdx(0);
+                }}
+              >
+                <option value="__row__">{t("按行号对齐")}</option>
+                {csvTableDiff.sharedKeyCandidates.map((col) => (
+                  <option key={col} value={col}>
+                    {t("按主键「{col}」对齐", { col })}
+                  </option>
+                ))}
+              </select>
 
-            {diffCount > 0 && (
-              <div className="diff-hunk-nav" role="group" aria-label={t("表格 Diff")}>
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-sm"
-                  title={t("上一处差异")}
-                  aria-label={t("上一处差异")}
-                  onClick={() => jumpToCsvDiff(safeDiffIdx - 1)}
-                >
-                  <ChevronUp size={13} strokeWidth={2} />
-                </button>
-                <span className="diff-hunk-counter">
-                  {safeDiffIdx + 1} / {diffCount}
-                </span>
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-sm"
-                  title={t("下一处差异")}
-                  aria-label={t("下一处差异")}
-                  onClick={() => jumpToCsvDiff(safeDiffIdx + 1)}
-                >
-                  <ChevronDown size={13} strokeWidth={2} />
-                </button>
-              </div>
-            )}
+              {diffCount > 0 && (
+                <div className="diff-hunk-nav" role="group" aria-label={t("表格 Diff")}>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    title={t("上一处差异")}
+                    aria-label={t("上一处差异")}
+                    onClick={() => jumpToCsvDiff(safeDiffIdx - 1)}
+                  >
+                    <ChevronUp size={13} strokeWidth={2} />
+                  </button>
+                  <span className="diff-hunk-counter">
+                    {safeDiffIdx + 1} / {diffCount}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    title={t("下一处差异")}
+                    aria-label={t("下一处差异")}
+                    onClick={() => jumpToCsvDiff(safeDiffIdx + 1)}
+                  >
+                    <ChevronDown size={13} strokeWidth={2} />
+                  </button>
+                </div>
+              )}
 
+              <button
+                type="button"
+                className={`compare-action-btn ${onlyDiffChanges ? "is-active" : ""}`}
+                aria-pressed={onlyDiffChanges}
+                onClick={() => {
+                  setOnlyDiffChanges((v) => !v);
+                  setActiveCsvDiffIdx(0);
+                }}
+              >
+                <span>{t("仅看差异")}</span>
+              </button>
+              <button
+                type="button"
+                className="compare-action-btn"
+                onClick={() => setDiffMode("text")}
+              >
+                <GitCompareArrows size={12.5} strokeWidth={1.9} />
+                <span>{t("文本 Diff")}</span>
+              </button>
+              <button
+                type="button"
+                className="compare-action-btn is-active"
+                aria-pressed="true"
+                onClick={() => setDiffMode("split")}
+              >
+                <Table size={12.5} strokeWidth={1.9} />
+                <span>{t("表格 Diff")}</span>
+              </button>
+            </div>
             <button
               type="button"
-              className={`compare-action-btn ${onlyDiffChanges ? "is-active" : ""}`}
-              aria-pressed={onlyDiffChanges}
-              onClick={() => {
-                setOnlyDiffChanges((v) => !v);
-                setActiveCsvDiffIdx(0);
-              }}
-            >
-              <span>{t("仅看差异")}</span>
-            </button>
-            <button
-              type="button"
-              className="compare-action-btn"
-              onClick={() => setDiffMode("text")}
-            >
-              <GitCompareArrows size={12.5} strokeWidth={1.9} />
-              <span>{t("文本 Diff")}</span>
-            </button>
-            <button
-              type="button"
-              className="compare-action-btn is-active"
-              aria-pressed="true"
-              onClick={() => setDiffMode("split")}
-            >
-              <Table size={12.5} strokeWidth={1.9} />
-              <span>{t("表格 Diff")}</span>
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("交换左右栏")}
               aria-label={t("交换左右栏")}
               onClick={onSwapPanes}
@@ -790,7 +795,7 @@ export function SplitCompareView({
             </button>
             <button
               type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("退出对比")}
               aria-label={t("退出对比")}
               onClick={onExitCompare}
@@ -922,81 +927,83 @@ export function SplitCompareView({
             className="compare-pane-actions"
             onMouseDown={(event) => event.stopPropagation()}
           >
-            {hunkCount > 0 && (
-              <div className="diff-hunk-nav" role="group" aria-label={t("文本 Diff")}>
+            <div className="compare-pane-action-strip">
+              {hunkCount > 0 && (
+                <div className="diff-hunk-nav" role="group" aria-label={t("文本 Diff")}>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    title={t("上一处差异")}
+                    aria-label={t("上一处差异")}
+                    onClick={() => jumpToHunk(safeHunk - 1)}
+                  >
+                    <ChevronUp size={13} strokeWidth={2} />
+                  </button>
+                  <span className="diff-hunk-counter">
+                    {safeHunk + 1} / {hunkCount}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    title={t("下一处差异")}
+                    aria-label={t("下一处差异")}
+                    onClick={() => jumpToHunk(safeHunk + 1)}
+                  >
+                    <ChevronDown size={13} strokeWidth={2} />
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                className={`compare-action-btn ${onlyDiffChanges ? "is-active" : ""}`}
+                aria-pressed={onlyDiffChanges}
+                onClick={() => setOnlyDiffChanges((v) => !v)}
+              >
+                <span>{t("仅看差异")}</span>
+              </button>
+              {bothValidJson && (
                 <button
                   type="button"
-                  className="icon-btn icon-btn-sm"
-                  title={t("上一处差异")}
-                  aria-label={t("上一处差异")}
-                  onClick={() => jumpToHunk(safeHunk - 1)}
+                  className="compare-action-btn"
+                  onClick={() => setDiffMode("json")}
                 >
-                  <ChevronUp size={13} strokeWidth={2} />
+                  <FileDiff size={12.5} strokeWidth={1.9} />
+                  <span>{t("结构 Diff")}</span>
                 </button>
-                <span className="diff-hunk-counter">
-                  {safeHunk + 1} / {hunkCount}
-                </span>
+              )}
+              {bothCsv && (
                 <button
                   type="button"
-                  className="icon-btn icon-btn-sm"
-                  title={t("下一处差异")}
-                  aria-label={t("下一处差异")}
-                  onClick={() => jumpToHunk(safeHunk + 1)}
+                  className="compare-action-btn"
+                  onClick={() => setDiffMode("csv")}
                 >
-                  <ChevronDown size={13} strokeWidth={2} />
+                  <Table size={12.5} strokeWidth={1.9} />
+                  <span>{t("表格 Diff")}</span>
                 </button>
-              </div>
-            )}
-            <button
-              type="button"
-              className={`compare-action-btn ${onlyDiffChanges ? "is-active" : ""}`}
-              aria-pressed={onlyDiffChanges}
-              onClick={() => setOnlyDiffChanges((v) => !v)}
-            >
-              <span>{t("仅看差异")}</span>
-            </button>
-            {bothValidJson && (
+              )}
+              {bothConfig && (
+                <button
+                  type="button"
+                  className="compare-action-btn"
+                  onClick={() => setDiffMode("kv")}
+                >
+                  <SlidersHorizontal size={12.5} strokeWidth={1.9} />
+                  <span>{t("配置 Diff")}</span>
+                </button>
+              )}
               <button
                 type="button"
-                className="compare-action-btn"
-                onClick={() => setDiffMode("json")}
+                className="compare-action-btn is-active"
+                aria-pressed="true"
+                onClick={() => setDiffMode("split")}
               >
-                <FileDiff size={12.5} strokeWidth={1.9} />
-                <span>{t("结构 Diff")}</span>
+                <GitCompareArrows size={12.5} strokeWidth={1.9} />
+                <span>{t("文本 Diff")}</span>
               </button>
-            )}
-            {bothCsv && (
-              <button
-                type="button"
-                className="compare-action-btn"
-                onClick={() => setDiffMode("csv")}
-              >
-                <Table size={12.5} strokeWidth={1.9} />
-                <span>{t("表格 Diff")}</span>
-              </button>
-            )}
-            {bothConfig && (
-              <button
-                type="button"
-                className="compare-action-btn"
-                onClick={() => setDiffMode("kv")}
-              >
-                <SlidersHorizontal size={12.5} strokeWidth={1.9} />
-                <span>{t("配置 Diff")}</span>
-              </button>
-            )}
+            </div>
             <button
               type="button"
-              className="compare-action-btn is-active"
-              aria-pressed="true"
-              onClick={() => setDiffMode("split")}
-            >
-              <GitCompareArrows size={12.5} strokeWidth={1.9} />
-              <span>{t("文本 Diff")}</span>
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("交换左右栏")}
               aria-label={t("交换左右栏")}
               onClick={onSwapPanes}
@@ -1005,7 +1012,7 @@ export function SplitCompareView({
             </button>
             <button
               type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("退出对比")}
               aria-label={t("退出对比")}
               onClick={onExitCompare}
@@ -1161,19 +1168,21 @@ export function SplitCompareView({
             className="compare-pane-actions"
             onMouseDown={(event) => event.stopPropagation()}
           >
+            <div className="compare-pane-action-strip">
+              <button
+                type="button"
+                className="compare-action-btn is-active"
+                title={t("忽略键顺序与缩进，对比两份 JSON 的结构化字段差异")}
+                aria-pressed="true"
+                onClick={() => setDiffMode("split")}
+              >
+                <FileDiff size={12.5} strokeWidth={1.9} />
+                <span>{t("结构 Diff")}</span>
+              </button>
+            </div>
             <button
               type="button"
-              className="compare-action-btn is-active"
-              title={t("忽略键顺序与缩进，对比两份 JSON 的结构化字段差异")}
-              aria-pressed="true"
-              onClick={() => setDiffMode("split")}
-            >
-              <FileDiff size={12.5} strokeWidth={1.9} />
-              <span>{t("结构 Diff")}</span>
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("交换左右栏")}
               aria-label={t("交换左右栏")}
               onClick={onSwapPanes}
@@ -1182,7 +1191,7 @@ export function SplitCompareView({
             </button>
             <button
               type="button"
-              className="icon-btn icon-btn-sm"
+              className="icon-btn icon-btn-sm compare-pinned-icon"
               title={t("退出对比")}
               aria-label={t("退出对比")}
               onClick={onExitCompare}

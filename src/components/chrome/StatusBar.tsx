@@ -181,11 +181,7 @@ function countLinesFast(text: string): number {
 }
 
 function hasNonWhitespaceFast(text: string): boolean {
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code > 32 && code !== 0xfeff && code !== 0x3000) return true;
-  }
-  return false;
+  return /\S/.test(text);
 }
 
 function estimateReadingMinutes(text: string): number {

@@ -213,8 +213,9 @@ describe("Virtual Sample Sandbox (4-language showcase)", () => {
     const parentDirPath = `${SANDBOX_WORKSPACE_ROOT}/parent`;
     const childDirPath = `${parentDirPath}/child`;
     const siblingFile = `${parentDirPath}/temp.md`;
-    sandboxCreateEntry(childDirPath, true);
+    expect(() => sandboxCreateEntry(childDirPath, true)).toThrow();
     sandboxWriteFile(siblingFile, "# temp");
+    sandboxCreateEntry(childDirPath, true);
     sandboxDeleteEntry(siblingFile);
 
     const treeAfterDelete = sandboxScanWorkspace(ALL_FILE_KINDS);
@@ -268,8 +269,9 @@ describe("Virtual Sample Sandbox (4-language showcase)", () => {
     const renamedParent = `${DEMO_WORKSPACE_ROOT}\\r15_renamed`;
     try {
       // 1. Nested explicit directory `r15_parent\child` stays visible after sibling file is deleted
-      demoCreateEntry(childDirPath, true);
+      expect(() => demoCreateEntry(childDirPath, true)).toThrow();
       demoWriteFile(siblingFile, "# temp");
+      demoCreateEntry(childDirPath, true);
       demoDeleteEntry(siblingFile);
 
       const treeAfterDelete = demoScanWorkspace(ALL_FILE_KINDS);

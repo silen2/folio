@@ -4232,11 +4232,13 @@ export function normalizeMarkdownRefLabel(raw: string): string {
 
 export interface ParsedReferenceLinkDef {
   key: string;
+  rawLabel?: string;
   target: string;
+  title?: string;
   endIdx: number;
 }
 
-const REF_DEF_HEAD_RE = /^ {0,3}\[(?!\^)((?:\\.|[^[\]\\\r\n])+)\]:[ \t]*(.*)$/;
+const REF_DEF_HEAD_RE = /^ {0,3}\[(?!\^)((?:\\.|[^[\]\\\r\n])+)\]:[ \t]*([^\r\n]*)\r?$/;
 const REF_DEF_DEST_ONLY_RE = /^(?:<((?:\\.|[^<>\\\r\n])*)>|([^\s<>]+))/;
 
 /**
@@ -4327,7 +4329,7 @@ export function parseReferenceLinkDefAt(
         }
         if (ch === closeCh) {
           for (let k = pos + 1; k < curText.length; k += 1) {
-            if (curText[k] !== " " && curText[k] !== "\t") return -1;
+            if (curText[k] !== " " && curText[k] !== "\t" && curText[k] !== "\r") return -1;
           }
           return curLineIdx;
         }
@@ -4361,10 +4363,22 @@ export function parseReferenceLinkDefAt(
       const titleText = afterDest.trimStart();
       const closeLineIdx = parseMultilineTitle(destLineIdx, titleText);
       if (closeLineIdx < 0) return null;
-      return { key, target, endIdx: closeLineIdx };
+      const titleParts = [titleText];
+      for (let tl = destLineIdx + 1; tl <= closeLineIdx; tl += 1) {
+        const cont = stripContinuationPrefix(lines[tl]);
+        if (cont !== null) titleParts.push(cont);
+      }
+      return {
+        key,
+        rawLabel: head[1],
+        target,
+        title: titleParts.join("\n").trim(),
+        endIdx: closeLineIdx,
+      };
     }
 
     let endIdx = destLineIdx;
+    let parsedTitle: string | undefined;
     if (destLineIdx + 1 < lines.length) {
       const nextInner = stripContinuationPrefix(lines[destLineIdx + 1]);
       if (nextInner && !isInlineCommentBlockInterrupt(nextInner)) {
@@ -4377,11 +4391,17 @@ export function parseReferenceLinkDefAt(
           const closeLineIdx = parseMultilineTitle(destLineIdx + 1, trimmedNext);
           if (closeLineIdx >= destLineIdx + 1) {
             endIdx = closeLineIdx;
+            const titleParts = [trimmedNext];
+            for (let tl = destLineIdx + 2; tl <= closeLineIdx; tl += 1) {
+              const cont = stripContinuationPrefix(lines[tl]);
+              if (cont !== null) titleParts.push(cont);
+            }
+            parsedTitle = titleParts.join("\n").trim();
           }
         }
       }
     }
-    return { key, target, endIdx };
+    return { key, rawLabel: head[1], target, title: parsedTitle, endIdx };
   };
 
   if (afterColon) {
@@ -4453,21 +4473,14 @@ export function collectDefinedMarkdownRefLabels(
 ): { labels: Set<string>; defLineIndices: Set<number> } {
   const labels = new Set<string>();
   const defLineIndices = new Set<number>();
-  // Fast-path: every CommonMark reference link definition contains `]:` followed by
-  // whitespace or EOL (e.g. `[id]: https://...` or `[id]:\n  https://...`).
+  // Fast-path: every CommonMark §4.7 reference link definition contains `]:`
+  // (whitespace after `:` is optional per spec, e.g. `[id]:https://example.com`).
   let hasRefColon = false;
   for (let i = startLine; i < lines.length; i += 1) {
-    const ln = lines[i];
-    let scan = ln.indexOf("]:");
-    while (scan >= 0) {
-      const after = ln[scan + 2];
-      if (after === undefined || after === " " || after === "\t") {
-        hasRefColon = true;
-        break;
-      }
-      scan = ln.indexOf("]:", scan + 2);
+    if (lines[i].includes("]:")) {
+      hasRefColon = true;
+      break;
     }
-    if (hasRefColon) break;
   }
   if (!hasRefColon) {
     return { labels, defLineIndices };
@@ -5311,10 +5324,11 @@ function isGfmTablePairForHeadings(headerLine: string, delimLine: string): boole
 export function extractMarkdownHeadingsCore(
   markdown: string,
   precomputedDefinedRefLabels?: ReadonlySet<string>,
+  options?: { skipFrontmatter?: boolean },
 ): MarkdownHeadingItem[] {
   const lines = markdown.split(/\r?\n/);
   const headings: MarkdownHeadingItem[] = [];
-  const startLine = findFrontmatterEndLine(lines);
+  const startLine = options?.skipFrontmatter === false ? 0 : findFrontmatterEndLine(lines);
   const definedRefLabels =
     precomputedDefinedRefLabels ?? collectDefinedMarkdownRefLabels(lines, startLine).labels;
   const fence = createFenceState();

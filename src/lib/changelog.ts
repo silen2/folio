@@ -120,10 +120,14 @@ export function compareVersions(a: string, b: string): number {
 
 function detectSectionKind(heading: string): ChangelogSectionKind {
   if (/新增|功能|新機能|새\s*기능|feat|feature|new/i.test(heading)) return "features";
-  if (/优化|视觉|体验|体験|改善|最適化|ビジュアル|사용성|개선|최적화|시각|improv|polish|perf/i.test(heading)) {
+  if (/修复|修正|バグ|수정|버그|bug|fix/i.test(heading)) return "fixes";
+  if (
+    /优化|视觉|体验|体験|改善|最適化|ビジュアル|사용성|개선|최적화|시각|improv|polish|perf|experience/i.test(
+      heading,
+    )
+  ) {
     return "improvements";
   }
-  if (/修复|修正|バグ|수정|버그|bug|fix/i.test(heading)) return "fixes";
   return "other";
 }
 
@@ -210,7 +214,7 @@ export function parseChangelogSections(body: string): ChangelogSection[] {
 }
 
 export function parseChangelogDocument(markdown: string): ReleaseNoteEntry[] {
-  const normalized = markdown.replace(/\r\n/g, "\n");
+  const normalized = markdown.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
   const entries: ReleaseNoteEntry[] = [];
   const headingPattern = /^##\s+v?(\d+\.\d+\.\d+[^\s(]*)(?:\s*\(([^)]+)\))?/;
@@ -218,6 +222,8 @@ export function parseChangelogDocument(markdown: string): ReleaseNoteEntry[] {
   let currentVersion: string | null = null;
   let currentDate: string | undefined;
   let buffer: string[] = [];
+  let fenceChar = "";
+  let fenceLen = 0;
 
   const flush = () => {
     if (!currentVersion) return;
@@ -237,6 +243,23 @@ export function parseChangelogDocument(markdown: string): ReleaseNoteEntry[] {
   };
 
   for (const line of lines) {
+    if (!fenceChar) {
+      const openFence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openFence && !(openFence[1][0] === "`" && openFence[2].includes("`"))) {
+        fenceChar = openFence[1][0];
+        fenceLen = openFence[1].length;
+        if (currentVersion) buffer.push(line);
+        continue;
+      }
+    } else {
+      const closeFence = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (closeFence && closeFence[1][0] === fenceChar && closeFence[1].length >= fenceLen) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      if (currentVersion) buffer.push(line);
+      continue;
+    }
     const match = headingPattern.exec(line.trim());
     if (match) {
       flush();

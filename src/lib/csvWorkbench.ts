@@ -1553,8 +1553,11 @@ export function computeCsvGroupBy(
       count: b.count,
       ratio: b.count / total,
       numericCount: b.numericCount,
-      sum: b.numericCount > 0 ? b.sum : undefined,
-      avg: b.numericCount > 0 ? b.sum / b.numericCount : undefined,
+      sum: b.numericCount > 0 && Number.isFinite(b.sum) ? b.sum : undefined,
+      avg:
+        b.numericCount > 0 && Number.isFinite(b.sum / b.numericCount)
+          ? b.sum / b.numericCount
+          : undefined,
     }));
 }
 

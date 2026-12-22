@@ -16,19 +16,18 @@ let jsonWorkerInstance: Worker | null = null;
 let jsonWorkerFailed = false;
 let nextRequestId = 1;
 
-const pendingRequests = new Map<
-  number,
-  {
-    resolve: (result: ParsedJsonFlexible) => void;
-    reject: (reason: unknown) => void;
-    timer: ReturnType<typeof setTimeout>;
-  }
->();
+interface PendingWorkerRequest {
+  text: string;
+  filePath?: string;
+  resolve: (result: ParsedJsonFlexible) => void;
+  reject: (reason: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
+  cleanupAbort?: () => void;
+}
 
-function resetHungWorker(err: unknown, permanentFailure: boolean): void {
-  if (permanentFailure) {
-    jsonWorkerFailed = true;
-  }
+const pendingRequests = new Map<number, PendingWorkerRequest>();
+
+function terminateWorkerInstance(): void {
   if (jsonWorkerInstance) {
     try {
       jsonWorkerInstance.terminate();
@@ -37,11 +36,56 @@ function resetHungWorker(err: unknown, permanentFailure: boolean): void {
     }
     jsonWorkerInstance = null;
   }
+}
+
+function resetHungWorker(err: unknown, permanentFailure: boolean): void {
+  if (permanentFailure) {
+    jsonWorkerFailed = true;
+  }
+  terminateWorkerInstance();
   for (const [, entry] of pendingRequests) {
     clearTimeout(entry.timer);
+    entry.cleanupAbort?.();
     entry.reject(err);
   }
   pendingRequests.clear();
+}
+
+function handleSingleRequestTimeout(timedOutId: number): void {
+  const timedOut = pendingRequests.get(timedOutId);
+  if (!timedOut) return;
+  clearTimeout(timedOut.timer);
+  timedOut.cleanupAbort?.();
+  pendingRequests.delete(timedOutId);
+  timedOut.reject(new JsonWorkerTimeoutError());
+
+  // Terminate the hung worker and transparently replay any remaining live requests on a fresh worker
+  terminateWorkerInstance();
+  if (pendingRequests.size === 0) return;
+
+  const freshWorker = getJsonWorker();
+  const remaining = [...pendingRequests.entries()];
+  for (const [reqId, entry] of remaining) {
+    if (!pendingRequests.has(reqId)) continue;
+    clearTimeout(entry.timer);
+    if (!freshWorker) {
+      entry.cleanupAbort?.();
+      pendingRequests.delete(reqId);
+      entry.reject(new Error("Worker unavailable after restart"));
+      continue;
+    }
+    entry.timer = setTimeout(() => {
+      handleSingleRequestTimeout(reqId);
+    }, JSON_WORKER_TIMEOUT_MS);
+    try {
+      freshWorker.postMessage({ id: reqId, text: entry.text, filePath: entry.filePath });
+    } catch (postErr) {
+      clearTimeout(entry.timer);
+      entry.cleanupAbort?.();
+      pendingRequests.delete(reqId);
+      entry.reject(postErr);
+    }
+  }
 }
 
 function getJsonWorker(): Worker | null {
@@ -59,6 +103,7 @@ function getJsonWorker(): Worker | null {
       const entry = pendingRequests.get(id);
       if (!entry) return;
       clearTimeout(entry.timer);
+      entry.cleanupAbort?.();
       pendingRequests.delete(id);
       if (ok && parsed) entry.resolve(parsed);
       else entry.reject(new Error(error ?? "Worker JSON parse error"));
@@ -76,7 +121,15 @@ function getJsonWorker(): Worker | null {
 export async function parseJsonFlexibleAsync(
   text: string,
   filePath?: string,
+  signal?: AbortSignal,
 ): Promise<ParsedJsonFlexible> {
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      dialect: detectJsonDialect(filePath),
+      error: "Aborted",
+    };
+  }
   if (text.length < JSON_WORKER_THRESHOLD) {
     return parseJsonFlexible(text, filePath);
   }
@@ -87,15 +140,32 @@ export async function parseJsonFlexibleAsync(
   const id = nextRequestId++;
   return new Promise<ParsedJsonFlexible>((resolve, reject) => {
     const timer = setTimeout(() => {
-      if (!pendingRequests.has(id)) return;
-      // Terminate hung worker without permanently disabling future worker spawns
-      resetHungWorker(new JsonWorkerTimeoutError(), false);
+      handleSingleRequestTimeout(id);
     }, JSON_WORKER_TIMEOUT_MS);
-    pendingRequests.set(id, { resolve, reject, timer });
+
+    let cleanupAbort: (() => void) | undefined;
+    if (signal) {
+      const onAbort = () => {
+        const entry = pendingRequests.get(id);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        pendingRequests.delete(id);
+        resolve({
+          ok: false,
+          dialect: detectJsonDialect(filePath),
+          error: "Aborted",
+        });
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      cleanupAbort = () => signal.removeEventListener("abort", onAbort);
+    }
+
+    pendingRequests.set(id, { text, filePath, resolve, reject, timer, cleanupAbort });
     try {
       worker.postMessage({ id, text, filePath });
     } catch (err) {
       clearTimeout(timer);
+      cleanupAbort?.();
       pendingRequests.delete(id);
       reject(err);
     }

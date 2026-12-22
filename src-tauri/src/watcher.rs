@@ -2,7 +2,10 @@ use crate::{
     ignore_rules::{is_context_ignored_dir, IgnoreStack},
     workspace::strip_verbatim_prefix,
 };
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{
+    event::{CreateKind, ModifyKind, RemoveKind},
+    Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -20,6 +23,7 @@ use tauri::{Emitter, State, Window};
 const DEBOUNCE_DELAY: Duration = Duration::from_millis(180);
 const MAX_BURST_DELAY: Duration = Duration::from_millis(800);
 const MAX_REPORTED_PATHS: usize = 512;
+const MAX_IGNORE_CACHE_ENTRIES: usize = 2048;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct WorkspaceChangeEvent {
@@ -29,6 +33,7 @@ pub struct WorkspaceChangeEvent {
 
 enum WatchSignal {
     Paths(Vec<PathBuf>),
+    InvalidateAndPaths(Vec<PathBuf>),
     Rescan,
     Stop,
 }
@@ -196,10 +201,15 @@ fn should_ignore_watch_path_cached(
         }
         if !is_last {
             stack = match cache_opt.as_deref_mut() {
-                Some(cache) => cache
-                    .entry(next_path.clone())
-                    .or_insert_with(|| stack.enter_dir(&next_path))
-                    .clone(),
+                Some(cache) => {
+                    if cache.len() >= MAX_IGNORE_CACHE_ENTRIES && !cache.contains_key(&next_path) {
+                        cache.clear();
+                    }
+                    cache
+                        .entry(next_path.clone())
+                        .or_insert_with(|| stack.enter_dir(&next_path))
+                        .clone()
+                }
                 None => stack.enter_dir(&next_path),
             };
             current_dir = next_path;
@@ -364,12 +374,21 @@ where
                         }
                     }
                 }
-                Some(WatchSignal::Paths(paths)) => {
-                    if paths.iter().any(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.eq_ignore_ascii_case(".gitignore"))
-                    }) {
+                Some(sig @ (WatchSignal::Paths(_) | WatchSignal::InvalidateAndPaths(_))) => {
+                    let (paths, force_invalidate) = match sig {
+                        WatchSignal::Paths(p) => (p, false),
+                        WatchSignal::InvalidateAndPaths(p) => (p, true),
+                        _ => unreachable!(),
+                    };
+                    if force_invalidate
+                        || ignore_cache.len() > MAX_IGNORE_CACHE_ENTRIES
+                        || paths.iter().any(|p| {
+                            p.is_dir()
+                                || p.file_name()
+                                    .and_then(|n| n.to_str())
+                                    .is_some_and(|n| n.eq_ignore_ascii_case(".gitignore"))
+                        })
+                    {
                         ignore_cache.clear();
                     }
                     let filtered = filter_watch_paths_rebased_cached(
@@ -499,7 +518,17 @@ pub async fn watch_workspace(
                         let _ = tx_for_cb.send(WatchSignal::Rescan);
                     }
                     Ok(event) if is_relevant_event_kind(&event.kind) && !event.paths.is_empty() => {
-                        let _ = tx_for_cb.send(WatchSignal::Paths(event.paths));
+                        let invalidates_tree = matches!(
+                            event.kind,
+                            EventKind::Modify(ModifyKind::Name(_))
+                                | EventKind::Create(CreateKind::Folder)
+                                | EventKind::Remove(RemoveKind::Folder)
+                        );
+                        if invalidates_tree {
+                            let _ = tx_for_cb.send(WatchSignal::InvalidateAndPaths(event.paths));
+                        } else {
+                            let _ = tx_for_cb.send(WatchSignal::Paths(event.paths));
+                        }
                     }
                     Err(_) => {
                         let _ = tx_for_cb.send(WatchSignal::Rescan);
