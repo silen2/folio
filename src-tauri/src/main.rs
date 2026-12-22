@@ -4,10 +4,7 @@ mod ignore_rules;
 mod watcher;
 mod workspace;
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Mutex,
-};
+use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 use watcher::{unwatch_workspace, watch_workspace, WorkspaceWatcher};
 use workspace::{
@@ -21,19 +18,51 @@ use workspace::{
 };
 
 #[derive(Default)]
+struct PendingOpenState {
+    frontend_ready: bool,
+    queued: Vec<DropTarget>,
+}
+
+#[derive(Default)]
 struct PendingOpenTargets {
-    frontend_ready: AtomicBool,
-    queued: Mutex<Vec<DropTarget>>,
+    inner: Mutex<PendingOpenState>,
+}
+
+impl PendingOpenTargets {
+    /// Atomically checks readiness and either queues targets (returning `false`)
+    /// or signals that the frontend is already listening and caller should emit immediately (`true`).
+    fn enqueue_or_ready(&self, targets: &[DropTarget]) -> bool {
+        let Ok(mut state) = self.inner.lock() else {
+            return true;
+        };
+        if state.frontend_ready {
+            return true;
+        }
+        for item in targets {
+            let dup = state.queued.iter().any(|existing| {
+                existing.workspace.eq_ignore_ascii_case(&item.workspace)
+                    && existing.file.as_deref().map(str::to_lowercase)
+                        == item.file.as_deref().map(str::to_lowercase)
+            });
+            if !dup {
+                state.queued.push(item.clone());
+            }
+        }
+        false
+    }
+
+    fn mark_ready_and_drain(&self) -> Vec<DropTarget> {
+        let Ok(mut state) = self.inner.lock() else {
+            return Vec::new();
+        };
+        state.frontend_ready = true;
+        std::mem::take(&mut state.queued)
+    }
 }
 
 #[tauri::command]
 fn drain_pending_open_targets(state: tauri::State<'_, PendingOpenTargets>) -> Vec<DropTarget> {
-    state.frontend_ready.store(true, Ordering::SeqCst);
-    if let Ok(mut guard) = state.queued.lock() {
-        std::mem::take(&mut *guard)
-    } else {
-        Vec::new()
-    }
+    state.mark_ready_and_drain()
 }
 
 fn main() {
@@ -60,23 +89,12 @@ fn main() {
             let targets = resolve_cli_targets(&args, cwd_opt);
             if !targets.is_empty() {
                 let pending = app.state::<PendingOpenTargets>();
-                if !pending.frontend_ready.load(Ordering::SeqCst) {
-                    if let Ok(mut guard) = pending.queued.lock() {
-                        for item in &targets {
-                            let dup = guard.iter().any(|existing| {
-                                existing.workspace.eq_ignore_ascii_case(&item.workspace)
-                                    && existing.file.as_deref().map(str::to_lowercase)
-                                        == item.file.as_deref().map(str::to_lowercase)
-                            });
-                            if !dup {
-                                guard.push(item.clone());
-                            }
-                        }
+                if pending.enqueue_or_ready(&targets) {
+                    if let Some(window) = target_window.as_ref() {
+                        let _ = app.emit_to(window.label(), "single-instance-open", &targets);
+                    } else {
+                        let _ = app.emit("single-instance-open", &targets);
                     }
-                } else if let Some(window) = target_window.as_ref() {
-                    let _ = app.emit_to(window.label(), "single-instance-open", &targets);
-                } else {
-                    let _ = app.emit("single-instance-open", &targets);
                 }
             }
         }));
@@ -179,5 +197,24 @@ mod capability_tests {
             .expect("production app.security.csp must be configured");
         assert!(csp.contains("script-src 'self'"), "CSP must lock down script-src");
         assert!(csp.contains("object-src 'none'"), "CSP must disallow object-src");
+    }
+
+    #[test]
+    fn v0144_pending_open_targets_atomic_queue_and_drain() {
+        let pending = super::PendingOpenTargets::default();
+        let t1 = super::DropTarget {
+            workspace: "D:\\ws".into(),
+            file: Some("D:\\ws\\a.md".into()),
+        };
+        let t2 = super::DropTarget {
+            workspace: "D:\\ws".into(),
+            file: Some("D:\\ws\\b.md".into()),
+        };
+        assert!(!pending.enqueue_or_ready(&[t1.clone(), t1.clone(), t2.clone()]));
+        let drained = pending.mark_ready_and_drain();
+        assert_eq!(drained.len(), 2);
+        // After mark_ready_and_drain, subsequent calls report ready=true and do not queue
+        assert!(pending.enqueue_or_ready(&[t1]));
+        assert!(pending.mark_ready_and_drain().is_empty());
     }
 }

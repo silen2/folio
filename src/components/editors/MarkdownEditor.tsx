@@ -114,12 +114,14 @@ import {
 } from "../../lib/paths";
 import {
   collectDefinedMarkdownRefLabels,
+  countLeadingIndentColumns,
   createSlugAllocator,
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
   interpolateReverseScrollLine,
   interpolateScrollAnchor,
   isLineIndexInsideFence,
+  parseReferenceLinkDefAt,
   slugifyHeading,
   slugifyPlainText,
   stripMarkdownHeadingInline,
@@ -423,9 +425,12 @@ function createRehypeHeadingSlugs(
     // First reserve all pre-existing IDs (such as remark-gfm's `footnote-label`) so generated IDs
     // never collide; then assign top-level headings first so duplicate suffixes match Outline/TOC 1:1.
     const allocSlug = createSlugAllocator(true);
+    const existingIds = new Set<string>();
     const reserveExisting = (node: HastNode) => {
       if (node.type === "element" && node.properties?.id) {
-        allocSlug.reserve(String(node.properties.id));
+        const id = String(node.properties.id);
+        existingIds.add(id);
+        allocSlug.reserve(id);
       }
       if (node.children) {
         for (const child of node.children) reserveExisting(child);
@@ -439,11 +444,12 @@ function createRehypeHeadingSlugs(
         precomputedSlugsByLine && typeof rawLine === "number"
           ? precomputedSlugsByLine.get(rawLine + lineOffset)
           : undefined;
-      if (precomputed) {
+      if (precomputed && !existingIds.has(precomputed)) {
         node.properties = node.properties ?? {};
         if (!node.properties.id) {
           node.properties.id = precomputed;
         }
+        existingIds.add(precomputed);
         allocSlug.reserve(precomputed);
         return;
       }
@@ -451,7 +457,9 @@ function createRehypeHeadingSlugs(
       if (text) {
         node.properties = node.properties ?? {};
         if (!node.properties.id) {
-          node.properties.id = allocSlug(text);
+          const allocated = allocSlug(text);
+          node.properties.id = allocated;
+          existingIds.add(allocated);
         }
       }
     };
@@ -478,8 +486,6 @@ function createRehypeHeadingSlugs(
     }
   };
 }
-
-const rehypeHeadingSlugs = createRehypeHeadingSlugs();
 
 export interface OutlineHeading {
   index: number;
@@ -766,11 +772,16 @@ function isFootnotesSectionNode(node: HastNode): boolean {
 }
 
 /**
- * Strips per-chunk generated `<section class="footnotes">` (rendered once globally at article end)
- * and rewrites superscript `<a data-footnote-ref>` labels to their true full-document 1..N index.
+ * Strips per-chunk generated `<section class="footnotes">` (rendered once globally at article end),
+ * rewrites superscript `<a data-footnote-ref>` labels to their true full-document 1..N index,
+ * and offsets duplicate `user-content-fnref-*` IDs using `priorRefCounts` so DOM IDs remain unique across chunks.
  */
-function createRehypeChunkFootnotes(footnoteNumberById: ReadonlyMap<string, number>) {
+function createRehypeChunkFootnotes(
+  footnoteNumberById: ReadonlyMap<string, number>,
+  priorRefCounts?: Readonly<Record<string, number>>,
+) {
   return () => (tree: HastNode) => {
+    const seenInChunk = new Map<string, number>();
     const visit = (node: HastNode) => {
       if (!node.children || node.children.length === 0) return;
       const nextChildren: HastNode[] = [];
@@ -784,15 +795,33 @@ function createRehypeChunkFootnotes(footnoteNumberById: ReadonlyMap<string, numb
           const href = typeof child.properties.href === "string" ? child.properties.href : "";
           const match = /^#(?:user-content-)?fn-(.+)$/i.exec(href);
           if (match) {
-            let fnId = match[1];
+            const rawIdPart = match[1];
+            let decodedIdPart = rawIdPart;
             try {
-              fnId = decodeURIComponent(fnId);
+              decodedIdPart = decodeURIComponent(rawIdPart);
             } catch {
               // Keep raw
             }
-            const globalNum = footnoteNumberById.get(fnId.toLowerCase());
+            // Prefer exact raw match first so IDs containing literal `%20` (`[^a%20b]`) resolve properly
+            const normalizedKey = footnoteNumberById.has(rawIdPart.toLowerCase())
+              ? rawIdPart.toLowerCase()
+              : decodedIdPart.toLowerCase();
+            const globalNum = footnoteNumberById.get(normalizedKey);
             if (globalNum !== undefined) {
               child.children = [{ type: "text", value: String(globalNum) }];
+            }
+            const prior = priorRefCounts?.[normalizedKey] ?? 0;
+            const localIdx = (seenInChunk.get(normalizedKey) ?? 0) + 1;
+            seenInChunk.set(normalizedKey, localIdx);
+            const globalOcc = prior + localIdx;
+            if (globalOcc > 1) {
+              const curId = typeof child.properties.id === "string" ? child.properties.id : "";
+              const baseId = curId
+                ? curId.replace(/-\d+$/, (suffix) =>
+                    localIdx > 1 && suffix === `-${localIdx}` ? "" : suffix,
+                  )
+                : `user-content-fnref-${rawIdPart}`;
+              child.properties.id = `${baseId}-${globalOcc}`;
             }
           }
         }
@@ -812,12 +841,37 @@ function rehypeKeepOnlyFootnotes() {
   };
 }
 
+function createRehypeMappedSourceLines(lineMap: readonly number[]) {
+  return () => (tree: HastNode) => {
+    const visit = (node: HastNode) => {
+      if (node.type === "element") {
+        const rawLine = node.position?.start?.line;
+        if (typeof rawLine === "number" && rawLine >= 1 && rawLine <= lineMap.length) {
+          const mapped = lineMap[rawLine - 1];
+          if (mapped >= 1) {
+            node.properties = node.properties ?? {};
+            node.properties["data-source-line"] = mapped;
+          }
+        }
+      }
+      if (node.children) {
+        for (const child of node.children) visit(child);
+      }
+    };
+    visit(tree);
+  };
+}
+
 /**
  * Normalizes CRLF and strips non-visible Markdown syntax (link destinations, fence info strings,
- * HTML comments, mermaid/math blocks, alert tags) so chunk-level preview search counts align
- * closely with rendered DOM `<mark>` elements.
+ * single- and multi-line HTML comments, mermaid/math blocks, alert tags, reference link definitions,
+ * and footnote definition blocks including indented continuations) so chunk-level preview search counts
+ * align closely with rendered DOM `<mark>` elements.
  */
-function normalizeChunkTextForPreviewSearch(rawText: string): string {
+function normalizeChunkTextForPreviewSearch(
+  rawText: string,
+  options?: { keepFootnoteBodies?: boolean },
+): string {
   const lf = rawText.includes("\r") ? rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n") : rawText;
   const lines = lf.split("\n");
   const out: string[] = [];
@@ -826,18 +880,41 @@ function normalizeChunkTextForPreviewSearch(rawText: string): string {
   let fenceLen = 0;
   let inMermaid = false;
   let inDisplayMath = false;
+  let inHtmlComment = false;
+  let inFootnoteDef = false;
+  let prevWasBlank = true;
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (inHtmlComment) {
+      const closeIdx = line.indexOf("-->");
+      if (closeIdx >= 0) {
+        inHtmlComment = false;
+        const rest = line.slice(closeIdx + 3);
+        if (rest.trim() === "") {
+          out.push("");
+          continue;
+        }
+      } else {
+        out.push("");
+        continue;
+      }
+    }
+
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (!inFence && !inDisplayMath && fenceMatch) {
       const ch = fenceMatch[1][0];
       const info = fenceMatch[2] ?? "";
       if (ch !== "`" || !info.includes("`")) {
+        inFootnoteDef = false;
         inFence = true;
         fenceChar = ch;
         fenceLen = fenceMatch[1].length;
         inMermaid = /^\s*mermaid(?:\s|$)/i.test(info);
         out.push("");
+        prevWasBlank = false;
         continue;
       }
     } else if (inFence) {
@@ -846,6 +923,7 @@ function normalizeChunkTextForPreviewSearch(rawText: string): string {
         inFence = false;
         inMermaid = false;
         out.push("");
+        prevWasBlank = false;
         continue;
       }
       if (inMermaid) {
@@ -857,8 +935,10 @@ function normalizeChunkTextForPreviewSearch(rawText: string): string {
     }
 
     if (/^ {0,3}\$\$(?:\s*)$/.test(line)) {
+      inFootnoteDef = false;
       inDisplayMath = !inDisplayMath;
       out.push("");
+      prevWasBlank = false;
       continue;
     }
     if (inDisplayMath) {
@@ -866,15 +946,63 @@ function normalizeChunkTextForPreviewSearch(rawText: string): string {
       continue;
     }
 
-    // Strip HTML comments, GitHub alert markers, inline link destinations, and inline math
-    let cleaned = line
-      .replace(/<!--[\s\S]*?-->/g, " ")
+    if (!trimmed) {
+      prevWasBlank = true;
+      out.push("");
+      continue;
+    }
+
+    if (!options?.keepFootnoteBodies) {
+      if (inFootnoteDef) {
+        const cols = countLeadingIndentColumns(line);
+        const startsNewBlock =
+          /^ {0,3}(?:\[\^[^\]\s]+\]:|#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|>|<!--|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/.test(
+            line,
+          );
+        if (startsNewBlock || (prevWasBlank && cols < 4)) {
+          inFootnoteDef = false;
+        } else {
+          prevWasBlank = false;
+          out.push("");
+          continue;
+        }
+      }
+      if (/^ {0,3}\[\^[^\]\s]+\]:/.test(line)) {
+        inFootnoteDef = true;
+        prevWasBlank = false;
+        out.push("");
+        continue;
+      }
+    }
+
+    // Strip CommonMark reference link definitions (single- and multi-line)
+    if (line.includes("]:")) {
+      const refDef = parseReferenceLinkDefAt(lines, i);
+      if (refDef) {
+        for (let k = i; k <= refDef.endIdx; k += 1) {
+          out.push("");
+        }
+        i = refDef.endIdx;
+        prevWasBlank = false;
+        continue;
+      }
+    }
+
+    prevWasBlank = false;
+
+    // Strip inline & multi-line HTML comments
+    let working = line.replace(/<!--[\s\S]*?-->/g, " ");
+    const openCommentIdx = working.indexOf("<!--");
+    if (openCommentIdx >= 0) {
+      working = working.slice(0, openCommentIdx);
+      inHtmlComment = true;
+    }
+
+    // Strip GitHub alert markers, inline link destinations, and inline math
+    const cleaned = working
       .replace(/^(\s*(?:>\s*)+)\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+|$)/i, "$1")
       .replace(/!?\[([^[\]\r\n]*)\]\((?:[^()\s]+(?:\([^()]*\)[^()\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, "$1")
       .replace(/(?<!\\)\$[^$\n]+(?<!\\)\$/g, " ");
-    if (/^ {0,3}\[\^[^\]\s]+\]:/.test(cleaned)) {
-      cleaned = "";
-    }
     out.push(cleaned);
   }
   return out.join("\n");
@@ -883,6 +1011,7 @@ function normalizeChunkTextForPreviewSearch(rawText: string): string {
 const UnifiedFootnotesSection = memo(function UnifiedFootnotesSection({
   footnotes,
   refDefsBlock,
+  definedRefLabels,
   components,
   remarkRehypeOptions,
   urlTransform,
@@ -891,9 +1020,11 @@ const UnifiedFootnotesSection = memo(function UnifiedFootnotesSection({
   activeCase,
   activeRegex,
   activeWholeWord,
+  searchStartIndex,
 }: {
   footnotes: readonly MarkdownFootnoteEntry[];
   refDefsBlock: string;
+  definedRefLabels: ReadonlySet<string>;
   components: Record<string, unknown>;
   remarkRehypeOptions: { footnoteLabel: string; footnoteBackLabel: string };
   urlTransform: (url: string, key: string, node?: HastNode) => string;
@@ -902,13 +1033,51 @@ const UnifiedFootnotesSection = memo(function UnifiedFootnotesSection({
   activeCase: boolean;
   activeRegex: boolean;
   activeWholeWord: boolean;
+  searchStartIndex: number;
 }) {
-  const fnMarkdown = useMemo(() => {
-    if (footnotes.length === 0) return "";
-    const stubLine = footnotes.map((fn) => `[^${fn.rawId}]`).join(" ");
-    const defs = footnotes.map((fn) => fn.definitionText).join("\n\n");
-    return refDefsBlock ? `${stubLine}\n\n${defs}\n\n${refDefsBlock}` : `${stubLine}\n\n${defs}`;
-  }, [footnotes, refDefsBlock]);
+  const { fnMarkdown, lineMap } = useMemo(() => {
+    if (footnotes.length === 0) return { fnMarkdown: "", lineMap: [] as number[] };
+    // Emit each body-referenced footnote N times (matching bodyRefCount) for accurate ↩ / ↩² back-links,
+    // and omit transitive-only footnotes (bodyRefCount === 0) from stubLine so they don't gain a spurious ghost ↩ link.
+    const stubTokens: string[] = [];
+    for (const fn of footnotes) {
+      for (let c = 0; c < fn.bodyRefCount; c += 1) {
+        stubTokens.push(`[^${fn.rawId}]`);
+      }
+    }
+    const stubLine = stubTokens.join(" ");
+    const outLines: string[] = [];
+    const map: number[] = [];
+    if (stubLine) {
+      outLines.push(stubLine, "");
+      map.push(0, 0);
+    }
+    for (let idx = 0; idx < footnotes.length; idx += 1) {
+      const fn = footnotes[idx];
+      const defWithWiki = fn.definitionText.includes("[[")
+        ? preprocessWikiLinks(fn.definitionText, definedRefLabels, { skipFrontmatter: false })
+        : fn.definitionText;
+      const defLines = defWithWiki.split(/\r?\n/);
+      for (let li = 0; li < defLines.length; li += 1) {
+        outLines.push(defLines[li]);
+        map.push(fn.startLine + li);
+      }
+      if (idx + 1 < footnotes.length) {
+        outLines.push("");
+        map.push(0);
+      }
+    }
+    if (refDefsBlock) {
+      outLines.push("");
+      map.push(0);
+      const refLines = refDefsBlock.split(/\r?\n/);
+      for (const rl of refLines) {
+        outLines.push(rl);
+        map.push(0);
+      }
+    }
+    return { fnMarkdown: outLines.join("\n"), lineMap: map };
+  }, [definedRefLabels, footnotes, refDefsBlock]);
 
   const hasMath = useMemo(() => hasPotentialMarkdownMath(fnMarkdown), [fnMarkdown]);
   const remarkPlugins = useMemo(
@@ -916,7 +1085,11 @@ const UnifiedFootnotesSection = memo(function UnifiedFootnotesSection({
     [hasMath],
   );
   const rehypePlugins = useMemo(() => {
-    const plugins: unknown[] = [rehypeKeepOnlyFootnotes];
+    const plugins: unknown[] = [
+      rehypeKeepOnlyFootnotes,
+      rehypeGithubAlerts,
+      createRehypeMappedSourceLines(lineMap),
+    ];
     if (hasMath) {
       plugins.push([rehypeKatex, { throwOnError: false, strict: false }]);
     }
@@ -933,11 +1106,17 @@ const UnifiedFootnotesSection = memo(function UnifiedFootnotesSection({
     }
     if (activeQuery) {
       plugins.push(
-        createRehypeSearchHighlight(activeQuery, activeCase, activeRegex, activeWholeWord),
+        createRehypeSearchHighlight(
+          activeQuery,
+          activeCase,
+          activeRegex,
+          activeWholeWord,
+          searchStartIndex,
+        ),
       );
     }
     return plugins;
-  }, [activeCase, activeQuery, activeRegex, activeWholeWord, fastMode, hasMath]);
+  }, [activeCase, activeQuery, activeRegex, activeWholeWord, fastMode, hasMath, lineMap, searchStartIndex]);
 
   if (!fnMarkdown) return null;
   return (
@@ -1010,7 +1189,6 @@ const MarkdownChunkView = memo(function MarkdownChunkView({
     const withWiki = chunk.hasWikiLink
       ? preprocessWikiLinks(chunk.text, definedRefLabels, { skipFrontmatter: false })
       : chunk.text;
-    if (chunk.endsInOpenBlock) return withWiki;
     const trailers: string[] = [];
     if (refDefsBlock && chunk.hasBracket) {
       trailers.push(refDefsBlock);
@@ -1022,11 +1200,17 @@ const MarkdownChunkView = memo(function MarkdownChunkView({
       });
       trailers.push(stubs.join("\n"));
     }
-    return trailers.length > 0 ? `${withWiki}\n\n${trailers.join("\n\n")}` : withWiki;
+    if (trailers.length === 0) return withWiki;
+    if (chunk.endsInOpenBlock) {
+      if (!chunk.openBlockCloser) return withWiki;
+      return `${withWiki}\n${chunk.openBlockCloser}\n\n${trailers.join("\n\n")}`;
+    }
+    return `${withWiki}\n\n${trailers.join("\n\n")}`;
   }, [
     chunk.endsInOpenBlock,
     chunk.hasBracket,
     chunk.hasWikiLink,
+    chunk.openBlockCloser,
     chunk.referencedFootnotes,
     chunk.text,
     definedRefLabels,
@@ -1046,7 +1230,7 @@ const MarkdownChunkView = memo(function MarkdownChunkView({
       createRehypeSourceLines(chunk.lineOffset),
     ];
     if (footnoteNumberById.size > 0) {
-      plugins.push(createRehypeChunkFootnotes(footnoteNumberById));
+      plugins.push(createRehypeChunkFootnotes(footnoteNumberById, chunk.footnotePriorRefCounts));
     }
     if (chunk.hasPotentialMath) {
       plugins.push([rehypeKatex, { throwOnError: false, strict: false }]);
@@ -1079,6 +1263,7 @@ const MarkdownChunkView = memo(function MarkdownChunkView({
     activeQuery,
     activeRegex,
     activeWholeWord,
+    chunk.footnotePriorRefCounts,
     chunk.hasCodeBlock,
     chunk.hasPotentialMath,
     chunk.lineOffset,
@@ -1186,6 +1371,20 @@ export function MarkdownPreviewArticle({
     [isChunkedActive, markdownBody],
   );
 
+  // Align non-chunked DOM heading IDs with extractMarkdownHeadingsCore / Outline / TOC slugs
+  const nonChunkHeadingSlugsByLine = useMemo(() => {
+    if (isChunkedActive) return undefined;
+    const list =
+      precomputedHeadings ??
+      extractMarkdownHeadingsCore(rawBody, precomputedRefLabels, { skipFrontmatter: false });
+    const map = new Map<number, string>();
+    for (const h of list) {
+      const fullLine = precomputedHeadings ? h.line : h.line + frontmatterLineOffset;
+      if (!map.has(fullLine)) map.set(fullLine, h.slug);
+    }
+    return map;
+  }, [frontmatterLineOffset, isChunkedActive, precomputedHeadings, precomputedRefLabels, rawBody]);
+
   const footnoteRawIdById = useMemo(() => {
     const map = new Map<string, string>();
     if (partition) {
@@ -1204,7 +1403,12 @@ export function MarkdownPreviewArticle({
   });
   const visibleFirstChunkRef = useRef<number>(0);
   const programmaticJumpUntilRef = useRef<number>(0);
-  const pendingJumpRef = useRef<{ line: number; slug: string; chunkIdx: number } | null>(null);
+  const pendingJumpRef = useRef<{
+    line: number;
+    slug: string;
+    rawSlug?: string;
+    chunkIdx: number;
+  } | null>(null);
   const [jumpNonce, setJumpNonce] = useState(0);
   const [forceRenderAll, setForceRenderAll] = useState(false);
   const [windowRange, setWindowRange] = useState<{ start: number; end: number }>({
@@ -1303,10 +1507,13 @@ export function MarkdownPreviewArticle({
     const handlePrepareExport = (ev: Event) => {
       const detail = (ev as CustomEvent<{
         resolve?: (payload: { article: HTMLElement; restore: () => void }) => void;
+        registerRestore?: (fn: () => void) => void;
       }>).detail;
       const article = articleRef.current;
       if (!detail?.resolve || !article || !article.closest(".markdown-preview-scroll")) return;
       ev.preventDefault();
+      const restore = () => setForceRenderAll(false);
+      detail.registerRestore?.(restore);
       try {
         flushSync(() => setForceRenderAll(true));
       } catch {
@@ -1321,7 +1528,7 @@ export function MarkdownPreviewArticle({
           }
           detail.resolve!({
             article: currentArticle,
-            restore: () => setForceRenderAll(false),
+            restore,
           });
         });
       });
@@ -1454,7 +1661,7 @@ export function MarkdownPreviewArticle({
   }, [chunks.length, computeChunkTops, filePath, getArticleHeaderOffset, getScrollContainer, isChunkedActive]);
 
   const scrollToHeadingInChunks = useCallback(
-    (line: number, slug: string) => {
+    (line: number, slug: string, rawSlug?: string) => {
       const list = chunksRef.current;
       if (list.length === 0) return;
       const chunkIdx = findChunkIndexForSourceLine(list, line, frontmatterLineOffsetRef.current);
@@ -1467,7 +1674,7 @@ export function MarkdownPreviewArticle({
         scroller.scrollTop = Math.max(0, headerOffset + (tops[chunkIdx] ?? 0));
       }
       visibleFirstChunkRef.current = chunkIdx;
-      pendingJumpRef.current = { line, slug, chunkIdx };
+      pendingJumpRef.current = { line, slug, rawSlug, chunkIdx };
       const nextStart = Math.max(0, chunkIdx - CHUNK_OVERSCAN_BEFORE);
       const nextEnd = Math.min(list.length - 1, chunkIdx + CHUNK_OVERSCAN_AFTER);
       setWindowRange({ start: nextStart, end: nextEnd });
@@ -1487,16 +1694,19 @@ export function MarkdownPreviewArticle({
     );
     if (!chunkEl) return;
 
-    const byLine = chunkEl.querySelector<HTMLElement>(
-      `h1[data-source-line="${pending.line}"], h2[data-source-line="${pending.line}"], h3[data-source-line="${pending.line}"], h4[data-source-line="${pending.line}"], h5[data-source-line="${pending.line}"], h6[data-source-line="${pending.line}"], [data-source-line="${pending.line}"]`,
-    );
     const byId =
-      !byLine && pending.slug
+      pending.slug || pending.rawSlug
         ? Array.from(chunkEl.querySelectorAll<HTMLElement>("[id]")).find(
-            (el) => el.id === pending.slug,
+            (el) => el.id === pending.slug || (pending.rawSlug ? el.id === pending.rawSlug : false),
           )
         : null;
-    const target = byLine ?? byId ?? chunkEl;
+    const byLine =
+      !byId
+        ? chunkEl.querySelector<HTMLElement>(
+            `h1[data-source-line="${pending.line}"], h2[data-source-line="${pending.line}"], h3[data-source-line="${pending.line}"], h4[data-source-line="${pending.line}"], h5[data-source-line="${pending.line}"], h6[data-source-line="${pending.line}"], [data-source-line="${pending.line}"]`,
+          )
+        : null;
+    const target = byId ?? byLine ?? chunkEl;
     pendingJumpRef.current = null;
     if (typeof target.scrollIntoView === "function") {
       target.scrollIntoView({ behavior: "auto", block: "start" });
@@ -1511,7 +1721,13 @@ export function MarkdownPreviewArticle({
       const detail = (ev as CustomEvent<{ heading?: string }>).detail;
       const headingQuery = detail?.heading?.trim();
       const article = articleRef.current;
-      if (!headingQuery || !article || !article.closest(".markdown-preview-scroll")) return;
+      if (
+        !headingQuery ||
+        !article ||
+        !article.closest(".markdown-preview-scroll, .compare-pane-scroll")
+      ) {
+        return;
+      }
       const targetSlug = slugifyHeading(headingQuery);
       const lowerQuery = headingQuery.toLowerCase();
 
@@ -1690,17 +1906,37 @@ export function MarkdownPreviewArticle({
       }
       // In chunked mode, resolve anchors pointing to offscreen headings or footnote back-references
       if (isChunkedActive && partition) {
-        const fnRefMatch = /^(?:user-content-)?fnref-(.+?)(?:-\d+)?$/i.exec(decoded);
-        if (fnRefMatch) {
-          const refLine = partition.footnoteFirstRefLineById.get(fnRefMatch[1].toLowerCase());
-          if (refLine !== undefined) {
-            scrollToHeadingInChunks(refLine, decoded);
-            return;
+        const rawFnPrefix = /^(?:user-content-)?fnref-(.+)$/i.exec(rawAnchor);
+        const decFnPrefix = /^(?:user-content-)?fnref-(.+)$/i.exec(decoded);
+        if (decFnPrefix || rawFnPrefix) {
+          const candidates: Array<{ id: string; occIdx: number }> = [];
+          for (const tail of [rawFnPrefix?.[1], decFnPrefix?.[1]]) {
+            if (!tail) continue;
+            // Exact ID first (preserves `[^note-1]` / `[^ref-2]`) before trying `-<occ>` suffix
+            candidates.push({ id: tail.toLowerCase(), occIdx: 0 });
+            const occMatch = /^(.+)-(\d+)$/.exec(tail);
+            if (occMatch) {
+              const occNum = Number.parseInt(occMatch[2], 10);
+              if (occNum >= 2) {
+                candidates.push({ id: occMatch[1].toLowerCase(), occIdx: occNum - 1 });
+              }
+            }
+          }
+          for (const cand of candidates) {
+            const refLines = partition.footnoteRefLinesById.get(cand.id);
+            const refLine =
+              refLines && refLines.length > 0
+                ? (refLines[Math.min(cand.occIdx, refLines.length - 1)] ?? refLines[0])
+                : partition.footnoteFirstRefLineById.get(cand.id);
+            if (refLine !== undefined) {
+              scrollToHeadingInChunks(refLine, decoded, rawAnchor);
+              return;
+            }
           }
         }
         for (const [line, slug] of partition.headingSlugsByLine.entries()) {
           if (slug === decoded || slug === rawAnchor || slug === targetSlug) {
-            scrollToHeadingInChunks(line, slug);
+            scrollToHeadingInChunks(line, slug, rawAnchor);
             return;
           }
         }
@@ -1866,7 +2102,8 @@ export function MarkdownPreviewArticle({
   const activeRegex = Boolean(searchHighlight?.regex);
   const activeWholeWord = Boolean(searchHighlight?.wholeWord);
 
-  // Full-document chunked search index (CRLF-normalized & stripped of non-visible Markdown syntax)
+  // Full-document chunked search index (CRLF-normalized & stripped of non-visible Markdown syntax,
+  // including `<UnifiedFootnotesSection>` matches appended after all body chunks)
   const chunkSearchPlan = useMemo(() => {
     if (!isChunkedActive || !activeQuery) return null;
     const counts = new Array<number>(chunks.length);
@@ -1887,8 +2124,29 @@ export function MarkdownPreviewArticle({
       counts[i] = count;
       total += count;
     }
-    return { counts, offsets, total };
-  }, [activeCase, activeQuery, activeRegex, activeWholeWord, chunks, isChunkedActive]);
+    const footnotesOffset = total;
+    let footnotesCount = 0;
+    if (partition && partition.footnotes.length > 0) {
+      const fnProbeText = partition.footnotes
+        .map((fn) =>
+          normalizeChunkTextForPreviewSearch(
+            fn.definitionText.replace(/^ {0,3}\[\^[^\]\s\r\n]+\]:[ \t]*/, ""),
+            { keepFootnoteBodies: true },
+          ),
+        )
+        .join("\n");
+      const fnSegs = splitHighlightSegments(fnProbeText, activeQuery, {
+        caseSensitive: activeCase,
+        regex: activeRegex,
+        wholeWord: activeWholeWord,
+      });
+      for (const s of fnSegs) {
+        if (s.match) footnotesCount += 1;
+      }
+      total += footnotesCount;
+    }
+    return { counts, offsets, footnotesOffset, footnotesCount, total };
+  }, [activeCase, activeQuery, activeRegex, activeWholeWord, chunks, isChunkedActive, partition]);
 
   const remarkPlugins = useMemo(
     () => (nonChunkHasMath ? [remarkGfm, remarkMath] : [remarkGfm]),
@@ -1906,7 +2164,7 @@ export function MarkdownPreviewArticle({
   const rehypePlugins = useMemo(() => {
     const plugins: unknown[] = [
       rehypeGithubAlerts,
-      rehypeHeadingSlugs,
+      createRehypeHeadingSlugs(nonChunkHeadingSlugsByLine, frontmatterLineOffset),
       createRehypeSourceLines(frontmatterLineOffset),
     ];
     if (nonChunkHasMath) {
@@ -1937,6 +2195,7 @@ export function MarkdownPreviewArticle({
     fastMode,
     frontmatterLineOffset,
     nonChunkHasMath,
+    nonChunkHeadingSlugsByLine,
   ]);
 
   const lastScrollNavKeyRef = useRef<string>("");
@@ -1962,6 +2221,33 @@ export function MarkdownPreviewArticle({
         0,
         Math.min(searchHighlight?.activeIndex ?? 0, chunkSearchPlan.total - 1),
       );
+      const navKey = `${activeQuery}\0${activeCase ? 1 : 0}\0${activeRegex ? 1 : 0}\0${activeWholeWord ? 1 : 0}\0${globalIdx}\0${searchHighlight?.focusNonce ?? 0}`;
+      const shouldScroll = navKey !== lastScrollNavKeyRef.current;
+
+      // Matches inside the global UnifiedFootnotesSection (always mounted at bottom of article)
+      if (chunkSearchPlan.footnotesCount > 0 && globalIdx >= chunkSearchPlan.footnotesOffset) {
+        root.querySelectorAll<HTMLElement>("mark.md-search-mark.is-active").forEach((m) => {
+          m.classList.remove("is-active");
+        });
+        const fnContainer = root.querySelector<HTMLElement>(".md-unified-footnotes");
+        if (fnContainer) {
+          const fnMarks = fnContainer.querySelectorAll<HTMLElement>("mark.md-search-mark");
+          const localIdx =
+            fnMarks.length > 0
+              ? Math.max(0, Math.min(globalIdx - chunkSearchPlan.footnotesOffset, fnMarks.length - 1))
+              : -1;
+          const target = localIdx >= 0 ? fnMarks[localIdx] : fnContainer;
+          if (localIdx >= 0) target.classList.add("is-active");
+          if (shouldScroll) {
+            lastScrollNavKeyRef.current = navKey;
+            if (typeof target.scrollIntoView === "function") {
+              target.scrollIntoView({ behavior: "auto", block: "center" });
+            }
+          }
+        }
+        return;
+      }
+
       // Locate owning chunk via binary search over prefix offsets
       let lo = 0;
       let hi = chunkSearchPlan.offsets.length - 1;
@@ -1978,9 +2264,6 @@ export function MarkdownPreviewArticle({
       ) {
         targetChunkIdx += 1;
       }
-
-      const navKey = `${activeQuery}\0${activeCase ? 1 : 0}\0${activeRegex ? 1 : 0}\0${activeWholeWord ? 1 : 0}\0${globalIdx}\0${searchHighlight?.focusNonce ?? 0}`;
-      const shouldScroll = navKey !== lastScrollNavKeyRef.current;
 
       const chunkEl = root.querySelector<HTMLElement>(
         `.md-preview-chunk[data-chunk-index="${targetChunkIdx}"]`,
@@ -2131,6 +2414,7 @@ export function MarkdownPreviewArticle({
             <UnifiedFootnotesSection
               footnotes={partition.footnotes}
               refDefsBlock={partition.refDefsBlock}
+              definedRefLabels={partition.definedRefLabels}
               components={components as Record<string, unknown>}
               remarkRehypeOptions={remarkRehypeOptions}
               urlTransform={stableUrlTransform}
@@ -2139,6 +2423,7 @@ export function MarkdownPreviewArticle({
               activeCase={activeCase}
               activeRegex={activeRegex}
               activeWholeWord={activeWholeWord}
+              searchStartIndex={chunkSearchPlan?.footnotesOffset ?? 0}
             />
           )}
         </>
@@ -2615,6 +2900,15 @@ export function MarkdownEditor({
     updateActiveHeading();
     updateReadingProgress();
   }, [effectivePreviewValue, outlineOpen, updateActiveHeading, updateReadingProgress, value, viewMode]);
+
+  useEffect(() => {
+    const listEl = outlineListRef.current;
+    const maxScroll = Math.max(0, headings.length * OUTLINE_ROW_PITCH - outlineViewportHeight);
+    if (outlineScrollTop > maxScroll) {
+      if (listEl) listEl.scrollTop = maxScroll;
+      setOutlineScrollTop(maxScroll);
+    }
+  }, [headings.length, outlineScrollTop, outlineViewportHeight]);
 
   useEffect(() => {
     if (!outlineOpen || activeHeadingIndex < 0) return;

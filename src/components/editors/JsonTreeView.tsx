@@ -421,18 +421,19 @@ function InlineValueEditor({
     }
     if (kind === "number") {
       const trimmed = draft.trim();
-      if (isUnsafeJsonIntToken(trimmed)) {
-        onSave(wrapRawBigIntSentinel(trimmed));
+      const normalizedInt = trimmed.startsWith("+") ? trimmed.slice(1) : trimmed;
+      if (isUnsafeJsonIntToken(normalizedInt)) {
+        onSave(wrapRawBigIntSentinel(normalizedInt));
         return;
       }
       const num = Number(trimmed);
       if (
         !trimmed ||
         !Number.isFinite(num) ||
-        (/^-?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(num))
+        (/^[+-]?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(num))
       ) {
         onNotify(
-          /^-?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(num)
+          /^[+-]?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(num)
             ? t("超出 JavaScript 安全整数范围（>15 位），请改为字符串类型以防精度丢失")
             : t("请输入有效数字"),
         );
@@ -1491,8 +1492,7 @@ export function JsonTreeView({
       .map((entry) => {
         let hash = 0x811c9dc5;
         const s = entry.content;
-        const step = s.length > 65536 ? Math.floor(s.length / 4096) : 1;
-        for (let i = 0; i < s.length; i += step) {
+        for (let i = 0; i < s.length; i += 1) {
           hash ^= s.charCodeAt(i);
           hash = Math.imul(hash, 0x01000193);
         }

@@ -548,13 +548,16 @@ function formatYamlScalarTitle(value: string): string {
     /^\s|\s$/.test(singleLine) ||
     /^(?:true|false|null|~)$/i.test(singleLine) ||
     /^[-?:,[\]{}#&*!|>'"%@`]/.test(singleLine) ||
-    /:\s|\s#/.test(singleLine) ||
+    /:\s|\s#|:$/.test(singleLine) ||
     /["\\]/.test(singleLine)
   ) {
     return JSON.stringify(singleLine);
   }
   return singleLine;
 }
+
+const KNOWN_TEMPLATE_EXT_RE =
+  /\.(?:md|markdown|json|jsonc|jsonl|ndjson|yaml|yml|toml|xml|svg|csv|tsv|xlsx|txt|log|ini|cfg|conf|properties|env|sql)$/i;
 
 export function renderTemplateContent(
   templateContent: string,
@@ -571,13 +574,16 @@ export function renderTemplateContent(
   const cleanTitle =
     lowerTitle.startsWith(".env")
       ? rawTitle.trim()
-      : rawTitle.replace(/\.[^.]+$/, "").trim() || rawTitle;
+      : rawTitle.replace(KNOWN_TEMPLATE_EXT_RE, "").trim() || rawTitle;
 
   const inferredFormat =
     vars.format ??
     (lowerTitle.endsWith(".xml") || lowerTitle.endsWith(".svg") || templateContent.trimStart().startsWith("<?xml")
       ? "xml"
-      : lowerTitle.endsWith(".json") || lowerTitle.endsWith(".jsonc") || lowerTitle.endsWith(".jsonl")
+      : lowerTitle.endsWith(".json") ||
+          lowerTitle.endsWith(".jsonc") ||
+          lowerTitle.endsWith(".jsonl") ||
+          lowerTitle.endsWith(".ndjson")
         ? "json"
         : lowerTitle.endsWith(".yaml") || lowerTitle.endsWith(".yml")
           ? "yaml"
@@ -594,12 +600,13 @@ export function renderTemplateContent(
     rendered = rendered.replaceAll("{{title}}", escapeXmlAttrText(cleanTitle));
   } else if (inferredFormat === "json") {
     rendered = rendered.replaceAll("{{title}}", escapeJsonStringInner(cleanTitle));
-  } else if (inferredFormat === "md" && rendered.startsWith("---\n")) {
-    const fmEnd = rendered.indexOf("\n---\n", 4);
+  } else if (inferredFormat === "md" && /^---\r?\n/.test(rendered)) {
+    const fmCloseMatch = /\r?\n---(?:\r?\n|$)/.exec(rendered.slice(4));
+    const fmEnd = fmCloseMatch ? 4 + fmCloseMatch.index : -1;
     if (fmEnd !== -1) {
       const fm = rendered
         .slice(0, fmEnd)
-        .replace(/^(\s*[^#\s][^:\n]*:\s*)\{\{title\}\}([ \t]*)$/gm, (_m, p1: string, p2: string) => {
+        .replace(/^(\s*[^#\s][^:\r\n]*:\s*)\{\{title\}\}([ \t]*\r?)$/gm, (_m, p1: string, p2: string) => {
           return `${p1}${formatYamlScalarTitle(cleanTitle)}${p2}`;
         })
         .replaceAll("{{title}}", cleanTitle.replace(/[\r\n]+/g, " "));
@@ -610,7 +617,7 @@ export function renderTemplateContent(
     }
   } else if (inferredFormat === "yaml") {
     rendered = rendered
-      .replace(/^(\s*[^#\s][^:\n]*:\s*)\{\{title\}\}([ \t]*)$/gm, (_m, p1: string, p2: string) => {
+      .replace(/^(\s*[^#\s][^:\r\n]*:\s*)\{\{title\}\}([ \t]*\r?)$/gm, (_m, p1: string, p2: string) => {
         return `${p1}${formatYamlScalarTitle(cleanTitle)}${p2}`;
       })
       .replaceAll("{{title}}", cleanTitle.replace(/[\r\n]+/g, " "));

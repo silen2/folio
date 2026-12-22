@@ -182,6 +182,10 @@ function shouldNormalizeCrlfForRegex(
   return Boolean(options?.regex) && content.includes("\r\n") && !queryExplicitlyMentionsCr(query);
 }
 
+function hasRegexRightContextAssertion(query: string, options?: PartialSearchOptions): boolean {
+  return Boolean(options?.regex) && /(?:^|[^\\])(?:\\\\)*(?:\$|\\[bB]|\(\?[=!])/.test(query);
+}
+
 export function findAllMatchesInText(
   content: string,
   query: string,
@@ -219,10 +223,12 @@ export function findAllMatchesInText(
 
   const rangeFrom = range ? Math.max(0, Math.min(range.from, content.length)) : 0;
   const rangeTo = range ? Math.max(rangeFrom, Math.min(range.to, content.length)) : content.length;
-  if (range && rangeTo <= rangeFrom) return { matches: [] };
-  // Slice at `rangeTo` so greedy/line-end regexes cannot overshoot the right selection edge,
-  // while keeping `[0..rangeFrom]` intact so `^`, `\b`, and lookbehinds still see preceding context.
-  const scanTarget = range ? content.slice(0, rangeTo) : content;
+  if (range && rangeTo <= rangeFrom) return { matches: [], error: undefined };
+  // When a selection regex contains right-context assertions (`$`, `\b`, `\B`, `(?=`, `(?!`),
+  // match against full `content` so an artificial EOF at `rangeTo` cannot forge `$`/`\b`/`(?!...)`
+  // or blind `(?=...)`; otherwise slice at `rangeTo` so greedy patterns clamp cleanly at selection end.
+  const hasRightContextAssertion = Boolean(range) && hasRegexRightContextAssertion(query, options);
+  const scanTarget = range && !hasRightContextAssertion ? content.slice(0, rangeTo) : content;
 
   // Build line start offsets once so line/column lookup is O(log N)
   const lineStarts: number[] = [0];
@@ -430,7 +436,8 @@ export function replaceSingleOccurrence(
     return null;
   };
 
-  if (typeof rangeTo === "number" && Number.isFinite(rangeTo)) {
+  const useFullRightContext = hasRegexRightContextAssertion(query, options);
+  if (!useFullRightContext && typeof rangeTo === "number" && Number.isFinite(rangeTo)) {
     const boundedEnd = Math.max(0, Math.min(rangeTo, content.length));
     if (match.end <= boundedEnd) {
       const boundedMatch = tryExpand(content.slice(0, boundedEnd));
@@ -439,6 +446,13 @@ export function replaceSingleOccurrence(
   }
   const fullMatch = tryExpand(content);
   if (fullMatch !== null) return fullMatch;
+  if (useFullRightContext && typeof rangeTo === "number" && Number.isFinite(rangeTo)) {
+    const boundedEnd = Math.max(0, Math.min(rangeTo, content.length));
+    if (match.end <= boundedEnd) {
+      const boundedMatch = tryExpand(content.slice(0, boundedEnd));
+      if (boundedMatch !== null) return boundedMatch;
+    }
+  }
   if (match.end < content.length) {
     const scopedMatch = tryExpand(content.slice(0, Math.max(match.start, match.end)));
     if (scopedMatch !== null) return scopedMatch;
@@ -530,19 +544,21 @@ export function replaceAllInRange(
   if (error) return { content, count: 0, error };
   if (!regex) return { content, count: 0 };
 
-  const scanTarget = content.slice(0, to);
+  const hasRightContextAssertion = hasRegexRightContextAssertion(query, options);
+  const scanTarget = hasRightContextAssertion ? content : content.slice(0, to);
   let count = 0;
   let cursor = 0;
   let lastNonEmptyEnd = -1;
   let out = "";
   let hit: RegExpExecArray | null;
 
-  // Match against `content.slice(0, to)` starting at `from` so greedy/line-end regexes
-  // stop cleanly at `to` while `^`, `\b`, and lookbehinds still see preceding text.
+  // Match starting at `from` while keeping `[0..from]` intact for `^`, `\b`, and lookbehinds,
+  // and keeping `[to..]` intact whenever right-context assertions (`$`, `\b`, lookahead) are used.
   regex.lastIndex = from;
   while ((hit = regex.exec(scanTarget)) !== null) {
     if (hit[0].length === 0) {
       const rawIdx = hit.index;
+      if (rawIdx > to) break;
       if (
         rawIdx !== lastNonEmptyEnd &&
         !isInsideCrlf(content, rawIdx) &&

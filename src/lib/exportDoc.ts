@@ -18,7 +18,7 @@ export function cleanArticleForExport(article: HTMLElement): { html: string; tex
   // Strip interactive editor/preview chrome, code language headers, and virtualized spacers
   clone
     .querySelectorAll(
-      ".code-block-copy, .md-code-copy, .md-code-header, .mermaid-toolbar, .md-mermaid-toggle, .md-image-loading, .frontmatter-toggle-btn, .mermaid-lightbox-backdrop, .md-chunk-placeholder",
+      ".code-block-copy, .md-code-copy, .md-code-header, .mermaid-toolbar, .md-mermaid-toggle, .md-mermaid-loading, .md-image-loading, .frontmatter-toggle-btn, .mermaid-lightbox-backdrop, .md-chunk-placeholder",
     )
     .forEach((node) => node.remove());
 
@@ -444,6 +444,42 @@ export function buildStandaloneHtmlDocument(
     p, ul, ol, blockquote, table, pre { margin: 0 0 1.05em; }
     a { color: ${p.accent}; text-decoration: none; }
     a:hover { text-decoration: underline; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .footnotes {
+      margin-top: 2.2em;
+      padding-top: 1em;
+      border-top: 1px solid ${p.border};
+      font-size: 0.9em;
+      color: ${p.secondary};
+    }
+    .footnotes > h2#footnote-label,
+    .footnotes > h2.sr-only {
+      position: static;
+      width: auto;
+      height: auto;
+      margin: 0 0 0.6em;
+      padding: 0;
+      overflow: visible;
+      clip: auto;
+      font-size: 0.85em;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: ${p.secondary};
+      border: 0;
+    }
+    .footnotes ol { margin: 0; padding-left: 1.5em; }
+    .footnotes li { margin: 0.35em 0; }
+    .footnotes li p { margin: 0 0 0.4em; }
     code {
       font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
       font-size: 0.88em;
@@ -626,6 +662,10 @@ export function applyRichTextPresetHtml(html: string, preset: RichTextStylePrese
   });
   container.querySelectorAll("h2").forEach((el) => {
     if (isInsideSvgDiagram(el)) return;
+    if (el.classList.contains("sr-only") || el.id === "footnote-label") {
+      (el as HTMLElement).style.cssText = `font-size:13px;font-weight:600;color:#64748b;margin:16px 0 6px;padding-top:10px;border-top:1px solid #e2e8f0;`;
+      return;
+    }
     (el as HTMLElement).style.cssText = `font-size:18px;font-weight:700;color:${s.text};margin:18px 0 10px;padding-left:10px;border-left:4px solid ${s.accent};`;
   });
   container.querySelectorAll("h3").forEach((el) => {

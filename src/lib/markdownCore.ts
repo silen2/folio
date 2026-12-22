@@ -2504,7 +2504,9 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
     while (state.listIndents.length > 0 && state.listIndents[state.listIndents.length - 1] > indent) {
       state.listIndents.pop();
     }
-    state.listIndents.push(indent + 4);
+    const parentListIndent =
+      state.listIndents.length > 0 ? state.listIndents[state.listIndents.length - 1] : 0;
+    state.listIndents.push(parentListIndent + 4);
     syncListIndentSummary(state);
     const afterColon = line.slice(listStartPos).replace(/^ {0,3}\[\^[^\]\s]+\]:[ \t]*/, "");
     state.inParagraph = afterColon.trim().length > 0;
@@ -4354,6 +4356,27 @@ export function parseReferenceLinkDefAt(
     const dm = REF_DEF_DEST_ONLY_RE.exec(destText);
     if (!dm) return null;
     const isAngle = dm[1] !== undefined;
+    if (!isAngle) {
+      const rawBare = dm[2] ?? "";
+      // CommonMark §6.3: bare link destinations forbid ASCII control chars and unbalanced unescaped parens
+      let parenDepth = 0;
+      for (let pi = 0; pi < rawBare.length; pi += 1) {
+        const ch = rawBare[pi];
+        const code = rawBare.charCodeAt(pi);
+        if (code < 0x20 || code === 0x7f) return null;
+        if (ch === "\\" && pi + 1 < rawBare.length) {
+          pi += 1;
+          continue;
+        }
+        if (ch === "(") {
+          parenDepth += 1;
+        } else if (ch === ")") {
+          parenDepth -= 1;
+          if (parenDepth < 0) return null;
+        }
+      }
+      if (parenDepth !== 0) return null;
+    }
     const target = (dm[1] ?? dm[2] ?? "").trim().replace(CM_ASCII_PUNCT_ESCAPE_RE, "$1");
     if (!isAngle && !target) return null;
 

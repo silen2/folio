@@ -196,15 +196,16 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
     let zh_set = COMMON_ZH_SET.get_or_init(|| COMMON_ZH.chars().collect());
     let ko_set = COMMON_KO_SET.get_or_init(|| COMMON_KO.chars().collect());
 
-    let is_whole = bytes.len() <= ENCODING_DETECT_SAMPLE_BYTES;
-    let sample = if is_whole {
-        bytes
-    } else {
-        &bytes[..ENCODING_DETECT_SAMPLE_BYTES]
-    };
+    // Anchor the 64 KB sampling window at the first non-ASCII byte so files with a >64 KB
+    // ASCII header (e.g., Shift-JIS / EUC-KR / lossy UTF-8 logs/CSV) never get misclassified
+    // from an all-ASCII prefix, then decode the full buffer ONCE with the winner.
+    let first_non_ascii = bytes.iter().position(|&b| b >= 0x80).unwrap_or(0);
+    let sample_start = first_non_ascii.saturating_sub(64);
+    let sample_end = (sample_start + ENCODING_DETECT_SAMPLE_BYTES).min(bytes.len());
+    let sample = &bytes[sample_start..sample_end];
+    let is_whole = sample_start == 0 && sample_end == bytes.len();
+    let is_last = sample_end == bytes.len();
 
-    // Score CJK legacy encodings (GB18030/GBK, Shift-JIS, EUC-KR) alongside lossy UTF-8
-    // on a bounded 64 KB prefix sample, then decode the full buffer ONCE with the winner.
     let candidates: &[(&'static encoding_rs::Encoding, &str)] = &[
         (encoding_rs::GB18030, "gb18030"),
         (encoding_rs::SHIFT_JIS, "shift-jis"),
@@ -219,7 +220,7 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
             .max_utf8_buffer_length(sample.len())
             .unwrap_or(sample.len().saturating_mul(3).saturating_add(16));
         let mut text = String::with_capacity(max_len);
-        let (_, _, had_errors) = decoder.decode_to_string(sample, &mut text, is_whole);
+        let (_, _, had_errors) = decoder.decode_to_string(sample, &mut text, is_last);
         let mut score: i64 = if had_errors { -10_000 } else { 1_000 };
         let mut kana_count = 0i64;
         let mut common_ko_count = 0i64;
@@ -1998,13 +1999,16 @@ impl LineMatcher {
                 if line.len() == lowered.len() && line.is_char_boundary(pos) {
                     Some(pos)
                 } else {
-                    let char_offset = lowered[..pos].chars().count();
-                    Some(
-                        line.char_indices()
-                            .nth(char_offset)
-                            .map(|(byte_idx, _)| byte_idx)
-                            .unwrap_or(0),
-                    )
+                    // Map byte offset in `lowered` back to exact byte offset in `line`
+                    // even when Unicode chars expand on lowercasing (e.g. 'İ' -> "i\u{0307}", 'ẞ' -> "ss").
+                    let mut lowered_bytes = 0usize;
+                    for (byte_idx, ch) in line.char_indices() {
+                        if lowered_bytes >= pos {
+                            return Some(byte_idx);
+                        }
+                        lowered_bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+                    }
+                    Some(line.len())
                 }
             }
             Self::PlainSensitive(needle) => line.find(needle),
@@ -4421,5 +4425,48 @@ mod tests {
             .any(|t| t.file.as_deref().is_some_and(|f| f.ends_with(" spaced.md"))));
 
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn v0144_decode_ascii_prefix_and_unicode_case_expanding_search() {
+        // 1. >64 KB pure-ASCII prefix followed by Shift-JIS, EUC-KR, or lossy UTF-8 must NOT misclassify as GB18030
+        let ascii_prefix = "header_ascii_log_line_0123456789\n".repeat(2_200); // ~72 KB
+        assert!(ascii_prefix.len() > 65_536);
+
+        let sjis_tail = "キー,セリフ\nDLG_1,こんにちは世界\nDLG_2,ありがとう\n";
+        let (sjis_tail_bytes, _, _) = encoding_rs::SHIFT_JIS.encode(sjis_tail);
+        let mut sjis_full = ascii_prefix.as_bytes().to_vec();
+        sjis_full.extend_from_slice(&sjis_tail_bytes);
+        let sjis_dec = decode_text_bytes(&sjis_full);
+        assert_eq!(sjis_dec.encoding, "shift-jis");
+        assert!(sjis_dec.content.ends_with(sjis_tail));
+
+        let euckr_tail = "키,대사\n안녕하세요 세계\n저장 확인 취소\n";
+        let (euckr_tail_bytes, _, _) = encoding_rs::EUC_KR.encode(euckr_tail);
+        let mut euckr_full = ascii_prefix.as_bytes().to_vec();
+        euckr_full.extend_from_slice(&euckr_tail_bytes);
+        let euckr_dec = decode_text_bytes(&euckr_full);
+        assert_eq!(euckr_dec.encoding, "euc-kr");
+        assert!(euckr_dec.content.ends_with(euckr_tail));
+
+        let utf8_tail = "你好世界，这是一段正常的UTF-8中文日志内容，包含完整汉字与标点。\n";
+        let mut lossy_utf8 = ascii_prefix.as_bytes().to_vec();
+        lossy_utf8.extend_from_slice(utf8_tail.as_bytes());
+        lossy_utf8.push(0xE4); // isolated truncated trailing UTF-8 lead byte
+        let utf8_dec = decode_text_bytes(&lossy_utf8);
+        assert_eq!(utf8_dec.encoding, "utf-8");
+        assert!(utf8_dec.content.contains("这是一段正常的UTF-8中文日志内容"));
+
+        // 2. LineMatcher::find_match_start accurately maps byte offsets across case-expanding Unicode ('İ', 'ẞ')
+        let long_unicode_line = format!("{}{}TARGET_END", "İ".repeat(300), "a".repeat(150));
+        let matcher = LineMatcher::build("target_end", false, false)
+            .expect("compile matcher")
+            .expect("non-empty matcher");
+        let match_start = matcher
+            .find_match_start(&long_unicode_line)
+            .expect("should find TARGET_END");
+        assert_eq!(&long_unicode_line[match_start..], "TARGET_END");
+        let snippet = truncate_search_line_snippet(&long_unicode_line, match_start, MAX_SEARCH_SNIPPET_CHARS);
+        assert!(snippet.contains("TARGET_END"));
     }
 }

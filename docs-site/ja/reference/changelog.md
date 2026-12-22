@@ -2,6 +2,30 @@
 
 このページでは、**Folio** の各バージョンにおけるすべての新機能、体験・ビジュアル改善、およびバグ修正を記録しています。新しいリリースが公開されると、GitHub Releases ページにも同じ変更内容が自動反映されます。
 
+## v0.14.4 (2026-12-22)
+
+### 🐛 バグ修正
+- **タブ切替不能および `.xlsx` 保存データ消失の重大修正（P0）**：
+  - 実環境 Chromium / WebView2 で上部タブをクリックしてもファイルが切り替わらない問題を修正：`TabBar` の `setPointerCapture` を実際のドラッグ閾値到達後まで遅延し、通常クリックが内側の `<button role="tab">` から奪われないようにしました。
+  - `.xlsx` のアクティブシート名に前後空白などが含まれ `sanitizeSheetName` で正規化された後、`activeSheet` が旧名のまま残り以降の編集が未変更扱い・保存スキップ・シート切替時消失となる不具合を修正しました。
+- **Markdown 分割脚注・表・出力・検索の全面修正**：
+  - `See note[^1]:` や `\\[^1]` の参照漏れ、空行なしの `<!--` / HTML ブロック / `$$` 直後の脚注取り込み、`inGfmTable` のブロック境界リセット、`formatAllMarkdownTables` による直後脚注破壊、引用・リスト内脚注、行内コメント/数式内の誤検出を修正。
+  - チャンク間の重複 `fnref` ID、`↩²`・推移脚注バックリンク、`-数字` 末尾や日本語/パーセント ID の画面外ジャンプ、`<UnifiedFootnotesSection>` の WikiLink・GitHub Alert・タスク行番号、および分割プレビュー検索での脚注内検索とゴースト一致除外を修正。
+  - 大容量 Markdown 出力・印刷時の未描画 Mermaid 待機と `.md-mermaid-loading` 除去、タイムアウト時の `forceRenderAll` リーク、`#footnote-label` の過大 H2 化、参照定義のバックスラッシュ/括弧不整合、2–3 空白脚注数式、空番号リスト分割、`SplitCompareView` 内 `[[#見出し]]`、非分割見出しスラッグ、仮想アウトライン縮小時空白、未閉フェンス終端時の参照維持を修正しました。
+- **YAML / TOML / XML / KV / Godot / JSON Worker / Schema / Excel / 選択範囲正規表現の修正**：
+  - YAML アンカー `&name` 直後のフロー/引用文字列破壊、`countFlowBalance` の URL コロン誤認、引用付き `"<<"` キーの誤マージ、`"... foo"` 往復欠落を修正。
+  - TOML ドットキー重複・スカラー/テーブル衝突検出と `\UXXXXXXXX` 引用キー対応、XML `xml:space="preserve"` 内の `xml:space="default"` 復帰および不正 `<!foo>` / DOCTYPE コメント内 `--` 拒否を修正。
+  - KV 二重引用 Windows パス（`\f` 含む `C:\Users\qa\file.txt`）や `\n`/`\\new` 混在の破壊、末尾 `\` による次行キー削除、`export = true` キー更新不可、コメント付き空値化、TOML 三重引用内 `]`、単一引用 `\uXXXX` 誤デコードを修正。
+  - Godot `isJumpIdArray` のネストノード隠蔽、終了済み JSON Worker リスナーの遅延エラーによる新 Worker 停止、`JsonTreeView` の >64 KB CSV 間引き漏れ、`+` 付き大整数丸め、JSONC 末尾カンマ列ずれ、JSONL Schema 不正行スキップを修正。
+  - `translateExcelSharedFormula` の CJK/ASCII 3D シート参照・Unicode 定義名、`encodeOoxmlXstring` の連続 `_x000D_x000A_`、選択範囲正規表現の右境界アサーション（`$`/`\b`/先読み）、`EntryModal` の明示的フォーマット転義・ドット含む名称（`Release 0.14`）保持、`.env.<custom>` 拡張子整合を修正しました。
+- **Rust デコード・単一インスタンス起動競合・保存直列化・CI の修正**：
+  - `decode_text_bytes` の 64 KB サンプル開始位置を先頭非 ASCII バイト基準にし、64 KB 超の ASCII ヘッダを持つ Shift-JIS / EUC-KR / 破損 UTF-8 が GB18030 に誤判定される問題を修正。`LineMatcher` の `İ`/`ẞ` などケース展開 Unicode 行の検索スニペットずれも修正。
+  - Rust `PendingOpenTargets` を単一 `Mutex` に統合し、フロント起動競合・`safetyConfirm` 並列保存・`handleJsonAction` の別タブ上書き・`.xlsx` シート切替時の検索位置残留・`release.yml` の CHANGELOG 検証式を修正しました。
+
+### 🎨 体験改善と最適化
+- **重なり順・ショートカット・狭幅レイアウト改善**：`.json-code-toolbar` を `z-index: 10`＋自動折り返しにして `Ctrl+F` 検索バー・文書メニューの遮蔽とボタン見切れを解消。`Ctrl+/`・`Ctrl+P`・`Ctrl+Shift+P` をキャプチャ段階で処理し、CodeMirror フォーカス時の誤コメント化を防止しました。
+- **ステータスバー・トップバー・サンドボックス・円グラフ改善**：狭幅時のステータスバー折り返し/見切れ・ファイル名潰れ・サンドボックス案内見切れ・タブ下端欠けを修正。グループ集計円グラフに非正グループ除外件数を明示し、棒グラフの「その他」合算時パーセント計算を SVG 出力と一致させました。
+
 ## v0.14.3 (2026-12-22)
 
 ### 🐛 バグ修正

@@ -479,20 +479,25 @@ describe("Search range boundary & bounded single-replace regressions", () => {
     expect(nonWord.matches.map((m) => m.start)).toEqual([0, 1]);
   });
 
-  it("expands capture groups in replaceSingleOccurrence when selection regex uses lookahead ending at rangeTo", () => {
-    const content = "foo barbaz";
-    const query = "(foo)(?= bar\\b)";
+  it("keeps findAllMatchesInText, replaceSingleOccurrence, and replaceAllInRange in parity for selection lookahead and greedy bounds", () => {
     const opts = { regex: true };
+    // Right-context assertions (`\b`, lookahead) see true document context past rangeTo (no fake word boundary inside `barbaz`)
+    expect(
+      findAllMatchesInText("foo barbaz", "(foo)(?= bar\\b)", opts, 2000, { from: 0, to: 7 }).matches,
+    ).toEqual([]);
+
+    const content = "foo bar baz";
+    const query = "(foo)(?= bar\\b)";
     const { matches } = findAllMatchesInText(content, query, opts, 2000, { from: 0, to: 7 });
     expect(matches).toHaveLength(1);
     expect(matches[0]).toMatchObject({ start: 0, end: 3, text: "foo" });
 
     const single = replaceSingleOccurrence(content, query, matches[0], "[$1]", opts, 7);
     const bulk = replaceAllInRange(content, 0, 7, query, "[$1]", opts);
-    expect(single).toBe("[foo] barbaz");
-    expect(bulk.content).toBe("[foo] barbaz");
+    expect(single).toBe("[foo] bar baz");
+    expect(bulk.content).toBe("[foo] bar baz");
 
-    // Capture group inside lookahead respects bounded rangeTo instead of over-capturing past selection
+    // Capture group inside lookahead sees true right context consistently in both single and bulk replace
     const boundedContent = "foo123bar";
     const boundedQuery = "(foo)(?=(123\\w*))";
     const boundedFound = findAllMatchesInText(boundedContent, boundedQuery, opts, 2000, {
@@ -509,7 +514,17 @@ describe("Search range boundary & bounded single-replace regressions", () => {
         opts,
         6,
       ),
-    ).toBe("[foo:123]123bar");
+    ).toBe("[foo:123bar]123bar");
+    expect(replaceAllInRange(boundedContent, 0, 6, boundedQuery, "[$1:$2]", opts).content).toBe(
+      "[foo:123bar]123bar",
+    );
+
+    // Non-assertion greedy capture group still clamps cleanly at rangeTo in both single and bulk replace
+    const greedyFound = findAllMatchesInText("foobar", "(foo\\w*)", opts, 2000, { from: 0, to: 3 });
+    expect(greedyFound.matches).toHaveLength(1);
+    expect(
+      replaceSingleOccurrence("foobar", "(foo\\w*)", greedyFound.matches[0], "[$1]", opts, 3),
+    ).toBe("[foo]bar");
 
     // Backward compatibility when callers omit rangeTo
     const plainMatches = findAllMatchesInText("foo bar", "(foo)", opts).matches;

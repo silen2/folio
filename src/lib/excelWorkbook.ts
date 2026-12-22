@@ -67,7 +67,7 @@ function decodeOoxmlXstring(value: string): string {
  */
 function encodeOoxmlXstring(value: string): string {
   if (!value.includes("_x")) return value;
-  return value.replace(/_x([0-9a-fA-F]{4})_/g, "_x005F_x$1_");
+  return value.replace(/_x(?=[0-9a-fA-F]{4}_)/g, "_x005F_x");
 }
 
 function unescapeXml(value: string): string {
@@ -751,71 +751,80 @@ export function translateExcelSharedFormula(
     }
 
     const prevCh = i > 0 ? formula[i - 1] : "";
-    const validStart = !prevCh || !/[A-Za-z0-9_.]/.test(prevCh);
+    const validStart = !prevCh || !/[\p{L}\p{N}_.]/u.test(prevCh);
     const MAX_EXCEL_ROWS = 1_048_576;
-    if (validStart && (ch === "$" || /[A-Za-z]/.test(ch))) {
+    if (validStart) {
       const slice = formula.slice(i);
-      const m = /^(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![A-Za-z0-9_(!])/.exec(slice);
-      if (m) {
-        const colAbs = m[1];
-        const colLetters = m[2];
-        const rowAbs = m[3];
-        const rowNum = Number.parseInt(m[4], 10);
-        const colIdx = colLetterToIndex(colLetters);
-        if (colIdx >= 0 && Number.isFinite(rowNum) && rowNum <= MAX_EXCEL_ROWS) {
-          const nextCol = colAbs === "$" ? colIdx : colIdx + dCol;
-          const nextRow = rowAbs === "$" ? rowNum : rowNum + dRow;
-          if (nextCol >= 0 && nextCol < MAX_EXCEL_COLS && nextRow >= 1 && nextRow <= MAX_EXCEL_ROWS) {
-            out += `${colAbs}${colIndexToLetter(nextCol)}${rowAbs}${nextRow}`;
-          } else {
-            out += "#REF!";
+      // Preserve unquoted single-sheet (`Sheet1!`, `表A1!`) and 3D-sheet (`Q1:Q4!`, `表A1:表A3!`) prefixes verbatim
+      const unquotedSheetPrefix = /^[\p{L}\p{N}_.]+(?::[\p{L}\p{N}_.]+)?!/u.exec(slice);
+      if (unquotedSheetPrefix) {
+        out += unquotedSheetPrefix[0];
+        i += unquotedSheetPrefix[0].length;
+        continue;
+      }
+      if (ch === "$" || /[A-Za-z]/.test(ch)) {
+        const m = /^(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![\p{L}\p{N}_(!])/u.exec(slice);
+        if (m) {
+          const colAbs = m[1];
+          const colLetters = m[2];
+          const rowAbs = m[3];
+          const rowNum = Number.parseInt(m[4], 10);
+          const colIdx = colLetterToIndex(colLetters);
+          if (colIdx >= 0 && Number.isFinite(rowNum) && rowNum <= MAX_EXCEL_ROWS) {
+            const nextCol = colAbs === "$" ? colIdx : colIdx + dCol;
+            const nextRow = rowAbs === "$" ? rowNum : rowNum + dRow;
+            if (nextCol >= 0 && nextCol < MAX_EXCEL_COLS && nextRow >= 1 && nextRow <= MAX_EXCEL_ROWS) {
+              out += `${colAbs}${colIndexToLetter(nextCol)}${rowAbs}${nextRow}`;
+            } else {
+              out += "#REF!";
+            }
+            i += m[0].length;
+            continue;
           }
-          i += m[0].length;
-          continue;
+        }
+        const colRange = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![\p{L}\p{N}_(!])/u.exec(slice);
+        if (colRange) {
+          const c1 = colLetterToIndex(colRange[2]);
+          const c2 = colLetterToIndex(colRange[4]);
+          if (c1 >= 0 && c2 >= 0) {
+            const nextC1 = colRange[1] === "$" ? c1 : c1 + dCol;
+            const nextC2 = colRange[3] === "$" ? c2 : c2 + dCol;
+            if (nextC1 >= 0 && nextC1 < MAX_EXCEL_COLS && nextC2 >= 0 && nextC2 < MAX_EXCEL_COLS) {
+              out += `${colRange[1]}${colIndexToLetter(nextC1)}:${colRange[3]}${colIndexToLetter(nextC2)}`;
+            } else {
+              out += "#REF!";
+            }
+            i += colRange[0].length;
+            continue;
+          }
         }
       }
-      const colRange = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(!])/.exec(slice);
-      if (colRange) {
-        const c1 = colLetterToIndex(colRange[2]);
-        const c2 = colLetterToIndex(colRange[4]);
-        if (c1 >= 0 && c2 >= 0) {
-          const nextC1 = colRange[1] === "$" ? c1 : c1 + dCol;
-          const nextC2 = colRange[3] === "$" ? c2 : c2 + dCol;
-          if (nextC1 >= 0 && nextC1 < MAX_EXCEL_COLS && nextC2 >= 0 && nextC2 < MAX_EXCEL_COLS) {
-            out += `${colRange[1]}${colIndexToLetter(nextC1)}:${colRange[3]}${colIndexToLetter(nextC2)}`;
-          } else {
-            out += "#REF!";
-          }
-          i += colRange[0].length;
-          continue;
-        }
-      }
-    }
-    if (validStart && prevCh !== ":" && (ch === "$" || /[1-9]/.test(ch))) {
-      const rowRange = /^(\$?)([1-9]\d*):(\$?)([1-9]\d*)(?![A-Za-z0-9_(!.])/.exec(formula.slice(i));
-      if (rowRange) {
-        const r1 = Number.parseInt(rowRange[2], 10);
-        const r2 = Number.parseInt(rowRange[4], 10);
-        if (
-          Number.isFinite(r1) &&
-          Number.isFinite(r2) &&
-          r1 <= MAX_EXCEL_ROWS &&
-          r2 <= MAX_EXCEL_ROWS
-        ) {
-          const nextR1 = rowRange[1] === "$" ? r1 : r1 + dRow;
-          const nextR2 = rowRange[3] === "$" ? r2 : r2 + dRow;
+      if (prevCh !== ":" && (ch === "$" || /[1-9]/.test(ch))) {
+        const rowRange = /^(\$?)([1-9]\d*):(\$?)([1-9]\d*)(?![\p{L}\p{N}_(!.])/u.exec(slice);
+        if (rowRange) {
+          const r1 = Number.parseInt(rowRange[2], 10);
+          const r2 = Number.parseInt(rowRange[4], 10);
           if (
-            nextR1 >= 1 &&
-            nextR1 <= MAX_EXCEL_ROWS &&
-            nextR2 >= 1 &&
-            nextR2 <= MAX_EXCEL_ROWS
+            Number.isFinite(r1) &&
+            Number.isFinite(r2) &&
+            r1 <= MAX_EXCEL_ROWS &&
+            r2 <= MAX_EXCEL_ROWS
           ) {
-            out += `${rowRange[1]}${nextR1}:${rowRange[3]}${nextR2}`;
-          } else {
-            out += "#REF!";
+            const nextR1 = rowRange[1] === "$" ? r1 : r1 + dRow;
+            const nextR2 = rowRange[3] === "$" ? r2 : r2 + dRow;
+            if (
+              nextR1 >= 1 &&
+              nextR1 <= MAX_EXCEL_ROWS &&
+              nextR2 >= 1 &&
+              nextR2 <= MAX_EXCEL_ROWS
+            ) {
+              out += `${rowRange[1]}${nextR1}:${rowRange[3]}${nextR2}`;
+            } else {
+              out += "#REF!";
+            }
+            i += rowRange[0].length;
+            continue;
           }
-          i += rowRange[0].length;
-          continue;
         }
       }
     }

@@ -2,6 +2,30 @@
 
 本文件记录 **Folio** 每个版本的全部新增功能、体验优化与问题修复。发布新版本时，GitHub Releases 页面会自动同步对应版本的更新说明。
 
+## v0.14.4 (2026-12-22)
+
+### 🐛 Bug 修复
+- **顶部标签切换与 `.xlsx` 保存核心缺陷修复（P0）**：
+  - 修复真实 Chromium / WebView2 环境下点击顶部标签页无法切换当前文档的问题：`TabBar` 改为仅在指针拖拽超过阈值后才调用 `setPointerCapture`，不再在 `pointerdown` 阶段劫持内层 `<button role="tab">` 的点击事件。
+  - 修复 `.xlsx` 活动工作表名含首尾空格等字符、经 `sanitizeSheetName` 规范化保存后 `activeSheet` 未同步更新导致后续编辑永不标脏、`Ctrl+S` 早退与切表静默丢数据的问题。
+- **Markdown 分块脚注、表格、导出与搜索全面加固**：
+  - 修复 `See note[^1]:`（后接冒号）与 `\\[^1]`（转义反斜杠）跨块脚注漏采及定义消失问题；修复无空行紧跟脚注的 `<!-- comment -->` / HTML 块 / `$$` 数学块未中断脚注吞并正文、`inGfmTable` 未在 `#`/`>`/列表/`---`/`[^fn]:` 重置、`formatAllMarkdownTables` 误把紧跟表格的脚注改成表格行、引用块/列表内嵌套脚注漏采、以及行内注释/数学中 `[^id]` 产生幽灵脚注的问题。
+  - 修复跨块重复 `user-content-fnref-*` DOM ID、多引用 `↩²` 回跳与传递脚注幽灵回跳、含 `-<数字>` 后缀（如 `[^note-1]`）及中文/百分号 ID 离屏回跳、`<UnifiedFootnotesSection>` 缺失 WikiLink/GitHub 告警/行号映射，以及分块预览搜索忽略脚注区与统计多行注释/引用定义/续行幽灵匹配的问题。
+  - 修复超大 Markdown 导出 HTML/复制富文本/打印 PDF 未等待离屏 Mermaid 渲染而输出 `"正在渲染图表…"` 占位框、超时后 `forceRenderAll` 泄漏、独立 HTML 与富文本预设把 `#footnote-label` 渲染成大号 H2、`formatNormalizedRefDef` 破坏含反斜杠路径与放行不平衡括号、2–3 空格缩进脚注数学续行漏载 KaTeX、空有序列表项 `1.` 拆块、`SplitCompareView` 内 `[[#Heading]]` 跳转失效、非分块含脚注标题大纲 slug 失配、虚拟大纲缩减后空白以及尾块未闭合围栏中断跨块引用/脚注的问题。
+- **YAML / TOML / XML / KV / Godot / JSON Worker / Schema / Excel / 选区正则修复**：
+  - 修复 YAML 锚点 `&name` 破坏后续流式集合与带 `#`/`:`/`,` 引号串、`countFlowBalance` 误把流式 URL 冒号当引号起点、带引号字面键 `"<<": ...` 被误当合并键丢失，以及 `"... foo"` 往返被吞为空文档的问题。
+  - 修复 TOML 校验器漏检点分键重复与标量/表前缀冲突并支持双引号键内 8 位 `\UXXXXXXXX` 转义；修复 XML `xml:space="preserve"` 内子元素 `xml:space="default"` 局部恢复格式化/压缩失效，并拦截畸形 `<!foo>` 声明与 DOCTYPE 注释内非法 `--`。
+  - 修复 KV 双引号值含 `\f` 的 Windows 路径（如 `C:\Users\qa\file.txt`）与混合 `\n`/`\\new`/`\\u0041` 编辑保存破坏、`.env`/`.ini` 尾随 `\` 误当续行删除下一行键、字面键 `export = true` 无法更新、清空带行内注释的值把注释变成值、TOML 多行数组内三引号 `]` 提前截断，以及单引号字面量误解码 `\uXXXX` 的问题。
+  - 修复 Godot `isJumpIdArray` 永远返回 `true` 导致隐藏嵌套对话节点与误识别非对话表；修复 `jsonAsync.ts` 终止旧 Worker 后迟到 `onerror` 杀死新 Worker；修复 `JsonTreeView` >64 KB 绑定 CSV 抽样漏刷、带 `+` 前缀大整数精度丢失、JSONC 去尾逗号列号偏移 1 位、以及 JSONL Schema 映射计入非法行导致报错行号漂移的问题。
+  - 修复 `translateExcelSharedFormula` 误改 CJK/ASCII 3D 跨表引用（`表A1:表A3!B2`、`Q1:Q4!B2`）与 Unicode 定义名、`encodeOoxmlXstring` 破坏相邻 `_x000D_x000A_`、选区正则右边界误匹配 `$`/`\b`/`(?!...)` 或漏匹配 `(?=...)`、新建模板未传格式绕过 YAML/JSON 转义并截断 `Release 0.14` 点分名，以及 `.env.<custom>` 被 `joinEntryPath` 追加 `.txt` 的问题。
+- **Rust 后端解码、单实例冷启动、并发保存与 CI 校验修复**：
+  - 修复 `decode_text_bytes` 固定从字节 0 采样 64 KB 导致含 >64 KB 纯 ASCII 头的 Shift-JIS / EUC-KR / 有损 UTF-8 文件误解码为 GB18030 乱码（现锚定首个非 ASCII 字节起采样）；修复 `LineMatcher` 含大小写展开 Unicode（`İ`/`ẞ`）时搜索片段偏位问题。
+  - 将 Rust `PendingOpenTargets` 合并为单锁原子状态消除冷启动 TOCTOU 竞态，并修复前端 `getStartupTargets` 与 `drainPendingOpenTargets` 异步竞态丢文件、双点保存/并发 `safetyConfirm` Promise 挂起、`handleJsonAction` 切标签覆盖错标签页、切换 `.xlsx` 工作表时查找索引陈旧，以及 `.github/workflows/release.yml` CHANGELOG 正则与环境变量注入问题。
+
+### 🎨 体验与视觉优化
+- **层叠遮挡、快捷键冲突与窄屏排版打磨**：降低 `.json-code-toolbar` 层级（`z-index: 10`）并支持窄窗自动换行，根治遮挡 `Ctrl+F` 查找栏与顶栏 `⋯` 文档菜单及右侧按钮裁切问题；在捕获阶段优先处理 `Ctrl+/`、`Ctrl+P`、`Ctrl+Shift+P`，避免 CodeMirror 聚焦时按 `Ctrl+/` 静默注释当前行。
+- **状态栏、顶栏、沙盒横幅与分组图优化**：修复窄屏下状态栏光标/编码/未保存徽标多行折行裁切、顶栏文件名压为 0px、沙盒横幅截断汉字无省略号与标签下伸字母微裁；CSV 分组统计饼图排除非正分组时明确显示已排除数量提示，并统一柱状图尾部负值归并后的百分比归一化口径。
+
 ## v0.14.3 (2026-12-22)
 
 ### 🐛 Bug 修复

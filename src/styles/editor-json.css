@@ -335,8 +335,19 @@
 .csv-filter-bar.json-code-toolbar {
   overflow: visible;
   position: relative;
-  z-index: 30;
+  z-index: 10;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 36px;
+  padding-block: 4px;
+  row-gap: 4px;
+}
+
+.csv-filter-bar.json-code-toolbar > .tool-group {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  max-width: 100%;
 }
 
 .json-tools-dropdown-wrap {

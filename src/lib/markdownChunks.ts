@@ -12,8 +12,11 @@ import {
   createIndentedCodeState,
   extractMarkdownHeadingsCore,
   findInlineCodeSpans,
+  isCommonMarkHtmlBlockInterrupt,
+  isEscapedAt,
   markReferenceLinkDefConsumed,
   parseReferenceLinkDefAt,
+  stripBlockquotePrefixes,
   syncIndentedCodeStateAfterFence,
   updateFenceState,
   type MarkdownHeadingItem,
@@ -48,10 +51,14 @@ export interface MarkdownPreviewChunk {
   hasPotentialMath: boolean;
   hasCodeBlock: boolean;
   hasBracket: boolean;
-  /** True when the chunk ends inside an unclosed fence/comment/HTML/math block (never append refDefs). */
+  /** True when the chunk ends inside an unclosed fence/comment/HTML/math block. */
   endsInOpenBlock: boolean;
+  /** Closing delimiter sequence to safely terminate an unclosed block before appending refDefs/footnotes. */
+  openBlockCloser?: string;
   /** Normalized footnote IDs referenced in this chunk (resolved via global footnoteDefs). */
   referencedFootnotes: string[];
+  /** Number of body references to each footnote ID that occurred in earlier chunks (for unique fnref IDs). */
+  footnotePriorRefCounts: Record<string, number>;
 }
 
 export interface MarkdownFootnoteEntry {
@@ -61,8 +68,14 @@ export interface MarkdownFootnoteEntry {
   rawId: string;
   /** Full top-level footnote definition block (`[^rawId]: ...`) */
   definitionText: string;
+  /** 1-based full-document start line of the footnote definition */
+  startLine: number;
   /** 1-based full-document source line of first reference (for back-jump from unified footnotes) */
   firstRefLine: number;
+  /** 1-based full-document source lines for every body reference occurrence */
+  refLines: number[];
+  /** Count of references in body chunks (0 if referenced only transitively inside other footnotes) */
+  bodyRefCount: number;
 }
 
 export interface MarkdownPreviewPartition {
@@ -79,6 +92,8 @@ export interface MarkdownPreviewPartition {
   footnoteNumberById: Map<string, number>;
   /** Normalized footnote id -> first full-document line referencing it */
   footnoteFirstRefLineById: Map<string, number>;
+  /** Normalized footnote id -> 1-based full-document lines for each body reference occurrence */
+  footnoteRefLinesById: Map<string, number[]>;
   totalLines: number;
 }
 
@@ -215,8 +230,8 @@ function isTopLevelTableDelimiter(headerLine: string, nextLine: string): boolean
 
 function formatNormalizedRefDef(rawLabel: string, target: string, title?: string): string {
   const safeDest =
-    !target || /[\s()<>]/.test(target)
-      ? `<${target.replace(/[<>]/g, (c) => encodeURIComponent(c))}>`
+    !target || /[\s()<>\\]/.test(target)
+      ? `<${target.replace(/\\/g, "\\\\").replace(/[<>]/g, "\\$&")}>`
       : target;
   if (title) {
     const flatTitle = title.replace(/\r?\n/g, " ");
@@ -230,23 +245,104 @@ function normalizeFootnoteId(raw: string): string {
 }
 
 const FOOTNOTE_DEF_HEAD_RE = /^ {0,3}\[\^([^\]\s\r\n]+)\]:(?:[ \t]*(.*))?$/;
-const FOOTNOTE_REF_RE = /\[\^([^\]\s\r\n]+)\](?!:)/g;
+const FOOTNOTE_REF_RE = /\[\^([^\]\s\r\n]+)\]/g;
 
-function extractFootnoteRefsFromProseLine(line: string): Array<{ id: string; rawId: string }> {
+function findInlineMaskedSpans(line: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = findInlineCodeSpans(line).map((s) => ({
+    start: s.start,
+    end: s.end,
+  }));
+  const isAlreadyMasked = (pos: number) => spans.some((s) => pos >= s.start && pos < s.end);
+  // Mask inline HTML comments (`<!-- ... -->`) outside code spans
+  const commentRe = /<!--[\s\S]*?-->/g;
+  let cm: RegExpExecArray | null;
+  while ((cm = commentRe.exec(line)) !== null) {
+    if (!isAlreadyMasked(cm.index)) {
+      spans.push({ start: cm.index, end: cm.index + cm[0].length });
+    }
+  }
+  // Mask inline math (`$...$` and `$$...$$`) outside code spans / HTML comments
+  if (line.includes("$")) {
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] !== "$" || isEscapedAt(line, i) || isAlreadyMasked(i)) {
+        i += 1;
+        continue;
+      }
+      const openStart = i;
+      const isDouble = i + 1 < line.length && line[i + 1] === "$";
+      const delimLen = isDouble ? 2 : 1;
+      let j = openStart + delimLen;
+      let closedAt = -1;
+      while (j < line.length) {
+        if (line[j] === "$" && !isEscapedAt(line, j) && !isAlreadyMasked(j)) {
+          if (isDouble) {
+            if (j + 1 < line.length && line[j + 1] === "$") {
+              closedAt = j + 2;
+              break;
+            }
+          } else if (!(j + 1 < line.length && line[j + 1] === "$")) {
+            closedAt = j + 1;
+            break;
+          }
+        }
+        j += 1;
+      }
+      if (closedAt > openStart + delimLen) {
+        spans.push({ start: openStart, end: closedAt });
+        i = closedAt;
+      } else {
+        i = openStart + delimLen;
+      }
+    }
+  }
+  return spans;
+}
+
+function extractFootnoteRefsFromProseLine(
+  line: string,
+  allowLeadingDefLike = false,
+): Array<{ id: string; rawId: string }> {
   if (!line.includes("[^")) return [];
-  const codeSpans = findInlineCodeSpans(line);
-  const isInsideCode = (pos: number) => codeSpans.some((s) => pos >= s.start && pos < s.end);
+  const maskedSpans = findInlineMaskedSpans(line);
+  const isMasked = (pos: number) => maskedSpans.some((s) => pos >= s.start && pos < s.end);
   const out: Array<{ id: string; rawId: string }> = [];
   FOOTNOTE_REF_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = FOOTNOTE_REF_RE.exec(line)) !== null) {
-    if (m.index > 0 && line[m.index - 1] === "\\") continue;
-    if (isInsideCode(m.index)) continue;
+    if (isEscapedAt(line, m.index)) continue;
+    if (isMasked(m.index)) continue;
+    // Skip a footnote definition head (`[^id]:`) only when it begins a line/container, NOT inline `See note[^1]: ...`
+    if (
+      !allowLeadingDefLike &&
+      line[m.index + m[0].length] === ":" &&
+      /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])[ \t])*$/.test(line.slice(0, m.index))
+    ) {
+      continue;
+    }
     const rawId = m[1];
     const id = normalizeFootnoteId(rawId);
     if (id) out.push({ id, rawId });
   }
   return out;
+}
+
+function peelContainerPrefixForFootnote(
+  raw: string,
+): { rest: string; quoteDepth: number; listMarkerCols: number } {
+  let cur = raw;
+  const bq = stripBlockquotePrefixes(cur, Infinity, 0);
+  const quoteDepth = bq.depth;
+  cur = bq.rest;
+  let listMarkerCols = 0;
+  const listMatch = /^( {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)/.exec(cur);
+  if (listMatch) {
+    for (let k = 0; k < listMatch[1].length; k += 1) {
+      listMarkerCols += listMatch[1][k] === "\t" ? 4 - (listMarkerCols % 4) : 1;
+    }
+    cur = cur.slice(listMatch[1].length);
+  }
+  return { rest: cur, quoteDepth, listMarkerCols };
 }
 
 interface ChunkAccumulator {
@@ -370,13 +466,21 @@ export function partitionMarkdownForPreview(
   const normalizedRefDefLines: string[] = [];
 
   // Footnote definitions collected across full document (first-definition-wins)
-  const footnoteDefs = new Map<string, { rawId: string; lines: string[] }>();
-  let activeFootnoteDef: { id: string; rawId: string; lines: string[] } | null = null;
+  const footnoteDefs = new Map<string, { rawId: string; startLine: number; lines: string[] }>();
+  let activeFootnoteDef: {
+    id: string;
+    rawId: string;
+    startLine: number;
+    quoteDepth: number;
+    listMarkerCols: number;
+    lines: string[];
+  } | null = null;
   const finalizeActiveFootnoteDef = () => {
     if (activeFootnoteDef) {
       if (!footnoteDefs.has(activeFootnoteDef.id)) {
         footnoteDefs.set(activeFootnoteDef.id, {
           rawId: activeFootnoteDef.rawId,
+          startLine: activeFootnoteDef.startLine,
           lines: [...activeFootnoteDef.lines],
         });
       }
@@ -385,14 +489,14 @@ export function partitionMarkdownForPreview(
   };
 
   const rawChunks: Array<{
-    chunk: Omit<MarkdownPreviewChunk, "referencedFootnotes">;
+    chunk: Omit<MarkdownPreviewChunk, "referencedFootnotes" | "footnotePriorRefCounts">;
     refHits: Array<{ id: string; rawId: string; fullLine: number }>;
   }> = [];
   let acc = createChunkAccumulator(0);
   let inGfmTable = false;
   let prevLineWasBlank = true;
 
-  const flushChunk = (endIdxExclusive: number, endsInOpenBlock: boolean) => {
+  const flushChunk = (endIdxExclusive: number, endsInOpenBlock: boolean, openBlockCloser?: string) => {
     if (endIdxExclusive <= acc.startIdx) return;
     rawChunks.push({
       chunk: {
@@ -407,6 +511,7 @@ export function partitionMarkdownForPreview(
         hasCodeBlock: acc.hasCodeBlock,
         hasBracket: acc.hasBracket,
         endsInOpenBlock,
+        ...(openBlockCloser ? { openBlockCloser } : {}),
       },
       refHits: acc.refHits,
     });
@@ -417,23 +522,69 @@ export function partitionMarkdownForPreview(
     const raw = lines[i];
     const trimmed = raw.trim();
     const linesInChunk = i - acc.startIdx;
-
     const rawIndent = countLeadingIndentColumns(raw);
 
+    // Reset inGfmTable on any GFM block-interrupting line (heading, blockquote, list, HR, footnote def)
+    if (
+      inGfmTable &&
+      (/^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|\[\^[^\]\s\r\n]+\]:)/.test(
+        raw,
+      ) ||
+        /^ {0,3}(?:-[ \t]*){3,}$|^ {0,3}(?:\*[ \t]*){3,}$|^ {0,3}(?:_[ \t]*){3,}$/.test(raw))
+    ) {
+      inGfmTable = false;
+    }
+
     // Close an active footnote definition when a non-blank line terminates it:
-    // - After a blank line, GFM footnote continuation requires >= 4 columns of indentation.
-    // - Without a blank line, another footnote definition or block-interrupting syntax closes it.
+    // - After a blank line, GFM footnote continuation requires >= 4 columns of indentation (beyond container).
+    // - Without a blank line, another footnote def or any block-interrupting syntax closes it.
     let justClosedFootnoteDef = false;
-    if (activeFootnoteDef && trimmed !== "") {
-      const nextFnHead = FOOTNOTE_DEF_HEAD_RE.exec(raw);
-      const interruptsFootnote =
-        Boolean(nextFnHead) ||
-        /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|>|(?:[-*+]|\d{1,9}[.)])[ \t]|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(
-          raw,
-        );
-      if (interruptsFootnote || (prevLineWasBlank && rawIndent < 4)) {
-        finalizeActiveFootnoteDef();
-        justClosedFootnoteDef = true;
+    let peeledContLine = raw;
+    if (activeFootnoteDef) {
+      if (activeFootnoteDef.quoteDepth > 0) {
+        const bq = stripBlockquotePrefixes(raw, activeFootnoteDef.quoteDepth, 0);
+        if (bq.depth < activeFootnoteDef.quoteDepth) {
+          finalizeActiveFootnoteDef();
+          justClosedFootnoteDef = true;
+        } else {
+          peeledContLine = bq.rest;
+        }
+      }
+    }
+    if (activeFootnoteDef && peeledContLine.trim() !== "") {
+      let innerCont = peeledContLine;
+      if (activeFootnoteDef.listMarkerCols > 0) {
+        const contCols = countLeadingIndentColumns(innerCont);
+        if (contCols >= activeFootnoteDef.listMarkerCols) {
+          let cols = 0;
+          let idx = 0;
+          while (idx < innerCont.length && cols < activeFootnoteDef.listMarkerCols) {
+            if (innerCont[idx] === " ") cols += 1;
+            else if (innerCont[idx] === "\t") cols += 4 - (cols % 4);
+            else break;
+            idx += 1;
+          }
+          innerCont = innerCont.slice(idx);
+        } else if (prevLineWasBlank) {
+          finalizeActiveFootnoteDef();
+          justClosedFootnoteDef = true;
+        }
+      }
+      if (activeFootnoteDef) {
+        const contIndent = countLeadingIndentColumns(innerCont);
+        const nextFnHead = FOOTNOTE_DEF_HEAD_RE.exec(innerCont);
+        const interruptsFootnote =
+          Boolean(nextFnHead) ||
+          /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|>|<!--|\${2,}[^$]*$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(
+            innerCont,
+          ) ||
+          isCommonMarkHtmlBlockInterrupt(innerCont);
+        if (interruptsFootnote || (prevLineWasBlank && contIndent < 4)) {
+          finalizeActiveFootnoteDef();
+          justClosedFootnoteDef = true;
+        } else {
+          peeledContLine = innerCont;
+        }
       }
     }
 
@@ -449,7 +600,7 @@ export function partitionMarkdownForPreview(
     const exitsIndentedCodeOnThisLine =
       !indentState.inIndentedCode || (trimmed !== "" && rawIndent < 4);
 
-    const isCompletelyTopLevel =
+    const isCompletelyTopLevel: boolean =
       !fence.inFence &&
       !displayMath.inMath &&
       !htmlComment.inComment &&
@@ -470,18 +621,44 @@ export function partitionMarkdownForPreview(
       flushChunk(i, false);
     }
 
-    // Track multi-line footnote definitions (`[^id]: ...` + blank/indented continuation lines)
-    if (isCompletelyTopLevel && !activeFootnoteDef) {
-      const fnHead = FOOTNOTE_DEF_HEAD_RE.exec(raw);
-      if (fnHead) {
+    // Track multi-line footnote definitions (top-level AND inside blockquotes/lists)
+    if (
+      !fence.inFence &&
+      !displayMath.inMath &&
+      !htmlComment.inComment &&
+      htmlBlock.type === 0 &&
+      exitsIndentedCodeOnThisLine &&
+      !inGfmTable &&
+      !activeFootnoteDef
+    ) {
+      const topFnHead: RegExpExecArray | null = isCompletelyTopLevel ? FOOTNOTE_DEF_HEAD_RE.exec(raw) : null;
+      if (topFnHead) {
         activeFootnoteDef = {
-          id: normalizeFootnoteId(fnHead[1]),
-          rawId: fnHead[1],
+          id: normalizeFootnoteId(topFnHead[1]),
+          rawId: topFnHead[1],
+          startLine: frontmatterLineOffset + i + 1,
+          quoteDepth: 0,
+          listMarkerCols: 0,
           lines: [raw],
         };
+      } else if (raw.includes("[^") && raw.includes("]:")) {
+        const peeled = peelContainerPrefixForFootnote(raw);
+        if (peeled.quoteDepth > 0 || peeled.listMarkerCols > 0) {
+          const nestedFnHead = FOOTNOTE_DEF_HEAD_RE.exec(peeled.rest);
+          if (nestedFnHead) {
+            activeFootnoteDef = {
+              id: normalizeFootnoteId(nestedFnHead[1]),
+              rawId: nestedFnHead[1],
+              startLine: frontmatterLineOffset + i + 1,
+              quoteDepth: peeled.quoteDepth,
+              listMarkerCols: peeled.listMarkerCols,
+              lines: [peeled.rest],
+            };
+          }
+        }
       }
     } else if (activeFootnoteDef) {
-      activeFootnoteDef.lines.push(raw);
+      activeFootnoteDef.lines.push(peeledContLine);
     }
 
     let statsAccumulated = false;
@@ -545,6 +722,10 @@ export function partitionMarkdownForPreview(
     ensureStats();
 
     if (advanceHtmlCommentBlockState(raw, htmlComment, indentState)) {
+      if (activeFootnoteDef && activeFootnoteDef.lines.length > 1) {
+        activeFootnoteDef.lines.pop();
+        finalizeActiveFootnoteDef();
+      }
       inGfmTable = false;
       prevLineWasBlank = false;
       continue;
@@ -554,11 +735,19 @@ export function partitionMarkdownForPreview(
         canStartType7: !inGfmTable && !indentState.inParagraph && !indentState.inQuoteParagraph,
       }) !== 0
     ) {
+      if (activeFootnoteDef && activeFootnoteDef.lines.length > 1) {
+        activeFootnoteDef.lines.pop();
+        finalizeActiveFootnoteDef();
+      }
       inGfmTable = false;
       prevLineWasBlank = false;
       continue;
     }
     if (advanceDisplayMathState(raw, displayMath, indentState)) {
+      if (activeFootnoteDef && activeFootnoteDef.lines.length > 1) {
+        activeFootnoteDef.lines.pop();
+        finalizeActiveFootnoteDef();
+      }
       inGfmTable = false;
       prevLineWasBlank = false;
       continue;
@@ -602,9 +791,9 @@ export function partitionMarkdownForPreview(
       const nextIsFootnoteCont = Boolean(activeFootnoteDef) && nextIndent >= 4;
       const nextIsListCont = indentState.inList && nextIndent >= indentState.listContentIndent;
       const nextStartsListOrQuote =
-        /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/.test(nextLine) || /^ {0,3}>/.test(nextLine);
-      const nextStartsTopLevelUnordered = nextIndent === 0 && /^[-*+][ \t]/.test(nextLine);
-      const nextOrderedMatch = nextIndent === 0 ? /^(\d{1,9})[.)][ \t]/.exec(nextLine) : null;
+        /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/.test(nextLine) || /^ {0,3}>/.test(nextLine);
+      const nextStartsTopLevelUnordered = nextIndent === 0 && /^[-*+](?:[ \t]|$)/.test(nextLine);
+      const nextOrderedMatch = nextIndent === 0 ? /^(\d{1,9})[.)](?:[ \t]|$)/.exec(nextLine) : null;
       // Never split auto-numbered `1.`/`1)` loose lists (would reset <ol> counter back to 1)
       const nextStartsExplicitOrderedGt1 =
         Boolean(nextOrderedMatch) && Number.parseInt(nextOrderedMatch![1], 10) > 1;
@@ -636,7 +825,7 @@ export function partitionMarkdownForPreview(
 
     prevLineWasBlank = false;
 
-    // Collect GFM footnote references (`[^id]`) outside code/comments/definitions
+    // Collect GFM footnote references (`[^id]`) outside code/comments/math/definitions
     if (!activeFootnoteDef && raw.includes("[^")) {
       const hits = extractFootnoteRefsFromProseLine(raw);
       for (const hit of hits) {
@@ -652,16 +841,27 @@ export function partitionMarkdownForPreview(
   finalizeActiveFootnoteDef();
   const finalEndsInOpenBlock =
     fence.inFence || htmlComment.inComment || displayMath.inMath || htmlBlock.type !== 0;
-  flushChunk(totalLines, finalEndsInOpenBlock);
+  let finalOpenBlockCloser: string | undefined;
+  if (fence.inFence) {
+    finalOpenBlockCloser = (fence.char || "`").repeat(Math.max(3, fence.length || 3));
+  } else if (htmlComment.inComment) {
+    finalOpenBlockCloser = "-->";
+  } else if (displayMath.inMath) {
+    finalOpenBlockCloser = "$".repeat(Math.max(2, displayMath.fenceLength || 2));
+  }
+  flushChunk(totalLines, finalEndsInOpenBlock, finalOpenBlockCloser);
 
-  // Build global footnote ordering & per-chunk referenced footnote list
+  // Build global footnote ordering, per-chunk referenced footnote list & running prior counts
   const footnoteOrder: string[] = [];
   const footnoteNumberById = new Map<string, number>();
   const footnoteFirstRefLineById = new Map<string, number>();
+  const footnoteRefLinesById = new Map<string, number[]>();
+  const runningBodyRefCounts = new Map<string, number>();
 
   const chunks: MarkdownPreviewChunk[] = rawChunks.map(({ chunk, refHits }) => {
     const chunkRefIds: string[] = [];
     const seenInChunk = new Set<string>();
+    const priorCounts: Record<string, number> = {};
     for (const hit of refHits) {
       if (!footnoteDefs.has(hit.id)) continue;
       if (!footnoteNumberById.has(hit.id)) {
@@ -672,11 +872,20 @@ export function partitionMarkdownForPreview(
       if (!seenInChunk.has(hit.id)) {
         seenInChunk.add(hit.id);
         chunkRefIds.push(hit.id);
+        const prior = runningBodyRefCounts.get(hit.id) ?? 0;
+        if (prior > 0) {
+          priorCounts[hit.id] = prior;
+        }
       }
+      runningBodyRefCounts.set(hit.id, (runningBodyRefCounts.get(hit.id) ?? 0) + 1);
+      const list = footnoteRefLinesById.get(hit.id);
+      if (list) list.push(hit.fullLine);
+      else footnoteRefLinesById.set(hit.id, [hit.fullLine]);
     }
     return {
       ...chunk,
       referencedFootnotes: chunkRefIds,
+      footnotePriorRefCounts: priorCounts,
     };
   });
 
@@ -686,7 +895,7 @@ export function partitionMarkdownForPreview(
     if (!def) continue;
     for (let li = 0; li < def.lines.length; li += 1) {
       const scanLine = li === 0 ? def.lines[li].replace(FOOTNOTE_DEF_HEAD_RE, "$2") : def.lines[li];
-      for (const hit of extractFootnoteRefsFromProseLine(scanLine)) {
+      for (const hit of extractFootnoteRefsFromProseLine(scanLine, li === 0)) {
         if (!footnoteDefs.has(hit.id)) continue;
         if (!footnoteNumberById.has(hit.id)) {
           footnoteOrder.push(hit.id);
@@ -704,11 +913,15 @@ export function partitionMarkdownForPreview(
     while (trimmedLines.length > 1 && trimmedLines[trimmedLines.length - 1].trim() === "") {
       trimmedLines.pop();
     }
+    const refLines = footnoteRefLinesById.get(id) ?? [];
     return {
       id,
       rawId: def.rawId,
       definitionText: trimmedLines.join("\n"),
+      startLine: def.startLine,
       firstRefLine: footnoteFirstRefLineById.get(id) ?? 1,
+      refLines,
+      bodyRefCount: runningBodyRefCounts.get(id) ?? 0,
     };
   });
 
@@ -720,6 +933,7 @@ export function partitionMarkdownForPreview(
     footnotes,
     footnoteNumberById,
     footnoteFirstRefLineById,
+    footnoteRefLinesById,
     totalLines,
   };
 }

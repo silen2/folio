@@ -37,8 +37,7 @@ function formatYamlString(str: string, indent: number): string {
     return `|${chomp}${indentIndicator}\n${lines.map((l) => (l.length > 0 ? `${pad}${l}` : "")).join("\n")}`;
   }
   const needsQuote =
-    str === "---" ||
-    str === "..." ||
+    /^(?:---|\.\.\.)(?:[ \t]|$)/.test(str) ||
     YAML_SPECIAL_SCALAR.test(str) ||
     /^[\s\-?:,\[\]{}#&*!|>'"%@`]/.test(str) ||
     /[\s:#]$/.test(str) ||
@@ -154,7 +153,11 @@ function stripYamlInlineComment(
     if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]))) {
       return raw.slice(0, i).trimEnd();
     }
-    if (atTokenStart && ch === '"') {
+    if (atTokenStart && (ch === "&" || ch === "!")) {
+      while (i + 1 < raw.length && !/[\s,\[\]{}]/.test(raw[i + 1])) i += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (atTokenStart && ch === '"') {
       inDouble = true;
       atTokenStart = false;
       afterFlowOrQuoted = false;
@@ -242,7 +245,11 @@ function splitYamlFlowItems(inner: string): string[] {
       }
       continue;
     }
-    if (atTokenStart && ch === '"') {
+    if (atTokenStart && (ch === "&" || ch === "!")) {
+      while (i + 1 < inner.length && !/[\s,\[\]{}]/.test(inner[i + 1])) i += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (atTokenStart && ch === '"') {
       inDouble = true;
       atTokenStart = false;
       afterFlowOrQuoted = false;
@@ -325,7 +332,11 @@ function findFlowCollectionClose(str: string): number {
       }
       continue;
     }
-    if (atTokenStart && ch === '"') {
+    if (atTokenStart && (ch === "&" || ch === "!")) {
+      while (i + 1 < str.length && !/[\s,\[\]{}]/.test(str[i + 1])) i += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (atTokenStart && ch === '"') {
       inDouble = true;
       atTokenStart = false;
       afterFlowOrQuoted = false;
@@ -375,10 +386,19 @@ function findFlowCollectionClose(str: string): number {
 function parseYamlScalar(
   raw: string,
   resolveAlias?: (token: string) => { matched: boolean; value: unknown },
+  registerAnchor?: (name: string, value: unknown) => void,
 ): unknown {
   const cleaned = stripYamlInlineComment(raw).trim();
   if (cleaned === "" || cleaned === "null" || cleaned === "Null" || cleaned === "NULL" || cleaned === "~") {
     return null;
+  }
+  const anchorHead = /^&([^\s,\[\]{}]+)(?:[ \t]+([\s\S]*))?$/.exec(cleaned);
+  if (anchorHead) {
+    const anchorName = anchorHead[1];
+    const restVal = (anchorHead[2] ?? "").trim();
+    const parsed = restVal ? parseYamlScalar(restVal, resolveAlias, registerAnchor) : null;
+    registerAnchor?.(anchorName, parsed);
+    return parsed;
   }
   if (cleaned === "true" || cleaned === "True" || cleaned === "TRUE") return true;
   if (cleaned === "false" || cleaned === "False" || cleaned === "FALSE") return false;
@@ -444,7 +464,7 @@ function parseYamlScalar(
         if (parts.length > 0 && parts[parts.length - 1].trim() === "") {
           parts.pop();
         }
-        return parts.map((part) => parseYamlScalar(part, resolveAlias));
+        return parts.map((part) => parseYamlScalar(part, resolveAlias, registerAnchor));
       }
       // Fallback for YAML flow objects: {a: 1, b: 'x, y', c: *ref}
       if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
@@ -457,9 +477,11 @@ function parseYamlScalar(
           if (colon <= 0) {
             throw new Error(tLib("YAML 流式对象缺少键值分隔符：{snippet}", { snippet: entry.trim().slice(0, 48) }));
           }
-          const k = unquoteYamlKey(entry.slice(0, colon));
-          const v = parseYamlScalar(entry.slice(colon + 1), resolveAlias);
-          if (k === "<<") {
+          const rawKey = entry.slice(0, colon).trim();
+          const isMergeKey = rawKey === "<<";
+          const k = unquoteYamlKey(rawKey);
+          const v = parseYamlScalar(entry.slice(colon + 1), resolveAlias, registerAnchor);
+          if (isMergeKey) {
             const sources = Array.isArray(v) ? v : [v];
             for (const src of sources) {
               if (!isPlainObject(src)) continue;
@@ -539,7 +561,11 @@ function findYamlKeyColon(text: string, flowMode = false): number {
       continue;
     }
     if (ch === "#" && (i === 0 || /\s/.test(text[i - 1]))) break;
-    if (atTokenStart && ch === '"') {
+    if (atTokenStart && (ch === "&" || ch === "!")) {
+      while (i + 1 < text.length && !/[\s,\[\]{}]/.test(text[i + 1])) i += 1;
+      atTokenStart = true;
+      afterFlowOrQuoted = false;
+    } else if (atTokenStart && ch === '"') {
       inDouble = true;
       atTokenStart = false;
       afterFlowOrQuoted = false;
@@ -818,6 +844,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     let inSingle = false;
     let escaped = false;
     let atTokenStart = true;
+    let afterFlowOrQuoted = false;
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i];
       if (inDouble) {
@@ -826,6 +853,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
         else if (ch === '"') {
           inDouble = false;
           atTokenStart = false;
+          afterFlowOrQuoted = true;
         }
         continue;
       }
@@ -834,33 +862,52 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
         else if (ch === "'") {
           inSingle = false;
           atTokenStart = false;
+          afterFlowOrQuoted = true;
         }
         continue;
       }
-      if (atTokenStart && ch === '"') {
+      if (atTokenStart && (ch === "&" || ch === "!")) {
+        while (i + 1 < text.length && !/[\s,\[\]{}]/.test(text[i + 1])) i += 1;
+        atTokenStart = true;
+        afterFlowOrQuoted = false;
+      } else if (atTokenStart && ch === '"') {
         inDouble = true;
         atTokenStart = false;
+        afterFlowOrQuoted = false;
       } else if (atTokenStart && ch === "'") {
         inSingle = true;
         atTokenStart = false;
+        afterFlowOrQuoted = false;
       } else if (ch === " " || ch === "\t") {
-        // whitespace preserves atTokenStart
-      } else if (ch === "[") {
+        // whitespace preserves atTokenStart & afterFlowOrQuoted
+      } else if (atTokenStart && ch === "[") {
         bracket += 1;
         atTokenStart = true;
+        afterFlowOrQuoted = false;
       } else if (ch === "]") {
         bracket -= 1;
         atTokenStart = false;
-      } else if (ch === "{") {
+        afterFlowOrQuoted = true;
+      } else if (atTokenStart && ch === "{") {
         brace += 1;
         atTokenStart = true;
+        afterFlowOrQuoted = false;
       } else if (ch === "}") {
         brace -= 1;
         atTokenStart = false;
-      } else if (ch === "," || ch === ":") {
+        afterFlowOrQuoted = true;
+      } else if (ch === ",") {
         atTokenStart = true;
+        afterFlowOrQuoted = false;
+      } else if (
+        ch === ":" &&
+        (i + 1 === text.length || text[i + 1] === " " || text[i + 1] === "\t" || afterFlowOrQuoted)
+      ) {
+        atTokenStart = true;
+        afterFlowOrQuoted = false;
       } else {
         atTokenStart = false;
+        afterFlowOrQuoted = false;
       }
     }
     return { bracket, brace };
@@ -901,6 +948,10 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
         }
       }
     }
+  };
+
+  const registerYamlAnchor = (name: string, val: unknown): void => {
+    anchors.set(name, cloneYamlValue(val));
   };
 
   const resolveYamlAlias = (rawToken: string): { matched: boolean; value: unknown } => {
@@ -960,7 +1011,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
       }
       if (bal.bracket > 0 || bal.brace > 0) {
         const joined = readMultilineFlowCollection(cleanedVal);
-        return finalize(parseYamlScalar(joined, resolveYamlAlias));
+        return finalize(parseYamlScalar(joined, resolveYamlAlias, registerYamlAnchor));
       }
       if (
         (cleanedVal.startsWith("[") && !cleanedVal.endsWith("]")) ||
@@ -968,7 +1019,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
       ) {
         throw new Error(tLib("YAML 流式集合语法无效（第 {line} 行）", { line: Math.min(idx, lines.length) }));
       }
-      return finalize(parseYamlScalar(cleanedVal, resolveYamlAlias));
+      return finalize(parseYamlScalar(cleanedVal, resolveYamlAlias, registerYamlAnchor));
     }
 
     // Multiline plain scalar continuation (indented lines that are neither seq items nor mappings)
@@ -988,11 +1039,11 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
         idx += 1;
       }
       if (parts.length > 1) {
-        return finalize(parseYamlScalar(parts.join(" "), resolveYamlAlias));
+        return finalize(parseYamlScalar(parts.join(" "), resolveYamlAlias, registerYamlAnchor));
       }
     }
 
-    return finalize(parseYamlScalar(cleanedVal, resolveYamlAlias));
+    return finalize(parseYamlScalar(cleanedVal, resolveYamlAlias, registerYamlAnchor));
   };
 
   const parseBlock = (minIndent: number): unknown => {
@@ -1048,11 +1099,13 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
         if (colonIdx > 0) {
           // Inline object start inside sequence item: `- id: 1` (supports `-   id: 1` too)
           const obj: Record<string, unknown> = {};
-          const k = unquoteYamlKey(cleanedRest.slice(0, colonIdx));
+          const rawKey = cleanedRest.slice(0, colonIdx).trim();
+          const isMergeKey = rawKey === "<<";
+          const k = unquoteYamlKey(rawKey);
           const valRaw = cleanedRest.slice(colonIdx + 1).trim();
           const itemIndent = seqIndent + 1 + Math.max(1, leadingAfterDash);
           const firstVal = parseValueAfterKey(itemIndent, valRaw);
-          if (k === "<<") {
+          if (isMergeKey) {
             applyMergeKey(obj, firstVal);
           } else {
             setOwnProp(obj, k, firstVal);
@@ -1066,11 +1119,13 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
             if (sub.content === "-" || sub.content.startsWith("- ")) break;
             const subColon = findYamlKeyColon(sub.content);
             if (subColon <= 0) break;
-            const sk = unquoteYamlKey(sub.content.slice(0, subColon));
+            const rawSubKey = sub.content.slice(0, subColon).trim();
+            const isSubMerge = rawSubKey === "<<";
+            const sk = unquoteYamlKey(rawSubKey);
             const sv = sub.content.slice(subColon + 1).trim();
             idx += 1;
             const subVal = parseValueAfterKey(itemIndent, sv);
-            if (sk === "<<") {
+            if (isSubMerge) {
               applyMergeKey(obj, subVal);
             } else {
               setOwnProp(obj, sk, subVal);
@@ -1105,11 +1160,13 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
         }
         break;
       }
-      const key = unquoteYamlKey(cur.content.slice(0, colonIdx));
+      const rawKey = cur.content.slice(0, colonIdx).trim();
+      const isMergeKey = rawKey === "<<";
+      const key = unquoteYamlKey(rawKey);
       const valRaw = cur.content.slice(colonIdx + 1).trim();
       idx += 1;
       const parsedVal = parseValueAfterKey(mapIndent, valRaw);
-      if (key === "<<") {
+      if (isMergeKey) {
         applyMergeKey(obj, parsedVal);
       } else {
         setOwnProp(obj, key, parsedVal);

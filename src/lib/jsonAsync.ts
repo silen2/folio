@@ -29,12 +29,16 @@ const pendingRequests = new Map<number, PendingWorkerRequest>();
 
 function terminateWorkerInstance(): void {
   if (jsonWorkerInstance) {
+    const oldWorker = jsonWorkerInstance;
+    jsonWorkerInstance = null;
+    oldWorker.onmessage = null;
+    oldWorker.onerror = null;
+    oldWorker.onmessageerror = null;
     try {
-      jsonWorkerInstance.terminate();
+      oldWorker.terminate();
     } catch {
       // Ignore termination errors
     }
-    jsonWorkerInstance = null;
   }
 }
 
@@ -98,7 +102,7 @@ function getJsonWorker(): Worker | null {
     worker.onmessage = (
       event: MessageEvent<{ id: number; ok: boolean; parsed?: ParsedJsonFlexible; error?: string }>,
     ) => {
-      if (!event.data) return;
+      if (jsonWorkerInstance !== worker || !event.data) return;
       const { id, ok, parsed, error } = event.data;
       const entry = pendingRequests.get(id);
       if (!entry) return;
@@ -108,8 +112,14 @@ function getJsonWorker(): Worker | null {
       if (ok && parsed) entry.resolve(parsed);
       else entry.reject(new Error(error ?? "Worker JSON parse error"));
     };
-    worker.onerror = (err) => resetHungWorker(err, true);
-    worker.onmessageerror = (err) => resetHungWorker(err, true);
+    worker.onerror = (err) => {
+      if (jsonWorkerInstance !== worker) return;
+      resetHungWorker(err, true);
+    };
+    worker.onmessageerror = (err) => {
+      if (jsonWorkerInstance !== worker) return;
+      resetHungWorker(err, true);
+    };
     jsonWorkerInstance = worker;
     return worker;
   } catch {

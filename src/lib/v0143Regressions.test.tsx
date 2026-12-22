@@ -424,7 +424,7 @@ describe("v0.14.3 Full Regression Suite (58 audit fixes)", () => {
     fireEvent.change(screen.getByLabelText("文档模板"), { target: { value: "builtin-text-env" } });
     fireEvent.change(screen.getByPlaceholderText(/\.env/), { target: { value: ".env.custom" } });
     fireEvent.click(screen.getByRole("button", { name: "新建" }));
-    expect(onEntryConfirm).toHaveBeenCalledWith(".env.custom", "text", expect.stringContaining("# .env.custom"));
+    expect(onEntryConfirm).toHaveBeenCalledWith(".env.custom.env", "text", expect.stringContaining("# .env.custom.env"));
     cleanup();
 
     // P1-37 & P2 i18n: ErrorBoundary renders English when locale is en-US, and parser errors localize

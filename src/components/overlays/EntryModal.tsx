@@ -138,18 +138,42 @@ export function EntryModal({
       if (isCreate && kind !== "folder" && activeTemplate) {
         if (activeTemplate.suggestedExt) {
           if (activeTemplate.suggestedExt === ".env") {
-            if (
-              !isEnvFileName(finalName) &&
-              !/^\.env\.[A-Za-z0-9._-]+$/i.test(finalName) &&
-              !hasValidEntryExtension(finalName, kind)
-            ) {
+            if (!isEnvFileName(finalName) && !hasValidEntryExtension(finalName, kind)) {
               finalName = `${finalName}.env`;
             }
           } else if (!hasValidEntryExtension(finalName, kind)) {
             finalName = `${finalName}${activeTemplate.suggestedExt}`;
           }
         }
-        const rendered = renderTemplateContent(activeTemplate.content, { title: finalName });
+        const lowerFinal = finalName.toLowerCase();
+        const explicitFormat:
+          | "xml"
+          | "json"
+          | "yaml"
+          | "md"
+          | "csv"
+          | "toml"
+          | "env"
+          | "text" =
+          kind === "md"
+            ? "md"
+            : kind === "json"
+              ? "json"
+              : kind === "csv"
+                ? "csv"
+                : lowerFinal.endsWith(".xml") || lowerFinal.endsWith(".svg")
+                  ? "xml"
+                  : lowerFinal.endsWith(".yaml") || lowerFinal.endsWith(".yml")
+                    ? "yaml"
+                    : lowerFinal.endsWith(".toml")
+                      ? "toml"
+                      : isEnvFileName(finalName) || lowerFinal.endsWith(".env")
+                        ? "env"
+                        : "text";
+        const rendered = renderTemplateContent(activeTemplate.content, {
+          title: finalName,
+          format: explicitFormat,
+        });
         if (rendered.length > 0) {
           initialContent = rendered;
         }

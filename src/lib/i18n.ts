@@ -1249,6 +1249,7 @@ const enUS: Record<string, string> = {
   "文档模板": "Template",
   "显示文档大纲": "Show Document Outline",
   "暂无可绘制的统计数据": "No chartable statistics available",
+  "已排除 {count} 个非正分组": "Excluded {count} non-positive group(s)",
   "最近": "Recent",
   "未找到匹配的命令": "No matching commands found",
   "本地历史快照": "Local History Snapshots",

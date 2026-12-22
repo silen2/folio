@@ -579,7 +579,7 @@ function hasOwnLeafProseFields(obj: Record<string, unknown>): boolean {
 }
 
 function isJumpIdArray(v: unknown): boolean {
-  return Array.isArray(v) && v.length > 0 && v.every((el) => toDialogueIdString(el) !== null);
+  return Array.isArray(v) && v.length > 0 && v.every((el) => toDialogueIdString(el).length > 0);
 }
 
 function hasStrongJumpFields(obj: Record<string, unknown>): boolean {

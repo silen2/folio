@@ -363,6 +363,15 @@ export function indexJsonSourceLocations(
       }
       idx += 1;
     }
+    const token = rawJson.slice(valueFrom, idx);
+    if (
+      token !== "true" &&
+      token !== "false" &&
+      token !== "null" &&
+      !/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(token)
+    ) {
+      return false;
+    }
     const pos = posAt(valueFrom);
     map.set(pointer, {
       keyFrom: keySpan?.from,
@@ -383,8 +392,17 @@ export function indexJsonSourceLocations(
       if (rawLine.trim()) {
         idx = lineStart;
         len = lineStart + rawLine.length;
-        readValue(`/${recordIdx}`);
-        recordIdx += 1;
+        const prefix = `/${recordIdx}`;
+        const prevKeys = new Set(map.keys());
+        const ok = readValue(prefix);
+        skipWs();
+        if (ok && idx === len) {
+          recordIdx += 1;
+        } else {
+          for (const k of map.keys()) {
+            if (!prevKeys.has(k)) map.delete(k);
+          }
+        }
       }
       lineStart += rawLine.length + 1;
     }

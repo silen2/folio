@@ -355,6 +355,23 @@ export function App() {
     onConfirm: () => void;
     onCancel?: () => void;
   } | null>(null);
+  const openSafetyConfirm = useCallback(
+    (next: {
+      title: string;
+      message: string;
+      confirmLabel: string;
+      onConfirm: () => void;
+      onCancel?: () => void;
+    }) => {
+      setSafetyConfirm((prev) => {
+        if (prev?.onCancel) {
+          queueMicrotask(prev.onCancel);
+        }
+        return next;
+      });
+    },
+    [],
+  );
   const dismissSafetyConfirm = useCallback(() => {
     setSafetyConfirm((prev) => {
       if (prev?.onCancel) {
@@ -1542,23 +1559,29 @@ export function App() {
     const runStartup = async () => {
       if (isDesktopRuntime()) {
         const targets = await getStartupTargets().catch(() => []);
-        if (rootRef.current) {
-          sessionHydratedRef.current = true;
-          return;
-        }
         if (targets.length > 0) {
           sessionHydratedRef.current = true;
           handleSingleInstanceRef.current(targets);
           return;
         }
-        const file = await getStartupFile().catch(() => null);
         if (rootRef.current) {
           sessionHydratedRef.current = true;
           return;
         }
+        const file = await getStartupFile().catch(() => null);
         if (file) {
           sessionHydratedRef.current = true;
-          enterWorkspace(file.workspace, file.path);
+          if (rootRef.current) {
+            handleSingleInstanceRef.current([
+              { workspace: file.workspace, file: file.path },
+            ]);
+          } else {
+            enterWorkspace(file.workspace, file.path);
+          }
+          return;
+        }
+        if (rootRef.current) {
+          sessionHydratedRef.current = true;
           return;
         }
       }
@@ -2180,53 +2203,53 @@ export function App() {
       );
       if (!isTabDirty(target) && !wasMissingOnDisk) return true;
 
-      let activeTarget = target;
-      if (
-        isXlsxPath(activeTarget.node.path) &&
-        activeTarget.xlsxWorkbook &&
-        activeTarget.xlsxLossyWarning &&
-        !activeTarget.xlsxLossyConfirmed
-      ) {
-        if (silent) {
-          return false;
-        }
-        const confirmed = await new Promise<boolean>((resolve) => {
-          let settled = false;
-          const finish = (ok: boolean) => {
-            if (settled) return;
-            settled = true;
-            resolve(ok);
-          };
-          setSafetyConfirm({
-            title: t("确认保存 Excel 工作簿"),
-            message: t(
-              "此 Excel 文件包含公式、日期格式或原有工作簿样式。Folio 仅按纯单元格值重建并保存 .xlsx，继续保存将移除原公式与样式，确定要覆盖保存吗？",
-            ),
-            confirmLabel: t("仍要保存"),
-            onConfirm: () => {
-              setSafetyConfirm(null);
-              finish(true);
-            },
-            onCancel: () => {
-              finish(false);
-            },
-          });
-        });
-        if (!confirmed) {
-          return false;
-        }
-        updateTabByPath(activeTarget.node.path, (tab) => ({
-          ...tab,
-          xlsxLossyConfirmed: true,
-        }));
-        const refreshed = tabsRef.current.find((tab) =>
-          samePath(tab.node.path, activeTarget.node.path),
-        );
-        if (!refreshed) return false;
-        activeTarget = refreshed;
-      }
-
       const runSave = async (): Promise<boolean> => {
+        let activeTarget = target;
+        if (
+          isXlsxPath(activeTarget.node.path) &&
+          activeTarget.xlsxWorkbook &&
+          activeTarget.xlsxLossyWarning &&
+          !activeTarget.xlsxLossyConfirmed
+        ) {
+          if (silent) {
+            return false;
+          }
+          const confirmed = await new Promise<boolean>((resolve) => {
+            let settled = false;
+            const finish = (ok: boolean) => {
+              if (settled) return;
+              settled = true;
+              resolve(ok);
+            };
+            openSafetyConfirm({
+              title: t("确认保存 Excel 工作簿"),
+              message: t(
+                "此 Excel 文件包含公式、日期格式或原有工作簿样式。Folio 仅按纯单元格值重建并保存 .xlsx，继续保存将移除原公式与样式，确定要覆盖保存吗？",
+              ),
+              confirmLabel: t("仍要保存"),
+              onConfirm: () => {
+                setSafetyConfirm(null);
+                finish(true);
+              },
+              onCancel: () => {
+                finish(false);
+              },
+            });
+          });
+          if (!confirmed) {
+            return false;
+          }
+          updateTabByPath(activeTarget.node.path, (tab) => ({
+            ...tab,
+            xlsxLossyConfirmed: true,
+          }));
+          const refreshed = tabsRef.current.find((tab) =>
+            samePath(tab.node.path, activeTarget.node.path),
+          );
+          if (!refreshed) return false;
+          activeTarget = refreshed;
+        }
+
         const snapshot = activeTarget.content;
         const activeEncoding = activeTarget.encoding ?? targetEncoding;
         savingPathsRef.current.add(pathKey);
@@ -2240,6 +2263,7 @@ export function App() {
           if (isXlsxPath(activeTarget.node.path) && activeTarget.xlsxWorkbook) {
             const savedActiveSheetName = activeTarget.xlsxWorkbook.activeSheet;
             const mergedSheets = mergeActiveXlsxSheets(activeTarget);
+            const savedActiveIdx = mergedSheets.findIndex((s) => s.name === savedActiveSheetName);
             const { buildXlsxBase64FromWorkbookSheets, parseXlsxBase64 } = await import(
               "./lib/excelWorkbook"
             );
@@ -2253,6 +2277,12 @@ export function App() {
               canonicalSavedSheets.length === mergedSheets.length
                 ? canonicalSavedSheets
                 : mergedSheets.map((s) => ({ ...s }));
+            const oldToCanonicalName = new Map<string, string>();
+            for (let idx = 0; idx < mergedSheets.length; idx += 1) {
+              if (savedSheetsCopy[idx]) {
+                oldToCanonicalName.set(mergedSheets[idx].name, savedSheetsCopy[idx].name);
+              }
+            }
             updateTabByPath(activeTarget.node.path, (tab) => {
               const liveSheets = tab.xlsxWorkbook ? mergeActiveXlsxSheets(tab) : [];
               const workbookUnchanged = Boolean(
@@ -2261,10 +2291,24 @@ export function App() {
                   tab.xlsxWorkbook.activeSheet === savedActiveSheetName &&
                   areXlsxSheetsEqual(liveSheets, mergedSheets),
               );
-              const activeSheetName =
-                tab.xlsxWorkbook?.activeSheet ?? savedActiveSheetName;
+              const currentActiveName = tab.xlsxWorkbook?.activeSheet ?? savedActiveSheetName;
+              const canonicalActiveName =
+                (workbookUnchanged
+                  ? savedActiveIdx >= 0
+                    ? savedSheetsCopy[savedActiveIdx]?.name
+                    : undefined
+                  : oldToCanonicalName.get(currentActiveName)) ??
+                savedSheetsCopy.find((s) => s.name === currentActiveName)?.name ??
+                savedSheetsCopy[0]?.name ??
+                currentActiveName;
               const savedActiveCsv =
-                savedSheetsCopy.find((s) => s.name === activeSheetName)?.csv ?? snapshot;
+                savedSheetsCopy.find((s) => s.name === canonicalActiveName)?.csv ?? snapshot;
+              const nextWorkbookSheets = workbookUnchanged
+                ? savedSheetsCopy.map((s) => ({ ...s }))
+                : (tab.xlsxWorkbook?.sheets.map((s) => ({
+                    ...s,
+                    name: oldToCanonicalName.get(s.name) ?? s.name,
+                  })) ?? []);
               return {
                 ...tab,
                 content: workbookUnchanged ? savedActiveCsv : tab.content,
@@ -2273,15 +2317,13 @@ export function App() {
                 xlsxLossyWarning: false,
                 xlsxWorkbook: tab.xlsxWorkbook
                   ? {
-                      sheets: workbookUnchanged
-                        ? savedSheetsCopy.map((s) => ({ ...s }))
-                        : tab.xlsxWorkbook.sheets,
-                      activeSheet: activeSheetName,
+                      sheets: nextWorkbookSheets,
+                      activeSheet: canonicalActiveName,
                     }
                   : tab.xlsxWorkbook,
                 savedXlsxWorkbook: {
                   sheets: savedSheetsCopy,
-                  activeSheet: activeSheetName,
+                  activeSheet: canonicalActiveName,
                 },
                 externalChange: undefined,
                 dismissedExternalChange: undefined,
@@ -2334,7 +2376,7 @@ export function App() {
         }
       }
     },
-    [rescan, scheduleSaveStateIdle, t, updateTabByPath],
+    [openSafetyConfirm, rescan, scheduleSaveStateIdle, t, updateTabByPath],
   );
 
   const saveCurrent = useCallback(async (): Promise<boolean> => {
@@ -2452,16 +2494,23 @@ export function App() {
     }
   }, [enterWorkspace, finishCloseWindow, installUpdate, isPrimaryWindow, pendingAction, removeTabNow, removeTabsNow]);
 
+  const pendingActionBusyRef = useRef(false);
+
   const saveAndExecutePending = useCallback(async () => {
-    if (!pendingAction) return;
-    const ok =
-      pendingAction.type === "close-tab"
-        ? await saveTabByPath(pendingAction.path)
-        : pendingAction.type === "close-tabs"
-          ? await saveTabsByPaths(pendingAction.paths)
-          : await saveAllDirtyTabs();
-    if (ok) {
-      executePendingAction();
+    if (!pendingAction || pendingActionBusyRef.current) return;
+    pendingActionBusyRef.current = true;
+    try {
+      const ok =
+        pendingAction.type === "close-tab"
+          ? await saveTabByPath(pendingAction.path)
+          : pendingAction.type === "close-tabs"
+            ? await saveTabsByPaths(pendingAction.paths)
+            : await saveAllDirtyTabs();
+      if (ok) {
+        executePendingAction();
+      }
+    } finally {
+      pendingActionBusyRef.current = false;
     }
   }, [executePendingAction, pendingAction, saveAllDirtyTabs, saveTabByPath, saveTabsByPaths]);
 
@@ -2882,8 +2931,80 @@ export function App() {
       }
     };
 
+    // Capture-phase intercept for global app chords that CodeMirror's defaultKeymap
+    // would otherwise consume/mutate first (e.g. Ctrl+/ triggering toggleComment, or Ctrl+P on macOS).
+    const onCaptureAppShortcut = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (
+        settingsOpen ||
+        localHistoryOpen ||
+        mdHealthOpen ||
+        goToLineOpen ||
+        whatsNewNotice ||
+        lightboxImage ||
+        entryModal ||
+        deleteTarget ||
+        pendingAction ||
+        errorMessage ||
+        Boolean(document.querySelector(".mermaid-lightbox-backdrop"))
+      ) {
+        return;
+      }
+      const navModalOpen =
+        quickOpenVisible || projectSearchOpen || shortcutsOpen || commandPaletteOpen;
+      if (!navModalOpen && document.querySelector(".modal-backdrop")) {
+        return;
+      }
+      const key = normaliseShortcut(event);
+      if (key === "Ctrl+Shift+P") {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissAllFloatingMenus();
+        setProjectSearchOpen(false);
+        setFindBarOpen(false);
+        setCsvSearchCell(undefined);
+        setQuickOpenVisible(false);
+        setShortcutsOpen(false);
+        setCommandPaletteOpen((open) => !open);
+        return;
+      }
+      if (root && key === "Ctrl+P") {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissAllFloatingMenus();
+        setProjectSearchOpen(false);
+        setFindBarOpen(false);
+        setCsvSearchCell(undefined);
+        setShortcutsOpen(false);
+        setCommandPaletteOpen(false);
+        setQuickOpenVisible((open) => !open);
+        return;
+      }
+      const matchesCustomFind =
+        Boolean(prefs.shortcuts.find && key === prefs.shortcuts.find) ||
+        Boolean(prefs.shortcuts.projectFind && key === prefs.shortcuts.projectFind);
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        (event.key === "/" || (event.code === "Slash" && !matchesCustomFind))
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissAllFloatingMenus();
+        setProjectSearchOpen(false);
+        setQuickOpenVisible(false);
+        setCommandPaletteOpen(false);
+        setShortcutsOpen((open) => !open);
+      }
+    };
+
+    window.addEventListener("keydown", onCaptureAppShortcut, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onCaptureAppShortcut, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [
     activeTab?.jsonViewMode,
     activeTab?.textViewMode,
@@ -3140,7 +3261,11 @@ export function App() {
             showToolFeedback(t("JSON 格式有效"), "success");
             return;
           }
-          setActiveContent(next);
+          if (filePath) {
+            updateTabByPath(filePath, (tab) => ({ ...tab, content: next }));
+          } else {
+            setActiveContent(next);
+          }
           const msgKey =
             action === "format"
               ? "已格式化"
@@ -3178,7 +3303,7 @@ export function App() {
             detectJsonDialect(snapshotPath, snapshotText) === "jsonc" &&
             hasJsoncCommentOutsideString(snapshotText)
           ) {
-          setSafetyConfirm({
+          openSafetyConfirm({
             title: t("移除 JSONC 注释确认"),
             message: t(
               "当前 JSONC 文档包含 // 或 /* */ 注释。执行此操作会将其转为标准 JSON 并移除全部注释，是否继续？",
@@ -4023,6 +4148,7 @@ export function App() {
     isMarkdownPreviewOnly,
     jsonViewMode,
     activeTab?.textViewMode,
+    activeTab?.xlsxWorkbook?.activeSheet,
   ]);
 
   const navigateFileFind = useCallback(
@@ -4604,6 +4730,7 @@ export function App() {
     if (!liveArticle.classList.contains("is-chunked")) {
       return { article: liveArticle, restore: () => {} };
     }
+    let registeredRestore: (() => void) | null = null;
     const prepared = await new Promise<{ article: HTMLElement; restore: () => void } | null>(
       (resolve) => {
         let settled = false;
@@ -4614,22 +4741,36 @@ export function App() {
         };
         const ev = new CustomEvent("folio:prepare-md-export", {
           cancelable: true,
-          detail: { resolve: finish },
+          detail: {
+            resolve: finish,
+            registerRestore: (fn: () => void) => {
+              registeredRestore = fn;
+            },
+          },
         });
         window.dispatchEvent(ev);
         if (!ev.defaultPrevented) {
           finish({ article: liveArticle, restore: () => {} });
         } else {
-          window.setTimeout(() => finish({ article: liveArticle, restore: () => {} }), 2500);
+          window.setTimeout(
+            () =>
+              finish({
+                article: liveArticle,
+                restore: () => {
+                  registeredRestore?.();
+                },
+              }),
+            2500,
+          );
         }
       },
     );
-    if (!prepared) return { article: liveArticle, restore: () => {} };
-    // Briefly allow newly mounted local workspace images to resolve before serializing
+    if (!prepared) return { article: liveArticle, restore: () => registeredRestore?.() };
+    // Allow newly mounted local workspace images & lazy offscreen Mermaid SVGs to finish rendering before serializing
     const waitStart = Date.now();
     while (
-      prepared.article.querySelector(".md-image-loading") &&
-      Date.now() - waitStart < 1200
+      prepared.article.querySelector(".md-image-loading, .md-mermaid-loading") &&
+      Date.now() - waitStart < 4000
     ) {
       await new Promise((r) => window.setTimeout(r, 40));
     }
@@ -6269,6 +6410,11 @@ export function App() {
                       activeXlsxSheet={activeTab?.xlsxWorkbook?.activeSheet}
                       onSelectXlsxSheet={(nextSheetName) => {
                         setCsvSearchCell(undefined);
+                        if (findBarOpen) {
+                          pendingFindResetIdxRef.current = 0;
+                          setFindActiveIndex(0);
+                          setFindFocusNonce((n) => n + 1);
+                        }
                         updateActiveTab((tab) => {
                           if (!tab.xlsxWorkbook || tab.xlsxWorkbook.activeSheet === nextSheetName) {
                             return tab;

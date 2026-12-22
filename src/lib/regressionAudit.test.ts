@@ -3550,10 +3550,11 @@ describe("Codebase audit regression suite (P0/P1/P2 fixes)", () => {
       }),
     ).toThrow(/not found/i);
 
-    // P1 #15, #16 & P2 #22: JSONL bounded spans, CRLF/escaped-quote cursor context, properties+patternProperties merge
+    // P1 #15, #16 & P2 #22: JSONL bounded spans (skipping invalid lines so valid record indices match parseJsonlDocument), CRLF/escaped-quote cursor context, properties+patternProperties merge
     const brokenJsonl = '{"a":\n{"b": 1}';
     const spans = indexJsonSourceLocations(brokenJsonl, true);
-    expect(spans.get("/1/b")?.line).toBe(2);
+    expect(spans.get("/0/b")?.line).toBe(2);
+    expect(spans.get("/1/b")).toBeUndefined();
     const crlfUnclosed = '{"k": "val\r\n}';
     const comp = getJsonSchemaCompletions(crlfUnclosed, 10, {
       type: "object",

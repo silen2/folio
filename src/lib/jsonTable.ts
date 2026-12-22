@@ -450,14 +450,16 @@ export function coerceEditedTableValue(
     if (!Number.isFinite(parsed)) {
       return { ok: false, error: "number" };
     }
-    // Never silently round 64-bit Snowflake/BigInt IDs beyond JS safe integer precision
-    if (/^-?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(parsed)) {
+    // Never silently round 64-bit Snowflake/BigInt IDs beyond JS safe integer precision (including leading `+`)
+    if (/^[+-]?\d{16,}$/.test(trimmed) && !Number.isSafeInteger(parsed)) {
+      const normalizedInt = trimmed.startsWith("+") ? trimmed.slice(1) : trimmed;
       return {
         ok: true,
         value:
-          (preserveBigInt || isRawBigIntSentinel(originalValue)) && isUnsafeJsonIntToken(trimmed)
-            ? wrapRawBigIntSentinel(trimmed)
-            : trimmed,
+          (preserveBigInt || isRawBigIntSentinel(originalValue)) &&
+          isUnsafeJsonIntToken(normalizedInt)
+            ? wrapRawBigIntSentinel(normalizedInt)
+            : normalizedInt,
       };
     }
     return { ok: true, value: parsed };

@@ -333,6 +333,7 @@ export function stripJsoncCommentsAndTrailingCommas(
         lastNonWs !== "[" &&
         lastNonWs !== ","
       ) {
+        if (preserveColumnWidth) cleaned += " ";
         continue;
       }
     }

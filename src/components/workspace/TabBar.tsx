@@ -359,11 +359,6 @@ export function TabBar({
     endDragSession();
 
     const captureEl = event.currentTarget;
-    try {
-      captureEl.setPointerCapture?.(event.pointerId);
-    } catch {
-      // Ignore synthetic/JSDOM pointer events without active pointerId
-    }
 
     const session: PendingDragSession = {
       sourcePath: path,
@@ -423,6 +418,11 @@ export function TabBar({
       if (!curr.active) {
         if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
         curr.active = true;
+        try {
+          curr.captureEl?.setPointerCapture?.(curr.pointerId);
+        } catch {
+          // Ignore synthetic/JSDOM pointer events without active pointerId
+        }
         document.body.style.userSelect = "none";
         document.body.style.cursor = "grabbing";
       }

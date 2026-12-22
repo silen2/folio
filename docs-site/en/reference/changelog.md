@@ -2,6 +2,30 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.14.4 (2026-12-22)
+
+### 🐛 Bug Fixes
+- **Critical Tab Switching & `.xlsx` Save Integrity Fixes (P0)**:
+  - Fixed top tab clicks failing to switch documents in real Chromium / WebView2: `TabBar` now defers `setPointerCapture` until drag movement exceeds the threshold instead of capturing on `pointerdown` and retargeting clicks away from `<button role="tab">`.
+  - Fixed silent data loss when saving an `.xlsx` workbook whose active sheet name is normalized by `sanitizeSheetName` (e.g., `"Sales "` -> `"Sales"`): `activeSheet` and workbook sheet names now remap by index so subsequent edits stay tracked cleanly.
+- **Markdown Chunking, Footnotes, Tables, Export & Preview Search Hardening**:
+  - Fixed cross-chunk footnote detection before `:` (`See note[^1]: ...`) and after escaped backslashes (`\\[^1]`), footnote interruption on `<!--` / HTML blocks / `$$`, `inGfmTable` reset on block interrupters, `formatAllMarkdownTables` preserving trailing footnotes, nested blockquote/list footnotes, and masking inline comments/math from creating phantom footnotes.
+  - Fixed cross-chunk duplicate `fnref` DOM IDs, multi-ref `↩²` and transitive footnote back-links, offscreen back-jumps for `-<digits>` (`[^note-1]`) and CJK/percent-encoded IDs, WikiLinks/GitHub Alerts/task source lines inside `<UnifiedFootnotesSection>`, and chunked preview search indexing/jumping inside `<UnifiedFootnotesSection>` while stripping multiline comments, ref defs, and footnote continuations.
+  - Fixed large-Markdown export/print serializing raw `"正在渲染图表…"` Mermaid loading placeholders, `forceRenderAll` timeout leaks, `#footnote-label` styled as a full H2 in standalone HTML & rich-text presets, backslash corruption & unbalanced-paren acceptance in normalized ref defs, 2–3 space footnote math detection, empty ordered list splits, `SplitCompareView` `[[#Heading]]` jumps, non-chunked footnote-heading slug mismatches, virtualized outline scroll clamping on shrink, and unclosed trailing fences preserving earlier ref links/footnotes.
+- **YAML / TOML / XML / KV / Godot / JSON Worker / Schema / Excel / Selection Regex Fixes**:
+  - Fixed YAML anchors (`&name`) corrupting subsequent flow collections & quoted strings, `countFlowBalance` misreading URL colons as quote starts, quoted literal `"<<": ...` keys treated as merge keys, and `"... foo"` round-tripping as empty.
+  - Fixed TOML dotted-key duplicate & scalar/table prefix collision checks and 8-digit `\UXXXXXXXX` quoted keys; fixed XML `xml:space="default"` inside `xml:space="preserve"` and rejected malformed `<!foo>` declarations and `--` inside DOCTYPE comments.
+  - Fixed KV double-quoted Windows paths containing `\f` (`C:\Users\qa\file.txt`) and mixed `\n`/`\\new`/`\\u0041` escapes, trailing `\` in `.env`/`.ini` deleting the next key, literal `export = true` keys, clearing unquoted values with inline comments, TOML multiline arrays with triple-quoted `]`, and single-quoted literal `\uXXXX` decoding.
+  - Fixed Godot `isJumpIdArray` hiding nested dialogue nodes, detached terminated JSON Worker listeners so late errors cannot kill restarted workers, full-content CSV fingerprinting in `JsonTreeView`, leading `+` unsafe-integer coercion, JSONC trailing-comma column drift, and JSONL Schema error line indexing across invalid lines.
+  - Fixed `translateExcelSharedFormula` for CJK/ASCII 3D sheet refs & Unicode defined names, `encodeOoxmlXstring` adjacent `_x000D_x000A_` round-trips, in-selection regex right-context assertions (`$`, `\b`, lookahead), `EntryModal` explicit template format escaping & dotted names (`Release 0.14`), and `.env.<custom>` consistency with `joinEntryPath`.
+- **Rust Backend Decoding, Cold-Start Single-Instance, Save Serialization & CI Fixes**:
+  - Anchored `decode_text_bytes` 64 KB sampling at the first non-ASCII byte so >64 KB ASCII-prefixed Shift-JIS, EUC-KR, and lossy UTF-8 files no longer misclassify as GB18030; fixed `LineMatcher` snippet offsets across case-expanding Unicode (`İ`/`ẞ`).
+  - Unified Rust `PendingOpenTargets` under a single mutex to eliminate cold-start TOCTOU races, merged concurrent `getStartupTargets` + `drainPendingOpenTargets` results, serialized `safetyConfirm` inside `inFlightSavesRef`, targeted `handleJsonAction` to the originating tab, reset Find index on `.xlsx` sheet switches, and tightened `release.yml` changelog regex & env-var reading.
+
+### 🎨 Experience & Visual Polish
+- **Z-Index Layering, CodeMirror Shortcuts & Narrow-Viewport Layout**: Lowered `.json-code-toolbar` (`z-index: 10`) with responsive wrapping so it never occludes `Ctrl+F` Find bar or the Topbar Document Menu; intercepted `Ctrl+/`, `Ctrl+P`, and `Ctrl+Shift+P` in capture phase so CodeMirror never silently comments out lines when opening Shortcuts.
+- **Status Bar, Topbar, Sandbox Banner & GroupBy Chart Polish**: Fixed narrow-viewport status bar multi-line wrapping/clipping, crushed topbar filename, un-ellipsized sandbox banner copy, and tab label descender clipping; added a non-positive exclusion notice in GroupBy Pie charts and normalized Bar chart percentages cleanly when negative values collapse into "Other".
+
 ## v0.14.3 (2026-12-22)
 
 ### 🐛 Bug Fixes

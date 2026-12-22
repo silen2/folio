@@ -1467,17 +1467,12 @@ export function CsvGroupByModal({
       })
       .sort((a, b) => Math.abs(b.value) - Math.abs(a.value) || b.value - a.value);
 
-    const hasNeg = scored.some((item) => item.value < 0);
-    const rawTotal = hasNeg
-      ? scored.reduce((acc, item) => acc + Math.abs(item.value), 0)
-      : scored.reduce((acc, item) => acc + item.value, 0);
-    const total = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 1;
     const MAX_SLICES = 12;
     const head = scored.slice(0, MAX_SLICES);
     const tail = scored.slice(MAX_SLICES);
     const merged: ChartDatum[] = head.map((item, idx) => ({
       ...item,
-      ratio: (hasNeg ? Math.abs(item.value) : item.value) / total,
+      ratio: 0,
       color: CHART_COLORS[idx % CHART_COLORS.length],
     }));
     if (tail.length > 0) {
@@ -1492,17 +1487,35 @@ export function CsvGroupByModal({
           isOther: true,
           value: otherVal,
           count: otherCount,
-          ratio: (hasNeg ? Math.abs(otherVal) : otherVal) / total,
+          ratio: 0,
           color: CHART_COLORS[12],
         });
       }
     }
-    return merged;
+    const visibleHasNeg = merged.some((d) => d.value < 0);
+    const visibleTotalRaw = merged.reduce(
+      (acc, d) => acc + (visibleHasNeg ? Math.abs(d.value) : d.value),
+      0,
+    );
+    const visibleTotal = Number.isFinite(visibleTotalRaw) && visibleTotalRaw > 0 ? visibleTotalRaw : 1;
+    return merged.map((d) => ({
+      ...d,
+      ratio: (visibleHasNeg ? Math.abs(d.value) : d.value) / visibleTotal,
+    }));
   }, [buckets, t, useSumMetric]);
 
   const hasNegativeBar = useMemo(
     () => chartData.some((d) => d.value < 0),
     [chartData],
+  );
+
+  const excludedPieCount = useMemo(
+    () =>
+      buckets.filter((b) => {
+        const rawVal = useSumMetric ? (b.sum ?? 0) : b.count;
+        return !Number.isFinite(rawVal) || rawVal <= 0;
+      }).length,
+    [buckets, useSumMetric],
   );
 
   const pieData = useMemo<ChartDatum[]>(() => {
@@ -1697,6 +1710,9 @@ export function CsvGroupByModal({
         <div className="csv-groupby-hint">
           {t("点击任意分组可快速筛选回主表格")} · {buckets.length} / {rows.length}
           {viewMode !== "table" && useSumMetric ? ` · SUM(${metricHeader})` : ""}
+          {viewMode === "pie" && excludedPieCount > 0
+            ? ` · ${t("已排除 {count} 个非正分组", { count: excludedPieCount })}`
+            : ""}
         </div>
 
         {viewMode === "table" ? (

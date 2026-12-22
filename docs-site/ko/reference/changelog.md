@@ -2,6 +2,30 @@
 
 이 문서에는 **Folio**의 모든 버전별 새 기능, 사용성·시각 개선 및 버그 수정 내역이 기록되어 있습니다. 새 버전이 배포되면 GitHub Releases 페이지와 앱 내 변경 기록에도 동일한 내용이 동기화됩니다.
 
+## v0.14.4 (2026-12-22)
+
+### 🐛 버그 수정
+- **상단 탭 전환 불가 및 `.xlsx` 저장 데이터 유실 치명적 버그 수정(P0)**:
+  - 실제 Chromium / WebView2 환경에서 상단 탭 클릭 시 문서가 전환되지 않던 문제를 수정했습니다(`TabBar`가 `pointerdown` 즉시 `setPointerCapture`를 호출하지 않고 실제 드래그 임계값 초과 시에만 캡처하도록 변경).
+  - `.xlsx` 활성 시트 이름의 앞뒤 공백 등이 `sanitizeSheetName`으로 정규화된 뒤 `activeSheet`가 갱신되지 않아 이후 편집이 변경 감지 누락·저장 건너뛰기·시트 전환 시 유실되던 문제를 수정했습니다.
+- **Markdown 분할 각주·표·내보내기·검색 전면 보강**:
+  - `See note[^1]:` 및 `\\[^1]` 각주 누락, 빈 줄 없는 `<!--` / HTML 블록 / `$$` 직후 각주 삼킴, `inGfmTable` 블록 경계 초기화 누락, `formatAllMarkdownTables`의 후행 각주 훼손, 인용/목록 내 각주 누락, 인라인 주석/수식 내 유령 각주 생성을 수정했습니다.
+  - 청크 간 중복 `fnref` ID, `↩²` 및 전이 각주 백링크, `-숫자` 접미사(`[^note-1]`)·한글/퍼센트 ID 화면 밖 점프, `<UnifiedFootnotesSection>`의 WikiLink/GitHub 알림/작업 줄 번호 누락, 분할 미리보기 검색의 각주 영역 제외 및 다중 줄 주석/참조 정의 유령 카운트를 수정했습니다.
+  - 대용량 Markdown 내보내기·인쇄 시 미렌더링 Mermaid 대기 및 `.md-mermaid-loading` 제거, 타임아웃 시 `forceRenderAll` 누수, `#footnote-label` 대형 H2 스타일 오적용, 참조 정의 백슬래시 손상·불균형 괄호 허용, 2–3칸 들여쓰기 각주 수식, 빈 번호 목록 분할, `SplitCompareView` `[[#제목]]` 이동, 비분할 각주 제목 슬러그 불일치, 가상 목차 축소 시 공백, 미닫힘 펜스 끝 청크 참조 유실을 수정했습니다.
+- **YAML / TOML / XML / KV / Godot / JSON Worker / Schema / Excel / 선택 영역 정규식 수정**:
+  - YAML 앵커 `&name` 뒤 플로우 컬렉션·따옴표 문자열 손상, `countFlowBalance`의 URL 콜론 오인, 따옴표 리터럴 `"<<"` 키 오병합, `"... foo"` 왕복 소실을 수정했습니다.
+  - TOML 점 키 중복·스칼라/테이블 충돌 검사와 8자리 `\UXXXXXXXX` 따옴표 키 지원, XML `xml:space="preserve"` 내부 `xml:space="default"` 복원 및 비정상 `<!foo>` / DOCTYPE 주석 `--` 차단을 적용했습니다.
+  - KV 큰따옴표 Windows 경로(`\f` 포함 `C:\Users\qa\file.txt`)와 `\n`/`\\new` 혼재 손상, 후행 `\`로 인한 다음 키 삭제, 리터럴 `export = true` 키, 인라인 주석 포함 빈 값 초기화, TOML 삼중 따옴표 내 `]` 조기 종료, 작은따옴표 리터럴 `\uXXXX` 오디코딩을 수정했습니다.
+  - Godot `isJumpIdArray`의 중첩 대화 노드 은닉, 종료된 JSON Worker 지연 오류로 인한 새 Worker 종료, `JsonTreeView` >64 KB CSV 샘플링 누락, `+` 접두 대정수 반올림, JSONC 후행 쉼표 열 번호 이동, JSONL Schema 잘못된 줄 인덱스 이동을 수정했습니다.
+  - `translateExcelSharedFormula`의 CJK/ASCII 3D 시트 참조 및 Unicode 정의 이름, `encodeOoxmlXstring`의 인접 `_x000D_x000A_` 왕복 손상, 선택 영역 정규식 우측 경계 단언(`$`/`\b`/전방 탐색), `EntryModal` 명시적 템플릿 포맷 이스케이프 및 점 포함 파일명(`Release 0.14`) 보존, `.env.<custom>` 확장자 일관성을 수정했습니다.
+- **Rust 백엔드 디코딩·단일 인스턴스 콜드 스타트·동시 저장 및 CI 수정**:
+  - `decode_text_bytes` 64 KB 샘플 시작점을 첫 비-ASCII 바이트 기준으로 고정해 64 KB 초과 ASCII 접두사를 가진 Shift-JIS / EUC-KR / 손실 UTF-8 파일이 GB18030으로 깨지던 문제를 수정하고, `LineMatcher`의 대소문자 확장 Unicode(`İ`/`ẞ`) 검색 스니펫 오차를 바로잡았습니다.
+  - Rust `PendingOpenTargets`를 단일 `Mutex`로 통합해 콜드 스타트 TOCTOU 경쟁을 제거하고, 프런트엔드 시작 대상 병합, `safetyConfirm` 저장 직렬화, `handleJsonAction` 다른 탭 덮어쓰기 방지, `.xlsx` 시트 전환 시 검색 인덱스 초기화 및 `release.yml` CHANGELOG 검증식을 보강했습니다.
+
+### 🎨 사용성 개선 및 최적화
+- **레이어 가림·단축키 충돌·좁은 화면 레이아웃 개선**: `.json-code-toolbar`를 `z-index: 10`과 자동 줄바꿈으로 조정해 `Ctrl+F` 찾기 막대와 상단 문서 메뉴 가림 및 버튼 잘림을 해소했고, `Ctrl+/`·`Ctrl+P`·`Ctrl+Shift+P`를 캡처 단계에서 처리해 CodeMirror 포커스 중 줄이 몰래 주석 처리되는 문제를 없앴습니다.
+- **상태 표시줄·상단 바·샌드박스 배너·그룹 차트 개선**: 좁은 화면에서 상태 표시줄 다중 줄바꿈/잘림, 상단 파일명 소실, 샌드박스 배너 말줄임 누락 및 탭 하단 글자 잘림을 수정했으며, CSV 그룹 원형 차트에 비양수 그룹 제외 안내를 추가하고 막대 차트 비율을 SVG 내보내기와 일치시켰습니다.
+
 ## v0.14.3 (2026-12-22)
 
 ### 🐛 버그 수정

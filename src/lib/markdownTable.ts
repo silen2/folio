@@ -300,6 +300,7 @@ function isBlockInterruptingLine(line: string, stripCols = 0): boolean {
   if (/^\s{0,3}#{1,6}(?:\s|$)/.test(probe)) return true;
   if (/^\s{0,3}>/.test(probe)) return true;
   if (/^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/.test(probe)) return true;
+  if (/^ {0,3}\[\^[^\]\s]+\]:/.test(probe)) return true;
   if (/^\s{0,3}(?:-\s*){3,}$|^\s{0,3}(?:\*\s*){3,}$|^\s{0,3}(?:_\s*){3,}$/.test(probe)) return true;
   return false;
 }

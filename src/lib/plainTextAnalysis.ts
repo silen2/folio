@@ -412,21 +412,67 @@ function parseDoubleQuotedInner(inner: string): {
   hasUnicodeEscape: boolean;
   hasControlEscape: boolean;
 } {
-  let rawOut = "";
-  let decodedOut = "";
+  // First pass: detect whether the string uses genuine control/unicode escapes vs raw unescaped Windows backslashes (e.g. `C:\Users\qa\file.txt`)
   let hasUnicode = false;
   let hasControlEscape = false;
+  let hasRawUnescapedBackslash = false;
   for (let i = 0; i < inner.length; i += 1) {
     if (inner[i] === "\\" && i + 1 < inner.length) {
       const next = inner[i + 1];
       if (next === "\\" || next === '"') {
-        rawOut += next;
-        decodedOut += next;
+        i += 1;
+      } else if (next === "n" || next === "r" || next === "t" || next === "b" || next === "f") {
+        hasControlEscape = true;
+        i += 1;
+      } else if (next === "u" && /^[0-9a-fA-F]{4}/.test(inner.slice(i + 2, i + 6))) {
+        hasUnicode = true;
+        i += 5;
+      } else {
+        hasRawUnescapedBackslash = true;
+      }
+    }
+  }
+  // If unrecognized raw backslashes (e.g. `\U`, `\d`, `\q` in Windows paths) are present,
+  // treat `\f` etc. as raw literal path segments rather than control escapes.
+  if (hasRawUnescapedBackslash) {
+    hasControlEscape = false;
+  }
+
+  let rawOut = "";
+  let decodedOut = "";
+  const keepDoubledSlashBeforeEsc = hasControlEscape || hasUnicode;
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === "\\" && i + 1 < inner.length) {
+      const next = inner[i + 1];
+      if (next === "\\") {
+        // When the string also contains active `\n`/`\uXXXX` escapes, keep `\\` intact before `[nrtbfu\\]`
+        // so `\\new` or `\\u0041` remains unambiguously distinct from `\n` / `\u0041` on round-trip.
+        const afterSlash = inner[i + 2];
+        if (
+          keepDoubledSlashBeforeEsc &&
+          afterSlash !== undefined &&
+          (/[nrtbf\\]/.test(afterSlash) ||
+            (afterSlash === "u" && /^[0-9a-fA-F]{4}/.test(inner.slice(i + 3, i + 7))))
+        ) {
+          rawOut += "\\\\";
+          decodedOut += "\\\\";
+        } else {
+          rawOut += "\\";
+          decodedOut += "\\";
+        }
         i += 1;
         continue;
       }
-      if (next === "n" || next === "r" || next === "t" || next === "b" || next === "f") {
-        hasControlEscape = true;
+      if (next === '"') {
+        rawOut += '"';
+        decodedOut += '"';
+        i += 1;
+        continue;
+      }
+      if (
+        hasControlEscape &&
+        (next === "n" || next === "r" || next === "t" || next === "b" || next === "f")
+      ) {
         rawOut += `\\${next}`;
         decodedOut += `\\${next}`;
         i += 1;
@@ -435,7 +481,6 @@ function parseDoubleQuotedInner(inner: string): {
       if (next === "u" && /^[0-9a-fA-F]{4}/.test(inner.slice(i + 2, i + 6))) {
         const seq = inner.slice(i, i + 6);
         const hex = inner.slice(i + 2, i + 6);
-        hasUnicode = true;
         rawOut += seq;
         decodedOut += String.fromCharCode(Number.parseInt(hex, 16));
         i += 5;
@@ -492,11 +537,11 @@ function parseConfigValueMeta(raw: string): ParsedConfigValueMeta {
             inlineComment,
           };
         }
-        const hasUnicode = hasUnescapedUnicodeEscape(inner);
+        // Single-quoted literal strings (TOML/shell) do NOT expand `\uXXXX` escapes
         return {
           value: inner,
-          decodedValue: hasUnicode ? decodeUnicodeEscapes(inner) : inner,
-          hasUnicodeEscape: hasUnicode,
+          decodedValue: inner,
+          hasUnicodeEscape: false,
           quote: q,
           inlineComment,
         };
@@ -627,11 +672,35 @@ function scanTomlMultilineDelimiterEnd(
   return -1;
 }
 
-function countTomlContainerDepthDelta(line: string): number {
+function advanceTomlContainerDepth(
+  line: string,
+  state: { mlQuote: '"""' | "'''" | null },
+): number {
   let delta = 0;
   let quote: '"' | "'" | null = null;
   let escaped = false;
+  let mlEscaped = false;
   for (let i = 0; i < line.length; i += 1) {
+    if (state.mlQuote) {
+      if (state.mlQuote === '"""') {
+        if (mlEscaped) {
+          mlEscaped = false;
+          continue;
+        }
+        if (line[i] === "\\") {
+          mlEscaped = true;
+          continue;
+        }
+      }
+      if (line.startsWith(state.mlQuote, i)) {
+        const qChar = state.mlQuote[0];
+        let run = 3;
+        while (line[i + run] === qChar) run += 1;
+        state.mlQuote = null;
+        i += Math.min(run, 5) - 1;
+      }
+      continue;
+    }
     const ch = line[i];
     if (quote === '"') {
       if (escaped) escaped = false;
@@ -641,6 +710,17 @@ function countTomlContainerDepthDelta(line: string): number {
     }
     if (quote === "'") {
       if (ch === "'") quote = null;
+      continue;
+    }
+    if (line.startsWith('"""', i)) {
+      state.mlQuote = '"""';
+      mlEscaped = false;
+      i += 2;
+      continue;
+    }
+    if (line.startsWith("'''", i)) {
+      state.mlQuote = "'''";
+      i += 2;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -747,7 +827,7 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
             collected.push(nextLine);
           }
           const rawValue = collected.join("\n").replace(/^\n/, "");
-          const hasUnicode = hasUnescapedUnicodeEscape(rawValue);
+          const hasUnicode = delim === '"""' && hasUnescapedUnicodeEscape(rawValue);
           current.entries.push({
             line: startLineNum,
             endLine: i + 1,
@@ -779,15 +859,14 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
               inlineComment: inlineComment || undefined,
             });
           } else {
-            const hasUnicode = hasUnescapedUnicodeEscape(rawInner);
             current.entries.push({
               line: startLineNum,
               endLine: startLineNum,
               section: current.name,
               key,
               rawValue: rawInner,
-              decodedValue: hasUnicode ? decodeUnicodeEscapes(rawInner) : rawInner,
-              hasUnicodeEscape: hasUnicode,
+              decodedValue: rawInner,
+              hasUnicodeEscape: false,
               rawQuote: "'''",
               inlineComment: inlineComment || undefined,
             });
@@ -795,14 +874,15 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
           continue;
         }
       } else if (rhsRaw.startsWith("[") || rhsRaw.startsWith("{")) {
-        let depth = countTomlContainerDepthDelta(rhsRaw);
-        if (depth > 0) {
+        const containerState: { mlQuote: '"""' | "'''" | null } = { mlQuote: null };
+        let depth = advanceTomlContainerDepth(rhsRaw, containerState);
+        if (depth > 0 || containerState.mlQuote !== null) {
           const collected = [rhsRaw];
-          while (depth > 0 && i + 1 < lines.length) {
+          while ((depth > 0 || containerState.mlQuote !== null) && i + 1 < lines.length) {
             i += 1;
             const nextLine = lines[i];
             collected.push(nextLine.trim());
-            depth += countTomlContainerDepthDelta(nextLine);
+            depth += advanceTomlContainerDepth(nextLine, containerState);
           }
           const rawValue = collected.join(" ");
           const hasUnicode = hasUnescapedUnicodeEscape(rawValue);
@@ -821,9 +901,23 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
       }
     }
 
-    // Java `.properties` backslash line continuations: strip trailing odd `\` and join next line (trimming leading spaces)
+    // Java `.properties` backslash line continuations: strip trailing odd `\` and join next line,
+    // EXCEPT when the line ends with a Windows drive/UNC path (`C:\Users\`) followed by a fresh
+    // `[section]` or unindented `KEY=value` assignment (common in `.env` / `.ini`).
     while (hasOddTrailingBackslashes(rawLogical) && i + 1 < lines.length) {
-      rawLogical = rawLogical.slice(0, -1) + lines[i + 1].trimStart();
+      const nextRawLine = lines[i + 1];
+      const looksLikeWindowsPath = /(?:^|[=:\s"'])(?:[A-Za-z]:\\|\\\\[^\\/\s]+\\)[^\r\n]*\\$/.test(
+        rawLogical,
+      );
+      const nextLooksLikeNewEntry =
+        nextRawLine.length > 0 &&
+        !/^[ \t]/.test(nextRawLine) &&
+        (/^\s*\[/.test(nextRawLine) ||
+          /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=/.test(nextRawLine));
+      if (looksLikeWindowsPath && nextLooksLikeNewEntry) {
+        break;
+      }
+      rawLogical = rawLogical.slice(0, -1) + nextRawLine.trimStart();
       i += 1;
     }
     const endLineNum = i + 1;
@@ -878,7 +972,14 @@ function escapeDoubleQuotedKvValue(
     } else if (ch === '"') {
       out += '\\"';
     } else if (ch === "\\") {
+      // Preserve explicit doubled `\\` pairs when escape-preservation mode is active so `\\new` / `\\u0041` never collapses
       if (
+        (options?.preserveControlEscapes || (!options?.encodeUnicode && options?.preserveUnicodeEscapes)) &&
+        raw[i + 1] === "\\"
+      ) {
+        out += "\\\\";
+        i += 1;
+      } else if (
         !options?.encodeUnicode &&
         options?.preserveUnicodeEscapes &&
         /^\\u[0-9a-fA-F]{4}/.test(raw.slice(i, i + 6))
@@ -915,7 +1016,7 @@ export function updateKvConfigEntryValue(
   if (startIdx < 0 || startIdx >= lines.length) return text;
 
   const firstLine = lines[startIdx];
-  const leadMatch = /^(\s*(?:export\s+)?)/.exec(firstLine);
+  const leadMatch = /^(\s*(?:export\s+(?=[A-Za-z_]))?)/.exec(firstLine);
   const leadPrefix = leadMatch ? leadMatch[1] : "";
   const rest = firstLine.slice(leadPrefix.length);
 
@@ -970,7 +1071,11 @@ export function updateKvConfigEntryValue(
     } else {
       formattedVal = `'''${encodedVal}'''`;
     }
-  } else if (/(?:^|\s)[#;]/.test(encodedVal) || /^\s|\s$/.test(encodedVal)) {
+  } else if (
+    /(?:^|\s)[#;]/.test(encodedVal) ||
+    /^\s|\s$/.test(encodedVal) ||
+    (encodedVal === "" && Boolean(entry.inlineComment))
+  ) {
     const escaped = escapeDoubleQuotedKvValue(nextValue, {
       encodeUnicode: options?.encodeUnicode,
       preserveUnicodeEscapes: entry.hasUnicodeEscape,

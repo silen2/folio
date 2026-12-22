@@ -162,7 +162,14 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
     }
 
     if (input.startsWith("<!", i)) {
-      // DOCTYPE / ENTITY declaration (may contain nested [...] internal subset and <!-- ... --> comments)
+      // Only `<!DOCTYPE ...>` declarations are valid in document prolog (comments/CDATA handled above)
+      if (!/^<!DOCTYPE(?:\s|$)/i.test(input.slice(i, i + 12))) {
+        return {
+          tokens,
+          error: { message: "Invalid XML declaration (expected <!DOCTYPE, <!--, or <![CDATA[)", line: startLine },
+        };
+      }
+      // DOCTYPE declaration (may contain nested [...] internal subset and <!-- ... --> comments)
       let j = i + 2;
       let bracketDepth = 0;
       let quote: string | null = null;
@@ -174,6 +181,10 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
           const commentClose = input.indexOf("-->", j + 4);
           if (commentClose === -1) {
             return { tokens, error: { message: "Unclosed XML comment (<!--)", line: lineNumberAt(input, j) } };
+          }
+          const commentBody = input.slice(j + 4, commentClose);
+          if (commentBody.includes("--")) {
+            return { tokens, error: { message: "XML comment cannot contain '--'", line: lineNumberAt(input, j) } };
           }
           j = commentClose + 3;
           continue;
@@ -474,6 +485,64 @@ export function formatXmlText(text: string, indentSize = 2): string {
   const unit = " ".repeat(Math.max(1, indentSize));
   const lines: string[] = [];
 
+  const hasXmlSpaceDefaultDescendant = (node: XmlNode): boolean => {
+    if (node.kind !== "element") return false;
+    for (const child of node.children) {
+      if (child.kind === "element") {
+        if (child.xmlSpace === "default" || hasXmlSpaceDefaultDescendant(child)) return true;
+      }
+    }
+    return false;
+  };
+
+  const serializePreservedWithDefaultOverrides = (node: XmlNode, depth: number): string => {
+    if (node.kind !== "element") return node.raw;
+    if (node.xmlSpace === "default") {
+      const subLines: string[] = [];
+      const emitSub = (sub: XmlNode, subDepth: number, subPreserve: boolean) => {
+        const pad = unit.repeat(subDepth);
+        if (sub.kind === "text") {
+          if (sub.raw.trim()) subLines.push(`${pad}${sub.raw.trim()}`);
+          return;
+        }
+        if (sub.kind !== "element") {
+          subLines.push(`${pad}${sub.raw}`);
+          return;
+        }
+        const eff =
+          sub.xmlSpace === "preserve"
+            ? true
+            : sub.xmlSpace === "default"
+              ? false
+              : subPreserve;
+        if (eff) {
+          if (hasXmlSpaceDefaultDescendant(sub)) {
+            subLines.push(`${pad}${serializePreservedWithDefaultOverrides(sub, subDepth)}`);
+          } else {
+            subLines.push(`${pad}${serializeXmlVerbatim(sub, false)}`);
+          }
+          return;
+        }
+        if (sub.children.length === 0 || hasSignificantInlineOrMixedContent(sub.children)) {
+          subLines.push(`${pad}${serializeXmlVerbatim(sub, false)}`);
+          return;
+        }
+        subLines.push(`${pad}${sub.openRaw}`);
+        for (const ch of sub.children) {
+          if (ch.kind === "text" && !ch.raw.trim()) continue;
+          emitSub(ch, subDepth + 1, false);
+        }
+        if (sub.closeRaw) subLines.push(`${pad}${sub.closeRaw}`);
+      };
+      emitSub(node, depth, false);
+      return subLines.join(eol).trimStart();
+    }
+    const inner = node.children
+      .map((child) => serializePreservedWithDefaultOverrides(child, depth + 1))
+      .join("");
+    return `${node.openRaw}${inner}${node.closeRaw ?? ""}`;
+  };
+
   const emitNode = (node: XmlNode, depth: number, inheritedPreserve: boolean) => {
     const pad = unit.repeat(depth);
     if (node.kind === "text") {
@@ -492,7 +561,15 @@ export function formatXmlText(text: string, indentSize = 2): string {
         : node.xmlSpace === "default"
           ? false
           : inheritedPreserve;
-    if (preserve || node.children.length === 0 || hasSignificantInlineOrMixedContent(node.children)) {
+    if (preserve) {
+      if (hasXmlSpaceDefaultDescendant(node)) {
+        lines.push(`${pad}${serializePreservedWithDefaultOverrides(node, depth)}`);
+      } else {
+        lines.push(`${pad}${serializeXmlVerbatim(node, false)}`);
+      }
+      return;
+    }
+    if (node.children.length === 0 || hasSignificantInlineOrMixedContent(node.children)) {
       lines.push(`${pad}${serializeXmlVerbatim(node, false)}`);
       return;
     }
@@ -525,7 +602,7 @@ export function minifyXmlText(text: string): string {
   const tree = buildXmlTree(tokens);
 
   const emitMin = (node: XmlNode, inheritedPreserve: boolean): string => {
-    if (node.kind === "comment") return "";
+    if (node.kind === "comment") return inheritedPreserve ? node.raw : "";
     if (node.kind === "text") {
       return inheritedPreserve ? node.raw : node.raw.trim();
     }
@@ -536,8 +613,12 @@ export function minifyXmlText(text: string): string {
         : node.xmlSpace === "default"
           ? false
           : inheritedPreserve;
-    if (preserve || hasSignificantInlineOrMixedContent(node.children)) {
-      return serializeXmlVerbatim(node, !preserve);
+    if (preserve) {
+      const inner = node.children.map((child) => emitMin(child, true)).join("");
+      return `${node.openRaw}${inner}${node.closeRaw ?? ""}`;
+    }
+    if (hasSignificantInlineOrMixedContent(node.children)) {
+      return serializeXmlVerbatim(node, true);
     }
     const inner = node.children
       .map((child) => {
@@ -580,6 +661,50 @@ function stripTomlInlineComment(raw: string): string {
   return raw.trim();
 }
 
+function unescapeTomlBasicString(quoted: string): string | null {
+  if (quoted.length < 2 || !quoted.startsWith('"') || !quoted.endsWith('"')) return null;
+  let out = "";
+  for (let i = 1; i < quoted.length - 1; i += 1) {
+    const ch = quoted[i];
+    const code = quoted.charCodeAt(i);
+    if ((code >= 0x00 && code <= 0x08) || (code >= 0x0a && code <= 0x1f) || code === 0x7f) {
+      return null;
+    }
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    i += 1;
+    if (i >= quoted.length - 1) return null;
+    const esc = quoted[i];
+    if (esc === "b") out += "\b";
+    else if (esc === "t") out += "\t";
+    else if (esc === "n") out += "\n";
+    else if (esc === "f") out += "\f";
+    else if (esc === "r") out += "\r";
+    else if (esc === '"') out += '"';
+    else if (esc === "\\") out += "\\";
+    else if (esc === "u") {
+      const hex = quoted.slice(i + 1, i + 5);
+      if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
+      const cp = Number.parseInt(hex, 16);
+      if (cp >= 0xd800 && cp <= 0xdfff) return null;
+      out += String.fromCodePoint(cp);
+      i += 4;
+    } else if (esc === "U") {
+      const hex = quoted.slice(i + 1, i + 9);
+      if (!/^[0-9a-fA-F]{8}$/.test(hex)) return null;
+      const cp = Number.parseInt(hex, 16);
+      if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+      out += String.fromCodePoint(cp);
+      i += 8;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
 function parseTomlKeyPath(rawKey: string): string[] | null {
   const s = rawKey.trim();
   if (!s) return null;
@@ -603,11 +728,9 @@ function parseTomlKeyPath(rawKey: string): string[] | null {
       }
       if (j >= len) return null;
       const quoted = s.slice(i, j + 1);
-      try {
-        segments.push(String(JSON.parse(quoted)));
-      } catch {
-        return null;
-      }
+      const decoded = unescapeTomlBasicString(quoted);
+      if (decoded === null) return null;
+      segments.push(decoded);
       i = j + 1;
     } else if (s[i] === "'") {
       const close = s.indexOf("'", i + 1);
@@ -812,7 +935,11 @@ function validateTomlInlineTablesInValue(expr: string): string | null {
       const body = expr.slice(i + 1, j - 1).trim();
       if (body) {
         const entries = splitTomlTopLevel(body, ",");
-        const seen = new Set<string>();
+        interface TomlInlineNode {
+          kind: "scalar" | "dotted-table";
+          children?: Map<string, TomlInlineNode>;
+        }
+        const inlineRoot: TomlInlineNode = { kind: "dotted-table", children: new Map() };
         for (const entry of entries) {
           const item = entry.trim();
           if (!item) return "Unexpected empty entry or trailing comma in TOML inline table";
@@ -824,11 +951,25 @@ function validateTomlInlineTablesInValue(expr: string): string | null {
           if (!kPath) {
             return `Invalid key '${pair[0].trim()}' inside inline table`;
           }
-          const canonical = JSON.stringify(kPath);
-          if (seen.has(canonical)) {
+          let curNode = inlineRoot;
+          for (let segIdx = 0; segIdx < kPath.length - 1; segIdx += 1) {
+            const seg = kPath[segIdx];
+            const existing = curNode.children!.get(seg);
+            if (!existing) {
+              const created: TomlInlineNode = { kind: "dotted-table", children: new Map() };
+              curNode.children!.set(seg, created);
+              curNode = created;
+            } else if (existing.kind === "dotted-table") {
+              curNode = existing;
+            } else {
+              return `Cannot redefine scalar key '${kPath.slice(0, segIdx + 1).join(".")}' as table in inline table`;
+            }
+          }
+          const leafSeg = kPath[kPath.length - 1];
+          if (curNode.children!.has(leafSeg)) {
             return `Duplicate key '${kPath.join(".")}' in inline table`;
           }
-          seen.add(canonical);
+          curNode.children!.set(leafSeg, { kind: "scalar" });
           const vStr = pair[1].trim();
           if (!vStr) return `Missing value for '${kPath.join(".")}' in inline table`;
           const nestedErr = validateTomlInlineTablesInValue(vStr);
@@ -849,18 +990,25 @@ export function validateTomlText(text: string): TomlValidationResult {
   let sectionCount = 0;
   let keyCount = 0;
   let currentSection = "";
-  const definedTables = new Map<string, string[]>();
-  const arrayTablePaths = new Map<string, string[]>();
-  let seenKeysInSection = new Set<string>();
+
+  interface TomlNsNode {
+    kind: "scalar" | "table" | "implicit-table" | "dotted-table" | "array-table";
+    children?: Map<string, TomlNsNode>;
+    elements?: TomlNsNode[];
+  }
+  const makeTableNode = (kind: "table" | "implicit-table" | "dotted-table"): TomlNsNode => ({
+    kind,
+    children: new Map(),
+  });
+  const rootTable: TomlNsNode = makeTableNode("table");
+  let currentTableNode: TomlNsNode = rootTable;
+
   let multilineQuote: '"""' | "'''" | null = null;
   let multilineStartLine = 0;
   let bracketDepth = 0;
   let braceDepth = 0;
   let openContainerLine = 0;
   let pendingValueBuffer = "";
-
-  const isStrictDescendant = (candidate: string[], prefix: string[]): boolean =>
-    candidate.length > prefix.length && prefix.every((seg, idx) => candidate[idx] === seg);
 
   const updateDelimiters = (segment: string, lineNo: number): string | null => {
     let quote: '"' | "'" | null = null;
@@ -991,53 +1139,73 @@ export function validateTomlText(text: string): TomlValidationResult {
       if (!headerSegments) {
         return { ok: false, error: `Invalid TOML table header '${headerBody}'`, line: lineNo };
       }
-      const canonicalHeader = JSON.stringify(headerSegments);
       const displayHeader = headerSegments.join(".");
-      if (isArrayTable) {
-        const alreadyArrayTable = arrayTablePaths.has(canonicalHeader);
-        let hasImplicitStaticSubtable = false;
-        if (!alreadyArrayTable) {
-          for (const segs of definedTables.values()) {
-            if (isStrictDescendant(segs, headerSegments)) {
-              hasImplicitStaticSubtable = true;
-              break;
-            }
-          }
+      let parentNode: TomlNsNode = rootTable;
+      for (let segIdx = 0; segIdx < headerSegments.length - 1; segIdx += 1) {
+        const seg = headerSegments[segIdx];
+        const existing = parentNode.children!.get(seg);
+        if (!existing) {
+          const created = makeTableNode("implicit-table");
+          parentNode.children!.set(seg, created);
+          parentNode = created;
+        } else if (existing.kind === "array-table") {
+          parentNode = existing.elements![existing.elements!.length - 1];
+        } else if (
+          existing.kind === "table" ||
+          existing.kind === "implicit-table" ||
+          existing.kind === "dotted-table"
+        ) {
+          parentNode = existing;
+        } else {
+          return {
+            ok: false,
+            error: `Cannot define table under scalar key '${headerSegments.slice(0, segIdx + 1).join(".")}'`,
+            line: lineNo,
+          };
         }
-        if (definedTables.has(canonicalHeader) || hasImplicitStaticSubtable) {
+      }
+      const leafSeg = headerSegments[headerSegments.length - 1];
+      const existingLeaf = parentNode.children!.get(leafSeg);
+      if (isArrayTable) {
+        if (!existingLeaf) {
+          const elem = makeTableNode("table");
+          parentNode.children!.set(leafSeg, { kind: "array-table", elements: [elem] });
+          currentTableNode = elem;
+        } else if (existingLeaf.kind === "array-table") {
+          const elem = makeTableNode("table");
+          existingLeaf.elements!.push(elem);
+          currentTableNode = elem;
+        } else {
           return {
             ok: false,
             error: `Cannot redefine table [${displayHeader}] as array of tables [[${displayHeader}]]`,
             line: lineNo,
           };
         }
-        // Each new [[array]] element starts a fresh namespace for its nested sub-tables (TOML 1.0)
-        if (alreadyArrayTable) {
-          for (const [k, segs] of [...definedTables.entries()]) {
-            if (isStrictDescendant(segs, headerSegments)) {
-              definedTables.delete(k);
-            }
-          }
-          for (const [k, segs] of [...arrayTablePaths.entries()]) {
-            if (isStrictDescendant(segs, headerSegments)) {
-              arrayTablePaths.delete(k);
-            }
-          }
-        }
-        arrayTablePaths.set(canonicalHeader, headerSegments);
         currentSection = `[[${displayHeader}]]#${lineNo}`;
       } else {
-        if (definedTables.has(canonicalHeader) || arrayTablePaths.has(canonicalHeader)) {
+        if (!existingLeaf) {
+          const created = makeTableNode("table");
+          parentNode.children!.set(leafSeg, created);
+          currentTableNode = created;
+        } else if (existingLeaf.kind === "implicit-table") {
+          existingLeaf.kind = "table";
+          currentTableNode = existingLeaf;
+        } else if (existingLeaf.kind === "dotted-table") {
+          return {
+            ok: false,
+            error: `Cannot reopen dotted-key table [${displayHeader}]`,
+            line: lineNo,
+          };
+        } else {
           return {
             ok: false,
             error: `Duplicate table header [${displayHeader}]`,
             line: lineNo,
           };
         }
-        definedTables.set(canonicalHeader, headerSegments);
         currentSection = displayHeader;
       }
-      seenKeysInSection = new Set<string>();
       sectionCount += 1;
       continue;
     }
@@ -1074,15 +1242,33 @@ export function validateTomlText(text: string): TomlValidationResult {
     if (!valPart || valPart.startsWith("#")) {
       return { ok: false, error: `Missing value for key '${keyPart}'`, line: lineNo };
     }
-    const canonicalKey = JSON.stringify(keySegments);
-    if (seenKeysInSection.has(canonicalKey)) {
+    let targetTable = currentTableNode;
+    for (let segIdx = 0; segIdx < keySegments.length - 1; segIdx += 1) {
+      const seg = keySegments[segIdx];
+      const existing = targetTable.children!.get(seg);
+      if (!existing) {
+        const created = makeTableNode("dotted-table");
+        targetTable.children!.set(seg, created);
+        targetTable = created;
+      } else if (existing.kind === "dotted-table" || existing.kind === "implicit-table") {
+        targetTable = existing;
+      } else {
+        return {
+          ok: false,
+          error: `Cannot add dotted key under '${keySegments.slice(0, segIdx + 1).join(".")}' in ${currentSection || "root"}`,
+          line: lineNo,
+        };
+      }
+    }
+    const leafKey = keySegments[keySegments.length - 1];
+    if (targetTable.children!.has(leafKey)) {
       return {
         ok: false,
         error: `Duplicate key '${keySegments.join(".")}' in ${currentSection || "root"}`,
         line: lineNo,
       };
     }
-    seenKeysInSection.add(canonicalKey);
+    targetTable.children!.set(leafKey, { kind: "scalar" });
     keyCount += 1;
 
     const err = updateDelimiters(valPart, lineNo);

@@ -29,8 +29,10 @@ jobs:
 
       - name: Verify release tag and manifest version parity
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           if ($tag -notmatch '^app-v(.+)$') {
             throw "Release tag '$tag' does not match app-vX.Y.Z"
           }
@@ -43,7 +45,7 @@ jobs:
           if ($pkgVer -ne $ver -or $tauriVer -ne $ver -or $cargoVer -ne $ver) {
             throw "Version mismatch! tag=$ver package.json=$pkgVer tauri.conf.json=$tauriVer Cargo.toml=$cargoVer"
           }
-          if ($changelog -notmatch "(?m)^##\s+v$([regex]::Escape($ver))\b") {
+          if ($changelog -notmatch "(?m)^##[ \t]+v$([regex]::Escape($ver))(?:[ \t]|$|\r$)") {
             throw "CHANGELOG.md is missing section for v$ver"
           }
           Write-Host "Verified release version v$ver across all manifests and CHANGELOG.md"
