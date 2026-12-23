@@ -124,7 +124,8 @@ function advanceZeroLengthIndex(text: string, index: number): number {
 }
 
 function queryExplicitlyMentionsCr(query: string): boolean {
-  return /\r|\\r|\\x0[dD]|\\u000[dD]|\\u\{0*[dD]\}|\\cM|\\015/.test(query);
+  if (query.includes("\r")) return true;
+  return /(?:^|[^\\])(?:\\\\)*(?:\\r|\\x0[dD]|\\u000[dD]|\\u\{0*[dD]\}|\\c[mM]|\\015)/.test(query);
 }
 
 interface CrlfNormalizedView {
@@ -182,8 +183,253 @@ function shouldNormalizeCrlfForRegex(
   return Boolean(options?.regex) && content.includes("\r\n") && !queryExplicitlyMentionsCr(query);
 }
 
+function isNullableQuantifierAt(query: string, pos: number): boolean {
+  const ch = query[pos];
+  if (ch === "?" || ch === "*") return true;
+  if (ch === "{") {
+    const m = /^\{0(?:,\d*)?\}/.exec(query.slice(pos));
+    if (m) return true;
+  }
+  return false;
+}
+
+function skipQuantifierAt(query: string, pos: number): number {
+  const ch = query[pos];
+  let end = pos;
+  if (ch === "?" || ch === "*" || ch === "+") {
+    end = pos + 1;
+  } else if (ch === "{") {
+    const m = /^\{\d+(?:,\d*)?\}/.exec(query.slice(pos));
+    if (m) end = pos + m[0].length;
+  }
+  if (end > pos && query[end] === "?") end += 1;
+  return end;
+}
+
+function findMatchingGroupEnd(query: string, openIdx: number): number {
+  let depth = 1;
+  let inClass = false;
+  for (let i = openIdx + 1; i < query.length; i += 1) {
+    const c = query[i];
+    if (c === "\\") {
+      i += 1;
+      continue;
+    }
+    if (inClass) {
+      if (c === "]") inClass = false;
+      continue;
+    }
+    if (c === "[") {
+      inClass = true;
+    } else if (c === "(") {
+      depth += 1;
+    } else if (c === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return query.length - 1;
+}
+
+/**
+ * Returns true if the current regex alternation branch starting at `startIdx` is guaranteed
+ * to consume at least 1 character (before reaching `|`, `)`, or `endLimit`).
+ */
+function branchHasMandatoryConsumingAtom(
+  query: string,
+  startIdx: number,
+  endLimit = query.length,
+): boolean {
+  let i = startIdx;
+  while (i < endLimit) {
+    const ch = query[i];
+    if (ch === "|" || ch === ")") return false;
+    if (ch === "^" || ch === "$") {
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      const next = query[i + 1];
+      if (next === undefined) return false;
+      if (next === "b" || next === "B") {
+        i += 2;
+        continue;
+      }
+      // Advance past escaped atom (\xHH, \uHHHH, \u{...}, \p{...}, \cX, or 2-char escape)
+      let atomEnd = i + 2;
+      if (next === "x" && i + 4 <= endLimit) atomEnd = i + 4;
+      else if (next === "c" && i + 3 <= endLimit) atomEnd = i + 3;
+      else if (next === "u") {
+        if (query[i + 2] === "{") {
+          const closeBrace = query.indexOf("}", i + 3);
+          if (closeBrace > i + 2 && closeBrace < endLimit) atomEnd = closeBrace + 1;
+        } else if (i + 6 <= endLimit) {
+          atomEnd = i + 6;
+        }
+      } else if ((next === "p" || next === "P") && query[i + 2] === "{") {
+        const closeBrace = query.indexOf("}", i + 3);
+        if (closeBrace > i + 2 && closeBrace < endLimit) atomEnd = closeBrace + 1;
+      }
+      if (!isNullableQuantifierAt(query, atomEnd)) return true;
+      i = skipQuantifierAt(query, atomEnd);
+      continue;
+    }
+    if (ch === "[") {
+      let j = i + 1;
+      while (j < endLimit) {
+        if (query[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (query[j] === "]") {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (!isNullableQuantifierAt(query, j)) return true;
+      i = skipQuantifierAt(query, j);
+      continue;
+    }
+    if (ch === "(") {
+      const closeIdx = Math.min(findMatchingGroupEnd(query, i), endLimit - 1);
+      const isLookaround =
+        query[i + 1] === "?" &&
+        (query[i + 2] === "=" ||
+          query[i + 2] === "!" ||
+          (query[i + 2] === "<" && (query[i + 3] === "=" || query[i + 3] === "!")));
+      const afterClose = closeIdx + 1;
+      if (!isLookaround && !isNullableQuantifierAt(query, afterClose)) {
+        // Compute header length inside group
+        let bodyStart = i + 1;
+        if (query[i + 1] === "?") {
+          if (query[i + 2] === ":") bodyStart = i + 3;
+          else if (query[i + 2] === "<") {
+            const closeAngle = query.indexOf(">", i + 3);
+            if (closeAngle > i + 2 && closeAngle < closeIdx) bodyStart = closeAngle + 1;
+          }
+        }
+        // Group guarantees consumption iff EVERY top-level alternation branch inside it consumes >=1 char
+        let allBranchesConsume = true;
+        let branchStart = bodyStart;
+        let depth = 0;
+        let inClass = false;
+        for (let k = bodyStart; k <= closeIdx; k += 1) {
+          const c = k < closeIdx ? query[k] : "|";
+          if (k < closeIdx && c === "\\") {
+            k += 1;
+            continue;
+          }
+          if (k < closeIdx && inClass) {
+            if (c === "]") inClass = false;
+            continue;
+          }
+          if (k < closeIdx && c === "[") inClass = true;
+          else if (k < closeIdx && c === "(") depth += 1;
+          else if (k < closeIdx && c === ")") depth -= 1;
+          else if (depth === 0 && c === "|") {
+            if (!branchHasMandatoryConsumingAtom(query, branchStart, k)) {
+              allBranchesConsume = false;
+              break;
+            }
+            branchStart = k + 1;
+          }
+        }
+        if (allBranchesConsume) return true;
+      }
+      i = skipQuantifierAt(query, afterClose);
+      continue;
+    }
+    // Literal char or `.`
+    const atomEnd = i + 1;
+    if (!isNullableQuantifierAt(query, atomEnd)) return true;
+    i = skipQuantifierAt(query, atomEnd);
+  }
+  return false;
+}
+
 function hasRegexRightContextAssertion(query: string, options?: PartialSearchOptions): boolean {
-  return Boolean(options?.regex) && /(?:^|[^\\])(?:\\\\)*(?:\$|\\[bB]|\(\?[=!])/.test(query);
+  if (!options?.regex) return false;
+  let inCharClass = false;
+  let seenConsumingAtom = false;
+  const groupStack: Array<{ prefixConsumed: boolean; anyBranchConsumed: boolean }> = [];
+  for (let i = 0; i < query.length; i += 1) {
+    const ch = query[i];
+    if (ch === "\\") {
+      const next = query[i + 1];
+      if (next === undefined) break;
+      if (!inCharClass && (next === "b" || next === "B")) {
+        // Only ignore `\b`/`\B` when it is strictly a left-side anchor before a mandatory
+        // consuming suffix (e.g. `\b\w+`); standalone/nullable or trailing `\b`/`\B` can
+        // evaluate right at `rangeTo` and must see real right context.
+        if (seenConsumingAtom || !branchHasMandatoryConsumingAtom(query, i + 2)) {
+          return true;
+        }
+      } else if (!inCharClass) {
+        seenConsumingAtom = true;
+      }
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") {
+        inCharClass = false;
+        seenConsumingAtom = true;
+      }
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === "$") return true;
+    if (ch === "(" && query[i + 1] === "?" && (query[i + 2] === "=" || query[i + 2] === "!")) {
+      return true;
+    }
+    if (ch === "|") {
+      const top = groupStack[groupStack.length - 1];
+      if (top) {
+        if (seenConsumingAtom) top.anyBranchConsumed = true;
+        seenConsumingAtom = top.prefixConsumed;
+      } else {
+        seenConsumingAtom = false;
+      }
+      continue;
+    }
+    if (ch === "(") {
+      // Skip entire lookbehind group so `\b` inside lookbehind doesn't trigger right-context
+      if (query[i + 1] === "?" && query[i + 2] === "<" && (query[i + 3] === "=" || query[i + 3] === "!")) {
+        i = findMatchingGroupEnd(query, i);
+        continue;
+      }
+      groupStack.push({ prefixConsumed: seenConsumingAtom, anyBranchConsumed: false });
+      if (query[i + 1] === "?") {
+        if (query[i + 2] === ":") {
+          i += 2;
+          continue;
+        }
+        if (query[i + 2] === "<") {
+          const closeAngle = query.indexOf(">", i + 3);
+          if (closeAngle > i + 2) {
+            i = closeAngle;
+            continue;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch === ")") {
+      const top = groupStack.pop();
+      if (top) {
+        seenConsumingAtom = top.prefixConsumed || top.anyBranchConsumed || seenConsumingAtom;
+      }
+      continue;
+    }
+    if (ch !== "^") {
+      seenConsumingAtom = true;
+    }
+  }
+  return false;
 }
 
 export function findAllMatchesInText(

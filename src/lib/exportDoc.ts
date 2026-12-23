@@ -295,10 +295,39 @@ function injectHtmlHeadingIdsAndToc(articleHtml: string): {
     if (!h.existingId) {
       if (h.hasIdAttr) {
         const openTag = articleHtml.slice(h.openStart, h.openEnd);
-        const replacedOpen = openTag.replace(
-          /\bid\s*=\s*(?:""|''|(?=\s|>))/i,
-          `id="${escapeHtml(id)}"`,
-        );
+        // Quote-aware attribute scan so words like `id` inside `title="the id value"` are never mutated
+        let replacedOpen = openTag;
+        const nameEndMatch = /^<h[1-6]\b/i.exec(openTag);
+        let pos = nameEndMatch ? nameEndMatch[0].length : 0;
+        const tagLen = openTag.length;
+        while (pos < tagLen) {
+          while (pos < tagLen && /\s/.test(openTag[pos])) pos += 1;
+          if (pos >= tagLen || openTag[pos] === ">" || openTag[pos] === "/") break;
+          const attrStart = pos;
+          while (pos < tagLen && !/[\s=/>]/.test(openTag[pos])) pos += 1;
+          const attrName = openTag.slice(attrStart, pos);
+          let wsAfterName = pos;
+          while (wsAfterName < tagLen && /\s/.test(openTag[wsAfterName])) wsAfterName += 1;
+          let attrEnd = pos;
+          if (wsAfterName < tagLen && openTag[wsAfterName] === "=") {
+            let valPos = wsAfterName + 1;
+            while (valPos < tagLen && /\s/.test(openTag[valPos])) valPos += 1;
+            if (valPos < tagLen && (openTag[valPos] === '"' || openTag[valPos] === "'")) {
+              const q = openTag[valPos];
+              const closeQ = openTag.indexOf(q, valPos + 1);
+              attrEnd = closeQ >= 0 ? closeQ + 1 : tagLen;
+            } else {
+              while (valPos < tagLen && !/[\s>]/.test(openTag[valPos])) valPos += 1;
+              attrEnd = valPos;
+            }
+          }
+          if (attrName.toLowerCase() === "id") {
+            replacedOpen =
+              openTag.slice(0, attrStart) + `id="${escapeHtml(id)}"` + openTag.slice(attrEnd);
+            break;
+          }
+          pos = attrEnd;
+        }
         htmlWithIds += articleHtml.slice(outCursor, h.openStart) + replacedOpen;
         outCursor = h.openEnd;
       } else {

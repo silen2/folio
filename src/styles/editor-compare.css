@@ -428,6 +428,8 @@
   font-size: 11.5px;
   font-weight: 620;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .frontmatter-count {
@@ -454,6 +456,8 @@
   border-radius: 5px;
   font-size: 11.5px;
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition:
     background var(--transition-fast),
     color var(--transition-fast);
@@ -516,6 +520,8 @@
   color: var(--accent-text);
   font-size: 11.5px;
   font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* CSV Column Analytics Bar & JSONPath Result Bar */

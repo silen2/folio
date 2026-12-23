@@ -906,15 +906,15 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
     // `[section]` or unindented `KEY=value` assignment (common in `.env` / `.ini`).
     while (hasOddTrailingBackslashes(rawLogical) && i + 1 < lines.length) {
       const nextRawLine = lines[i + 1];
-      const looksLikeWindowsPath = /(?:^|[=:\s"'])(?:[A-Za-z]:\\|\\\\[^\\/\s]+\\)[^\r\n]*\\$/.test(
-        rawLogical,
-      );
-      const nextLooksLikeNewEntry =
-        nextRawLine.length > 0 &&
-        !/^[ \t]/.test(nextRawLine) &&
-        (/^\s*\[/.test(nextRawLine) ||
-          /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=/.test(nextRawLine));
-      if (looksLikeWindowsPath && nextLooksLikeNewEntry) {
+      const looksLikeWindowsPath =
+        /(?:^|[=:\s"'])(?:[A-Za-z]:\\|\\\\[^\\/\s]+\\)(?:[^\r\n]*\\)?$/.test(rawLogical);
+      const nextLooksLikeBoundary =
+        nextRawLine.trim() === "" ||
+        /^\s*[#;]/.test(nextRawLine) ||
+        (!/^[ \t]/.test(nextRawLine) &&
+          (/^\s*\[/.test(nextRawLine) ||
+            /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=/.test(nextRawLine)));
+      if (looksLikeWindowsPath && nextLooksLikeBoundary) {
         break;
       }
       rawLogical = rawLogical.slice(0, -1) + nextRawLine.trimStart();
@@ -972,9 +972,10 @@ function escapeDoubleQuotedKvValue(
     } else if (ch === '"') {
       out += '\\"';
     } else if (ch === "\\") {
-      // Preserve explicit doubled `\\` pairs when escape-preservation mode is active so `\\new` / `\\u0041` never collapses
+      // Preserve explicit doubled `\\` pairs when escape-preservation mode is active (including `encodeUnicode: true`
+      // on entries with `\uXXXX` + `\\`) so `\\new` / `\\u0041` never doubles on save
       if (
-        (options?.preserveControlEscapes || (!options?.encodeUnicode && options?.preserveUnicodeEscapes)) &&
+        (options?.preserveControlEscapes || options?.preserveUnicodeEscapes) &&
         raw[i + 1] === "\\"
       ) {
         out += "\\\\";

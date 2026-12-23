@@ -194,7 +194,7 @@
   height: var(--statusbar-height);
   flex-shrink: 0;
   padding: 0 12px;
-  overflow: hidden;
+  overflow: visible;
   background: var(--bg-canvas);
   border-top: 1px solid var(--border-subtle);
   color: var(--text-muted);
@@ -333,6 +333,7 @@
   right: 0;
   z-index: 45;
   width: 244px;
+  max-width: calc(100vw - 24px);
   padding: 12px 13px 10px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
@@ -341,6 +342,12 @@
   transform-origin: bottom right;
   animation: zoomPopoverRise 160ms var(--ease-out) both;
   user-select: none;
+}
+
+.zoom-popover.is-align-left {
+  left: 0;
+  right: auto;
+  transform-origin: bottom left;
 }
 
 .zoom-popover-header {
@@ -494,6 +501,7 @@
   right: 0;
   z-index: 45;
   width: 196px;
+  max-width: calc(100vw - 24px);
   padding: 6px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
@@ -502,6 +510,12 @@
   transform-origin: bottom right;
   animation: zoomPopoverRise 150ms var(--ease-out) both;
   user-select: none;
+}
+
+.encoding-popover.is-align-left {
+  left: 0;
+  right: auto;
+  transform-origin: bottom left;
 }
 
 .encoding-popover-title {

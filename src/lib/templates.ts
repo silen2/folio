@@ -576,9 +576,10 @@ export function renderTemplateContent(
       ? rawTitle.trim()
       : rawTitle.replace(KNOWN_TEMPLATE_EXT_RE, "").trim() || rawTitle;
 
-  const inferredFormat =
-    vars.format ??
-    (lowerTitle.endsWith(".xml") || lowerTitle.endsWith(".svg") || templateContent.trimStart().startsWith("<?xml")
+  const sniffedFormat =
+    lowerTitle.endsWith(".xml") ||
+    lowerTitle.endsWith(".svg") ||
+    templateContent.trimStart().startsWith("<?xml")
       ? "xml"
       : lowerTitle.endsWith(".json") ||
           lowerTitle.endsWith(".jsonc") ||
@@ -593,7 +594,10 @@ export function renderTemplateContent(
               ? "toml"
               : lowerTitle.startsWith(".env") || lowerTitle.endsWith(".env")
                 ? "env"
-                : "text");
+                : "text";
+
+  const inferredFormat =
+    vars.format && vars.format !== "text" ? vars.format : sniffedFormat;
 
   let rendered = templateContent;
   if (inferredFormat === "xml") {

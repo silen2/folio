@@ -502,10 +502,10 @@ export function MermaidBlock({ code, resolvedTheme, t }: MermaidBlockProps) {
           onClick={openLightbox}
           dangerouslySetInnerHTML={{ __html: svg }}
         />
+      ) : loading ? (
+        <div className="md-mermaid-loading">{t("正在渲染图表…")}</div>
       ) : (
-        <div className="md-mermaid-loading">
-          {loading ? t("正在渲染图表…") : ""}
-        </div>
+        <div className="md-mermaid-empty" />
       )}
 
       {exportError && (

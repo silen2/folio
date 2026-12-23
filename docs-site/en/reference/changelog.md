@@ -2,6 +2,31 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.14.5 (2026-12-23)
+
+### 🐛 Bug Fixes
+- **Critical Status Bar Popover Clipping & `.xlsx` Concurrent Save Fixes (P0)**:
+  - Restored `.canvas-footer { overflow: visible }` so upward-anchored Encoding and Zoom popovers are never clipped off-screen, with container-aware left-alignment on narrow canvases.
+  - Fixed concurrent `.xlsx` saves resetting the active sheet to Sheet 1 or dropping edits when sheets are added, duplicated, or renamed mid-save, and stripped stale formula metadata once values are persisted statically.
+- **Markdown Chunking, Footnotes, Pangu, Tables, Preview Search & Export Hardening**:
+  - Fixed unclosed container fences/math and Type-6/7 HTML blocks emitting bogus closers, 4-space indented math/HTML/comments splitting footnotes, blockquote bare `>` / list continuations / tab-straddled indents / non-paragraph block endings / post-blockquote top-level footnotes, and single-pass inline scanning for apostrophe URLs (`Newton's_law`), non-link `](`, URI autolinks, angle-bracket titles, and $O(N)$ unclosed `](` handling.
+  - Preserved document-order first-definition-wins precedence for footnote-nested ref defs and skipped ref def URLs during transitive footnote scans; awaited image & Mermaid rendering on non-chunked exports without stalling 4s on empty Mermaid blocks; made standalone HTML heading `id` injection quote-aware (`title="the id value"`, `data-id=""`); and hardened `normalizeChunkTextForPreviewSearch` against dead container terminators, 4-space indented code, and comment/backtick precedence inversions.
+  - Hardened Pangu multiline `<...>` URLs, consecutive multiline links on closing lines, inline math/comment `](`, and $O(N)$ balanced-paren lookahead; cleared stale `inGfmTable` across fences/math/comments/HTML, added `<4` indent & block-starter guards, fixed even-backslash `\\|` cells and triple-backtick code-span rows, guarded line-0 and post-table `Enter` list continuations, supported UTF-8 BOM frontmatter, `|`-containing headings in `[[#` autocomplete, and pane-scoped `folio:scroll-md-heading` in Split Compare.
+- **JSON / JSONL / Schema / YAML / TOML / XML / KV / Godot / Selection Regex Fixes**:
+  - Made strict JSONL source indexing reject unclosed `{`/`[`, trailing commas, comments, and invalid string escapes with strictly $O(N)$ per-line rollback, and added memoized `$[recordIdx]` JSONL breadcrumbs returning `$` on blank/EOF lines.
+  - Fixed YAML root-level `&anchor` blocks, `- &empty` swallowing sibling items, multiline flow quoted `#`, and $O(L)$ incremental flow scanning; fixed TOML dotted-key sealing across implicit tables, XML `xml:space="preserve"` comments & malformed DOCTYPE rejection, KV `preserveUnicodeEscapes` + `encodeUnicode` double-escaping and `C:\` / comment / blank continuation boundaries.
+  - Fixed Godot mixed-case locale lookup (`zh_CN`), `+`-prefixed BigInt coercion (rejecting invalid `+-`), `disallowJsonl` in single-JSON modals, `csvAsync.ts` stale-worker detachment & survivor timer resets on timeout recovery, and selection regex right-context assertions (`[\w$]+`, `foo(x|\b)`, nullable `\b`/`\B`, `\cm`, `\\r\n`).
+- **CSV / Excel Workbench, TabBar & Rust Backend Fixes**:
+  - Fixed an uncaught AG Grid crash (`api.getColumnState()` on a pre-destroyed instance) when exiting Split Compare back to `CsvEditor`, guarding all `gridRef`/`csvGridRef` API calls with `isDestroyed?.()`.
+  - Fixed `CsvCleaningModal` Merge-Columns `targetCol` remapping, Formula Bar multiline paste expansion, formula-only `.xlsx` columns without `<v>`, sheet add/duplicate/delete find reset, `.tsv` ↔ `.csv` rename delimiter sync, `ConfirmDialog` busy re-entrancy lock, `TabBar` swapped `[pinned, unpinned]` capsule reorder guards, `handleJsonAction` live content lookup, XML template sniffing, and changelog sub-bullet continuation parsing.
+  - Fixed Rust `LineMatcher` equal-length Unicode case-expansion cancellation (`İ`/`ẞ`), added two-window sampling in `decode_text_bytes` (preserving both >64 KB lossy European/Cyrillic UTF-8 and valid GB18030/EUC-KR/Shift-JIS files with 2-byte UTF-8-compatible headers), and blocked trailing `/` or `/.` syntax when deleting regular files.
+
+### 🎨 Experience & Visual Polish
+- **Responsive Toolbars, Narrow Topbar & Popover Layering**:
+  - Enabled wrapping on `.csv-filter-bar > .tool-group` so CSV and JSON Tree toolbar buttons never clip off-screen; compacted `@media (max-width: 960px / 800px)` topbar `.tool-btn` spacing and clamped sidebar width to viewport width so frameless window controls remain fully accessible down to `720px` (even in Compare Mode).
+  - Raised `.canvas-topbar` z-index and coordinated `folio:dismiss-popovers` across JSON, Status Bar, and Document Menu popovers with container-aware alignment and vertical scroll bounds.
+  - Added a one-click **Clear Filter** button in the CSV summary bar covering column, GroupBy, quick, and L10n QA filters while clearing stale Formula Bar values for hidden rows; updated vertical Column Manager reorder labels to **Move up / Move down**, dismissed floating menus on Command Palette execution, and kept Frontmatter tags, code copy buttons, and sidebar search labels single-line.
+
 ## v0.14.4 (2026-12-22)
 
 ### 🐛 Bug Fixes

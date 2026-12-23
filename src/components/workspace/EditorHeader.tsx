@@ -445,7 +445,13 @@ export function EditorHeader({
             aria-label={t("文档菜单")}
             aria-haspopup="dialog"
             aria-expanded={docMenuOpen}
-            onClick={() => setDocMenuOpen((open) => !open)}
+            onClick={() => {
+              const next = !docMenuOpen;
+              if (next) {
+                window.dispatchEvent(new Event("folio:dismiss-popovers"));
+              }
+              setDocMenuOpen(next);
+            }}
           >
             <MoreHorizontal size={15.5} strokeWidth={1.9} />
           </button>

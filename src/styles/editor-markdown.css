@@ -1,27 +1,25 @@
 
 .md-source-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  height: 32px;
-  padding: 0 12px;
+  gap: 4px 8px;
+  min-height: 32px;
+  height: auto;
+  padding: 4px 10px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.md-source-toolbar::-webkit-scrollbar {
-  display: none;
+  overflow: visible;
 }
 
 .md-toolbar-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
-  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .md-toolbar-group.is-right {
@@ -779,6 +777,8 @@
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition:
     background var(--transition-fast),
     color var(--transition-fast);

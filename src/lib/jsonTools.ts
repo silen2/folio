@@ -521,10 +521,15 @@ export function isEscapedJsonStringPayload(text: string): boolean {
   }
 }
 
-export function diagnoseJsonSyntax(text: string, filePath?: string): JsonDiagnostic | null {
+export function diagnoseJsonSyntax(
+  text: string,
+  filePath?: string,
+  options?: { disallowJsonl?: boolean },
+): JsonDiagnostic | null {
   if (!text.trim()) return null;
 
-  const dialect = detectJsonDialectCore(filePath, text);
+  const detectedDialect = detectJsonDialectCore(filePath, text);
+  const dialect = options?.disallowJsonl && detectedDialect === "jsonl" ? "json" : detectedDialect;
   if (dialect === "jsonl") {
     const lines = text.split(/\r?\n/);
     let runningOffset = 0;
@@ -608,11 +613,91 @@ interface StackFrame {
   arrayItemOffset: number;
 }
 
+export interface JsonlLineRecordIndex {
+  lineStarts: number[];
+  recordIdxBeforeLine: Int32Array;
+}
+
+/**
+ * Precomputes line start offsets and cumulative valid JSONL record counts so cursor moves
+ * resolve JSONL breadcrumbs in O(log L) without re-parsing preceding lines per keystroke.
+ */
+export function buildJsonlLineRecordIndex(text: string): JsonlLineRecordIndex {
+  const lines = text.split("\n");
+  const lineStarts = new Array<number>(lines.length);
+  const recordIdxBeforeLine = new Int32Array(lines.length);
+  let lineStart = 0;
+  let validBefore = 0;
+  for (let li = 0; li < lines.length; li += 1) {
+    lineStarts[li] = lineStart;
+    recordIdxBeforeLine[li] = validBefore;
+    const rawLine = lines[li];
+    const trimmed = rawLine.trim();
+    if (trimmed) {
+      try {
+        JSON.parse(trimmed);
+        validBefore += 1;
+      } catch {
+        // Skip invalid JSONL lines to stay aligned with parseJsonlDocument records[] indices
+      }
+    }
+    lineStart += rawLine.length + 1;
+  }
+  return { lineStarts, recordIdxBeforeLine };
+}
+
 /**
  * Computes the sticky JSONPath breadcrumb trail at a given character offset in JSON source text.
  * Resilient to partial/invalid JSON after the cursor so it remains live while editing.
  */
-export function jsonPathAtOffset(text: string, offset: number): JsonPathSegment[] {
+export function jsonPathAtOffset(
+  text: string,
+  offset: number,
+  isJsonl = false,
+  jsonlIndex?: JsonlLineRecordIndex,
+): JsonPathSegment[] {
+  if (isJsonl) {
+    const clamped = Math.max(0, Math.min(offset, text.length));
+    const idxData = jsonlIndex ?? buildJsonlLineRecordIndex(text);
+    const { lineStarts, recordIdxBeforeLine } = idxData;
+    if (lineStarts.length === 0) {
+      return [{ label: "$", path: "$", offset: 0, isArrayItem: false }];
+    }
+    // Binary search for line containing `clamped`
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= clamped) lo = mid;
+      else hi = mid - 1;
+    }
+    const li = lo;
+    const lineStart = lineStarts[li];
+    const lineEnd = li + 1 < lineStarts.length ? lineStarts[li + 1] - 1 : text.length;
+    const rawLine = text.slice(lineStart, lineEnd);
+    if (!rawLine.trim()) {
+      return [{ label: "$", path: "$", offset: 0, isArrayItem: false }];
+    }
+    const validBefore = recordIdxBeforeLine[li];
+    const inner = jsonPathAtOffset(rawLine, Math.max(0, clamped - lineStart), false);
+    const recordPrefix = `$[${validBefore}]`;
+    const firstNonWs = rawLine.search(/\S/);
+    const recordOffset = lineStart + (firstNonWs >= 0 ? firstNonWs : 0);
+    const mapped: JsonPathSegment[] = [
+      { label: "$", path: "$", offset: 0, isArrayItem: false },
+      { label: `[${validBefore}]`, path: recordPrefix, offset: recordOffset, isArrayItem: true },
+    ];
+    for (let k = 1; k < inner.length; k += 1) {
+      const seg = inner[k];
+      const suffix = seg.path.startsWith("$") ? seg.path.slice(1) : seg.path;
+      mapped.push({
+        ...seg,
+        path: `${recordPrefix}${suffix}`,
+        offset: lineStart + seg.offset,
+      });
+    }
+    return mapped;
+  }
   const limit = Math.max(0, Math.min(offset, text.length));
   const stack: StackFrame[] = [];
   let rootOffset = 0;
@@ -1294,7 +1379,8 @@ export function convertJsonValueType(current: unknown, target: JsonValueKind): u
     if (typeof current === "number" || rawBig !== null) return current;
     if (typeof current === "boolean") return current ? 1 : 0;
     const trimmed = String(current ?? "").trim();
-    if (isUnsafeJsonIntToken(trimmed)) return wrapRawBigIntSentinel(trimmed);
+    const normalizedInt = /^\+\d/.test(trimmed) ? trimmed.slice(1) : trimmed;
+    if (isUnsafeJsonIntToken(normalizedInt)) return wrapRawBigIntSentinel(normalizedInt);
     const parsed = Number(trimmed);
     return Number.isFinite(parsed) ? parsed : 0;
   }

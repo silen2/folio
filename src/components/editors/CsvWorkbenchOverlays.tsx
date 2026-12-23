@@ -246,8 +246,8 @@ export function CsvColumnsModal({
                       <button
                         type="button"
                         className="icon-btn icon-btn-sm"
-                        title={t("向左移动")}
-                        aria-label={t("向左移动")}
+                        title={t("上移")}
+                        aria-label={t("上移")}
                         disabled={idx === 0}
                         onClick={() => onChangeTable(moveCsvColumn(table, idx, idx - 1))}
                       >
@@ -256,8 +256,8 @@ export function CsvColumnsModal({
                       <button
                         type="button"
                         className="icon-btn icon-btn-sm"
-                        title={t("向右移动")}
-                        aria-label={t("向右移动")}
+                        title={t("下移")}
+                        aria-label={t("下移")}
                         disabled={idx === table.keys.length - 1}
                         onClick={() => onChangeTable(moveCsvColumn(table, idx, idx + 1))}
                       >
@@ -784,6 +784,19 @@ export function CsvCleaningModal({
                     disabled={!splitSep}
                     onClick={() => {
                       const next = splitCsvColumn(table, cleanCol, splitSep);
+                      const addedCols = next.keys.length - table.keys.length;
+                      const splitIdx = table.keys.indexOf(cleanCol);
+                      const remapKey = (key: string): string => {
+                        if (key === "__all__") return key;
+                        const oldIdx = table.keys.indexOf(key);
+                        if (oldIdx < 0 || splitIdx < 0 || addedCols <= 0) return key;
+                        const nextIdx = oldIdx > splitIdx ? oldIdx + addedCols : oldIdx;
+                        return `column_${nextIdx}`;
+                      };
+                      if (addedCols > 0 && splitIdx >= 0) {
+                        setTargetCol((prev) => remapKey(prev));
+                        setMergeColB((prev) => remapKey(prev));
+                      }
                       onApplyTable(next, t("按分隔符拆分列"));
                     }}
                   >
@@ -827,6 +840,23 @@ export function CsvCleaningModal({
                       disabled={cleanCol === mergeColB}
                       onClick={() => {
                         const next = mergeCsvColumns(table, cleanCol, mergeColB, mergeSep, mergeHeader);
+                        const idxA = table.keys.indexOf(cleanCol);
+                        const idxB = table.keys.indexOf(mergeColB);
+                        // `mergeCsvColumns` inserts the merged column at `Math.max(idxA, idxB) + 1`,
+                        // shifting every existing column at `oldIdx >= insertPos` right by +1.
+                        if (idxA >= 0 && idxB >= 0 && next.keys.length > table.keys.length) {
+                          const insertPos = Math.max(idxA, idxB) + 1;
+                          const shiftAfterInsert = next.keys.length - table.keys.length;
+                          const remapAfterMerge = (key: string): string => {
+                            if (key === "__all__") return key;
+                            const oldIdx = table.keys.indexOf(key);
+                            if (oldIdx < 0) return key;
+                            return oldIdx >= insertPos
+                              ? `column_${oldIdx + shiftAfterInsert}`
+                              : `column_${oldIdx}`;
+                          };
+                          setTargetCol((prev) => remapAfterMerge(prev));
+                        }
                         onApplyTable(next, t("合并两列"));
                       }}
                     >

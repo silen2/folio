@@ -119,12 +119,12 @@ export function jsonToYaml(value: unknown): string {
 
 function stripYamlInlineComment(
   raw: string,
-  initialFlow?: { bracketDepth: number; braceDepth: number },
+  initialFlow?: { bracketDepth: number; braceDepth: number; inSingle?: boolean; inDouble?: boolean },
 ): string {
-  let inSingle = false;
-  let inDouble = false;
+  let inSingle = Boolean(initialFlow?.inSingle);
+  let inDouble = Boolean(initialFlow?.inDouble);
   let escaped = false;
-  let atTokenStart = true;
+  let atTokenStart = !inSingle && !inDouble;
   let afterFlowOrQuoted = false;
   let bracketDepth = initialFlow?.bracketDepth ?? 0;
   let braceDepth = initialFlow?.braceDepth ?? 0;
@@ -837,14 +837,24 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     return val;
   };
 
-  const countFlowBalance = (text: string): { bracket: number; brace: number } => {
-    let bracket = 0;
-    let brace = 0;
-    let inDouble = false;
-    let inSingle = false;
-    let escaped = false;
-    let atTokenStart = true;
-    let afterFlowOrQuoted = false;
+  interface FlowBalanceState {
+    bracket: number;
+    brace: number;
+    inSingle: boolean;
+    inDouble: boolean;
+    escaped: boolean;
+    atTokenStart: boolean;
+    afterFlowOrQuoted: boolean;
+  }
+
+  const countFlowBalance = (text: string, prev?: FlowBalanceState): FlowBalanceState => {
+    let bracket = prev?.bracket ?? 0;
+    let brace = prev?.brace ?? 0;
+    let inDouble = prev?.inDouble ?? false;
+    let inSingle = prev?.inSingle ?? false;
+    let escaped = prev?.escaped ?? false;
+    let atTokenStart = prev?.atTokenStart ?? true;
+    let afterFlowOrQuoted = prev?.afterFlowOrQuoted ?? false;
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i];
       if (inDouble) {
@@ -910,12 +920,12 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
         afterFlowOrQuoted = false;
       }
     }
-    return { bracket, brace };
+    return { bracket, brace, inSingle, inDouble, escaped, atTokenStart, afterFlowOrQuoted };
   };
 
   const readMultilineFlowCollection = (initial: string): string => {
-    let acc = initial;
-    let bal = countFlowBalance(acc);
+    const parts: string[] = [initial];
+    let bal = countFlowBalance(initial);
     if (bal.bracket < 0 || bal.brace < 0) {
       throw new Error(tLib("YAML 流式集合括号不匹配（第 {line} 行）", { line: Math.min(idx, lines.length) }));
     }
@@ -923,11 +933,13 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
       const nextRaw = stripYamlInlineComment(lines[idx].content, {
         bracketDepth: bal.bracket,
         braceDepth: bal.brace,
+        inSingle: bal.inSingle,
+        inDouble: bal.inDouble,
       }).trim();
       idx += 1;
       if (!nextRaw) continue;
-      acc += ` ${nextRaw}`;
-      bal = countFlowBalance(acc);
+      parts.push(nextRaw);
+      bal = countFlowBalance(` ${nextRaw}`, bal);
       if (bal.bracket < 0 || bal.brace < 0) {
         throw new Error(tLib("YAML 流式集合括号不匹配（第 {line} 行）", { line: Math.min(idx, lines.length) }));
       }
@@ -935,7 +947,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     if (bal.bracket !== 0 || bal.brace !== 0) {
       throw new Error(tLib("YAML 流式集合括号未闭合（第 {line} 行）", { line: Math.min(idx + 1, lines.length) }));
     }
-    return acc;
+    return parts.join(" ");
   };
 
   const applyMergeKey = (target: Record<string, unknown>, mergeVal: unknown): void => {
@@ -964,7 +976,12 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     return { matched: true, value: cloneYamlValue(anchors.get(name)) };
   };
 
-  const parseValueAfterKey = (ownerIndent: number, valRaw: string): unknown => {
+  const parseValueAfterKey = (
+    ownerIndent: number,
+    valRaw: string,
+    allowSameIndent = false,
+    allowZeroIndentedSeq = true,
+  ): unknown => {
     let workingRaw = valRaw;
     let anchorName: string | null = null;
     const anchorMatch = /^&([^\s,[\]{}]+)(?:[ \t]+([\s\S]*)|[ \t]*)$/.exec(workingRaw);
@@ -982,18 +999,20 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
 
     const blockHeader = parseBlockScalarHeader(workingRaw);
     if (blockHeader) {
-      return finalize(readBlockScalar(ownerIndent, blockHeader));
+      return finalize(readBlockScalar(ownerIndent, blockHeader, allowSameIndent));
     }
     const cleanedVal = stripYamlInlineComment(workingRaw).trim();
     if (!cleanedVal) {
       skipIgnored();
       const nextLine = idx < lines.length && !isDocBoundary(lines[idx]) ? lines[idx] : undefined;
       const isZeroIndentedSeq =
+        allowZeroIndentedSeq &&
         nextLine &&
         nextLine.indent === ownerIndent &&
         (nextLine.content === "-" || nextLine.content.startsWith("- "));
+      const canEnterSameIndent = Boolean(allowSameIndent && nextLine && nextLine.indent >= ownerIndent);
       return finalize(
-        nextLine && (nextLine.indent > ownerIndent || isZeroIndentedSeq)
+        nextLine && (nextLine.indent > ownerIndent || isZeroIndentedSeq || canEnterSameIndent)
           ? parseBlock(nextLine.indent)
           : null,
       );
@@ -1133,7 +1152,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
           }
           arr.push(obj);
         } else {
-          arr.push(parseValueAfterKey(seqIndent, rest));
+          arr.push(parseValueAfterKey(seqIndent, rest, false, false));
         }
       }
       return arr;
@@ -1156,7 +1175,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
           if (rootBlock) {
             return readBlockScalar(mapIndent, rootBlock, true);
           }
-          return parseValueAfterKey(mapIndent, cur.content);
+          return parseValueAfterKey(mapIndent, cur.content, true);
         }
         break;
       }

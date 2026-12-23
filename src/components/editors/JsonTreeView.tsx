@@ -219,7 +219,10 @@ function EmbeddedJsonInspectorModal({
   t,
 }: EmbeddedJsonModalProps) {
   const [draft, setDraft] = useState(target.meta.formatted);
-  const diag = useMemo(() => diagnoseJsonSyntax(draft), [draft]);
+  const diag = useMemo(
+    () => diagnoseJsonSyntax(draft, undefined, { disallowJsonl: true }),
+    [draft],
+  );
   const isValid = diag === null && draft.trim().length > 0;
   const parseDraftSafe = (raw: string): unknown => {
     const cleaned = hasJsoncCommentOutsideString(raw)
@@ -421,7 +424,7 @@ function InlineValueEditor({
     }
     if (kind === "number") {
       const trimmed = draft.trim();
-      const normalizedInt = trimmed.startsWith("+") ? trimmed.slice(1) : trimmed;
+      const normalizedInt = /^\+\d/.test(trimmed) ? trimmed.slice(1) : trimmed;
       if (isUnsafeJsonIntToken(normalizedInt)) {
         onSave(wrapRawBigIntSentinel(normalizedInt));
         return;

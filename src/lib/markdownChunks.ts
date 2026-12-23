@@ -10,15 +10,23 @@ import {
   createHtmlBlockState,
   createHtmlCommentBlockState,
   createIndentedCodeState,
+  createMultilineInlineState,
   extractMarkdownHeadingsCore,
-  findInlineCodeSpans,
+  getActiveBqIndentedCodeState,
   isCommonMarkHtmlBlockInterrupt,
   isEscapedAt,
+  isGfmTableStart,
+  isGfmTableTerminatorLine,
   markReferenceLinkDefConsumed,
+  matchListMarkerAt,
+  parseCommonMarkHtmlTagAt,
   parseReferenceLinkDefAt,
+  partitionLineForMultilineInline,
+  resetMultilineInlineState,
   stripBlockquotePrefixes,
   syncIndentedCodeStateAfterFence,
   updateFenceState,
+  type IndentedCodeState,
   type MarkdownHeadingItem,
 } from "./markdownCore";
 
@@ -181,53 +189,6 @@ export function hasPotentialMarkdownMath(text: string): boolean {
   return false;
 }
 
-function splitSimplePipeCells(line: string): string[] {
-  const trimmed = line.trim();
-  const inner = trimmed.replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
-  const cells: string[] = [];
-  let cur = "";
-  let escaped = false;
-  for (let i = 0; i < inner.length; i += 1) {
-    const ch = inner[i];
-    if (escaped) {
-      cur += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (ch === "|") {
-      cells.push(cur.trim());
-      cur = "";
-      continue;
-    }
-    cur += ch;
-  }
-  cells.push(cur.trim());
-  return cells;
-}
-
-function isTopLevelTableDelimiter(headerLine: string, nextLine: string): boolean {
-  if (!headerLine.includes("|")) return false;
-  const trimmed = nextLine.trim();
-  if (!trimmed || !trimmed.includes("-")) return false;
-  if (/^-[ \t]+\S/.test(trimmed)) return false;
-  const hasPipe = trimmed.includes("|");
-  if (!hasPipe) {
-    // Reject Setext H2 underline (`A | B\n---`) unless header is a strict outer-piped 1-column table with `:` alignment
-    if (/^-+$/.test(trimmed)) return false;
-    const ht = headerLine.trim();
-    if (!(ht.startsWith("|") && ht.endsWith("|"))) return false;
-    if (!/^:?-{1,}:?$/.test(trimmed)) return false;
-  }
-  const headerCells = splitSimplePipeCells(headerLine);
-  const sepCells = splitSimplePipeCells(trimmed);
-  if (headerCells.length === 0 || sepCells.length !== headerCells.length) return false;
-  return sepCells.every((cell) => /^:?-{1,}:?$/.test(cell));
-}
-
 function formatNormalizedRefDef(rawLabel: string, target: string, title?: string): string {
   const safeDest =
     !target || /[\s()<>\\]/.test(target)
@@ -245,104 +206,365 @@ function normalizeFootnoteId(raw: string): string {
 }
 
 const FOOTNOTE_DEF_HEAD_RE = /^ {0,3}\[\^([^\]\s\r\n]+)\]:(?:[ \t]*(.*))?$/;
-const FOOTNOTE_REF_RE = /\[\^([^\]\s\r\n]+)\]/g;
 
-function findInlineMaskedSpans(line: string): Array<{ start: number; end: number }> {
-  const spans: Array<{ start: number; end: number }> = findInlineCodeSpans(line).map((s) => ({
-    start: s.start,
-    end: s.end,
-  }));
-  const isAlreadyMasked = (pos: number) => spans.some((s) => pos >= s.start && pos < s.end);
-  // Mask inline HTML comments (`<!-- ... -->`) outside code spans
-  const commentRe = /<!--[\s\S]*?-->/g;
-  let cm: RegExpExecArray | null;
-  while ((cm = commentRe.exec(line)) !== null) {
-    if (!isAlreadyMasked(cm.index)) {
-      spans.push({ start: cm.index, end: cm.index + cm[0].length });
-    }
-  }
-  // Mask inline math (`$...$` and `$$...$$`) outside code spans / HTML comments
-  if (line.includes("$")) {
-    let i = 0;
-    while (i < line.length) {
-      if (line[i] !== "$" || isEscapedAt(line, i) || isAlreadyMasked(i)) {
-        i += 1;
-        continue;
-      }
-      const openStart = i;
-      const isDouble = i + 1 < line.length && line[i + 1] === "$";
-      const delimLen = isDouble ? 2 : 1;
-      let j = openStart + delimLen;
-      let closedAt = -1;
-      while (j < line.length) {
-        if (line[j] === "$" && !isEscapedAt(line, j) && !isAlreadyMasked(j)) {
-          if (isDouble) {
-            if (j + 1 < line.length && line[j + 1] === "$") {
-              closedAt = j + 2;
-              break;
-            }
-          } else if (!(j + 1 < line.length && line[j + 1] === "$")) {
-            closedAt = j + 1;
-            break;
-          }
-        }
-        j += 1;
-      }
-      if (closedAt > openStart + delimLen) {
-        spans.push({ start: openStart, end: closedAt });
-        i = closedAt;
-      } else {
-        i = openStart + delimLen;
-      }
-    }
-  }
-  return spans;
-}
-
+/**
+ * Single-pass CommonMark/GFM/remark-math inline scanner that extracts `[^id]` footnote references
+ * while strictly respecting token precedence across backslash escapes, inline code spans, inline
+ * HTML comments, raw HTML tags/attributes, inline link destinations, and exact-delimiter inline math.
+ */
 function extractFootnoteRefsFromProseLine(
   line: string,
   allowLeadingDefLike = false,
 ): Array<{ id: string; rawId: string }> {
   if (!line.includes("[^")) return [];
-  const maskedSpans = findInlineMaskedSpans(line);
-  const isMasked = (pos: number) => maskedSpans.some((s) => pos >= s.start && pos < s.end);
   const out: Array<{ id: string; rawId: string }> = [];
-  FOOTNOTE_REF_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = FOOTNOTE_REF_RE.exec(line)) !== null) {
-    if (isEscapedAt(line, m.index)) continue;
-    if (isMasked(m.index)) continue;
-    // Skip a footnote definition head (`[^id]:`) only when it begins a line/container, NOT inline `See note[^1]: ...`
-    if (
-      !allowLeadingDefLike &&
-      line[m.index + m[0].length] === ":" &&
-      /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])[ \t])*$/.test(line.slice(0, m.index))
-    ) {
+  const len = line.length;
+  let i = 0;
+  let noCloseParenRunEnd = -1;
+  let noAngleCloseAfter = -1;
+
+  while (i < len) {
+    const ch = line[i];
+
+    // 1. Backslash escape
+    if (ch === "\\") {
+      i += 2;
       continue;
     }
-    const rawId = m[1];
-    const id = normalizeFootnoteId(rawId);
-    if (id) out.push({ id, rawId });
+
+    // 2. Inline code span (`...` / ``...`` with matching run length)
+    if (ch === "`") {
+      let run = 1;
+      while (i + run < len && line[i + run] === "`") run += 1;
+      let j = i + run;
+      let closed = -1;
+      while (j < len) {
+        if (line[j] === "`") {
+          let closeRun = 1;
+          while (j + closeRun < len && line[j + closeRun] === "`") closeRun += 1;
+          if (closeRun === run) {
+            closed = j + closeRun;
+            break;
+          }
+          j += closeRun;
+          continue;
+        }
+        j += 1;
+      }
+      i = closed >= 0 ? closed : i + run;
+      continue;
+    }
+
+    // 3. Inline HTML comment (`<!-- ... -->`), raw HTML tag (`<span title="[^2]">`), or URI/email autolink (`<https://.../[^1]>`)
+    if (ch === "<") {
+      if (line.startsWith("<!--", i)) {
+        if (line.startsWith("<!-->", i)) {
+          i += 5;
+          continue;
+        }
+        if (line.startsWith("<!--->", i)) {
+          i += 6;
+          continue;
+        }
+        const closeComment = line.indexOf("-->", i + 4);
+        if (closeComment >= 0) {
+          i = closeComment + 3;
+          continue;
+        }
+      }
+      const tag = parseCommonMarkHtmlTagAt(line, i, { allowNewlines: false });
+      if (tag) {
+        i = tag.end;
+        continue;
+      }
+      const restAngle = line.slice(i);
+      const autolink =
+        /^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>/.exec(restAngle) ??
+        /^<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*>/.exec(restAngle);
+      if (autolink) {
+        i += autolink[0].length;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    // 4. Inline math (`$...$` / `$$...$$` requiring exact matching delimiter run length)
+    if (ch === "$") {
+      let run = 1;
+      while (i + run < len && line[i + run] === "$") run += 1;
+      let j = i + run;
+      let closed = -1;
+      while (j < len) {
+        if (line[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (line[j] === "$") {
+          let closeRun = 1;
+          while (j + closeRun < len && line[j + closeRun] === "$") closeRun += 1;
+          if (closeRun === run) {
+            closed = j + closeRun;
+            break;
+          }
+          j += closeRun;
+          continue;
+        }
+        j += 1;
+      }
+      i = closed >= 0 ? closed : i + run;
+      continue;
+    }
+
+    // 5. CommonMark inline link/image destination `](dest "title")` — validate destination + optional title in O(N)
+    if (ch === "]" && i + 1 < len && line[i + 1] === "(" && i >= noCloseParenRunEnd) {
+      let j = i + 2;
+      while (j < len && (line[j] === " " || line[j] === "\t")) j += 1;
+      const tryScanOptionalTitleAndClose = (pos: number, hadWsBeforeTitle: boolean): number => {
+        let p = pos;
+        while (p < len && (line[p] === " " || line[p] === "\t")) p += 1;
+        if (p < len && line[p] === ")") return p + 1;
+        if (!hadWsBeforeTitle || p >= len) return -1;
+        const delim = line[p];
+        if (delim !== '"' && delim !== "'" && delim !== "(") return -1;
+        const closeDelim = delim === "(" ? ")" : delim;
+        p += 1;
+        while (p < len && line[p] !== closeDelim) {
+          if (line[p] === "\\") p += 2;
+          else if (delim === "(" && line[p] === "(") return -1;
+          else p += 1;
+        }
+        if (p >= len || line[p] !== closeDelim) return -1;
+        p += 1;
+        while (p < len && (line[p] === " " || line[p] === "\t")) p += 1;
+        return p < len && line[p] === ")" ? p + 1 : -1;
+      };
+
+      if (j < len && line[j] === "<" && (noAngleCloseAfter < 0 || j < noAngleCloseAfter)) {
+        let k = j + 1;
+        let angleValid = true;
+        while (k < len && line[k] !== ">") {
+          if (line[k] === "\\") k += 2;
+          else if (line[k] === "<") {
+            angleValid = false;
+            break;
+          } else k += 1;
+        }
+        if (angleValid && k < len && line[k] === ">") {
+          const afterAngle = k + 1;
+          const hasWs = afterAngle < len && (line[afterAngle] === " " || line[afterAngle] === "\t");
+          const endPos = tryScanOptionalTitleAndClose(afterAngle, hasWs);
+          if (endPos > 0) {
+            i = endPos;
+            continue;
+          }
+        } else if (k >= len) {
+          noAngleCloseAfter = j;
+        }
+      } else if (j < len) {
+        // Bare CommonMark destination: cannot contain unescaped whitespace; quotes inside URLs (e.g. Newton's_law) are literal
+        let depth = 1;
+        let sawClose = false;
+        while (j < len && depth > 0) {
+          const c = line[j];
+          if (c === "\\") {
+            j += 2;
+            continue;
+          }
+          if (c === " " || c === "\t") break;
+          if (c === "(") {
+            depth += 1;
+          } else if (c === ")") {
+            depth -= 1;
+            if (depth === 0) {
+              sawClose = true;
+              j += 1;
+              break;
+            }
+          }
+          j += 1;
+        }
+        if (sawClose) {
+          i = j;
+          continue;
+        }
+        if (depth === 1 && j < len && (line[j] === " " || line[j] === "\t")) {
+          const endPos = tryScanOptionalTitleAndClose(j, true);
+          if (endPos > 0) {
+            i = endPos;
+            continue;
+          }
+        } else if (depth > 1) {
+          // Contiguous non-whitespace run with excess `(` and no balancing `)` — skip inner `](` in O(1)
+          noCloseParenRunEnd = j;
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    // 6. GFM Footnote reference `[^id]`
+    if (ch === "[" && i + 1 < len && line[i + 1] === "^") {
+      let j = i + 2;
+      while (j < len && line[j] !== "]" && line[j] !== " " && line[j] !== "\t" && line[j] !== "\r" && line[j] !== "\n") {
+        j += 1;
+      }
+      if (j > i + 2 && j < len && line[j] === "]") {
+        const isLeadingDefHead =
+          !allowLeadingDefLike &&
+          line[j + 1] === ":" &&
+          /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])[ \t])*$/.test(line.slice(0, i));
+        if (!isLeadingDefHead) {
+          const rawId = line.slice(i + 2, j);
+          const id = normalizeFootnoteId(rawId);
+          if (id) out.push({ id, rawId });
+        }
+        i = j + 1;
+        continue;
+      }
+    }
+
+    i += 1;
   }
+
   return out;
+}
+
+type FootnoteContainerStep = { kind: "quote" } | { kind: "indent"; cols: number };
+
+function stripIndentColsWithVirtual(
+  line: string,
+  targetCols: number,
+  startCol = 0,
+): { matched: boolean; rest: string } {
+  let cols = startCol;
+  let idx = 0;
+  const targetAbs = startCol + targetCols;
+  while (idx < line.length && cols < targetAbs) {
+    const ch = line[idx];
+    if (ch === " ") {
+      cols += 1;
+    } else if (ch === "\t") {
+      cols += 4 - (cols % 4);
+    } else {
+      break;
+    }
+    idx += 1;
+  }
+  if (cols < targetAbs) {
+    return { matched: false, rest: line };
+  }
+  let extraSpaces = cols - targetAbs;
+  // Expand any immediately following leading whitespace from the true raw column `cols`
+  // so tab stops (e.g. `  \t` after `- `) keep their exact CommonMark column width.
+  while (idx < line.length) {
+    const ch = line[idx];
+    if (ch === " ") {
+      extraSpaces += 1;
+      cols += 1;
+      idx += 1;
+    } else if (ch === "\t") {
+      const tabW = 4 - (cols % 4);
+      extraSpaces += tabW;
+      cols += tabW;
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+  return {
+    matched: true,
+    rest: (extraSpaces > 0 ? " ".repeat(extraSpaces) : "") + line.slice(idx),
+  };
 }
 
 function peelContainerPrefixForFootnote(
   raw: string,
-): { rest: string; quoteDepth: number; listMarkerCols: number } {
+  indentState: IndentedCodeState,
+): { rest: string; steps: FootnoteContainerStep[] } {
   let cur = raw;
-  const bq = stripBlockquotePrefixes(cur, Infinity, 0);
-  const quoteDepth = bq.depth;
-  cur = bq.rest;
-  let listMarkerCols = 0;
-  const listMatch = /^( {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)/.exec(cur);
-  if (listMatch) {
-    for (let k = 0; k < listMatch[1].length; k += 1) {
-      listMarkerCols += listMatch[1][k] === "\t" ? 4 - (listMarkerCols % 4) : 1;
+  const steps: FootnoteContainerStep[] = [];
+  let colBase = 0;
+  let bqBaseIndent = 0;
+  let bqDepthPeeled = 0;
+  let inActiveParagraph = Boolean(indentState.inParagraph);
+  let consumedExistingListIndent = false;
+
+  for (let guard = 0; guard < 16; guard += 1) {
+    const activeContainerState =
+      bqDepthPeeled === 0
+        ? indentState
+        : getActiveBqIndentedCodeState(indentState, bqBaseIndent, bqDepthPeeled);
+
+    // 1. If already inside an active list (at root OR inside a blockquote), allow list continuation indent
+    if (
+      !consumedExistingListIndent &&
+      activeContainerState?.inList &&
+      activeContainerState.listIndents.length > 0
+    ) {
+      const leadCols = countLeadingIndentColumns(cur);
+      let matchedIndent = 0;
+      for (let idx = activeContainerState.listIndents.length - 1; idx >= 0; idx -= 1) {
+        const li = activeContainerState.listIndents[idx];
+        if (leadCols >= li && leadCols < li + 4) {
+          matchedIndent = li;
+          break;
+        }
+      }
+      if (matchedIndent > 0) {
+        const stripped = stripIndentColsWithVirtual(cur, matchedIndent, colBase);
+        if (stripped.matched) {
+          consumedExistingListIndent = true;
+          steps.push({ kind: "indent", cols: matchedIndent });
+          cur = stripped.rest;
+          colBase += matchedIndent;
+          if (FOOTNOTE_DEF_HEAD_RE.test(cur)) break;
+          continue;
+        }
+      }
     }
-    cur = cur.slice(listMatch[1].length);
+
+    if (FOOTNOTE_DEF_HEAD_RE.test(cur)) break;
+
+    // 2. Blockquote prefix `>`
+    if (/^ {0,3}>/.test(cur)) {
+      const bq = stripBlockquotePrefixes(cur, 1, colBase);
+      if (bq.depth === 1) {
+        steps.push({ kind: "quote" });
+        if (bqDepthPeeled === 0) bqBaseIndent = colBase;
+        cur = bq.rest;
+        colBase = 0;
+        bqDepthPeeled += 1;
+        consumedExistingListIndent = false;
+        const innerBq = getActiveBqIndentedCodeState(indentState, bqBaseIndent, bqDepthPeeled);
+        inActiveParagraph = Boolean(innerBq?.inParagraph);
+        continue;
+      }
+    }
+
+    // 3. List marker (`- `, `* `, `+ `, `1. `) respecting CommonMark §5.2 paragraph interruption rules
+    const lm = matchListMarkerAt(cur, 0, colBase);
+    if (lm) {
+      const canInterrupt = !lm.isEmpty && (!lm.isOrdered || lm.marker === "1." || lm.marker === "1)");
+      if (inActiveParagraph && !canInterrupt) {
+        break;
+      }
+      const stepCols = lm.contentCols - colBase;
+      const wsLeftover = lm.nextCol - lm.contentCols;
+      const tail = (wsLeftover > 0 ? " ".repeat(wsLeftover) : "") + cur.slice(lm.wsEndPos);
+      steps.push({ kind: "indent", cols: Math.max(1, stepCols) });
+      cur = tail;
+      colBase += Math.max(1, stepCols);
+      consumedExistingListIndent = false;
+      inActiveParagraph = false;
+      if (FOOTNOTE_DEF_HEAD_RE.test(cur)) break;
+      continue;
+    }
+
+    break;
   }
-  return { rest: cur, quoteDepth, listMarkerCols };
+
+  return { rest: cur, steps };
 }
 
 interface ChunkAccumulator {
@@ -462,8 +684,68 @@ export function partitionMarkdownForPreview(
   const htmlComment = createHtmlCommentBlockState();
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
+  const multilineInline = createMultilineInlineState();
   const seenRefKeys = new Set<string>();
   const normalizedRefDefLines: string[] = [];
+
+  const collectRefDefsFromFootnoteLines = (fnRawLines: string[]) => {
+    const fnBodyLines = fnRawLines.map((ln, idx) =>
+      idx === 0 ? ln.replace(FOOTNOTE_DEF_HEAD_RE, "$2") : stripIndentColsWithVirtual(ln, 4).rest,
+    );
+    const fnFence = createFenceState();
+    const fnIndent = createIndentedCodeState();
+    const fnComment = createHtmlCommentBlockState();
+    const fnHtml = createHtmlBlockState();
+    const fnMath = createDisplayMathState();
+    for (let fi = 0; fi < fnBodyLines.length; fi += 1) {
+      const fln = fnBodyLines[fi];
+      if (fnHtml.type !== 0 && advanceCommonMarkHtmlBlockState(fln, fnHtml, fnIndent) !== 0) continue;
+      if (!fnFence.inFence && !fnMath.inMath && fnComment.inComment && advanceHtmlCommentBlockState(fln, fnComment, fnIndent)) continue;
+      if (!fnFence.inFence && !fnComment.inComment && fnMath.inMath && advanceDisplayMathState(fln, fnMath, fnIndent)) continue;
+      if (
+        !fnMath.inMath &&
+        !fnComment.inComment &&
+        updateFenceState(fln, fnFence, {
+          allowListIndent: fnIndent.inList,
+          listContentIndent: fnIndent.listContentIndent,
+          maxListContentIndent: fnIndent.maxListContentIndent,
+          listIndents: fnIndent.listIndents,
+          indentState: fnIndent,
+        })
+      ) {
+        syncIndentedCodeStateAfterFence(fnIndent, fnFence);
+        continue;
+      }
+      if (fnFence.inFence) continue;
+      if (advanceHtmlCommentBlockState(fln, fnComment, fnIndent)) continue;
+      if (advanceCommonMarkHtmlBlockState(fln, fnHtml, fnIndent) !== 0) continue;
+      if (advanceDisplayMathState(fln, fnMath, fnIndent)) continue;
+      if (advanceIndentedCodeState(fln, fnIndent)) continue;
+      if (fln.includes("]:")) {
+        const refDef = parseReferenceLinkDefAt(fnBodyLines, fi, fnIndent);
+        if (refDef) {
+          if (!seenRefKeys.has(refDef.key)) {
+            seenRefKeys.add(refDef.key);
+            normalizedRefDefLines.push(
+              formatNormalizedRefDef(refDef.rawLabel ?? refDef.key, refDef.target, refDef.title),
+            );
+          }
+          markReferenceLinkDefConsumed(fnIndent);
+          fi = refDef.endIdx;
+        }
+      }
+    }
+  };
+
+  const isFnNonParagraphLine = (bodyText: string): boolean => {
+    const t = bodyText.trim();
+    if (!t) return true;
+    return (
+      /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|<!--|\${2,}[^$]*$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(
+        bodyText,
+      ) || isCommonMarkHtmlBlockInterrupt(bodyText)
+    );
+  };
 
   // Footnote definitions collected across full document (first-definition-wins)
   const footnoteDefs = new Map<string, { rawId: string; startLine: number; lines: string[] }>();
@@ -471,12 +753,62 @@ export function partitionMarkdownForPreview(
     id: string;
     rawId: string;
     startLine: number;
-    quoteDepth: number;
-    listMarkerCols: number;
+    steps: FootnoteContainerStep[];
+    prevBlankInContainer: boolean;
+    canLazyContinue: boolean;
+    fnFence: ReturnType<typeof createFenceState>;
+    fnIndent: ReturnType<typeof createIndentedCodeState>;
+    fnComment: ReturnType<typeof createHtmlCommentBlockState>;
+    fnHtml: ReturnType<typeof createHtmlBlockState>;
+    fnMath: ReturnType<typeof createDisplayMathState>;
     lines: string[];
   } | null = null;
+  const createActiveFootnote = (
+    id: string,
+    rawId: string,
+    startLine: number,
+    steps: FootnoteContainerStep[],
+    firstLine: string,
+  ) => {
+    const headRest = firstLine.replace(FOOTNOTE_DEF_HEAD_RE, "$2");
+    const fnFence = createFenceState();
+    const fnIndent = createIndentedCodeState();
+    const fnComment = createHtmlCommentBlockState();
+    const fnHtml = createHtmlBlockState();
+    const fnMath = createDisplayMathState();
+    let canLazyContinue = false;
+    if (headRest.trim() !== "") {
+      const openedFence = updateFenceState(headRest, fnFence, { indentState: fnIndent });
+      if (openedFence) {
+        syncIndentedCodeStateAfterFence(fnIndent, fnFence);
+      } else if (
+        !advanceHtmlCommentBlockState(headRest, fnComment, fnIndent) &&
+        advanceCommonMarkHtmlBlockState(headRest, fnHtml, fnIndent) === 0 &&
+        !advanceDisplayMathState(headRest, fnMath, fnIndent) &&
+        !advanceIndentedCodeState(headRest, fnIndent)
+      ) {
+        canLazyContinue = !isFnNonParagraphLine(headRest);
+      }
+    }
+    return {
+      id,
+      rawId,
+      startLine,
+      steps,
+      prevBlankInContainer: false,
+      canLazyContinue,
+      fnFence,
+      fnIndent,
+      fnComment,
+      fnHtml,
+      fnMath,
+      lines: [firstLine],
+    };
+  };
   const finalizeActiveFootnoteDef = () => {
     if (activeFootnoteDef) {
+      // Collect ref defs in exact document order so first-definition-wins holds across footnote & body defs
+      collectRefDefsFromFootnoteLines(activeFootnoteDef.lines);
       if (!footnoteDefs.has(activeFootnoteDef.id)) {
         footnoteDefs.set(activeFootnoteDef.id, {
           rawId: activeFootnoteDef.rawId,
@@ -525,65 +857,107 @@ export function partitionMarkdownForPreview(
     const rawIndent = countLeadingIndentColumns(raw);
 
     // Reset inGfmTable on any GFM block-interrupting line (heading, blockquote, list, HR, footnote def)
-    if (
-      inGfmTable &&
-      (/^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|\[\^[^\]\s\r\n]+\]:)/.test(
-        raw,
-      ) ||
-        /^ {0,3}(?:-[ \t]*){3,}$|^ {0,3}(?:\*[ \t]*){3,}$|^ {0,3}(?:_[ \t]*){3,}$/.test(raw))
-    ) {
+    if (inGfmTable && isGfmTableTerminatorLine(raw)) {
       inGfmTable = false;
     }
 
     // Close an active footnote definition when a non-blank line terminates it:
-    // - After a blank line, GFM footnote continuation requires >= 4 columns of indentation (beyond container).
-    // - Without a blank line, another footnote def or any block-interrupting syntax closes it.
+    // - Inside containers (`>` / list), blank lines inside the container (e.g. bare `>`) set prevBlankInContainer.
+    // - Indented >= 4 columns inside the footnote continues the footnote even for math/HTML/comments/lists/code.
+    // - At < 4 columns, a blank line or any block-interrupting syntax closes it.
     let justClosedFootnoteDef = false;
     let peeledContLine = raw;
     if (activeFootnoteDef) {
-      if (activeFootnoteDef.quoteDepth > 0) {
-        const bq = stripBlockquotePrefixes(raw, activeFootnoteDef.quoteDepth, 0);
-        if (bq.depth < activeFootnoteDef.quoteDepth) {
-          finalizeActiveFootnoteDef();
-          justClosedFootnoteDef = true;
-        } else {
-          peeledContLine = bq.rest;
-        }
-      }
-    }
-    if (activeFootnoteDef && peeledContLine.trim() !== "") {
-      let innerCont = peeledContLine;
-      if (activeFootnoteDef.listMarkerCols > 0) {
-        const contCols = countLeadingIndentColumns(innerCont);
-        if (contCols >= activeFootnoteDef.listMarkerCols) {
-          let cols = 0;
-          let idx = 0;
-          while (idx < innerCont.length && cols < activeFootnoteDef.listMarkerCols) {
-            if (innerCont[idx] === " ") cols += 1;
-            else if (innerCont[idx] === "\t") cols += 4 - (cols % 4);
-            else break;
-            idx += 1;
+      let curCont = raw;
+      let containerBroken = false;
+      for (const step of activeFootnoteDef.steps) {
+        if (step.kind === "quote") {
+          const bq = stripBlockquotePrefixes(curCont, 1, 0);
+          if (bq.depth < 1) {
+            containerBroken = true;
+            break;
           }
-          innerCont = innerCont.slice(idx);
-        } else if (prevLineWasBlank) {
-          finalizeActiveFootnoteDef();
-          justClosedFootnoteDef = true;
+          curCont = bq.rest;
+        } else {
+          if (curCont.trim() === "") {
+            curCont = "";
+            continue;
+          }
+          const stripped = stripIndentColsWithVirtual(curCont, step.cols);
+          if (stripped.matched) {
+            curCont = stripped.rest;
+          } else if (activeFootnoteDef.prevBlankInContainer) {
+            containerBroken = true;
+            break;
+          }
         }
       }
-      if (activeFootnoteDef) {
-        const contIndent = countLeadingIndentColumns(innerCont);
-        const nextFnHead = FOOTNOTE_DEF_HEAD_RE.exec(innerCont);
-        const interruptsFootnote =
-          Boolean(nextFnHead) ||
-          /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|>|<!--|\${2,}[^$]*$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(
-            innerCont,
-          ) ||
-          isCommonMarkHtmlBlockInterrupt(innerCont);
-        if (interruptsFootnote || (prevLineWasBlank && contIndent < 4)) {
-          finalizeActiveFootnoteDef();
-          justClosedFootnoteDef = true;
+      if (containerBroken) {
+        finalizeActiveFootnoteDef();
+        justClosedFootnoteDef = true;
+      } else {
+        peeledContLine = curCont;
+        if (peeledContLine.trim() === "") {
+          activeFootnoteDef.prevBlankInContainer = true;
+          activeFootnoteDef.canLazyContinue = false;
+          const fn = activeFootnoteDef;
+          if (fn.fnHtml.type !== 0) advanceCommonMarkHtmlBlockState("", fn.fnHtml, fn.fnIndent);
+          if (!fn.fnFence.inFence) advanceIndentedCodeState("", fn.fnIndent);
         } else {
-          peeledContLine = innerCont;
+          const contIndent = countLeadingIndentColumns(peeledContLine);
+          const insideIndentedCont = contIndent >= 4;
+          const nextFnHead = !insideIndentedCont ? FOOTNOTE_DEF_HEAD_RE.exec(peeledContLine) : null;
+          const interruptsFootnote =
+            !insideIndentedCont &&
+            (Boolean(nextFnHead) ||
+              /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|>|<!--|\${2,}[^$]*$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(
+                peeledContLine,
+              ) ||
+              isCommonMarkHtmlBlockInterrupt(peeledContLine));
+          if (
+            interruptsFootnote ||
+            (!insideIndentedCont && (activeFootnoteDef.prevBlankInContainer || !activeFootnoteDef.canLazyContinue))
+          ) {
+            finalizeActiveFootnoteDef();
+            justClosedFootnoteDef = true;
+          } else {
+            activeFootnoteDef.prevBlankInContainer = false;
+            if (insideIndentedCont) {
+              const inner = stripIndentColsWithVirtual(peeledContLine, 4).rest;
+              const fn = activeFootnoteDef;
+              if (fn.fnHtml.type !== 0 && advanceCommonMarkHtmlBlockState(inner, fn.fnHtml, fn.fnIndent) !== 0) {
+                fn.canLazyContinue = false;
+              } else if (!fn.fnFence.inFence && !fn.fnMath.inMath && fn.fnComment.inComment && advanceHtmlCommentBlockState(inner, fn.fnComment, fn.fnIndent)) {
+                fn.canLazyContinue = false;
+              } else if (!fn.fnFence.inFence && !fn.fnComment.inComment && fn.fnMath.inMath && advanceDisplayMathState(inner, fn.fnMath, fn.fnIndent)) {
+                fn.canLazyContinue = false;
+              } else if (
+                !fn.fnMath.inMath &&
+                !fn.fnComment.inComment &&
+                updateFenceState(inner, fn.fnFence, {
+                  allowListIndent: fn.fnIndent.inList,
+                  listContentIndent: fn.fnIndent.listContentIndent,
+                  maxListContentIndent: fn.fnIndent.maxListContentIndent,
+                  listIndents: fn.fnIndent.listIndents,
+                  indentState: fn.fnIndent,
+                })
+              ) {
+                syncIndentedCodeStateAfterFence(fn.fnIndent, fn.fnFence);
+                fn.canLazyContinue = false;
+              } else if (fn.fnFence.inFence) {
+                fn.canLazyContinue = false;
+              } else if (
+                advanceHtmlCommentBlockState(inner, fn.fnComment, fn.fnIndent) ||
+                advanceCommonMarkHtmlBlockState(inner, fn.fnHtml, fn.fnIndent) !== 0 ||
+                advanceDisplayMathState(inner, fn.fnMath, fn.fnIndent) ||
+                advanceIndentedCodeState(inner, fn.fnIndent)
+              ) {
+                fn.canLazyContinue = false;
+              } else {
+                fn.canLazyContinue = !isFnNonParagraphLine(inner);
+              }
+            }
+          }
         }
       }
     }
@@ -621,7 +995,7 @@ export function partitionMarkdownForPreview(
       flushChunk(i, false);
     }
 
-    // Track multi-line footnote definitions (top-level AND inside blockquotes/lists)
+    // Track multi-line footnote definitions (top-level AND inside nested blockquotes/lists)
     if (
       !fence.inFence &&
       !displayMath.inMath &&
@@ -631,29 +1005,29 @@ export function partitionMarkdownForPreview(
       !inGfmTable &&
       !activeFootnoteDef
     ) {
-      const topFnHead: RegExpExecArray | null = isCompletelyTopLevel ? FOOTNOTE_DEF_HEAD_RE.exec(raw) : null;
+      // A col 0-3 `[^id]:` interrupts any preceding blockquote, so gate top-level check on `exitsListOnThisLine`
+      // rather than previous line's `indentState.quoteDepth`.
+      const topFnHead: RegExpExecArray | null = exitsListOnThisLine ? FOOTNOTE_DEF_HEAD_RE.exec(raw) : null;
       if (topFnHead) {
-        activeFootnoteDef = {
-          id: normalizeFootnoteId(topFnHead[1]),
-          rawId: topFnHead[1],
-          startLine: frontmatterLineOffset + i + 1,
-          quoteDepth: 0,
-          listMarkerCols: 0,
-          lines: [raw],
-        };
+        activeFootnoteDef = createActiveFootnote(
+          normalizeFootnoteId(topFnHead[1]),
+          topFnHead[1],
+          frontmatterLineOffset + i + 1,
+          [],
+          raw,
+        );
       } else if (raw.includes("[^") && raw.includes("]:")) {
-        const peeled = peelContainerPrefixForFootnote(raw);
-        if (peeled.quoteDepth > 0 || peeled.listMarkerCols > 0) {
+        const peeled = peelContainerPrefixForFootnote(raw, indentState);
+        if (peeled.steps.length > 0) {
           const nestedFnHead = FOOTNOTE_DEF_HEAD_RE.exec(peeled.rest);
           if (nestedFnHead) {
-            activeFootnoteDef = {
-              id: normalizeFootnoteId(nestedFnHead[1]),
-              rawId: nestedFnHead[1],
-              startLine: frontmatterLineOffset + i + 1,
-              quoteDepth: peeled.quoteDepth,
-              listMarkerCols: peeled.listMarkerCols,
-              lines: [peeled.rest],
-            };
+            activeFootnoteDef = createActiveFootnote(
+              normalizeFootnoteId(nestedFnHead[1]),
+              nestedFnHead[1],
+              frontmatterLineOffset + i + 1,
+              peeled.steps,
+              peeled.rest,
+            );
           }
         }
       }
@@ -722,10 +1096,7 @@ export function partitionMarkdownForPreview(
     ensureStats();
 
     if (advanceHtmlCommentBlockState(raw, htmlComment, indentState)) {
-      if (activeFootnoteDef && activeFootnoteDef.lines.length > 1) {
-        activeFootnoteDef.lines.pop();
-        finalizeActiveFootnoteDef();
-      }
+      resetMultilineInlineState(multilineInline);
       inGfmTable = false;
       prevLineWasBlank = false;
       continue;
@@ -735,24 +1106,19 @@ export function partitionMarkdownForPreview(
         canStartType7: !inGfmTable && !indentState.inParagraph && !indentState.inQuoteParagraph,
       }) !== 0
     ) {
-      if (activeFootnoteDef && activeFootnoteDef.lines.length > 1) {
-        activeFootnoteDef.lines.pop();
-        finalizeActiveFootnoteDef();
-      }
+      resetMultilineInlineState(multilineInline);
       inGfmTable = false;
       prevLineWasBlank = false;
       continue;
     }
     if (advanceDisplayMathState(raw, displayMath, indentState)) {
-      if (activeFootnoteDef && activeFootnoteDef.lines.length > 1) {
-        activeFootnoteDef.lines.pop();
-        finalizeActiveFootnoteDef();
-      }
+      resetMultilineInlineState(multilineInline);
       inGfmTable = false;
       prevLineWasBlank = false;
       continue;
     }
     if (advanceIndentedCodeState(raw, indentState)) {
+      resetMultilineInlineState(multilineInline);
       inGfmTable = false;
       prevLineWasBlank = false;
       continue;
@@ -825,28 +1191,60 @@ export function partitionMarkdownForPreview(
 
     prevLineWasBlank = false;
 
+    // Track multiline inline HTML comments/tags/math so `<!-- comment\n[^1]\n-->` never emits ghost footnotes
+    const inlinePart = partitionLineForMultilineInline(raw, multilineInline, lines, i, {
+      comments: true,
+      tags: true,
+      math: true,
+    });
+
     // Collect GFM footnote references (`[^id]`) outside code/comments/math/definitions
-    if (!activeFootnoteDef && raw.includes("[^")) {
-      const hits = extractFootnoteRefsFromProseLine(raw);
+    if (!activeFootnoteDef && !inlinePart.skipEntireLine && inlinePart.prose.includes("[^")) {
+      const hits = extractFootnoteRefsFromProseLine(inlinePart.prose);
       for (const hit of hits) {
         acc.refHits.push({ ...hit, fullLine: frontmatterLineOffset + i + 1 });
       }
     }
 
-    if (!inGfmTable && i + 1 < totalLines && isTopLevelTableDelimiter(raw, lines[i + 1])) {
+    if (!inGfmTable && i + 1 < totalLines && isGfmTableStart(raw, lines[i + 1])) {
       inGfmTable = true;
     }
   }
 
   finalizeActiveFootnoteDef();
+
+  // Only emit an explicit closer for top-level unclosed blocks that a blank line cannot terminate.
+  // Blockquote/list-nested fences/math/comments and Type-6/7 HTML blocks terminate cleanly on `\n\n`.
+  const isTopLevelFence =
+    fence.inFence &&
+    (fence.quoteDepth ?? 0) === 0 &&
+    (fence.listIndents?.length ?? 0) === 0 &&
+    (fence.innerListIndents?.length ?? 0) === 0;
+  const isTopLevelComment =
+    htmlComment.inComment &&
+    (htmlComment.quoteDepth ?? 0) === 0 &&
+    (htmlComment.listIndents?.length ?? 0) === 0 &&
+    (htmlComment.innerListIndents?.length ?? 0) === 0;
+  const isTopLevelMath =
+    displayMath.inMath &&
+    (displayMath.quoteDepth ?? 0) === 0 &&
+    (displayMath.listIndents?.length ?? 0) === 0 &&
+    (displayMath.innerListIndents?.length ?? 0) === 0;
+  const isNonBlankTerminableHtmlBlock =
+    htmlBlock.type >= 1 &&
+    htmlBlock.type <= 5 &&
+    (htmlBlock.quoteDepth ?? 0) === 0 &&
+    (htmlBlock.listIndents?.length ?? 0) === 0 &&
+    (htmlBlock.innerListIndents?.length ?? 0) === 0;
+
   const finalEndsInOpenBlock =
-    fence.inFence || htmlComment.inComment || displayMath.inMath || htmlBlock.type !== 0;
+    isTopLevelFence || isTopLevelComment || isTopLevelMath || isNonBlankTerminableHtmlBlock;
   let finalOpenBlockCloser: string | undefined;
-  if (fence.inFence) {
+  if (isTopLevelFence) {
     finalOpenBlockCloser = (fence.char || "`").repeat(Math.max(3, fence.length || 3));
-  } else if (htmlComment.inComment) {
+  } else if (isTopLevelComment) {
     finalOpenBlockCloser = "-->";
-  } else if (displayMath.inMath) {
+  } else if (isTopLevelMath) {
     finalOpenBlockCloser = "$".repeat(Math.max(2, displayMath.fenceLength || 2));
   }
   flushChunk(totalLines, finalEndsInOpenBlock, finalOpenBlockCloser);
@@ -889,13 +1287,82 @@ export function partitionMarkdownForPreview(
     };
   });
 
-  // Also check footnotes referenced inside other footnote definitions (transitive GFM footnotes)
+  // Also check footnotes referenced inside other footnote definitions (transitive GFM footnotes),
+  // tracking code fences, indented code, HTML comments/blocks, and display math inside each footnote body.
   for (let idx = 0; idx < footnoteOrder.length; idx += 1) {
     const def = footnoteDefs.get(footnoteOrder[idx]);
     if (!def) continue;
-    for (let li = 0; li < def.lines.length; li += 1) {
-      const scanLine = li === 0 ? def.lines[li].replace(FOOTNOTE_DEF_HEAD_RE, "$2") : def.lines[li];
-      for (const hit of extractFootnoteRefsFromProseLine(scanLine, li === 0)) {
+    const fnBodyLines = def.lines.map((ln, li) =>
+      li === 0 ? ln.replace(FOOTNOTE_DEF_HEAD_RE, "$2") : stripIndentColsWithVirtual(ln, 4).rest,
+    );
+    const fnFence = createFenceState();
+    const fnIndent = createIndentedCodeState();
+    const fnComment = createHtmlCommentBlockState();
+    const fnHtml = createHtmlBlockState();
+    const fnMath = createDisplayMathState();
+    const fnInline = createMultilineInlineState();
+    for (let li = 0; li < fnBodyLines.length; li += 1) {
+      const scanLine = fnBodyLines[li];
+      if (fnHtml.type !== 0 && advanceCommonMarkHtmlBlockState(scanLine, fnHtml, fnIndent) !== 0) {
+        resetMultilineInlineState(fnInline);
+        continue;
+      }
+      if (!fnFence.inFence && !fnMath.inMath && fnComment.inComment && advanceHtmlCommentBlockState(scanLine, fnComment, fnIndent)) {
+        resetMultilineInlineState(fnInline);
+        continue;
+      }
+      if (!fnFence.inFence && !fnComment.inComment && fnMath.inMath && advanceDisplayMathState(scanLine, fnMath, fnIndent)) {
+        resetMultilineInlineState(fnInline);
+        continue;
+      }
+      if (
+        !fnMath.inMath &&
+        !fnComment.inComment &&
+        updateFenceState(scanLine, fnFence, {
+          allowListIndent: fnIndent.inList,
+          listContentIndent: fnIndent.listContentIndent,
+          maxListContentIndent: fnIndent.maxListContentIndent,
+          listIndents: fnIndent.listIndents,
+          indentState: fnIndent,
+        })
+      ) {
+        syncIndentedCodeStateAfterFence(fnIndent, fnFence);
+        resetMultilineInlineState(fnInline);
+        continue;
+      }
+      if (fnFence.inFence) continue;
+      if (advanceHtmlCommentBlockState(scanLine, fnComment, fnIndent)) {
+        resetMultilineInlineState(fnInline);
+        continue;
+      }
+      if (advanceCommonMarkHtmlBlockState(scanLine, fnHtml, fnIndent) !== 0) {
+        resetMultilineInlineState(fnInline);
+        continue;
+      }
+      if (advanceDisplayMathState(scanLine, fnMath, fnIndent)) {
+        resetMultilineInlineState(fnInline);
+        continue;
+      }
+      if (advanceIndentedCodeState(scanLine, fnIndent)) {
+        resetMultilineInlineState(fnInline);
+        continue;
+      }
+      if (scanLine.includes("]:")) {
+        const refDef = parseReferenceLinkDefAt(fnBodyLines, li, fnIndent);
+        if (refDef) {
+          markReferenceLinkDefConsumed(fnIndent);
+          resetMultilineInlineState(fnInline);
+          li = refDef.endIdx;
+          continue;
+        }
+      }
+      const part = partitionLineForMultilineInline(scanLine, fnInline, fnBodyLines, li, {
+        comments: true,
+        tags: true,
+        math: true,
+      });
+      if (part.skipEntireLine || !part.prose.includes("[^")) continue;
+      for (const hit of extractFootnoteRefsFromProseLine(part.prose, li === 0)) {
         if (!footnoteDefs.has(hit.id)) continue;
         if (!footnoteNumberById.has(hit.id)) {
           footnoteOrder.push(hit.id);

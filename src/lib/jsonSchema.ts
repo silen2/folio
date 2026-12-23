@@ -180,15 +180,15 @@ export function indexJsonSourceLocations(
         idx += 1;
         continue;
       }
-      // Support JSONC // line comments & /* block comments */
-      if (ch === "/" && idx + 1 < len && rawJson[idx + 1] === "/") {
+      // Support JSONC // line comments & /* block comments */ (disabled in strict JSONL mode)
+      if (!isJsonl && ch === "/" && idx + 1 < len && rawJson[idx + 1] === "/") {
         idx += 2;
         while (idx < len && rawJson[idx] !== "\n" && rawJson[idx] !== "\r") {
           idx += 1;
         }
         continue;
       }
-      if (ch === "/" && idx + 1 < len && rawJson[idx + 1] === "*") {
+      if (!isJsonl && ch === "/" && idx + 1 < len && rawJson[idx + 1] === "*") {
         idx += 2;
         while (idx + 1 < len && !(rawJson[idx] === "*" && rawJson[idx + 1] === "/")) {
           idx += 1;
@@ -217,12 +217,19 @@ export function indexJsonSourceLocations(
         try {
           return { value: JSON.parse(rawSlice) as string, from, to: idx };
         } catch {
+          if (isJsonl) return null;
           return { value: rawSlice.slice(1, -1), from, to: idx };
         }
       }
       idx += 1;
     }
     return null;
+  };
+
+  let currentLineKeys: string[] | null = null;
+  const recordSpan = (pointer: string, span: JsonSourceSpan): void => {
+    map.set(pointer, span);
+    if (currentLineKeys) currentLineKeys.push(pointer);
   };
 
   const MAX_INDEX_DEPTH = 256;
@@ -244,7 +251,7 @@ export function indexJsonSourceLocations(
       if (idx < len && rawJson[idx] === "}") {
         idx += 1;
         const pos = posAt(keySpan ? keySpan.from : valueFrom);
-        map.set(pointer, {
+        recordSpan(pointer, {
           keyFrom: keySpan?.from,
           keyTo: keySpan?.to,
           valueFrom,
@@ -254,6 +261,7 @@ export function indexJsonSourceLocations(
         });
         return true;
       }
+      let closed = false;
       while (idx < len) {
         const key = readString();
         if (!key) return false;
@@ -266,21 +274,24 @@ export function indexJsonSourceLocations(
         if (idx < len && rawJson[idx] === ",") {
           idx += 1;
           skipWs();
-          // Allow JSONC trailing comma before '}'
-          if (idx < len && rawJson[idx] === "}") {
+          // Allow JSONC trailing comma before '}' (disallowed in strict JSONL)
+          if (!isJsonl && idx < len && rawJson[idx] === "}") {
             idx += 1;
+            closed = true;
             break;
           }
           continue;
         }
         if (idx < len && rawJson[idx] === "}") {
           idx += 1;
+          closed = true;
           break;
         }
         return false;
       }
+      if (!closed) return false;
       const pos = posAt(keySpan ? keySpan.from : valueFrom);
-      map.set(pointer, {
+      recordSpan(pointer, {
         keyFrom: keySpan?.from,
         keyTo: keySpan?.to,
         valueFrom,
@@ -297,7 +308,7 @@ export function indexJsonSourceLocations(
       if (idx < len && rawJson[idx] === "]") {
         idx += 1;
         const pos = posAt(keySpan ? keySpan.from : valueFrom);
-        map.set(pointer, {
+        recordSpan(pointer, {
           keyFrom: keySpan?.from,
           keyTo: keySpan?.to,
           valueFrom,
@@ -308,6 +319,7 @@ export function indexJsonSourceLocations(
         return true;
       }
       let itemIdx = 0;
+      let closed = false;
       while (idx < len) {
         const childPointer = `${pointer}/${itemIdx}`;
         if (!readValue(childPointer, undefined, depth + 1)) return false;
@@ -316,21 +328,24 @@ export function indexJsonSourceLocations(
         if (idx < len && rawJson[idx] === ",") {
           idx += 1;
           skipWs();
-          // Allow JSONC trailing comma before ']'
-          if (idx < len && rawJson[idx] === "]") {
+          // Allow JSONC trailing comma before ']' (disallowed in strict JSONL)
+          if (!isJsonl && idx < len && rawJson[idx] === "]") {
             idx += 1;
+            closed = true;
             break;
           }
           continue;
         }
         if (idx < len && rawJson[idx] === "]") {
           idx += 1;
+          closed = true;
           break;
         }
         return false;
       }
+      if (!closed) return false;
       const pos = posAt(keySpan ? keySpan.from : valueFrom);
-      map.set(pointer, {
+      recordSpan(pointer, {
         keyFrom: keySpan?.from,
         keyTo: keySpan?.to,
         valueFrom,
@@ -345,7 +360,7 @@ export function indexJsonSourceLocations(
       const str = readString();
       if (!str) return false;
       const pos = posAt(valueFrom);
-      map.set(pointer, {
+      recordSpan(pointer, {
         keyFrom: keySpan?.from,
         keyTo: keySpan?.to,
         valueFrom: str.from,
@@ -356,9 +371,9 @@ export function indexJsonSourceLocations(
       return true;
     }
 
-    // Primitive: number, boolean, null (stop cleanly before JSONC inline comments too)
+    // Primitive: number, boolean, null (stop cleanly before JSONC inline comments when not JSONL)
     while (idx < len && !/[\s,\]}]/.test(rawJson[idx])) {
-      if (rawJson[idx] === "/" && (rawJson[idx + 1] === "/" || rawJson[idx + 1] === "*")) {
+      if (!isJsonl && rawJson[idx] === "/" && (rawJson[idx + 1] === "/" || rawJson[idx + 1] === "*")) {
         break;
       }
       idx += 1;
@@ -373,7 +388,7 @@ export function indexJsonSourceLocations(
       return false;
     }
     const pos = posAt(valueFrom);
-    map.set(pointer, {
+    recordSpan(pointer, {
       keyFrom: keySpan?.from,
       keyTo: keySpan?.to,
       valueFrom,
@@ -393,14 +408,17 @@ export function indexJsonSourceLocations(
         idx = lineStart;
         len = lineStart + rawLine.length;
         const prefix = `/${recordIdx}`;
-        const prevKeys = new Set(map.keys());
+        const writtenKeys: string[] = [];
+        currentLineKeys = writtenKeys;
         const ok = readValue(prefix);
+        currentLineKeys = null;
         skipWs();
         if (ok && idx === len) {
           recordIdx += 1;
         } else {
-          for (const k of map.keys()) {
-            if (!prevKeys.has(k)) map.delete(k);
+          // Strictly O(keys written by this line) rollback so invalid lines never cause O(N^2) scans
+          for (let wi = 0; wi < writtenKeys.length; wi += 1) {
+            map.delete(writtenKeys[wi]);
           }
         }
       }

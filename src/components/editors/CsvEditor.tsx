@@ -226,6 +226,7 @@ export function CsvEditor({
   );
   const [displayedRows, setDisplayedRows] = useState<CsvGridRow[]>(table.rows);
   const [selectedRows, setSelectedRows] = useState<CsvGridRow[]>([]);
+  const [hasActiveColumnFilter, setHasActiveColumnFilter] = useState(false);
 
   const baseStorageKey = filePath ?? fileName;
   const widthStorageKey =
@@ -336,6 +337,7 @@ export function CsvEditor({
     exactFilterSignaturesRef.current.clear();
     pendingExactFilterRef.current.clear();
     setQuickFilter("");
+    setHasActiveColumnFilter(false);
     setFreezeCount(0);
     setQaEnabled(false);
     setQaFilter("all");
@@ -362,9 +364,11 @@ export function CsvEditor({
     setSavedColWidths(loadCsvColumnWidths(widthStorageKey));
     pendingGridRemapRef.current = null;
     const api = gridRef.current?.api;
-    api?.setFilterModel?.(null);
-    api?.applyColumnState?.({ defaultState: { sort: null } });
-    api?.deselectAll?.();
+    if (api && !api.isDestroyed?.()) {
+      api.setFilterModel?.(null);
+      api.applyColumnState?.({ defaultState: { sort: null } });
+      api.deselectAll?.();
+    }
   }, [activeXlsxSheet, fileName, gridRef, widthStorageKey]);
 
   // Structural view changes (header toggle or delimiter re-parse) invalidate row-N Undo/Redo patches
@@ -376,7 +380,10 @@ export function CsvEditor({
     undoStackRef.current = [];
     redoStackRef.current = [];
     formulaEditTargetRef.current = null;
-    gridRef.current?.api?.deselectAll?.();
+    const api = gridRef.current?.api;
+    if (api && !api.isDestroyed?.()) {
+      api.deselectAll?.();
+    }
     setSelectedRows([]);
     setHistoryVersion((v) => v + 1);
   }, [delimiterOverride, gridRef, hasHeader]);
@@ -385,14 +392,15 @@ export function CsvEditor({
   // (e.g. Find & Replace, Raw-mode edit, Format, Local History restore, or external file reload).
   // Also apply any deferred AG Grid filter/sort remap after updated columnDefs commit.
   useEffect(() => {
-    if (pendingGridRemapRef.current && gridRef.current?.api) {
+    const api = gridRef.current?.api;
+    if (pendingGridRemapRef.current && api && !api.isDestroyed?.()) {
       const remap = pendingGridRemapRef.current;
       pendingGridRemapRef.current = null;
       if (remap.filterModel !== undefined) {
-        gridRef.current.api.setFilterModel(remap.filterModel);
+        api.setFilterModel(remap.filterModel);
       }
       if (remap.sortState !== undefined) {
-        gridRef.current.api.applyColumnState({
+        api.applyColumnState({
           state: remap.sortState,
           defaultState: { sort: null },
         });
@@ -433,6 +441,12 @@ export function CsvEditor({
 
   const focusedCellRecord = useMemo(() => {
     if (!focusedCell) return null;
+    if (
+      (displayedRows.length !== table.rows.length || hasActiveColumnFilter) &&
+      !displayedRows.some((r) => r.__rowId === focusedCell.rowId)
+    ) {
+      return null;
+    }
     const rowIdx = table.rows.findIndex((r) => r.__rowId === focusedCell.rowId);
     if (rowIdx < 0) return null;
     const colIdx = table.keys.indexOf(focusedCell.colKey);
@@ -445,7 +459,7 @@ export function CsvEditor({
       colHeader: table.headers[colIdx] || focusedCell.colKey,
       value: table.rows[rowIdx][focusedCell.colKey] ?? "",
     };
-  }, [focusedCell, table.headers, table.keys, table.rows]);
+  }, [displayedRows, focusedCell, hasActiveColumnFilter, table.headers, table.keys, table.rows]);
 
   const activeXlsxFormula = useMemo(() => {
     if (!focusedCellRecord || !xlsxWorkbookSheets || !activeXlsxSheet) return undefined;
@@ -496,7 +510,7 @@ export function CsvEditor({
         return next;
       });
       const api = gridRef.current?.api;
-      if (!api) return;
+      if (!api || api.isDestroyed?.()) return;
       const oldFilters = (api.getFilterModel?.() ?? {}) as Record<string, unknown>;
       const nextFilters: Record<string, unknown> = {};
       let hasFilterChange = false;
@@ -588,7 +602,10 @@ export function CsvEditor({
       if (rowsStructureChanged) {
         // Clear checkbox selection before re-indexing positional row-0..N IDs so surviving rows
         // never silently inherit a deleted or shifted row's selection state.
-        gridRef.current?.api?.deselectAll?.();
+        const api = gridRef.current?.api;
+        if (api && !api.isDestroyed?.()) {
+          api.deselectAll?.();
+        }
       }
 
       let colKeyMapEntries: Array<[string, string]> | undefined;
@@ -738,7 +755,10 @@ export function CsvEditor({
   }, [showFormulaTextarea]);
 
   const flushPendingEdits = useCallback(() => {
-    gridRef.current?.api?.stopEditing(false);
+    const api = gridRef.current?.api;
+    if (api && !api.isDestroyed?.()) {
+      api.stopEditing(false);
+    }
     commitFormulaBarValueRef.current();
   }, [gridRef]);
 
@@ -811,7 +831,10 @@ export function CsvEditor({
       queueColumnStateRemap(newToOld);
     }
     if (prev.rows.length !== table.rows.length) {
-      gridRef.current?.api?.deselectAll?.();
+      const api = gridRef.current?.api;
+      if (api && !api.isDestroyed?.()) {
+        api.deselectAll?.();
+      }
     }
     ownMutationPendingRef.current = true;
     if (onChangeTable) {
@@ -844,7 +867,10 @@ export function CsvEditor({
       queueColumnStateRemap(oldToNew);
     }
     if (next.rows.length !== table.rows.length) {
-      gridRef.current?.api?.deselectAll?.();
+      const api = gridRef.current?.api;
+      if (api && !api.isDestroyed?.()) {
+        api.deselectAll?.();
+      }
     }
     ownMutationPendingRef.current = true;
     if (onChangeTable) {
@@ -968,9 +994,13 @@ export function CsvEditor({
 
   useEffect(() => {
     const api = gridRef.current?.api;
-    const hasGridFilter = Boolean(quickFilter.trim()) || Boolean(api?.isAnyFilterPresent?.());
-    const hasGridSort = Boolean(api?.getColumnState?.().some((col) => Boolean(col.sort)));
-    if (!api || (!hasGridFilter && !hasGridSort)) {
+    if (!api || api.isDestroyed?.()) {
+      setDisplayedRows(filteredTableRows);
+      return;
+    }
+    const hasGridFilter = Boolean(quickFilter.trim()) || Boolean(api.isAnyFilterPresent?.());
+    const hasGridSort = Boolean(api.getColumnState?.()?.some((col) => Boolean(col.sort)));
+    if (!hasGridFilter && !hasGridSort) {
       setDisplayedRows(filteredTableRows);
     }
   }, [filteredTableRows, gridRef, quickFilter]);
@@ -1018,7 +1048,7 @@ export function CsvEditor({
 
   const getVisibleSelectedRows = useCallback((): CsvGridRow[] => {
     const api = gridRef.current?.api;
-    if (!api) return [];
+    if (!api || api.isDestroyed?.()) return [];
     const visibleSelected: CsvGridRow[] = [];
     api.forEachNodeAfterFilterAndSort((node) => {
       if (node.isSelected() && node.data) {
@@ -1030,7 +1060,7 @@ export function CsvEditor({
 
   const syncDisplayedRows = useCallback(() => {
     const api = gridRef.current?.api;
-    if (!api) return;
+    if (!api || api.isDestroyed?.()) return;
     const visible: CsvGridRow[] = [];
     const visibleSelected: CsvGridRow[] = [];
     api.forEachNodeAfterFilterAndSort((node) => {
@@ -1043,6 +1073,8 @@ export function CsvEditor({
     });
     setDisplayedRows(visible);
     setSelectedRows(visibleSelected);
+    const filterModel = (api.getFilterModel?.() ?? {}) as Record<string, unknown>;
+    setHasActiveColumnFilter(Object.keys(filterModel).length > 0);
   }, [gridRef]);
 
   const theme = useMemo(
@@ -1263,14 +1295,20 @@ export function CsvEditor({
     }
     if (onChangeTable) {
       const dropIds = new Set(selected.map((r) => r.__rowId));
-      gridRef.current?.api?.deselectAll?.();
+      const api = gridRef.current?.api;
+      if (api && !api.isDestroyed?.()) {
+        api.deselectAll?.();
+      }
       commitTableMutation({
         ...table,
         rows: table.rows.filter((r) => !dropIds.has(r.__rowId)),
       });
       onNotify?.(t("已删除 {count} 行", { count: dropIds.size }), "success");
     } else {
-      gridRef.current?.api?.deselectAll?.();
+      const api = gridRef.current?.api;
+      if (api && !api.isDestroyed?.()) {
+        api.deselectAll?.();
+      }
       onDeleteRows();
     }
   };
@@ -1497,7 +1535,7 @@ export function CsvEditor({
     // Query live AG Grid row order (reflects active sort & filters), falling back to displayedRows
     const liveDisplayedRows = (() => {
       const api = gridRef.current?.api;
-      if (api && typeof api.forEachNodeAfterFilterAndSort === "function") {
+      if (api && !api.isDestroyed?.() && typeof api.forEachNodeAfterFilterAndSort === "function") {
         const live: CsvGridRow[] = [];
         api.forEachNodeAfterFilterAndSort((node) => {
           if (node.data) live.push(node.data);
@@ -1983,6 +2021,30 @@ export function CsvEditor({
                 })
               : t("共 {total} 行", { total: table.rows.length })}
           </span>
+          {(displayedRows.length !== table.rows.length ||
+            hasActiveColumnFilter ||
+            quickFilter.trim().length > 0 ||
+            (qaEnabled && qaFilter !== "all")) && (
+            <button
+              type="button"
+              className="csv-qa-filter-btn is-active"
+              onClick={() => {
+                setQuickFilter("");
+                setQaFilter("all");
+                setExactFilterCols(new Set());
+                exactFilterSignaturesRef.current.clear();
+                pendingExactFilterRef.current.clear();
+                const api = gridRef.current?.api;
+                if (api && !api.isDestroyed?.()) {
+                  api.setFilterModel?.(null);
+                  api.onFilterChanged?.();
+                }
+                setHasActiveColumnFilter(false);
+              }}
+            >
+              {t("清除筛选")}
+            </button>
+          )}
           <span className="csv-stat-chip">
             {t("非空 {count}", { count: stats.nonEmpty })}
           </span>
@@ -2120,6 +2182,29 @@ export function CsvEditor({
             disabled={!focusedCellRecord}
             value={formulaDraft}
             placeholder={t("点击任意单元格在此快速编辑（Enter 提交）")}
+            onPaste={(e) => {
+              const pasted = e.clipboardData?.getData("text/plain") ?? "";
+              if (!/[\r\n]/.test(pasted)) return;
+              e.preventDefault();
+              const input = e.currentTarget;
+              const start = input.selectionStart ?? formulaDraft.length;
+              const end = input.selectionEnd ?? formulaDraft.length;
+              const normalized = pasted.replace(/\r\n?/g, "\n");
+              const nextVal = formulaDraft.slice(0, start) + normalized + formulaDraft.slice(end);
+              pendingFormulaFocusRef.current = true;
+              setFormulaDraft(nextVal);
+              if (focusedCellRecord) {
+                const target = formulaEditTargetRef.current;
+                formulaEditTargetRef.current = target
+                  ? { ...target, draft: nextVal }
+                  : {
+                      rowId: focusedCellRecord.rowId,
+                      colKey: focusedCellRecord.colKey,
+                      originalValue: focusedCellRecord.value,
+                      draft: nextVal,
+                    };
+              }
+            }}
             onChange={(e) => {
               const nextVal = e.target.value;
               if (nextVal.includes("\n")) {
@@ -2275,7 +2360,9 @@ export function CsvEditor({
           onFilterChanged={() => {
             syncDisplayedRows();
             if (pendingGridRemapRef.current !== null) return;
-            const model = (gridRef.current?.api?.getFilterModel?.() ?? {}) as Record<
+            const liveApi = gridRef.current?.api;
+            if (!liveApi || liveApi.isDestroyed?.()) return;
+            const model = (liveApi.getFilterModel?.() ?? {}) as Record<
               string,
               unknown
             >;
@@ -2666,10 +2753,13 @@ export function CsvEditor({
             className="csv-ctx-item"
             role="menuitem"
             onClick={() => {
-              gridRef.current?.api.applyColumnState({
-                state: [{ colId: gridContextMenu.colKey, sort: "asc" }],
-                defaultState: { sort: null },
-              });
+              const api = gridRef.current?.api;
+              if (api && !api.isDestroyed?.()) {
+                api.applyColumnState?.({
+                  state: [{ colId: gridContextMenu.colKey, sort: "asc" }],
+                  defaultState: { sort: null },
+                });
+              }
               setGridContextMenu(null);
             }}
           >
@@ -2680,10 +2770,13 @@ export function CsvEditor({
             className="csv-ctx-item"
             role="menuitem"
             onClick={() => {
-              gridRef.current?.api.applyColumnState({
-                state: [{ colId: gridContextMenu.colKey, sort: "desc" }],
-                defaultState: { sort: null },
-              });
+              const api = gridRef.current?.api;
+              if (api && !api.isDestroyed?.()) {
+                api.applyColumnState?.({
+                  state: [{ colId: gridContextMenu.colKey, sort: "desc" }],
+                  defaultState: { sort: null },
+                });
+              }
               setGridContextMenu(null);
             }}
           >
@@ -2836,7 +2929,8 @@ export function CsvEditor({
           rows={displayedRows}
           initialGroupColKey={activeColKey}
           onFilterByValue={(colKey, val, isEmpty) => {
-            const api = gridRef.current?.api;
+            const rawApi = gridRef.current?.api;
+            const api = rawApi && !rawApi.isDestroyed?.() ? rawApi : undefined;
             setHiddenColKeys((prev) => {
               if (!prev.has(colKey)) return prev;
               const next = new Set(prev);

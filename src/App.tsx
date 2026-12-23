@@ -330,6 +330,18 @@ export function App() {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [draggingSidebar, setDraggingSidebar] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280,
+  );
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const effectiveSidebarWidth = Math.min(
+    prefs.sidebarWidth,
+    Math.max(200, viewportWidth - 460),
+  );
   const [dragHovering, setDragHovering] = useState(false);
 
   // Multi-Tab Document State
@@ -566,7 +578,10 @@ export function App() {
   }, [checkForUpdates, isPrimaryWindow, prefs.general.autoCheckUpdates]);
 
   const flushActiveCsvEdit = useCallback(() => {
-    csvGridRef.current?.api?.stopEditing?.(false);
+    const api = csvGridRef.current?.api;
+    if (api && !api.isDestroyed?.()) {
+      api.stopEditing?.(false);
+    }
     window.dispatchEvent(new CustomEvent("folio:flush-csv-edit"));
   }, []);
 
@@ -1191,6 +1206,25 @@ export function App() {
       }
 
       const next = reorderTabs(currTabs, fromPath, effectiveToPath, effectivePlacement);
+      if (
+        activePair &&
+        !samePath(fromPath, activePair[0]) &&
+        !samePath(fromPath, activePair[1])
+      ) {
+        const oldIdx0 = currTabs.findIndex((tab) => samePath(tab.node.path, activePair[0]));
+        const oldIdx1 = currTabs.findIndex((tab) => samePath(tab.node.path, activePair[1]));
+        const nextIdx0 = next.findIndex((tab) => samePath(tab.node.path, activePair[0]));
+        const nextIdx1 = next.findIndex((tab) => samePath(tab.node.path, activePair[1]));
+        if (
+          oldIdx0 >= 0 &&
+          oldIdx1 >= 0 &&
+          Math.abs(oldIdx0 - oldIdx1) === 1 &&
+          Math.abs(nextIdx0 - nextIdx1) !== 1
+        ) {
+          // Never wedge an unrelated tab across a [pinned, unpinned] split capsule
+          return;
+        }
+      }
       tabsRef.current = next;
       setTabs(next);
 
@@ -2292,23 +2326,30 @@ export function App() {
                   areXlsxSheetsEqual(liveSheets, mergedSheets),
               );
               const currentActiveName = tab.xlsxWorkbook?.activeSheet ?? savedActiveSheetName;
-              const canonicalActiveName =
-                (workbookUnchanged
-                  ? savedActiveIdx >= 0
-                    ? savedSheetsCopy[savedActiveIdx]?.name
-                    : undefined
-                  : oldToCanonicalName.get(currentActiveName)) ??
-                savedSheetsCopy.find((s) => s.name === currentActiveName)?.name ??
+              const canonicalActiveName = workbookUnchanged
+                ? (savedActiveIdx >= 0 ? savedSheetsCopy[savedActiveIdx]?.name : undefined) ??
+                  oldToCanonicalName.get(currentActiveName) ??
+                  savedSheetsCopy[0]?.name ??
+                  currentActiveName
+                : oldToCanonicalName.get(currentActiveName) ?? currentActiveName;
+              const savedBaselineSheet = savedSheetsCopy.find((s) => s.name === canonicalActiveName);
+              const savedActiveCsv = workbookUnchanged
+                ? savedBaselineSheet?.csv ?? snapshot
+                : savedBaselineSheet?.csv ?? "";
+              const savedBaselineActiveName =
+                savedBaselineSheet?.name ??
+                (savedActiveIdx >= 0 ? savedSheetsCopy[savedActiveIdx]?.name : undefined) ??
                 savedSheetsCopy[0]?.name ??
-                currentActiveName;
-              const savedActiveCsv =
-                savedSheetsCopy.find((s) => s.name === canonicalActiveName)?.csv ?? snapshot;
+                canonicalActiveName;
               const nextWorkbookSheets = workbookUnchanged
                 ? savedSheetsCopy.map((s) => ({ ...s }))
-                : (tab.xlsxWorkbook?.sheets.map((s) => ({
-                    ...s,
-                    name: oldToCanonicalName.get(s.name) ?? s.name,
-                  })) ?? []);
+                : (tab.xlsxWorkbook?.sheets.map((s) => {
+                    const { formulas: _droppedFormulas, ...rest } = s;
+                    return {
+                      ...rest,
+                      name: oldToCanonicalName.get(s.name) ?? s.name,
+                    };
+                  }) ?? []);
               return {
                 ...tab,
                 content: workbookUnchanged ? savedActiveCsv : tab.content,
@@ -2323,7 +2364,7 @@ export function App() {
                   : tab.xlsxWorkbook,
                 savedXlsxWorkbook: {
                   sheets: savedSheetsCopy,
-                  activeSheet: canonicalActiveName,
+                  activeSheet: savedBaselineActiveName,
                 },
                 externalChange: undefined,
                 dismissedExternalChange: undefined,
@@ -2495,10 +2536,12 @@ export function App() {
   }, [enterWorkspace, finishCloseWindow, installUpdate, isPrimaryWindow, pendingAction, removeTabNow, removeTabsNow]);
 
   const pendingActionBusyRef = useRef(false);
+  const [pendingActionBusy, setPendingActionBusy] = useState(false);
 
   const saveAndExecutePending = useCallback(async () => {
     if (!pendingAction || pendingActionBusyRef.current) return;
     pendingActionBusyRef.current = true;
+    setPendingActionBusy(true);
     try {
       const ok =
         pendingAction.type === "close-tab"
@@ -2511,6 +2554,7 @@ export function App() {
       }
     } finally {
       pendingActionBusyRef.current = false;
+      setPendingActionBusy(false);
     }
   }, [executePendingAction, pendingAction, saveAllDirtyTabs, saveTabByPath, saveTabsByPaths]);
 
@@ -3006,6 +3050,7 @@ export function App() {
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [
+    activeTab?.csvViewMode,
     activeTab?.jsonViewMode,
     activeTab?.textViewMode,
     activeTabPath,
@@ -3220,7 +3265,8 @@ export function App() {
 
   const handleDeleteCsvRows = () => {
     if (!csvTable) return;
-    const selected = csvGridRef.current?.api.getSelectedRows() ?? [];
+    const api = csvGridRef.current?.api;
+    const selected = api && !api.isDestroyed?.() ? (api.getSelectedRows?.() ?? []) : [];
     if (!selected.length) {
       showToolFeedback(t("请先选择要删除的行"), "warning");
       return;
@@ -3253,10 +3299,14 @@ export function App() {
   };
 
   const handleJsonAction = (action: JsonTransform) => {
-    const runTransform = (sourceText: string, filePath?: string) => {
+    const runTransform = (fallbackSourceText: string, filePath?: string) => {
       void import("./lib/json").then(({ transformJson }) => {
         try {
-          const next = transformJson(sourceText, action, filePath);
+          const liveSourceText = filePath
+            ? (tabsRef.current.find((tab) => samePath(tab.node.path, filePath))?.content ??
+                fallbackSourceText)
+            : fallbackSourceText;
+          const next = transformJson(liveSourceText, action, filePath);
           if (action === "validate") {
             showToolFeedback(t("JSON 格式有效"), "success");
             return;
@@ -3404,12 +3454,14 @@ export function App() {
           const nextNode = rewriteNode(tab.node);
           const wasXlsx = isXlsxPath(tab.node.path);
           const isNowXlsx = isXlsxPath(nextNode.path);
+          const wasTsv = isTsvPath(tab.node.path);
+          const isNowTsv = isTsvPath(nextNode.path);
           const xlsxTransition = !isNowXlsx
             ? {
                 xlsxWorkbook: undefined,
                 savedXlsxWorkbook: undefined,
-                ...(wasXlsx
-                  ? { csvDelimiterOverride: isTsvPath(nextNode.path) ? "\t" : undefined }
+                ...(wasXlsx || wasTsv !== isNowTsv
+                  ? { csvDelimiterOverride: isNowTsv ? "\t" : undefined }
                   : {}),
               }
             : !wasXlsx
@@ -4008,17 +4060,18 @@ export function App() {
           }
           requestAnimationFrame(() => {
             const api = csvGridRef.current?.api;
-            const rowNode = api?.getRowNode?.(row.__rowId);
+            if (!api || api.isDestroyed?.()) return;
+            const rowNode = api.getRowNode?.(row.__rowId);
             const displayedIdx =
-              typeof api?.getRowNode === "function"
+              typeof api.getRowNode === "function"
                 ? typeof rowNode?.rowIndex === "number"
                   ? rowNode.rowIndex
                   : -1
                 : rowIndex;
             if (displayedIdx >= 0) {
-              api?.ensureIndexVisible(displayedIdx, "middle");
-              api?.ensureColumnVisible(key, "middle");
-              if (moveFocusToEditor) api?.setFocusedCell(displayedIdx, key);
+              api.ensureIndexVisible?.(displayedIdx, "middle");
+              api.ensureColumnVisible?.(key, "middle");
+              if (moveFocusToEditor) api.setFocusedCell?.(displayedIdx, key);
             }
           });
         } else {
@@ -4404,7 +4457,7 @@ export function App() {
         const attemptCsvFocus = (remainingFrames: number) => {
           requestAnimationFrame(() => {
             const api = csvGridRef.current?.api;
-            if (!api) {
+            if (!api || api.isDestroyed?.()) {
               if (remainingFrames > 0) {
                 attemptCsvFocus(remainingFrames - 1);
               }
@@ -4422,9 +4475,9 @@ export function App() {
                 : -1
               : rowIndex;
             if (displayedIdx >= 0) {
-              api.ensureIndexVisible(displayedIdx, "middle");
-              api.ensureColumnVisible(targetKey, "middle");
-              api.setFocusedCell(displayedIdx, targetKey);
+              api.ensureIndexVisible?.(displayedIdx, "middle");
+              api.ensureColumnVisible?.(targetKey, "middle");
+              api.setFocusedCell?.(displayedIdx, targetKey);
             }
           });
         };
@@ -4542,10 +4595,11 @@ export function App() {
     sidebarResizeCleanupRef.current?.();
     setDraggingSidebar(true);
     const startX = event.clientX;
-    const startWidth = prefs.sidebarWidth;
+    const startWidth = effectiveSidebarWidth;
 
     const onMove = (moveEvent: MouseEvent) => {
-      prefs.setSidebarWidth(startWidth + (moveEvent.clientX - startX));
+      const maxWidth = Math.max(200, window.innerWidth - 460);
+      prefs.setSidebarWidth(Math.min(maxWidth, startWidth + (moveEvent.clientX - startX)));
     };
     const cleanup = () => {
       setDraggingSidebar(false);
@@ -4562,17 +4616,19 @@ export function App() {
 
   const handleOpenMarkdownLinkFrom = (sourcePath: string, href: string) => {
     if (href.startsWith("folio-wikilink://")) {
-      const scrollToHeadingInArticle = (headingQuery: string) => {
-        // Dispatch to active MarkdownPreviewArticle first so chunked docs mount & jump to offscreen headings
+      const scrollToHeadingInArticle = (headingQuery: string, targetPath?: string) => {
+        // Dispatch to matching MarkdownPreviewArticle so chunked docs mount & jump without scrolling sibling compare panes
         window.dispatchEvent(
-          new CustomEvent("folio:scroll-md-heading", { detail: { heading: headingQuery } }),
+          new CustomEvent("folio:scroll-md-heading", {
+            detail: { heading: headingQuery, filePath: targetPath },
+          }),
         );
       };
       void import("./lib/markdownKnowledge").then(({ parseWikiLinkHref, resolveWikiLinkTarget }) => {
         const wiki = parseWikiLinkHref(href);
         if (!wiki) return;
         if (!wiki.target && wiki.heading) {
-          scrollToHeadingInArticle(wiki.heading);
+          scrollToHeadingInArticle(wiki.heading, sourcePath);
           return;
         }
         const matched = resolveWikiLinkTarget(wiki.target, tree, sourcePath);
@@ -4583,7 +4639,7 @@ export function App() {
         setExpanded((prev) => new Set([...prev, ...expandedPathsForFile(matched.path)]));
         void openFileInTab(matched).then(() => {
           if (wiki.heading) {
-            window.setTimeout(() => scrollToHeadingInArticle(wiki.heading!), 140);
+            window.setTimeout(() => scrollToHeadingInArticle(wiki.heading!, matched.path), 140);
           }
         });
       });
@@ -4727,7 +4783,17 @@ export function App() {
       ".markdown-preview-scroll .markdown-article",
     );
     if (!liveArticle) return { article: null, restore: () => {} };
+    const waitForMediaReady = async (articleEl: HTMLElement) => {
+      const waitStart = Date.now();
+      while (
+        articleEl.querySelector(".md-image-loading, .md-mermaid-loading") &&
+        Date.now() - waitStart < 4000
+      ) {
+        await new Promise((r) => window.setTimeout(r, 40));
+      }
+    };
     if (!liveArticle.classList.contains("is-chunked")) {
+      await waitForMediaReady(liveArticle);
       return { article: liveArticle, restore: () => {} };
     }
     let registeredRestore: (() => void) | null = null;
@@ -4767,19 +4833,22 @@ export function App() {
     );
     if (!prepared) return { article: liveArticle, restore: () => registeredRestore?.() };
     // Allow newly mounted local workspace images & lazy offscreen Mermaid SVGs to finish rendering before serializing
-    const waitStart = Date.now();
-    while (
-      prepared.article.querySelector(".md-image-loading, .md-mermaid-loading") &&
-      Date.now() - waitStart < 4000
-    ) {
-      await new Promise((r) => window.setTimeout(r, 40));
-    }
+    await waitForMediaReady(prepared.article);
     return prepared;
   }, []);
 
   const handleExportPdf = useCallback(() => {
     if (!current || current.extension !== "md" || isComparingActive) return;
-    const runPrint = async () => {
+    const runPrint = async (waitForMount: boolean) => {
+      if (waitForMount) {
+        const mountStart = Date.now();
+        while (
+          !document.querySelector(".markdown-preview-scroll .markdown-article") &&
+          Date.now() - mountStart < 1000
+        ) {
+          await new Promise((r) => window.setTimeout(r, 40));
+        }
+      }
       const { restore } = await prepareFullMarkdownArticleForExport();
       try {
         window.print();
@@ -4789,10 +4858,10 @@ export function App() {
     };
     if (viewMode === "text") {
       updateActiveTab((tab) => ({ ...tab, viewMode: "preview" }));
-      window.setTimeout(() => void runPrint(), 140);
+      window.setTimeout(() => void runPrint(true), 60);
       return;
     }
-    void runPrint();
+    void runPrint(false);
   }, [current, isComparingActive, prepareFullMarkdownArticleForExport, updateActiveTab, viewMode]);
 
   const handleExportHtml = useCallback(async () => {
@@ -5077,10 +5146,16 @@ export function App() {
     [csvHasHeader, csvTable, current, showToolFeedback, t],
   );
 
-  const executePaletteCommand = useCallback((command: PaletteCommand) => {
-    setRecentCommandIds((prev) => [command.id, ...prev.filter((id) => id !== command.id)].slice(0, 20));
-    command.run();
-  }, []);
+  const executePaletteCommand = useCallback(
+    (command: PaletteCommand) => {
+      dismissAllFloatingMenus();
+      setRecentCommandIds((prev) =>
+        [command.id, ...prev.filter((id) => id !== command.id)].slice(0, 20),
+      );
+      command.run();
+    },
+    [dismissAllFloatingMenus],
+  );
 
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const catFile = t("文件与标签页");
@@ -5761,12 +5836,12 @@ export function App() {
               }
             }}
             className={`sidebar-drawer ${sidebarVisible ? "is-open" : "is-collapsed"} ${draggingSidebar ? "is-resizing" : ""}`}
-            style={{ width: sidebarVisible ? prefs.sidebarWidth : 0 }}
+            style={{ width: sidebarVisible ? effectiveSidebarWidth : 0 }}
             aria-hidden={!sidebarVisible}
           >
             <Sidebar
               workspaceName={isSandboxWorkspace ? t("示例沙盒") : baseName(root)}
-              width={prefs.sidebarWidth}
+              width={effectiveSidebarWidth}
               visible={sidebarVisible && !zenMode}
               nodes={sidebarTree}
               favoriteNodes={workspaceFavoriteNodes}
@@ -6438,6 +6513,11 @@ export function App() {
                       }}
                       onAddXlsxSheet={() => {
                         setCsvSearchCell(undefined);
+                        if (findBarOpen) {
+                          pendingFindResetIdxRef.current = 0;
+                          setFindActiveIndex(0);
+                          setFindFocusNonce((n) => n + 1);
+                        }
                         const currentTab = tabsRef.current.find((tab) =>
                           samePath(tab.node.path, activeTabPathRef.current),
                         );
@@ -6501,6 +6581,11 @@ export function App() {
                       }}
                       onDuplicateXlsxSheet={(sourceName) => {
                         setCsvSearchCell(undefined);
+                        if (findBarOpen) {
+                          pendingFindResetIdxRef.current = 0;
+                          setFindActiveIndex(0);
+                          setFindFocusNonce((n) => n + 1);
+                        }
                         const currentTab = tabsRef.current.find((tab) =>
                           samePath(tab.node.path, activeTabPathRef.current),
                         );
@@ -6546,6 +6631,11 @@ export function App() {
                       }}
                       onDeleteXlsxSheet={(targetName) => {
                         setCsvSearchCell(undefined);
+                        if (findBarOpen) {
+                          pendingFindResetIdxRef.current = 0;
+                          setFindActiveIndex(0);
+                          setFindFocusNonce((n) => n + 1);
+                        }
                         const currentTab = tabsRef.current.find((tab) =>
                           samePath(tab.node.path, activeTabPathRef.current),
                         );
@@ -7066,16 +7156,17 @@ export function App() {
                 ),
               );
               const api = csvGridRef.current?.api;
+              if (!api || api.isDestroyed?.()) return;
               const row = csvTable?.rows[targetRowIdx];
-              const rowNode = row ? api?.getRowNode?.(row.__rowId) : undefined;
+              const rowNode = row ? api.getRowNode?.(row.__rowId) : undefined;
               const displayedIdx =
-                typeof api?.getRowNode === "function"
+                typeof api.getRowNode === "function"
                   ? typeof rowNode?.rowIndex === "number"
                     ? rowNode.rowIndex
                     : -1
                   : targetRowIdx;
               if (displayedIdx >= 0) {
-                api?.ensureIndexVisible(displayedIdx, "middle");
+                api.ensureIndexVisible?.(displayedIdx, "middle");
               }
               return;
             }
@@ -7318,10 +7409,16 @@ export function App() {
                 ? t("不保存并更新")
                 : t("不保存")
           }
-          busy={saveState === "saving"}
+          busy={pendingActionBusy || saveState === "saving"}
           onConfirm={() => void saveAndExecutePending()}
-          onSecondary={executePendingAction}
-          onCancel={() => setPendingAction(undefined)}
+          onSecondary={() => {
+            if (pendingActionBusyRef.current) return;
+            executePendingAction();
+          }}
+          onCancel={() => {
+            if (pendingActionBusyRef.current) return;
+            setPendingAction(undefined);
+          }}
           t={t}
         />
       )}

@@ -146,6 +146,7 @@ export function EntryModal({
           }
         }
         const lowerFinal = finalName.toLowerCase();
+        const templateExt = activeTemplate.suggestedExt?.toLowerCase();
         const explicitFormat:
           | "xml"
           | "json"
@@ -161,13 +162,18 @@ export function EntryModal({
               ? "json"
               : kind === "csv"
                 ? "csv"
-                : lowerFinal.endsWith(".xml") || lowerFinal.endsWith(".svg")
+                : lowerFinal.endsWith(".xml") || lowerFinal.endsWith(".svg") || templateExt === ".xml"
                   ? "xml"
-                  : lowerFinal.endsWith(".yaml") || lowerFinal.endsWith(".yml")
+                  : lowerFinal.endsWith(".yaml") ||
+                      lowerFinal.endsWith(".yml") ||
+                      templateExt === ".yaml" ||
+                      templateExt === ".yml"
                     ? "yaml"
-                    : lowerFinal.endsWith(".toml")
+                    : lowerFinal.endsWith(".toml") || templateExt === ".toml"
                       ? "toml"
-                      : isEnvFileName(finalName) || lowerFinal.endsWith(".env")
+                      : isEnvFileName(finalName) ||
+                          lowerFinal.endsWith(".env") ||
+                          templateExt === ".env"
                         ? "env"
                         : "text";
         const rendered = renderTemplateContent(activeTemplate.content, {

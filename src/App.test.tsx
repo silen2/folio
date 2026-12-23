@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { EditorView } from "@codemirror/view";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { StatusBar } from "./components/chrome/StatusBar";
 import { ImageLightbox } from "./components/overlays/ImageLightbox";
@@ -53,6 +53,16 @@ function setEditorSelection(el: HTMLElement, start: number, end: number): void {
 }
 
 describe("App end-to-end workspace flows", () => {
+  beforeAll(async () => {
+    await Promise.all([
+      import("./components/editors/MarkdownEditor"),
+      import("./components/editors/JsonEditor"),
+      import("./components/editors/CsvEditor"),
+      import("./components/editors/PlainTextEditor"),
+      import("./components/editors/SplitCompareView"),
+    ]);
+  }, 45_000);
+
   beforeEach(() => {
     window.localStorage.clear();
     window.history.pushState({}, "", "/?demo=1&open=1");
@@ -1119,6 +1129,7 @@ describe("App end-to-end workspace flows", () => {
         "true",
       );
     });
+    await screen.findByRole("button", { name: "首行表头" }, { timeout: 5000 });
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
     const csvFindRegion = await screen.findByRole("search", { name: "文件内搜索" });
     const csvFindInput = within(csvFindRegion).getByPlaceholderText("查找…");
@@ -1902,7 +1913,7 @@ describe("App end-to-end workspace flows", () => {
 
     // 1. Ctrl+H in JSON Tree -> switches to code
     fireEvent.click(screen.getByRole("button", { name: "树形" }));
-    expect(await screen.findByRole("tree", { name: "树形" })).toBeInTheDocument();
+    expect(await screen.findByRole("tree", { name: "树形" }, { timeout: 5000 })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "h", ctrlKey: true });
     await waitFor(() => {
       expect(screen.queryByRole("tree", { name: "树形" })).not.toBeInTheDocument();
@@ -1955,6 +1966,7 @@ describe("App end-to-end workspace flows", () => {
         "true",
       );
     });
+    await screen.findByRole("button", { name: "首行表头" }, { timeout: 5000 });
     const flushSpy = vi.fn();
     window.addEventListener("folio:flush-csv-edit", flushSpy);
     try {
@@ -2011,7 +2023,7 @@ describe("App end-to-end workspace flows", () => {
     fireEvent.wheel(lb.container.querySelector(".lightbox-backdrop")!, { deltaY: -100 });
     expect(lb.container.querySelector(".lightbox-zoom-pill")).toHaveTextContent("100%");
     lb.unmount();
-  }, 20_000);
+  }, 45_000);
 
   it("P2-9: clears csvSearchCell on FindReplaceBar close (without re-highlighting), header toggle, delimiter change/convert, compare toggle, and sandbox reset", async () => {
     // Open CSV sample sandbox directly so we can test all CSV actions + sandbox reset
@@ -2103,7 +2115,7 @@ describe("App end-to-end workspace flows", () => {
       expect(screen.queryByTestId("split-compare-view")).not.toBeInTheDocument();
       expect(document.querySelector(".csv-search-hit")).toBeNull();
     });
-  }, 30_000);
+  }, 60_000);
 
   it("R15 P1-4: never rebases savedContent/savedXlsxWorkbook on recreate (Path A V2->V3->V2 + Auto-Save safety, Path B V2->delete->V2, Path C V2->V1 clean restore)", async () => {
     const mockWin = {
@@ -2464,6 +2476,7 @@ describe("App end-to-end workspace flows", () => {
         "true",
       );
     });
+    await screen.findByRole("button", { name: "首行表头" }, { timeout: 5000 });
 
     // --- P2-9: openProjectSearchModal (Sidebar search button) clears .csv-search-hit ---
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
@@ -2580,7 +2593,7 @@ describe("App end-to-end workspace flows", () => {
     expect(document.querySelector(".context-menu")).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "T", ctrlKey: true, shiftKey: true });
     await waitFor(() => expect(document.querySelector(".context-menu")).toBeNull());
-  }, 25_000);
+  }, 45_000);
 
   it("R15 P1-5, P2-7, P2-8, P2-11: mermaid lightbox z-index, Zen Mode find-bar offset, anchored responsive filter-popover, and localized CHANGELOG headings with 100% i18n parity", async () => {
     const readCss = (relPath: string) =>

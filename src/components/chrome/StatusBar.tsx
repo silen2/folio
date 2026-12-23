@@ -239,7 +239,9 @@ export function StatusBar({
   t,
 }: StatusBarProps) {
   const [zoomPopoverOpen, setZoomPopoverOpen] = useState(false);
+  const [zoomAlignLeft, setZoomAlignLeft] = useState(false);
   const [encodingMenuOpen, setEncodingMenuOpen] = useState(false);
+  const [encodingAlignLeft, setEncodingAlignLeft] = useState(false);
   const [selectionStats, setSelectionStats] = useState<SelectionStats | null>(null);
   const zoomWrapRef = useRef<HTMLDivElement>(null);
   const encodingWrapRef = useRef<HTMLDivElement>(null);
@@ -435,16 +437,33 @@ export function StatusBar({
               aria-label={t("文件编码")}
               aria-expanded={encodingMenuOpen}
               aria-haspopup="menu"
-              onClick={() => {
+              onClick={(event) => {
+                const next = !encodingMenuOpen;
                 setZoomPopoverOpen(false);
-                setEncodingMenuOpen((open) => !open);
+                if (next) {
+                  const btn = event.currentTarget;
+                  const rect = btn.getBoundingClientRect();
+                  const bounds = btn.closest(".canvas-sheet")?.getBoundingClientRect() ?? {
+                    left: 0,
+                    right: window.innerWidth,
+                  };
+                  const spaceLeft = rect.right - bounds.left;
+                  const spaceRight = bounds.right - rect.left;
+                  setEncodingAlignLeft(spaceLeft < 204 && spaceRight > spaceLeft);
+                  window.dispatchEvent(new Event("folio:dismiss-popovers"));
+                }
+                setEncodingMenuOpen(next);
               }}
             >
               {formatEncodingShortLabel(fileEncoding)}
             </button>
 
             {encodingMenuOpen && (
-              <div className="encoding-popover" role="menu" aria-label={t("文件编码")}>
+              <div
+                className={`encoding-popover ${encodingAlignLeft ? "is-align-left" : ""}`}
+                role="menu"
+                aria-label={t("文件编码")}
+              >
                 <div className="encoding-popover-title">{t("文件编码")}</div>
                 {ENCODING_OPTIONS.map((opt) => (
                   <button
@@ -480,10 +499,23 @@ export function StatusBar({
               }
               aria-expanded={onChangeZoom ? zoomPopoverOpen : undefined}
               aria-haspopup={onChangeZoom ? "dialog" : undefined}
-              onClick={() => {
+              onClick={(event) => {
                 setEncodingMenuOpen(false);
                 if (onChangeZoom) {
-                  setZoomPopoverOpen((open) => !open);
+                  const next = !zoomPopoverOpen;
+                  if (next) {
+                    const btn = event.currentTarget;
+                    const rect = btn.getBoundingClientRect();
+                    const bounds = btn.closest(".canvas-sheet")?.getBoundingClientRect() ?? {
+                      left: 0,
+                      right: window.innerWidth,
+                    };
+                    const spaceLeft = rect.right - bounds.left;
+                    const spaceRight = bounds.right - rect.left;
+                    setZoomAlignLeft(spaceLeft < 252 && spaceRight > spaceLeft);
+                    window.dispatchEvent(new Event("folio:dismiss-popovers"));
+                  }
+                  setZoomPopoverOpen(next);
                 } else {
                   onResetZoom?.();
                 }
@@ -498,7 +530,7 @@ export function StatusBar({
 
             {onChangeZoom && zoomPopoverOpen && (
               <div
-                className="zoom-popover"
+                className={`zoom-popover ${zoomAlignLeft ? "is-align-left" : ""}`}
                 role="dialog"
                 aria-label={t("正文缩放")}
               >

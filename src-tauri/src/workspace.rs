@@ -179,17 +179,21 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
             byte_len,
         };
     }
-    if let Ok(valid_utf8) = std::str::from_utf8(bytes) {
-        return DecodedTextFile {
-            content: valid_utf8.to_string(),
-            encoding: "utf-8".into(),
-            byte_len,
-        };
-    }
+    let utf8_err = match std::str::from_utf8(bytes) {
+        Ok(valid_utf8) => {
+            return DecodedTextFile {
+                content: valid_utf8.to_string(),
+                encoding: "utf-8".into(),
+                byte_len,
+            };
+        }
+        Err(err) => err,
+    };
 
     const COMMON_ZH: &str = "的一是不了人我在有他这中大为来上国个到说们时要就出会可也你对生能子那得于着下自之年过发后作里用道行所然家种事成方多经么去法学如都同现当没动面起看定天分还进好小部其些主样理心她本前开但因只从想实日军者意无力它与长把机十民第公此已工使情明性知全三又关点正业外将两高间由问很最重并物手应战向头文体政美相见被利什二等产或新己制身果加西斯月话合回特代内信表化老给世位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口认条平系气题活尔更别打女变四神总何电数安少报才结反受目太量再感建务做接必场件计管期市直德资命山金指克许统区保至队形社便空决治展马科司五基眼书非则听白却界达光放强即像难且权思王象完设式色路记南品住告类求据程北边死张该交规万取拉格望觉术领共确传师观清今切院让识候带导争运笑飞风步改收根干造言联持组每济车亲极林服快办议往元英士证近失转夫令准布始怎呢存未远叫台单影具罗字爱击流备兵连调深商算质团集百需价花党华城石级整府离况亚请技际约示复病息究线似官火断精满支视消越器容照须九增研写称企八功吗包片史委乎查轻易于早曾除农找装广显吧阿李标谈吃图念六引历首医局突专费号另周语编姓注订错译词句段页码值列额态";
     const COMMON_KO: &str = "이가을를은는의에하다로고지요안녕세계대사키한글어보기삭제저장번호이름내용시간상태수량메모값열행문서설정추가수정파일폴더목록선택검색변환내보내기가져오기오류경고확인취소닫기열기복사붙여넣기실행취소다시실행제목본문줄칸표데이터결과합계평균최소최대중복공백필터정렬고정숨기기번역언어한국어일본어영어중국어";
     const ENCODING_DETECT_SAMPLE_BYTES: usize = 64 * 1024;
+    const ENCODING_ERR_WINDOW_BYTES: usize = 16 * 1024;
 
     static COMMON_ZH_SET: OnceLock<HashSet<char>> = OnceLock::new();
     static COMMON_KO_SET: OnceLock<HashSet<char>> = OnceLock::new();
@@ -198,12 +202,32 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
 
     // Anchor the 64 KB sampling window at the first non-ASCII byte so files with a >64 KB
     // ASCII header (e.g., Shift-JIS / EUC-KR / lossy UTF-8 logs/CSV) never get misclassified
-    // from an all-ASCII prefix, then decode the full buffer ONCE with the winner.
+    // from an all-ASCII prefix. When the first UTF-8 invalid byte lies past that 64 KB window,
+    // also sample a 16 KB window around `utf8_err.valid_up_to()` so >64 KB legacy CJK files
+    // whose header happens to contain 2-byte UTF-8-compatible pairs (e.g., GB18030 `系统`,
+    // EUC-KR `키/칸/표`, Shift-JIS half-width katakana) are never misclassified as UTF-8.
     let first_non_ascii = bytes.iter().position(|&b| b >= 0x80).unwrap_or(0);
     let sample_start = first_non_ascii.saturating_sub(64);
     let sample_end = (sample_start + ENCODING_DETECT_SAMPLE_BYTES).min(bytes.len());
     let sample = &bytes[sample_start..sample_end];
-    let is_whole = sample_start == 0 && sample_end == bytes.len();
+    let err_pos = utf8_err.valid_up_to();
+    let err_sample: Option<(&[u8], bool)> = if err_pos >= sample_end {
+        let search_lo = err_pos.saturating_sub(4096).max(sample_end);
+        let err_start = bytes[search_lo..err_pos]
+            .iter()
+            .rposition(|&b| b < 0x80)
+            .map(|offset| search_lo + offset)
+            .unwrap_or(err_pos);
+        let err_end = (err_pos + ENCODING_ERR_WINDOW_BYTES).min(bytes.len());
+        if err_start < err_end {
+            Some((&bytes[err_start..err_end], err_end == bytes.len()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let is_whole = sample_start == 0 && sample_end == bytes.len() && err_sample.is_none();
     let is_last = sample_end == bytes.len();
 
     let candidates: &[(&'static encoding_rs::Encoding, &str)] = &[
@@ -220,7 +244,18 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
             .max_utf8_buffer_length(sample.len())
             .unwrap_or(sample.len().saturating_mul(3).saturating_add(16));
         let mut text = String::with_capacity(max_len);
-        let (_, _, had_errors) = decoder.decode_to_string(sample, &mut text, is_last);
+        let (_, _, mut had_errors) = decoder.decode_to_string(sample, &mut text, is_last);
+        let mut err_text = String::new();
+        if let Some((err_slice, err_is_last)) = err_sample {
+            let mut err_decoder = enc.new_decoder();
+            let err_max_len = err_decoder
+                .max_utf8_buffer_length(err_slice.len())
+                .unwrap_or(err_slice.len().saturating_mul(3).saturating_add(16));
+            err_text.reserve(err_max_len);
+            let (_, _, err_had_errors) =
+                err_decoder.decode_to_string(err_slice, &mut err_text, err_is_last);
+            had_errors = had_errors || err_had_errors;
+        }
         let mut score: i64 = if had_errors { -10_000 } else { 1_000 };
         let mut kana_count = 0i64;
         let mut common_ko_count = 0i64;
@@ -228,12 +263,18 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         let mut hangul_count = 0i64;
         let mut cjk_count = 0i64;
         let mut valid_wide_utf8_count = 0i64;
+        let mut valid_2byte_script_count = 0i64;
         let mut replacement_count = 0i64;
         let mut control_count = 0i64;
 
-        for ch in text.chars() {
-            if ch != '\u{FFFD}' && ch as u32 >= 0x0800 {
-                valid_wide_utf8_count += 1;
+        for ch in text.chars().chain(err_text.chars()) {
+            if ch != '\u{FFFD}' {
+                let code = ch as u32;
+                if code >= 0x0800 {
+                    valid_wide_utf8_count += 1;
+                } else if code >= 0x00C0 {
+                    valid_2byte_script_count += 1;
+                }
             }
             match ch {
                 '\u{FFFD}' => replacement_count += 1,
@@ -257,10 +298,17 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
 
         match label {
             "utf-8" => {
-                // Strong statistical evidence of a UTF-8 file with isolated corrupt/truncated bytes:
-                // require valid 3/4-byte UTF-8 sequences (`>= 0x0800`) because 2-byte UTF-8 sequences
-                // (`0xC2..=0xDF` + `0x80..=0xBF`) frequently collide with everyday GB18030 Chinese text.
-                if valid_wide_utf8_count >= 2
+                // 1. Strong statistical evidence for lossy UTF-8 with wide (>= U+0800) chars
+                //    (or error-free sample with wide chars).
+                // 2. Lossy European/Cyrillic/Greek/Arabic/Hebrew 2-byte UTF-8 (>= U+00C0) with low error ratio
+                //    beats error-bearing GB18030/Shift-JIS without ever overriding error-free legacy encodings.
+                if !had_errors && replacement_count == 0 && valid_wide_utf8_count > 0 {
+                    score = 2_000
+                        + valid_wide_utf8_count * 40
+                        + valid_2byte_script_count * 25
+                        + (common_zh_count + kana_count + common_ko_count) * 35
+                        - control_count * 120;
+                } else if valid_wide_utf8_count >= 2
                     && replacement_count * 4 <= valid_wide_utf8_count
                 {
                     score = 1_000
@@ -268,6 +316,14 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
                         + (common_zh_count + kana_count + common_ko_count) * 35
                         - replacement_count * 100
                         - control_count * 120;
+                } else if valid_2byte_script_count >= 3
+                    && replacement_count * 3 <= valid_2byte_script_count
+                    && control_count == 0
+                {
+                    score = -10_000
+                        + valid_2byte_script_count * 20
+                        - replacement_count * 500
+                        + 200;
                 } else {
                     score = -10_000
                         - replacement_count * 500
@@ -1909,9 +1965,13 @@ fn delete_workspace_entry_with<F>(root: &Path, path: &Path, deleter: F) -> Resul
 where
     F: FnOnce(&Path) -> Result<(), String>,
 {
+    let trailing_dir_syntax = has_trailing_dir_syntax(path);
     let normalized_input =
         reject_symlink_or_parent_traversal(root, path, "Refusing to delete a symbolic link.")?;
     let (_, canonical) = resolve_workspace_path(root, &normalized_input)?;
+    if trailing_dir_syntax && canonical.is_file() {
+        return Err("Target file path must not end with a directory separator or '.'.".to_string());
+    }
     let normalized = strip_verbatim_prefix(&canonical);
     deleter(&normalized)
 }
@@ -1996,17 +2056,19 @@ impl LineMatcher {
             Self::PlainInsensitive(needle) => {
                 let lowered = line.to_lowercase();
                 let pos = lowered.find(needle)?;
-                if line.len() == lowered.len() && line.is_char_boundary(pos) {
+                if line.is_ascii() {
                     Some(pos)
                 } else {
                     // Map byte offset in `lowered` back to exact byte offset in `line`
-                    // even when Unicode chars expand on lowercasing (e.g. 'İ' -> "i\u{0307}", 'ẞ' -> "ss").
+                    // even when case-expanding ('İ' -> "i\u{0307}") and case-shrinking ('ẞ' -> "ß", 'K' -> "k")
+                    // Unicode chars cancel out in total byte length or a match starts mid-expansion.
                     let mut lowered_bytes = 0usize;
                     for (byte_idx, ch) in line.char_indices() {
-                        if lowered_bytes >= pos {
+                        let ch_lower_len: usize = ch.to_lowercase().map(char::len_utf8).sum();
+                        if lowered_bytes + ch_lower_len > pos {
                             return Some(byte_idx);
                         }
-                        lowered_bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+                        lowered_bytes += ch_lower_len;
                     }
                     Some(line.len())
                 }
@@ -4468,5 +4530,99 @@ mod tests {
         assert_eq!(&long_unicode_line[match_start..], "TARGET_END");
         let snippet = truncate_search_line_snippet(&long_unicode_line, match_start, MAX_SEARCH_SNIPPET_CHARS);
         assert!(snippet.contains("TARGET_END"));
+    }
+
+    #[test]
+    fn v0145_line_matcher_cancellation_utf8_2byte_decode_and_delete_trailing_dir_guard() {
+        // 1. P1-28: Equal-length cancellation between 'İ' (+1 byte) and 'ẞ' (-1 byte) + mid-expansion '\u{0307}'
+        let cancel_line = format!(
+            "{}TARGET{}{}",
+            "İ".repeat(300),
+            "x".repeat(300),
+            "ẞ".repeat(300)
+        );
+        assert_eq!(cancel_line.len(), cancel_line.to_lowercase().len());
+        let matcher = LineMatcher::build("target", false, false)
+            .expect("compile")
+            .expect("matcher");
+        let start = matcher.find_match_start(&cancel_line).expect("found target");
+        assert_eq!(&cancel_line[start..start + 6], "TARGET");
+        let snippet = truncate_search_line_snippet(&cancel_line, start, MAX_SEARCH_SNIPPET_CHARS);
+        assert!(snippet.contains("TARGET"));
+
+        let comb_line = format!("{}İ", "a".repeat(500));
+        let comb_matcher = LineMatcher::build("\u{0307}", false, false)
+            .expect("compile")
+            .expect("matcher");
+        let comb_start = comb_matcher
+            .find_match_start(&comb_line)
+            .expect("found combining dot");
+        assert_eq!(comb_start, 500);
+
+        // 2. P1-29: Valid-sample >64 KB single-CJK / European UTF-8 & small lossy European / Cyrillic UTF-8
+        let mut single_cjk_big = "Hello 好!\n".as_bytes().to_vec();
+        single_cjk_big.extend(std::iter::repeat_n(b'a', 70_000));
+        single_cjk_big.push(0xE4);
+        let dec_a = decode_text_bytes(&single_cjk_big);
+        assert_eq!(dec_a.encoding, "utf-8");
+        assert!(dec_a.content.starts_with("Hello 好!\n"));
+
+        let mut euro_big = "café résumé naïve\n".as_bytes().to_vec();
+        euro_big.extend(std::iter::repeat_n(b'a', 70_000));
+        euro_big.push(0xE4);
+        let dec_b = decode_text_bytes(&euro_big);
+        assert_eq!(dec_b.encoding, "utf-8");
+        assert!(dec_b.content.starts_with("café résumé naïve\n"));
+
+        let mut euro_small = "café résumé naïve\n".as_bytes().to_vec();
+        euro_small.push(0xE4);
+        let dec_c = decode_text_bytes(&euro_small);
+        assert_eq!(dec_c.encoding, "utf-8");
+        assert!(dec_c.content.starts_with("café résumé naïve\n"));
+
+        let mut cyrillic_small = "Привет мир, тест\n".as_bytes().to_vec();
+        cyrillic_small.push(0xE4);
+        let dec_d = decode_text_bytes(&cyrillic_small);
+        assert_eq!(dec_d.encoding, "utf-8");
+        assert!(dec_d.content.starts_with("Привет мир, тест\n"));
+
+        // 2b. Round-2 regression: >64 KB valid GB18030 / EUC-KR / Shift-JIS with 2-byte UTF-8-compatible header
+        // must NEVER misclassify as UTF-8 mojibake.
+        let (gb_head, _, _) = encoding_rs::GB18030.encode("id,系统,平台,实时,专业,统一,通知\n");
+        let (gb_tail, _, _) = encoding_rs::GB18030.encode("\n2001,你好世界\n");
+        let mut gb_big = gb_head.to_vec();
+        gb_big.extend(std::iter::repeat_n(b'a', 70_000));
+        gb_big.extend_from_slice(&gb_tail);
+        let dec_gb = decode_text_bytes(&gb_big);
+        assert_eq!(dec_gb.encoding, "gb18030");
+        assert!(dec_gb.content.starts_with("id,系统,平台"));
+        assert!(dec_gb.content.contains("你好世界"));
+
+        let (ko_head, _, _) = encoding_rs::EUC_KR.encode("id,키,칸,표\n");
+        let (ko_tail, _, _) = encoding_rs::EUC_KR.encode("\n안녕하세요\n");
+        let mut ko_big = ko_head.to_vec();
+        ko_big.extend(std::iter::repeat_n(b'a', 70_000));
+        ko_big.extend_from_slice(&ko_tail);
+        let dec_ko = decode_text_bytes(&ko_big);
+        assert_eq!(dec_ko.encoding, "euc-kr");
+        assert!(dec_ko.content.contains("안녕하세요"));
+
+        let (sjis_tail, _, _) = encoding_rs::SHIFT_JIS.encode("\nこんにちは\n");
+        let mut sjis_big = b"id,\xC3\xBD\xCF\xB2\n".to_vec();
+        sjis_big.extend(std::iter::repeat_n(b'a', 70_000));
+        sjis_big.extend_from_slice(&sjis_tail);
+        let dec_sjis = decode_text_bytes(&sjis_big);
+        assert_eq!(dec_sjis.encoding, "shift-jis");
+        assert!(dec_sjis.content.contains("こんにちは"));
+
+        // 3. P2-19: delete_workspace_entry_with rejects trailing '/' and '/.' on regular files
+        let root = fixture();
+        let file = root.join("README.md");
+        let trailing_slash = PathBuf::from(format!("{}/", file.display()));
+        let trailing_dot = PathBuf::from(format!("{}\\.", file.display()));
+        assert!(delete_workspace_entry_with(&root, &trailing_slash, |_| Ok(())).is_err());
+        assert!(delete_workspace_entry_with(&root, &trailing_dot, |_| Ok(())).is_err());
+        assert!(file.exists());
+        fs::remove_dir_all(root).expect("cleanup");
     }
 }

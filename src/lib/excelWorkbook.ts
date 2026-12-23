@@ -888,7 +888,8 @@ function parseWorksheetMatrix(
       if (colIdx < 0 || colIdx >= MAX_EXCEL_COLS) return;
       fallbackCol = colIdx + 1;
 
-      if (body.includes("<") && /<(?:[A-Za-z0-9_-]+:)?f\b/.test(body)) {
+      const cellHasFormula = body.includes("<") && /<(?:[A-Za-z0-9_-]+:)?f\b/.test(body);
+      if (cellHasFormula) {
         hasFormulas = true;
         hasRichFeatures = true;
         let formulaText = "";
@@ -963,9 +964,13 @@ function parseWorksheetMatrix(
         }
       }
 
-      if (val !== "") {
+      if (val !== "" || cellHasFormula) {
         while (rowCells.length < colIdx) rowCells.push("");
-        rowCells[colIdx] = val;
+        if (val !== "") {
+          rowCells[colIdx] = val;
+        } else if (rowCells.length <= colIdx) {
+          rowCells[colIdx] = "";
+        }
         if (colIdx + 1 > maxCols) maxCols = colIdx + 1;
       }
     });

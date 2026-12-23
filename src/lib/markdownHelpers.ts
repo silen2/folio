@@ -13,6 +13,8 @@ import {
   findFrontmatterEndLine,
   getActiveBqIndentedCodeState,
   isCommonMarkHtmlBlockInterrupt,
+  isGfmTableStart,
+  isGfmTableTerminatorLine,
   isLineIndexInsideFence,
   matchListMarkerAt,
   parseYamlFlowArray,
@@ -446,23 +448,27 @@ export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based:
   let outerIndentAtPrev = 0;
   let bqListIndentsAtIdx: number[] = [];
   let bqListIndentsAtPrev: number[] = [];
+  let inGfmTable = false;
 
   for (let i = startLine; i <= idx; i += 1) {
     const line = lines[i];
     if (htmlBlock.type !== 0) {
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+        inGfmTable = false;
         if (i === idx) return markdown;
         continue;
       }
     }
     if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
       if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        inGfmTable = false;
         if (i === idx) return markdown;
         continue;
       }
     }
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
       if (advanceDisplayMathState(line, displayMath, indentState)) {
+        inGfmTable = false;
         if (i === idx) return markdown;
         continue;
       }
@@ -478,25 +484,36 @@ export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based:
         indentState,
       })
     ) {
+      inGfmTable = false;
       syncIndentedCodeStateAfterFence(indentState, fence);
       if (i === idx) return markdown;
       continue;
     }
     if (fence.inFence) {
+      inGfmTable = false;
       if (i === idx) return markdown;
       continue;
     }
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+      inGfmTable = false;
       if (i === idx) return markdown;
       continue;
     }
     if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+      inGfmTable = false;
       if (i === idx) return markdown;
       continue;
     }
     if (advanceDisplayMathState(line, displayMath, indentState)) {
+      inGfmTable = false;
       if (i === idx) return markdown;
       continue;
+    }
+
+    if (inGfmTable && isGfmTableTerminatorLine(line)) {
+      inGfmTable = false;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
     }
 
     if (i === idx - 1 || i === idx) {
@@ -512,8 +529,12 @@ export function toggleTaskListCheckboxAtLine(markdown: string, lineNumber1Based:
     }
 
     if (advanceIndentedCodeState(line, indentState)) {
+      inGfmTable = false;
       if (i === idx) return markdown;
       continue;
+    }
+    if (!inGfmTable && i + 1 < lines.length && isGfmTableStart(line, lines[i + 1])) {
+      inGfmTable = true;
     }
   }
 
@@ -577,19 +598,27 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
   let count = 0;
+  let inGfmTable = false;
 
   for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
     if (htmlBlock.type !== 0) {
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+        inGfmTable = false;
         continue;
       }
     }
     if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
-      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
+      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        inGfmTable = false;
+        continue;
+      }
     }
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
-      if (advanceDisplayMathState(line, displayMath, indentState)) continue;
+      if (advanceDisplayMathState(line, displayMath, indentState)) {
+        inGfmTable = false;
+        continue;
+      }
     }
     if (
       !displayMath.inMath &&
@@ -602,23 +631,41 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
         indentState,
       })
     ) {
+      inGfmTable = false;
       syncIndentedCodeStateAfterFence(indentState, fence);
       continue;
     }
-    if (fence.inFence) continue;
+    if (fence.inFence) {
+      inGfmTable = false;
+      continue;
+    }
 
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+      inGfmTable = false;
       continue;
     }
     if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+      inGfmTable = false;
       continue;
     }
     if (advanceDisplayMathState(line, displayMath, indentState)) {
+      inGfmTable = false;
       continue;
     }
 
+    if (inGfmTable && isGfmTableTerminatorLine(line)) {
+      inGfmTable = false;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+    }
     const beforeCtx = getLineTaskContainerContext(line, indentState);
-    if (advanceIndentedCodeState(line, indentState)) continue;
+    if (advanceIndentedCodeState(line, indentState)) {
+      inGfmTable = false;
+      continue;
+    }
+    if (!inGfmTable && i + 1 < lines.length && isGfmTableStart(line, lines[i + 1])) {
+      inGfmTable = true;
+    }
 
     // Per CommonMark §5.2, lines that did not open a valid list item (e.g. `Para\n2. [ ]`, `Para\n-\n  [ ]`,
     // lazy continuations, or indented prose) cannot start a GFM task checkbox.
@@ -904,11 +951,87 @@ export function continueMarkdownListOnEnter(
 ): TextEditResult | null {
   if (selectionStart !== selectionEnd) return null;
   const lineStart = selectionStart <= 0 ? 0 : value.lastIndexOf("\n", selectionStart - 1) + 1;
-  // Do not auto-continue list markers inside fenced code blocks (CommonMark-aware)
-  if (lineStart > 0) {
+  // Do not auto-continue list markers inside fenced code, display math, HTML comment/block,
+  // frontmatter, or indented code blocks (including on line 0 and right after GFM tables).
+  {
     const allLines = value.split(/\r?\n/);
-    const currentLineIdx = value.slice(0, lineStart).split(/\r?\n/).length - 1;
+    const currentLineIdx = lineStart === 0 ? 0 : value.slice(0, lineStart).split(/\r?\n/).length - 1;
     if (isLineIndexInsideFence(allLines, currentLineIdx)) return null;
+    const fmEnd = findFrontmatterEndLine(allLines);
+    if (currentLineIdx < fmEnd) return null;
+    const fState = createFenceState();
+    const iState = createIndentedCodeState();
+    const cState = createHtmlCommentBlockState();
+    const hState = createHtmlBlockState();
+    const mState = createDisplayMathState();
+    let inTable = false;
+    for (let li = fmEnd; li <= currentLineIdx && li < allLines.length; li += 1) {
+      const ln = allLines[li];
+      if (hState.type !== 0 && advanceCommonMarkHtmlBlockState(ln, hState, iState) !== 0) {
+        inTable = false;
+        if (li === currentLineIdx) return null;
+        continue;
+      }
+      if (!fState.inFence && !mState.inMath && cState.inComment && advanceHtmlCommentBlockState(ln, cState, iState)) {
+        inTable = false;
+        if (li === currentLineIdx) return null;
+        continue;
+      }
+      if (!fState.inFence && !cState.inComment && mState.inMath && advanceDisplayMathState(ln, mState, iState)) {
+        inTable = false;
+        if (li === currentLineIdx) return null;
+        continue;
+      }
+      if (
+        !mState.inMath &&
+        !cState.inComment &&
+        updateFenceState(ln, fState, {
+          allowListIndent: iState.inList,
+          listContentIndent: iState.listContentIndent,
+          maxListContentIndent: iState.maxListContentIndent,
+          listIndents: iState.listIndents,
+          indentState: iState,
+        })
+      ) {
+        inTable = false;
+        syncIndentedCodeStateAfterFence(iState, fState);
+        if (li === currentLineIdx) return null;
+        continue;
+      }
+      if (fState.inFence) {
+        inTable = false;
+        if (li === currentLineIdx) return null;
+        continue;
+      }
+      if (advanceHtmlCommentBlockState(ln, cState, iState)) {
+        inTable = false;
+        if (li === currentLineIdx) return null;
+        continue;
+      }
+      if (advanceCommonMarkHtmlBlockState(ln, hState, iState) !== 0) {
+        inTable = false;
+        if (li === currentLineIdx) return null;
+        continue;
+      }
+      if (advanceDisplayMathState(ln, mState, iState)) {
+        inTable = false;
+        if (li === currentLineIdx) return null;
+        continue;
+      }
+      if (inTable && isGfmTableTerminatorLine(ln)) {
+        inTable = false;
+        iState.inParagraph = false;
+        iState.canStartIndentedCode = true;
+      }
+      if (advanceIndentedCodeState(ln, iState)) {
+        inTable = false;
+        if (li === currentLineIdx) return null;
+        continue;
+      }
+      if (!inTable && li + 1 < allLines.length && isGfmTableStart(ln, allLines[li + 1])) {
+        inTable = true;
+      }
+    }
   }
   const eol = value.includes("\r\n") ? "\r\n" : "\n";
   const lineEndRaw = value.indexOf("\n", selectionStart);
@@ -920,33 +1043,41 @@ export function continueMarkdownListOnEnter(
   const afterCursor = value.slice(selectionStart, lineContentEnd);
   const fullLine = beforeCursor + afterCursor;
 
+  // Peel nested blockquote prefixes (`> `, `> > `) so `> - item`, `> - [ ] task`, `> 1. item`, and `> > text`
+  // preserve their full outer container prefix on Enter.
+  const quotePrefixMatch = /^((?:[ \t]*>[ \t]?)+)/.exec(beforeCursor);
+  const quotePrefix = quotePrefixMatch ? quotePrefixMatch[1] : "";
+  const innerBefore = quotePrefix ? beforeCursor.slice(quotePrefix.length) : beforeCursor;
+  const innerFull = quotePrefix ? fullLine.slice(quotePrefix.length) : fullLine;
+
   // Do not auto-continue thematic breaks (`- - -`, `* * *`, `_ _ _`)
-  if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(fullLine)) {
+  if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(innerFull)) {
     return null;
   }
 
   // Task list: "- [ ] text", "- [x] text", empty "- [ ]", or ordered "1. [ ] text" / "1) [ ] text"
-  const fullTaskPrefix = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+)\[[ xX]\](?:\s+|$)/.exec(fullLine);
+  const fullTaskPrefix = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+)\[[ xX]\](?:\s+|$)/.exec(innerFull);
   if (fullTaskPrefix) {
     const listMarkerLen = fullTaskPrefix[1].length;
-    const cursorInLine = beforeCursor.length;
-    if (cursorInLine > listMarkerLen && cursorInLine < fullTaskPrefix[0].length && afterCursor.trim()) {
+    const cursorInInner = innerBefore.length;
+    if (cursorInInner > listMarkerLen && cursorInInner < fullTaskPrefix[0].length && afterCursor.trim()) {
       return null;
     }
   }
   const taskMatch = /^(\s*)(?:([-*+])|(\d{1,9})([.)]))\s+\[[ xX]\](?:(\s+)(.*)|()())$/.exec(
-    beforeCursor,
+    innerBefore,
   );
   if (taskMatch) {
     const [, indent, bullet, numStr, numDelim, spaceAfterBox, rest] = taskMatch;
     if (spaceAfterBox || !afterCursor.trim()) {
       if (!(rest ?? "").trim() && !afterCursor.trim()) {
-        // Empty task item (`- [ ] ` or `- [ ]`) -> exit list cleanly (preserving trailing \r\n if present)
-        const nextValue = value.slice(0, lineStart) + value.slice(lineContentEnd);
-        return { value: nextValue, selectionStart: lineStart, selectionEnd: lineStart };
+        // Empty task item -> exit list cleanly (leaving outer blockquote prefix if nested)
+        const nextValue = value.slice(0, lineStart) + quotePrefix + value.slice(lineContentEnd);
+        const pos = lineStart + quotePrefix.length;
+        return { value: nextValue, selectionStart: pos, selectionEnd: pos };
       }
       const nextMarker = bullet ? bullet : `${Number.parseInt(numStr, 10) + 1}${numDelim}`;
-      const insertion = `${eol}${indent}${nextMarker} [ ] `;
+      const insertion = `${eol}${quotePrefix}${indent}${nextMarker} [ ] `;
       const nextValue = value.slice(0, selectionStart) + insertion + value.slice(selectionEnd);
       const pos = selectionStart + insertion.length;
       return { value: nextValue, selectionStart: pos, selectionEnd: pos };
@@ -954,43 +1085,46 @@ export function continueMarkdownListOnEnter(
   }
 
   // Unordered list: "- text", "* text", "+ text"
-  const ulMatch = /^(\s*)([-*+])\s+(.*)$/.exec(beforeCursor);
+  const ulMatch = /^(\s*)([-*+])\s+(.*)$/.exec(innerBefore);
   if (ulMatch) {
     const [, indent, marker, rest] = ulMatch;
     if (!rest.trim() && !afterCursor.trim()) {
-      const nextValue = value.slice(0, lineStart) + value.slice(lineContentEnd);
-      return { value: nextValue, selectionStart: lineStart, selectionEnd: lineStart };
+      const nextValue = value.slice(0, lineStart) + quotePrefix + value.slice(lineContentEnd);
+      const pos = lineStart + quotePrefix.length;
+      return { value: nextValue, selectionStart: pos, selectionEnd: pos };
     }
-    const insertion = `${eol}${indent}${marker} `;
+    const insertion = `${eol}${quotePrefix}${indent}${marker} `;
     const nextValue = value.slice(0, selectionStart) + insertion + value.slice(selectionEnd);
     const pos = selectionStart + insertion.length;
     return { value: nextValue, selectionStart: pos, selectionEnd: pos };
   }
 
   // Ordered list: "1. text" or "1) text" (CommonMark §5.2: 1-9 digits)
-  const olMatch = /^(\s*)(\d{1,9})([.)])\s+(.*)$/.exec(beforeCursor);
+  const olMatch = /^(\s*)(\d{1,9})([.)])\s+(.*)$/.exec(innerBefore);
   if (olMatch) {
     const [, indent, numStr, delim, rest] = olMatch;
     if (!rest.trim() && !afterCursor.trim()) {
-      const nextValue = value.slice(0, lineStart) + value.slice(lineContentEnd);
-      return { value: nextValue, selectionStart: lineStart, selectionEnd: lineStart };
+      const nextValue = value.slice(0, lineStart) + quotePrefix + value.slice(lineContentEnd);
+      const pos = lineStart + quotePrefix.length;
+      return { value: nextValue, selectionStart: pos, selectionEnd: pos };
     }
     const nextNum = Number.parseInt(numStr, 10) + 1;
-    const insertion = `${eol}${indent}${nextNum}${delim} `;
+    const insertion = `${eol}${quotePrefix}${indent}${nextNum}${delim} `;
     const nextValue = value.slice(0, selectionStart) + insertion + value.slice(selectionEnd);
     const pos = selectionStart + insertion.length;
     return { value: nextValue, selectionStart: pos, selectionEnd: pos };
   }
 
-  // Blockquote: "> text"
-  const quoteMatch = /^(\s*>\s+)(.*)$/.exec(beforeCursor);
-  if (quoteMatch) {
-    const [, prefix, rest] = quoteMatch;
-    if (!rest.trim() && !afterCursor.trim()) {
+  // Blockquote: "> text" or nested "> > text"
+  if (quotePrefix) {
+    if (!innerBefore.trim() && !afterCursor.trim()) {
       const nextValue = value.slice(0, lineStart) + value.slice(lineContentEnd);
       return { value: nextValue, selectionStart: lineStart, selectionEnd: lineStart };
     }
-    const insertion = `${eol}${prefix}`;
+    const normalizedQuote = quotePrefix.endsWith(" ") || quotePrefix.endsWith("\t")
+      ? quotePrefix
+      : `${quotePrefix} `;
+    const insertion = `${eol}${normalizedQuote}`;
     const nextValue = value.slice(0, selectionStart) + insertion + value.slice(selectionEnd);
     const pos = selectionStart + insertion.length;
     return { value: nextValue, selectionStart: pos, selectionEnd: pos };

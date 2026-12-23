@@ -111,10 +111,16 @@ import {
   relativePath,
   relativePosixPath,
   resolveWorkspaceAssetPath,
+  samePath,
 } from "../../lib/paths";
 import {
+  advanceDisplayMathState,
+  advanceIndentedCodeState,
   collectDefinedMarkdownRefLabels,
   countLeadingIndentColumns,
+  createDisplayMathState,
+  createFenceState,
+  createIndentedCodeState,
   createSlugAllocator,
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
@@ -124,7 +130,10 @@ import {
   parseReferenceLinkDefAt,
   slugifyHeading,
   slugifyPlainText,
+  stripBlockquotePrefixes,
   stripMarkdownHeadingInline,
+  syncIndentedCodeStateAfterFence,
+  updateFenceState,
   type MarkdownHeadingItem,
   type ScrollLineAnchor,
 } from "../../lib/markdownCore";
@@ -875,18 +884,17 @@ function normalizeChunkTextForPreviewSearch(
   const lf = rawText.includes("\r") ? rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n") : rawText;
   const lines = lf.split("\n");
   const out: string[] = [];
-  let inFence = false;
-  let fenceChar = "";
-  let fenceLen = 0;
+  const fence = createFenceState();
+  const indentState = createIndentedCodeState();
+  const displayMath = createDisplayMathState();
   let inMermaid = false;
-  let inDisplayMath = false;
   let inHtmlComment = false;
   let inFootnoteDef = false;
-  let prevWasBlank = true;
+  let fnQuoteDepth = 0;
+  let prevBlankInFn = true;
 
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const trimmed = line.trim();
+    let line = lines[i];
 
     if (inHtmlComment) {
       const closeIdx = line.indexOf("-->");
@@ -897,82 +905,105 @@ function normalizeChunkTextForPreviewSearch(
           out.push("");
           continue;
         }
+        line = rest;
       } else {
         out.push("");
         continue;
       }
     }
 
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (!inFence && !inDisplayMath && fenceMatch) {
-      const ch = fenceMatch[1][0];
-      const info = fenceMatch[2] ?? "";
-      if (ch !== "`" || !info.includes("`")) {
-        inFootnoteDef = false;
-        inFence = true;
-        fenceChar = ch;
-        fenceLen = fenceMatch[1].length;
-        inMermaid = /^\s*mermaid(?:\s|$)/i.test(info);
-        out.push("");
-        prevWasBlank = false;
-        continue;
-      }
-    } else if (inFence) {
-      const closeMatch = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*$`).exec(line);
-      if (closeMatch) {
-        inFence = false;
+    const trimmed = line.trim();
+    const wasInFence = fence.inFence;
+    if (
+      !displayMath.inMath &&
+      updateFenceState(line, fence, {
+        allowListIndent: indentState.inList,
+        listContentIndent: indentState.listContentIndent,
+        maxListContentIndent: indentState.maxListContentIndent,
+        listIndents: indentState.listIndents,
+        indentState,
+      })
+    ) {
+      syncIndentedCodeStateAfterFence(indentState, fence);
+      inFootnoteDef = false;
+      if (!wasInFence && fence.inFence) {
+        const strippedForInfo = line
+          .replace(/^(?:[ \t]*>[ \t]?)+/, "")
+          .replace(/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/, "")
+          .trim();
+        const infoMatch = /^(?:`{3,}|~{3,})(.*)$/.exec(strippedForInfo);
+        inMermaid = Boolean(infoMatch && /^\s*mermaid(?:\s|$)/i.test(infoMatch[1] ?? ""));
+      } else if (wasInFence && !fence.inFence) {
         inMermaid = false;
-        out.push("");
-        prevWasBlank = false;
-        continue;
       }
-      if (inMermaid) {
-        out.push("");
-        continue;
-      }
-      out.push(line);
+      out.push("");
+      continue;
+    }
+    if (fence.inFence) {
+      out.push(inMermaid ? "" : line);
       continue;
     }
 
-    if (/^ {0,3}\$\$(?:\s*)$/.test(line)) {
+    if (advanceDisplayMathState(line, displayMath, indentState)) {
       inFootnoteDef = false;
-      inDisplayMath = !inDisplayMath;
-      out.push("");
-      prevWasBlank = false;
-      continue;
-    }
-    if (inDisplayMath) {
       out.push("");
       continue;
     }
 
     if (!trimmed) {
-      prevWasBlank = true;
+      if (inFootnoteDef) prevBlankInFn = true;
+      advanceIndentedCodeState(line, indentState);
       out.push("");
       continue;
     }
 
     if (!options?.keepFootnoteBodies) {
       if (inFootnoteDef) {
-        const cols = countLeadingIndentColumns(line);
-        const startsNewBlock =
-          /^ {0,3}(?:\[\^[^\]\s]+\]:|#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|>|<!--|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/.test(
-            line,
-          );
-        if (startsNewBlock || (prevWasBlank && cols < 4)) {
+        const bq = fnQuoteDepth > 0 ? stripBlockquotePrefixes(line, fnQuoteDepth, 0) : { depth: 0, rest: line };
+        if (bq.depth < fnQuoteDepth) {
           inFootnoteDef = false;
         } else {
-          prevWasBlank = false;
-          out.push("");
-          continue;
+          const fnBody = bq.rest;
+          if (fnBody.trim() === "") {
+            prevBlankInFn = true;
+            advanceIndentedCodeState(line, indentState);
+            out.push("");
+            continue;
+          }
+          const cols = countLeadingIndentColumns(fnBody);
+          const startsNewBlock =
+            cols < 4 &&
+            /^ {0,3}(?:\[\^[^\]\s]+\]:|#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|>|<!--|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/.test(
+              fnBody,
+            );
+          if (startsNewBlock || (prevBlankInFn && cols < 4)) {
+            inFootnoteDef = false;
+          } else {
+            prevBlankInFn = false;
+            advanceIndentedCodeState(line, indentState);
+            out.push("");
+            continue;
+          }
         }
       }
-      if (/^ {0,3}\[\^[^\]\s]+\]:/.test(line)) {
+      const bqProbe = stripBlockquotePrefixes(line, 16, 0);
+      const listPeel = bqProbe.rest.replace(/^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/, "");
+      if (
+        !indentState.inIndentedCode &&
+        (/^ {0,3}\[\^[^\]\s]+\]:/.test(bqProbe.rest) || /^ {0,3}\[\^[^\]\s]+\]:/.test(listPeel))
+      ) {
         inFootnoteDef = true;
-        prevWasBlank = false;
+        fnQuoteDepth = bqProbe.depth;
+        prevBlankInFn = false;
+        advanceIndentedCodeState(line, indentState);
         out.push("");
         continue;
       }
+    }
+
+    if (advanceIndentedCodeState(line, indentState)) {
+      out.push(line);
+      continue;
     }
 
     // Strip CommonMark reference link definitions (single- and multi-line)
@@ -983,27 +1014,93 @@ function normalizeChunkTextForPreviewSearch(
           out.push("");
         }
         i = refDef.endIdx;
-        prevWasBlank = false;
         continue;
       }
     }
 
-    prevWasBlank = false;
-
-    // Strip inline & multi-line HTML comments
-    let working = line.replace(/<!--[\s\S]*?-->/g, " ");
-    const openCommentIdx = working.indexOf("<!--");
-    if (openCommentIdx >= 0) {
-      working = working.slice(0, openCommentIdx);
-      inHtmlComment = true;
+    // Single-pass left-to-right scan honoring CommonMark precedence between HTML comments and inline code spans
+    // (so `<!-- ` --> `code` target` strips the comment instead of swallowing `-->` inside a bogus code span,
+    // while `` `<!--` `` keeps the literal code span intact).
+    const codeStash: string[] = [];
+    let working = "";
+    let ci = 0;
+    while (ci < line.length) {
+      const ch = line[ci];
+      if (ch === "\\" && ci + 1 < line.length) {
+        working += line.slice(ci, ci + 2);
+        ci += 2;
+        continue;
+      }
+      if (ch === "`") {
+        let run = 1;
+        while (ci + run < line.length && line[ci + run] === "`") run += 1;
+        let j = ci + run;
+        let closed = -1;
+        while (j < line.length) {
+          if (line[j] === "`") {
+            let closeRun = 1;
+            while (j + closeRun < line.length && line[j + closeRun] === "`") closeRun += 1;
+            if (closeRun === run) {
+              closed = j + closeRun;
+              break;
+            }
+            j += closeRun;
+            continue;
+          }
+          j += 1;
+        }
+        if (closed >= 0) {
+          const token = `\uE000CODE${codeStash.length}\uE001`;
+          codeStash.push(line.slice(ci, closed));
+          working += token;
+          ci = closed;
+          continue;
+        }
+        working += line.slice(ci, ci + run);
+        ci += run;
+        continue;
+      }
+      if (ch === "<" && line.startsWith("<!--", ci)) {
+        if (line.startsWith("<!-->", ci)) {
+          working += " ";
+          ci += 5;
+          continue;
+        }
+        if (line.startsWith("<!--->", ci)) {
+          working += " ";
+          ci += 6;
+          continue;
+        }
+        const closeC = line.indexOf("-->", ci + 4);
+        if (closeC >= 0) {
+          working += " ";
+          ci = closeC + 3;
+          continue;
+        }
+        inHtmlComment = true;
+        break;
+      }
+      working += ch;
+      ci += 1;
     }
+    const restore = (s: string) =>
+      codeStash.length === 0
+        ? s
+        : s.replace(/\uE000CODE(\d+)\uE001/g, (_m: string, idxStr: string) => codeStash[Number(idxStr)] ?? "");
 
-    // Strip GitHub alert markers, inline link destinations, and inline math
+    // Strip GitHub alert markers, WikiLink targets (keep visible alias), images (alt is not a DOM text node),
+    // inline link destinations (keep label), and inline math (`$$...$$` before `$...$`)
     const cleaned = working
       .replace(/^(\s*(?:>\s*)+)\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+|$)/i, "$1")
-      .replace(/!?\[([^[\]\r\n]*)\]\((?:[^()\s]+(?:\([^()]*\)[^()\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, "$1")
+      .replace(/\[\[([^[\]\r\n]+)\]\](?!\()/g, (_whole: string, body: string) => {
+        const pipeIdx = body.indexOf("|");
+        return (pipeIdx >= 0 ? body.slice(pipeIdx + 1) : body).trim();
+      })
+      .replace(/!\[[^[\]\r\n]*\]\((?:[^()\s]+(?:\([^()]*\)[^()\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, " ")
+      .replace(/\[([^[\]\r\n]*)\]\((?:[^()\s]+(?:\([^()]*\)[^()\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, "$1")
+      .replace(/(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$/g, " ")
       .replace(/(?<!\\)\$[^$\n]+(?<!\\)\$/g, " ");
-    out.push(cleaned);
+    out.push(restore(cleaned));
   }
   return out.join("\n");
 }
@@ -1718,8 +1815,11 @@ export function MarkdownPreviewArticle({
   // Handle cross-document / same-document WikiLink heading jumps (`[[#Heading]]`, `[[Doc#Heading]]`)
   useEffect(() => {
     const onScrollMdHeading = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ heading?: string }>).detail;
+      const detail = (ev as CustomEvent<{ heading?: string; filePath?: string }>).detail;
       const headingQuery = detail?.heading?.trim();
+      if (detail?.filePath && filePath && !samePath(detail.filePath, filePath)) {
+        return;
+      }
       const article = articleRef.current;
       if (
         !headingQuery ||
@@ -1755,7 +1855,7 @@ export function MarkdownPreviewArticle({
     };
     window.addEventListener("folio:scroll-md-heading", onScrollMdHeading);
     return () => window.removeEventListener("folio:scroll-md-heading", onScrollMdHeading);
-  }, [isChunkedActive, partition, scrollToHeadingInChunks]);
+  }, [filePath, isChunkedActive, partition, scrollToHeadingInChunks]);
 
   // Expose imperative handle to MarkdownEditor for O(log N) scroll spy, sync scroll & jumping
   useLayoutEffect(() => {
@@ -3653,13 +3753,16 @@ export function MarkdownEditor({
               );
               const headings = extractMdHeadingsWithSlug(docText, definedRefLabels);
               for (const h of headings) {
-                const cleanHeading = stripMarkdownHeadingInline(h.text, definedRefLabels)
+                const rawHeading = stripMarkdownHeadingInline(h.text, definedRefLabels)
                   .replace(/[[\]]/g, "")
-                  .replace(/\|/g, "\\|");
-                if (!cleanHeading) continue;
+                  .trim();
+                if (!rawHeading) continue;
+                const applyTarget = rawHeading.includes("|")
+                  ? `#${h.slug}|${rawHeading}`
+                  : `#${rawHeading}`;
                 options.push({
-                  label: `#${cleanHeading}`,
-                  apply: `#${cleanHeading}${closeSuffix}`,
+                  label: `#${rawHeading}`,
+                  apply: `${applyTarget}${closeSuffix}`,
                   type: "keyword",
                   detail: `H${h.level}`,
                 });

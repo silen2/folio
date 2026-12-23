@@ -2609,6 +2609,18 @@ export function advanceIndentedCodeState(line: string, state: IndentedCodeState)
       state.inParagraph = false;
       state.lastLineStartedList = startedAnyList || Boolean(bqState.lastLineStartedList);
       return insideBqCode;
+    } else if (/^ {0,3}\[\^[^\]\s]+\]:/.test(line.slice(curPos))) {
+      // GFM footnote definition starting directly on a list item line (`- [^1]: ...`)
+      state.listIndents.push(curBaseCols + 4);
+      syncListIndentSummary(state);
+      const afterColon = line.slice(curPos).replace(/^ {0,3}\[\^[^\]\s]+\]:[ \t]*/, "");
+      state.inParagraph = afterColon.trim().length > 0;
+      state.canStartIndentedCode = !state.inParagraph;
+      state.quoteDepth = 0;
+      state.inQuoteParagraph = false;
+      state.bqBaseIndent = 0;
+      state.bqStates = [];
+      state.lastLineStartedList = startedAnyList;
     } else if (isFenceStartAt(line, curPos)) {
       state.canStartIndentedCode = false;
       state.inParagraph = false;
@@ -4260,7 +4272,7 @@ export function parseReferenceLinkDefAt(
 
   const peeled = peelBlockContainers(raw, indentState, {
     checkIndentedCode: false,
-    respectParagraphInterrupt: false,
+    respectParagraphInterrupt: true,
   });
   if (!peeled) return null;
 
@@ -4611,7 +4623,7 @@ export function collectDefinedMarkdownRefLabels(
  * and at least one non-empty entry exists so leading `---` rules with body prose/tasks are never swallowed.
  */
 export function findFrontmatterEndLine(lines: readonly string[]): number {
-  if (!lines.length || !/^---[ \t]*\r?$/.test(lines[0])) return 0;
+  if (!lines.length || !/^\uFEFF?---[ \t]*\r?$/.test(lines[0])) return 0;
   let hasValue = false;
   let acceptsList = false;
   let acceptsIndented = false;
@@ -5646,4 +5658,50 @@ export function interpolateReverseScrollLine(
   }
   const ratio = (clampedTop - prev.top) / (next.top - prev.top);
   return Math.max(1, Math.min(maxLine, prev.line + ratio * (next.line - prev.line)));
+}
+
+/**
+ * Returns true if `(headerLine, nextLine)` forms a valid top-level GFM table header + delimiter row.
+ */
+export function isGfmTableStart(headerLine: string, nextLine: string): boolean {
+  if (!headerLine.includes("|")) return false;
+  if (countLeadingIndentColumns(headerLine) >= 4 || countLeadingIndentColumns(nextLine) >= 4) {
+    return false;
+  }
+  if (isGfmTableTerminatorLine(headerLine)) return false;
+  const trimmed = nextLine.trim();
+  if (!trimmed || !trimmed.includes("-")) return false;
+  if (/^-[ \t]+\S/.test(trimmed)) return false;
+  const hasPipe = trimmed.includes("|");
+  if (!hasPipe) {
+    if (/^-+$/.test(trimmed)) return false;
+    const ht = headerLine.trim();
+    if (!(ht.startsWith("|") && ht.endsWith("|"))) return false;
+    if (!/^:?-{1,}:?$/.test(trimmed)) return false;
+  }
+  const headerCells = splitGfmTableCellsSimple(headerLine);
+  const sepCells = splitGfmTableCellsSimple(trimmed);
+  if (headerCells.length === 0 || sepCells.length !== headerCells.length) return false;
+  return sepCells.every((cell) => /^:?-{1,}:?$/.test(cell));
+}
+
+/**
+ * Returns true if `line` ends an active GFM table block (blank line, 4-space indented code, or any
+ * CommonMark/GFM block-interrupting construct: heading, blockquote, list item, HR, fence, HTML, math, footnote def).
+ */
+export function isGfmTableTerminatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return true;
+  if (countLeadingIndentColumns(line) >= 4) return true;
+  if (
+    /^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|<!--|\${2,}[^$]*$|\[\^[^\]\s\r\n]+\]:)/.test(
+      line,
+    )
+  ) {
+    return true;
+  }
+  if (/^ {0,3}(?:-[ \t]*){3,}$|^ {0,3}(?:\*[ \t]*){3,}$|^ {0,3}(?:_[ \t]*){3,}$/.test(line)) {
+    return true;
+  }
+  return false;
 }

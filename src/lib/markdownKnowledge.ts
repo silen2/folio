@@ -27,6 +27,8 @@ import {
   findInlineCodeAndMathSpans,
   findInlineMathSpanEnd,
   isEscapedAt,
+  isGfmTableStart,
+  isGfmTableTerminatorLine,
   isInlineCommentBlockInterrupt,
   markReferenceLinkDefConsumed,
   normalizeMarkdownRefLabel,
@@ -663,6 +665,7 @@ export function preprocessWikiLinks(
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
   const multilineInline = createMultilineInlineState();
+  let inGfmTable = false;
 
   const rewriteSegment = (seg: string, sentinel: string) =>
     seg.replace(/\[\[([^[\]\r\n]+)\]\](?!\()/g, (whole, body: string, offset: number, full: string) => {
@@ -787,6 +790,7 @@ export function preprocessWikiLinks(
     }
     if (htmlBlock.type !== 0) {
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+        inGfmTable = false;
         resetMultilineInlineState(multilineInline);
         outLines.push(line);
         continue;
@@ -794,12 +798,14 @@ export function preprocessWikiLinks(
     }
     if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
       if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        inGfmTable = false;
         outLines.push(line);
         continue;
       }
     }
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
       if (advanceDisplayMathState(line, displayMath, indentState)) {
+        inGfmTable = false;
         outLines.push(line);
         continue;
       }
@@ -815,35 +821,49 @@ export function preprocessWikiLinks(
         indentState,
       })
     ) {
+      inGfmTable = false;
       syncIndentedCodeStateAfterFence(indentState, fence);
       resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
     }
     if (fence.inFence) {
+      inGfmTable = false;
       outLines.push(line);
       continue;
     }
 
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+      inGfmTable = false;
       resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
     }
     if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+      inGfmTable = false;
       resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
     }
     if (advanceDisplayMathState(line, displayMath, indentState)) {
+      inGfmTable = false;
       resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
     }
+    if (inGfmTable && isGfmTableTerminatorLine(line)) {
+      inGfmTable = false;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+    }
     if (advanceIndentedCodeState(line, indentState)) {
+      inGfmTable = false;
       resetMultilineInlineState(multilineInline);
       outLines.push(line);
       continue;
+    }
+    if (!inGfmTable && idx + 1 < lines.length && isGfmTableStart(line, lines[idx + 1])) {
+      inGfmTable = true;
     }
 
     // Parse reference link definitions BEFORE multiline inline partitioning so a ref def
@@ -978,6 +998,7 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
   const multilineInline = createMultilineInlineState();
+  let inGfmTableExtract = false;
 
   // Pass 1: identify active prose lines and contiguous Type 6/7 raw HTML block chunks, and collect ref-link defs
   type ActiveScanItem =
@@ -1006,6 +1027,7 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
     if (htmlBlock.type !== 0) {
       const activeType = advanceCommonMarkHtmlBlockState(rawLine, htmlBlock, indentState);
       if (activeType !== 0) {
+        inGfmTableExtract = false;
         if (activeType === 6 || activeType === 7) {
           pushHtmlBlockLine(i, rawLine);
         } else {
@@ -1017,10 +1039,16 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
       currentHtmlItem = null;
     }
     if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
-      if (advanceHtmlCommentBlockState(rawLine, htmlComment, indentState)) continue;
+      if (advanceHtmlCommentBlockState(rawLine, htmlComment, indentState)) {
+        inGfmTableExtract = false;
+        continue;
+      }
     }
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
-      if (advanceDisplayMathState(rawLine, displayMath, indentState)) continue;
+      if (advanceDisplayMathState(rawLine, displayMath, indentState)) {
+        inGfmTableExtract = false;
+        continue;
+      }
     }
     if (
       !displayMath.inMath &&
@@ -1033,20 +1061,26 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
         indentState,
       })
     ) {
+      inGfmTableExtract = false;
       syncIndentedCodeStateAfterFence(indentState, fence);
       resetMultilineInlineState(multilineInline);
       currentHtmlItem = null;
       continue;
     }
-    if (fence.inFence) continue;
+    if (fence.inFence) {
+      inGfmTableExtract = false;
+      continue;
+    }
 
     if (advanceHtmlCommentBlockState(rawLine, htmlComment, indentState)) {
+      inGfmTableExtract = false;
       resetMultilineInlineState(multilineInline);
       currentHtmlItem = null;
       continue;
     }
     const openedHtmlType = advanceCommonMarkHtmlBlockState(rawLine, htmlBlock, indentState);
     if (openedHtmlType !== 0) {
+      inGfmTableExtract = false;
       if (openedHtmlType === 6 || openedHtmlType === 7) {
         pushHtmlBlockLine(i, rawLine);
       } else {
@@ -1057,12 +1091,22 @@ export function extractMarkdownLinksAndImages(markdown: string): ExtractedRefere
     }
     currentHtmlItem = null;
     if (advanceDisplayMathState(rawLine, displayMath, indentState)) {
+      inGfmTableExtract = false;
       resetMultilineInlineState(multilineInline);
       continue;
     }
+    if (inGfmTableExtract && isGfmTableTerminatorLine(rawLine)) {
+      inGfmTableExtract = false;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+    }
     if (advanceIndentedCodeState(rawLine, indentState)) {
+      inGfmTableExtract = false;
       resetMultilineInlineState(multilineInline);
       continue;
+    }
+    if (!inGfmTableExtract && i + 1 < lines.length && isGfmTableStart(rawLine, lines[i + 1])) {
+      inGfmTableExtract = true;
     }
 
     // Parse reference link definitions BEFORE multiline inline partitioning so a ref def

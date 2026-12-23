@@ -1036,7 +1036,8 @@ function getOwnPropCaseInsensitive(
     if (!lowerMap.has(lk)) lowerMap.set(lk, v);
   }
   for (const cand of lowerCandidates) {
-    if (lowerMap.has(cand)) return lowerMap.get(cand);
+    const lk = cand.toLowerCase();
+    if (lowerMap.has(lk)) return lowerMap.get(lk);
   }
   return undefined;
 }

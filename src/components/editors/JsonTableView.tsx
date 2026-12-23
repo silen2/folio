@@ -84,7 +84,10 @@ function NestedCellModal({
   t: Translator;
 }) {
   const [draft, setDraft] = useState(target.initialJson);
-  const diag = useMemo(() => diagnoseJsonSyntax(draft), [draft]);
+  const diag = useMemo(
+    () => diagnoseJsonSyntax(draft, undefined, { disallowJsonl: true }),
+    [draft],
+  );
   const isValid = diag === null && draft.trim().length > 0;
   const parseDraftSafe = (raw: string): unknown => {
     const cleaned = hasJsoncCommentOutsideString(raw)

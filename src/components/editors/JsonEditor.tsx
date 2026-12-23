@@ -63,6 +63,7 @@ import {
 } from "../../lib/jsonShared";
 import { baseName, relativePath } from "../../lib/paths";
 import {
+  buildJsonlLineRecordIndex,
   diagnoseJsonSyntax,
   isEscapedJsonStringPayload,
   jsonPathAtOffset,
@@ -409,7 +410,9 @@ export function JsonEditor({
   onCursorChangeRef.current = onCursorChange;
   const [cursorOffset, setCursorOffset] = useState(0);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [toolsMenuAlignRight, setToolsMenuAlignRight] = useState(false);
   const [schemaMenuOpen, setSchemaMenuOpen] = useState(false);
+  const [schemaMenuAlignRight, setSchemaMenuAlignRight] = useState(false);
   const [javaModalOpen, setJavaModalOpen] = useState(false);
   const [convertModalOpen, setConvertModalOpen] = useState(false);
   const [convertTab, setConvertTab] = useState<"to-yaml" | "from-yaml" | "query">("to-yaml");
@@ -711,9 +714,20 @@ export function JsonEditor({
     [diagnostic, lfValue],
   );
 
+  const jsonlLineIndex = useMemo(
+    () => (flexibleParsed.dialect === "jsonl" ? buildJsonlLineRecordIndex(lfValue) : undefined),
+    [flexibleParsed.dialect, lfValue],
+  );
+
   const breadcrumbs = useMemo(
-    () => jsonPathAtOffset(lfValue, cursorOffset),
-    [cursorOffset, lfValue],
+    () =>
+      jsonPathAtOffset(
+        lfValue,
+        cursorOffset,
+        flexibleParsed.dialect === "jsonl",
+        jsonlLineIndex,
+      ),
+    [cursorOffset, flexibleParsed.dialect, jsonlLineIndex, lfValue],
   );
   const fullPath = breadcrumbs.at(-1)?.path ?? "$";
 
@@ -1022,7 +1036,25 @@ export function JsonEditor({
               className={`tool-btn ${toolsMenuOpen ? "is-active" : ""}`}
               aria-expanded={toolsMenuOpen}
               aria-haspopup="menu"
-              onClick={() => setToolsMenuOpen((open) => !open)}
+              onClick={(event) => {
+                const next = !toolsMenuOpen;
+                setSchemaMenuOpen(false);
+                if (next) {
+                  const btn = event.currentTarget;
+                  const rect = btn.getBoundingClientRect();
+                  const bounds =
+                    btn.closest(".editor-content-viewport")?.getBoundingClientRect() ??
+                    btn.closest(".canvas-sheet")?.getBoundingClientRect() ?? {
+                      left: 0,
+                      right: window.innerWidth,
+                    };
+                  const spaceRight = bounds.right - rect.left;
+                  const spaceLeft = rect.right - bounds.left;
+                  setToolsMenuAlignRight(spaceRight < 264 && spaceLeft > spaceRight);
+                  window.dispatchEvent(new Event("folio:dismiss-popovers"));
+                }
+                setToolsMenuOpen(next);
+              }}
             >
               <Wand2 size={12.5} strokeWidth={1.9} />
               <span>{t("智能处理")}</span>
@@ -1030,7 +1062,10 @@ export function JsonEditor({
             </button>
 
             {toolsMenuOpen && (
-              <div className="json-tools-popover" role="menu">
+              <div
+                className={`json-tools-popover ${toolsMenuAlignRight ? "is-align-right" : ""}`}
+                role="menu"
+              >
                 <button
                   type="button"
                   className="menu-item"
@@ -1209,7 +1244,25 @@ export function JsonEditor({
                     }`
                   : t("绑定 JSON Schema")
               }
-              onClick={() => setSchemaMenuOpen((open) => !open)}
+              onClick={(event) => {
+                const next = !schemaMenuOpen;
+                setToolsMenuOpen(false);
+                if (next) {
+                  const btn = event.currentTarget;
+                  const rect = btn.getBoundingClientRect();
+                  const bounds =
+                    btn.closest(".editor-content-viewport")?.getBoundingClientRect() ??
+                    btn.closest(".canvas-sheet")?.getBoundingClientRect() ?? {
+                      left: 0,
+                      right: window.innerWidth,
+                    };
+                  const spaceRight = bounds.right - rect.left;
+                  const spaceLeft = rect.right - bounds.left;
+                  setSchemaMenuAlignRight(spaceRight < 320 && spaceLeft > spaceRight);
+                  window.dispatchEvent(new Event("folio:dismiss-popovers"));
+                }
+                setSchemaMenuOpen(next);
+              }}
             >
               {loadedSchema && schemaIssues.length === 0 ? (
                 <CheckCircle2 size={12.5} strokeWidth={2} />
@@ -1227,7 +1280,10 @@ export function JsonEditor({
             </button>
 
             {schemaMenuOpen && (
-              <div className="json-tools-popover json-schema-popover" role="menu">
+              <div
+                className={`json-tools-popover json-schema-popover ${schemaMenuAlignRight ? "is-align-right" : ""}`}
+                role="menu"
+              >
                 {loadedSchema && (
                   <div className="json-schema-active-banner">
                     <div className="json-schema-active-name">{loadedSchema.label}</div>

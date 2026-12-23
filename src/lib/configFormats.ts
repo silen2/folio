@@ -183,7 +183,7 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
             return { tokens, error: { message: "Unclosed XML comment (<!--)", line: lineNumberAt(input, j) } };
           }
           const commentBody = input.slice(j + 4, commentClose);
-          if (commentBody.includes("--")) {
+          if (commentBody.includes("--") || commentBody.endsWith("-")) {
             return { tokens, error: { message: "XML comment cannot contain '--'", line: lineNumberAt(input, j) } };
           }
           j = commentClose + 3;
@@ -193,7 +193,10 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
         } else if (ch === "[") {
           bracketDepth += 1;
         } else if (ch === "]") {
-          bracketDepth = Math.max(0, bracketDepth - 1);
+          if (bracketDepth === 0) {
+            return { tokens, error: { message: "Unexpected ']' in XML DOCTYPE declaration", line: lineNumberAt(input, j) } };
+          }
+          bracketDepth -= 1;
         } else if (ch === ">" && bracketDepth === 0) {
           break;
         }
@@ -202,7 +205,11 @@ function tokenizeXml(input: string): { tokens: XmlToken[]; error?: { message: st
       if (j >= len) {
         return { tokens, error: { message: "Unclosed XML declaration (<! ... >)", line: startLine } };
       }
-      tokens.push({ kind: "doctype", raw: input.slice(i, j + 1), line: startLine });
+      const doctypeRaw = input.slice(i, j + 1);
+      if (!/^<!DOCTYPE\s+[\p{L}_:][\p{L}\p{N}_:.-]*(?:[\s[>]|$)/iu.test(doctypeRaw)) {
+        return { tokens, error: { message: "XML DOCTYPE declaration is missing a valid name", line: startLine } };
+      }
+      tokens.push({ kind: "doctype", raw: doctypeRaw, line: startLine });
       advance(j + 1);
       continue;
     }
@@ -282,10 +289,29 @@ export function validateXmlText(text: string): XmlValidationResult {
 
   const stack: Array<{ name: string; line: number }> = [];
   let rootCount = 0;
+  let doctypeCount = 0;
   let rootTag = "";
   let elementCount = 0;
 
   for (const tok of tokens) {
+    if (tok.kind === "doctype") {
+      if (stack.length > 0 || rootCount > 0) {
+        return {
+          ok: false,
+          error: "XML DOCTYPE declaration must appear in prolog before root element",
+          line: tok.line,
+        };
+      }
+      doctypeCount += 1;
+      if (doctypeCount > 1) {
+        return {
+          ok: false,
+          error: "Multiple XML DOCTYPE declarations found",
+          line: tok.line,
+        };
+      }
+      continue;
+    }
     if (tok.kind === "text") {
       if (tok.raw.trim() && stack.length === 0) {
         return {
@@ -409,14 +435,26 @@ function buildXmlTree(tokens: XmlToken[]): XmlNode[] {
   return roots;
 }
 
-function serializeXmlVerbatim(node: XmlNode, stripComments = false): string {
+function serializeXmlVerbatim(
+  node: XmlNode,
+  stripComments = false,
+  inheritedPreserve = false,
+): string {
   if (node.kind === "comment") {
-    return stripComments ? "" : node.raw;
+    return stripComments && !inheritedPreserve ? "" : node.raw;
   }
   if (node.kind !== "element") {
     return node.raw;
   }
-  const inner = node.children.map((child) => serializeXmlVerbatim(child, stripComments)).join("");
+  const preserve =
+    node.xmlSpace === "preserve"
+      ? true
+      : node.xmlSpace === "default"
+        ? false
+        : inheritedPreserve;
+  const inner = node.children
+    .map((child) => serializeXmlVerbatim(child, stripComments, preserve))
+    .join("");
   return `${node.openRaw}${inner}${node.closeRaw ?? ""}`;
 }
 
@@ -1250,7 +1288,11 @@ export function validateTomlText(text: string): TomlValidationResult {
         const created = makeTableNode("dotted-table");
         targetTable.children!.set(seg, created);
         targetTable = created;
-      } else if (existing.kind === "dotted-table" || existing.kind === "implicit-table") {
+      } else if (existing.kind === "dotted-table") {
+        targetTable = existing;
+      } else if (existing.kind === "implicit-table") {
+        // Per TOML 1.0, extending an implicit super-table via dotted keys seals it as a dotted-table so `[a.b]` cannot reopen it
+        existing.kind = "dotted-table";
         targetTable = existing;
       } else {
         return {

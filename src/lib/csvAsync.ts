@@ -8,22 +8,23 @@ let workerInstance: Worker | null = null;
 let workerFailed = false;
 let reqSeq = 0;
 
-const pendingRequests = new Map<
-  number,
-  {
-    resolve: (table: CsvTable) => void;
-    reject: (reason: unknown) => void;
-    fallback: () => CsvTable;
-    timer: ReturnType<typeof setTimeout>;
-  }
->();
-
-function settleWithFallback(entry: {
+interface PendingCsvRequest {
+  id: number;
+  payload: {
+    content: string;
+    hasHeader: boolean;
+    locale: Locale;
+    delimiterOverride?: string;
+  };
   resolve: (table: CsvTable) => void;
   reject: (reason: unknown) => void;
   fallback: () => CsvTable;
   timer: ReturnType<typeof setTimeout>;
-}): void {
+}
+
+const pendingRequests = new Map<number, PendingCsvRequest>();
+
+function settleWithFallback(entry: PendingCsvRequest): void {
   clearTimeout(entry.timer);
   try {
     entry.resolve(entry.fallback());
@@ -32,18 +33,25 @@ function settleWithFallback(entry: {
   }
 }
 
+function terminateCsvWorkerInstance(): void {
+  const stale = workerInstance;
+  workerInstance = null;
+  if (!stale) return;
+  stale.onmessage = null;
+  stale.onerror = null;
+  stale.onmessageerror = null;
+  try {
+    stale.terminate();
+  } catch {
+    // ignore termination error
+  }
+}
+
 function resetHungCsvWorker(permanentFailure: boolean, reason?: Error): void {
   if (permanentFailure) {
     workerFailed = true;
   }
-  if (workerInstance) {
-    try {
-      workerInstance.terminate();
-    } catch {
-      // ignore termination error
-    }
-    workerInstance = null;
-  }
+  terminateCsvWorkerInstance();
   const queued = [...pendingRequests.values()];
   pendingRequests.clear();
   for (const entry of queued) {
@@ -51,6 +59,37 @@ function resetHungCsvWorker(permanentFailure: boolean, reason?: Error): void {
     if (reason) {
       entry.reject(reason);
     } else {
+      settleWithFallback(entry);
+    }
+  }
+}
+
+function recoverTimedOutCsvRequest(timedOutId: number): void {
+  const timedOut = pendingRequests.get(timedOutId);
+  if (!timedOut) return;
+  pendingRequests.delete(timedOutId);
+  clearTimeout(timedOut.timer);
+  terminateCsvWorkerInstance();
+  timedOut.reject(new CsvWorkerTimeoutError());
+
+  // Re-dispatch any remaining queued requests on a fresh worker so one hung tab never blanks other tabs
+  if (pendingRequests.size === 0) return;
+  const freshWorker = getCsvWorker();
+  const survivors = [...pendingRequests.values()];
+  for (const entry of survivors) {
+    clearTimeout(entry.timer);
+    if (!freshWorker) {
+      pendingRequests.delete(entry.id);
+      settleWithFallback(entry);
+      continue;
+    }
+    entry.timer = setTimeout(() => {
+      recoverTimedOutCsvRequest(entry.id);
+    }, CSV_WORKER_TIMEOUT_MS);
+    try {
+      freshWorker.postMessage({ id: entry.id, ...entry.payload });
+    } catch {
+      pendingRequests.delete(entry.id);
       settleWithFallback(entry);
     }
   }
@@ -66,7 +105,7 @@ function getCsvWorker(): Worker | null {
     worker.onmessage = (
       event: MessageEvent<{ id: number; ok: boolean; table?: CsvTable; error?: string }>,
     ) => {
-      if (!event.data) return;
+      if (workerInstance !== worker || !event.data) return;
       const { id, ok, table } = event.data;
       const entry = pendingRequests.get(id);
       if (!entry) return;
@@ -79,6 +118,7 @@ function getCsvWorker(): Worker | null {
       }
     };
     const failAllAndDisable = () => {
+      if (workerInstance !== worker) return;
       resetHungCsvWorker(true);
     };
     worker.onerror = failAllAndDisable;
@@ -114,20 +154,14 @@ export async function parseCsvTableAsync(
   }
 
   const id = ++reqSeq;
+  const payload = { content, hasHeader, locale, delimiterOverride };
   return new Promise<CsvTable>((resolve, reject) => {
     const timer = setTimeout(() => {
-      if (!pendingRequests.has(id)) return;
-      resetHungCsvWorker(false, new CsvWorkerTimeoutError());
+      recoverTimedOutCsvRequest(id);
     }, CSV_WORKER_TIMEOUT_MS);
-    pendingRequests.set(id, { resolve, reject, fallback, timer });
+    pendingRequests.set(id, { id, payload, resolve, reject, fallback, timer });
     try {
-      worker.postMessage({
-        id,
-        content,
-        hasHeader,
-        locale,
-        delimiterOverride,
-      });
+      worker.postMessage({ id, ...payload });
     } catch {
       const entry = pendingRequests.get(id);
       pendingRequests.delete(id);

@@ -189,7 +189,12 @@ export function parseChangelogSections(body: string): ChangelogSection[] {
 
     if (currentSection && currentSection.items.length > 0) {
       const lastItem = currentSection.items[currentSection.items.length - 1];
-      lastItem.text = `${lastItem.text} ${trimmed}`;
+      if (lastItem.children && lastItem.children.length > 0 && /^(?: {2,}|\t+)/.test(rawLine)) {
+        const lastChildIdx = lastItem.children.length - 1;
+        lastItem.children[lastChildIdx] = `${lastItem.children[lastChildIdx]} ${trimmed}`;
+      } else {
+        lastItem.text = `${lastItem.text} ${trimmed}`;
+      }
     } else {
       looseParagraphs.push(trimmed);
     }

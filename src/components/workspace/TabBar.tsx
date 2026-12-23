@@ -244,12 +244,22 @@ export function TabBar({
           pairIndices[0] >= 0 &&
           pairIndices[1] >= 0 &&
           Math.abs(pairIndices[0] - pairIndices[1]) === 1;
-        const pairFirstPath = hasAdjacentComparePair
-          ? currentTabs[Math.min(pairIndices[0], pairIndices[1])].node.path
-          : null;
-        const pairLastPath = hasAdjacentComparePair
-          ? currentTabs[Math.max(pairIndices[0], pairIndices[1])].node.path
-          : null;
+        // Match visual left/right inside `.tab-split-group` (`comparePair[0]` is always rendered on the left),
+        // while keeping underlying array bounds (`minPairIdx`/`maxPairIdx`) for no-op adjacency checks.
+        const minPairIdx = hasAdjacentComparePair ? Math.min(pairIndices[0], pairIndices[1]) : -1;
+        const maxPairIdx = hasAdjacentComparePair ? Math.max(pairIndices[0], pairIndices[1]) : -1;
+        const pairFirstPath =
+          hasAdjacentComparePair && currComparePair ? currComparePair[0] : null;
+        const pairLastPath =
+          hasAdjacentComparePair && currComparePair ? currComparePair[1] : null;
+        const pairFirstTab = hasAdjacentComparePair ? currentTabs[minPairIdx] : null;
+        const pairSecondTab = hasAdjacentComparePair ? currentTabs[maxPairIdx] : null;
+        const pairStraddlesPinBoundary = Boolean(
+          pairFirstTab &&
+            pairSecondTab &&
+            Boolean(pairFirstTab.pinned) !== Boolean(pairSecondTab.pinned),
+        );
+        const sourceTabObj = currentTabs.find((t) => t.node.path === sourcePath);
 
         const resolveBoundaryReorder = (
           targetPath: string,
@@ -267,11 +277,25 @@ export function TabBar({
             const placeBeforeCapsule = capsuleRect
               ? cursorX < (capsuleRect.left + capsuleRect.right) / 2
               : mode === "before";
+            // Suppress drops that would clamp an unrelated tab across a [pinned, unpinned] split capsule
+            if (pairStraddlesPinBoundary) {
+              const sourceIsPinned = Boolean(sourceTabObj?.pinned);
+              if (placeBeforeCapsule && !sourceIsPinned) return null;
+              if (!placeBeforeCapsule && sourceIsPinned) return null;
+            }
             const boundaryPath = placeBeforeCapsule ? pairFirstPath : pairLastPath;
             const boundaryMode: "before" | "after" = placeBeforeCapsule ? "before" : "after";
-            return isNoOpReorder(boundaryPath, boundaryMode)
-              ? null
-              : { targetPath: boundaryPath, mode: boundaryMode };
+            // Check adjacency against the capsule's array start/end so swapped capsules never show phantom indicators
+            if (placeBeforeCapsule && sourceIdx === minPairIdx - 1) return null;
+            if (!placeBeforeCapsule && sourceIdx === maxPairIdx + 1) return null;
+            return { targetPath: boundaryPath, mode: boundaryMode };
+          }
+          // When a [pinned, unpinned] capsule straddles the pin boundary, suppress cross-pin targets too
+          if (!sourceInCompare && pairStraddlesPinBoundary) {
+            const targetTabObj = currentTabs.find((t) => t.node.path === targetPath);
+            if (targetTabObj && Boolean(sourceTabObj?.pinned) !== Boolean(targetTabObj.pinned)) {
+              return null;
+            }
           }
           return isNoOpReorder(targetPath, mode) ? null : { targetPath, mode };
         };
