@@ -154,15 +154,16 @@ function parseAlignments(line: string): MdTableAlign[] {
   });
 }
 
-function isLikelyTableRow(line: string): boolean {
-  const trimmed = line.trim();
-  if (!trimmed || !trimmed.includes("|")) return false;
-  return true;
+function isLikelyTableHeaderPair(headerLine: string, sepLine: string): boolean {
+  const ht = headerLine.trim();
+  const st = sepLine.trim();
+  if (!ht || !st) return false;
+  return ht.includes("|") || st.includes("|");
 }
 
 export function parseMarkdownTableLines(lines: string[]): ParsedMdTable | null {
   if (lines.length < 2) return null;
-  if (!isLikelyTableRow(lines[0])) return null;
+  if (!isLikelyTableHeaderPair(lines[0], lines[1])) return null;
 
   const rawHeaders = splitMdTableRow(lines[0]);
   if (!isSeparatorLine(lines[1], rawHeaders.length, lines[0])) return null;
@@ -368,7 +369,7 @@ function findAllTableBlocks(
       i + 1 < spans.length &&
       countLeadingIndentColumns(spans[i + 1].text) >= activeListIndent &&
       countLeadingIndentColumns(spans[i + 1].text) < tableIndentLimit &&
-      isLikelyTableRow(raw) &&
+      isLikelyTableHeaderPair(raw, spans[i + 1].text) &&
       isSeparatorLine(spans[i + 1].text, splitMdTableRow(raw).length, raw)
     ) {
       let endLine = i + 1;

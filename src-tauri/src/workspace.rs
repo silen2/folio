@@ -210,12 +210,32 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
     let sample_start = first_non_ascii.saturating_sub(64);
     let sample_end = (sample_start + ENCODING_DETECT_SAMPLE_BYTES).min(bytes.len());
     let sample = &bytes[sample_start..sample_end];
+    let is_last = sample_end == bytes.len();
     let err_pos = utf8_err.valid_up_to();
+    // Trigger an additional error-centered sample both when the first invalid UTF-8 byte lies
+    // past the 64 KB window AND when it falls in the final 1..3 bytes of a non-final window
+    // (where `encoding_rs::UTF_8` buffers incomplete lead bytes without flagging `had_errors`).
+    // Sync exclusively on bytes `< 0x30` (never a trailing byte in UTF-8, GB18030, Shift-JIS,
+    // or EUC-KR), scanning forward near `search_lo` when `err_pos >= sample_end` so up to 4 KB
+    // of valid pre-error context is preserved alongside the error region.
     let err_sample: Option<(&[u8], bool)> = if err_pos >= sample_end {
         let search_lo = err_pos.saturating_sub(4096).max(sample_end);
         let err_start = bytes[search_lo..err_pos]
             .iter()
-            .rposition(|&b| b < 0x80)
+            .position(|&b| b < 0x30)
+            .map(|offset| search_lo + offset)
+            .unwrap_or(err_pos);
+        let err_end = (err_pos + ENCODING_ERR_WINDOW_BYTES).min(bytes.len());
+        if err_start < err_end {
+            Some((&bytes[err_start..err_end], err_end == bytes.len()))
+        } else {
+            None
+        }
+    } else if !is_last && err_pos.saturating_add(3) >= sample_end {
+        let search_lo = err_pos.saturating_sub(256).max(sample_start);
+        let err_start = bytes[search_lo..err_pos]
+            .iter()
+            .rposition(|&b| b < 0x30)
             .map(|offset| search_lo + offset)
             .unwrap_or(err_pos);
         let err_end = (err_pos + ENCODING_ERR_WINDOW_BYTES).min(bytes.len());
@@ -228,7 +248,6 @@ pub fn decode_text_bytes(bytes: &[u8]) -> DecodedTextFile {
         None
     };
     let is_whole = sample_start == 0 && sample_end == bytes.len() && err_sample.is_none();
-    let is_last = sample_end == bytes.len();
 
     let candidates: &[(&'static encoding_rs::Encoding, &str)] = &[
         (encoding_rs::GB18030, "gb18030"),
@@ -4624,5 +4643,50 @@ mod tests {
         assert!(delete_workspace_entry_with(&root, &trailing_dot, |_| Ok(())).is_err());
         assert!(file.exists());
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn v0146_decode_text_bytes_boundary_straddle_context_and_safe_sync() {
+        // R1: First invalid UTF-8 byte straddling `[sample_end - 3, sample_end - 1]` (64 KB boundary)
+        // must still trigger `err_sample` so >64 KB GB18030 is never misclassified as UTF-8.
+        let (gb_head, _, _) = encoding_rs::GB18030.encode("id,系统,平台\n");
+        let (gb_tail, _, _) = encoding_rs::GB18030.encode("你好世界，系统日志内容\n");
+        let mut straddle_gb = gb_head.to_vec();
+        // Pad so the UTF-8 lead byte `0xC3` of GB18030 2-byte char `0xC3 0x41` lands at byte 65535 (`sample_end - 1`)
+        assert!(straddle_gb.len() < 65_535);
+        straddle_gb.resize(65_535, b'a');
+        straddle_gb.extend_from_slice(&[0xC3, 0x41]);
+        straddle_gb.extend_from_slice(&gb_tail);
+        let dec_r1 = decode_text_bytes(&straddle_gb);
+        assert_eq!(dec_r1.encoding, "gb18030");
+        assert!(dec_r1.content.contains("你好世界，系统日志内容"));
+
+        // R2: Lossy >64 KB UTF-8 whose valid CJK content lies in the 2 KB immediately preceding `\n` + invalid byte
+        // preserves multi-KB pre-error context via forward sync instead of stopping at `err_pos - 1`.
+        let mut pre_err_utf8 = b"a\xC3\xA9".to_vec();
+        pre_err_utf8.extend(std::iter::repeat_n(b'x', 66_000));
+        pre_err_utf8.push(b'\n');
+        for _ in 0..80 {
+            pre_err_utf8.extend_from_slice("这是一段位于错误字节前的正常中文日志内容\n".as_bytes());
+        }
+        pre_err_utf8.push(0xFF);
+        pre_err_utf8.extend_from_slice(b"tail\n");
+        let dec_r2 = decode_text_bytes(&pre_err_utf8);
+        assert_eq!(dec_r2.encoding, "utf-8");
+        assert!(dec_r2.content.contains("这是一段位于错误字节前的正常中文日志内容"));
+
+        // R3: Syncing strictly on `< 0x30` never splits 4-byte GB18030 characters whose 2nd/4th bytes are ASCII digits `0x30..=0x39`.
+        let (gb_4byte, _, _) = encoding_rs::GB18030.encode("😀😁😂😃😄");
+        let mut sync_gb = gb_head.to_vec();
+        sync_gb.extend(std::iter::repeat_n(b'a', 66_000));
+        sync_gb.push(b'\n');
+        for _ in 0..100 {
+            sync_gb.extend_from_slice(&gb_4byte);
+        }
+        sync_gb.extend_from_slice(&gb_tail);
+        let dec_r3 = decode_text_bytes(&sync_gb);
+        assert_eq!(dec_r3.encoding, "gb18030");
+        assert!(dec_r3.content.contains("😀😁😂😃😄"));
+        assert!(dec_r3.content.contains("你好世界"));
     }
 }

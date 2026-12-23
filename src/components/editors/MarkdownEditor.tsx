@@ -115,22 +115,32 @@ import {
 } from "../../lib/paths";
 import {
   advanceDisplayMathState,
+  advanceHtmlCommentBlockState,
   advanceIndentedCodeState,
   collectDefinedMarkdownRefLabels,
   countLeadingIndentColumns,
   createDisplayMathState,
   createFenceState,
+  createHtmlCommentBlockState,
   createIndentedCodeState,
+  createMultilineInlineState,
   createSlugAllocator,
   extractMarkdownHeadingsCore,
   findFrontmatterEndLine,
   interpolateReverseScrollLine,
   interpolateScrollAnchor,
+  isCommonMarkHtmlBlockInterrupt,
+  isInlineCommentBlockInterrupt,
   isLineIndexInsideFence,
+  markReferenceLinkDefConsumed,
+  parseCommonMarkHtmlTagAt,
   parseReferenceLinkDefAt,
+  partitionLineForMultilineInline,
+  resetMultilineInlineState,
   slugifyHeading,
   slugifyPlainText,
   stripBlockquotePrefixes,
+  stripLeadingIndentCols,
   stripMarkdownHeadingInline,
   syncIndentedCodeStateAfterFence,
   updateFenceState,
@@ -877,6 +887,21 @@ function createRehypeMappedSourceLines(lineMap: readonly number[]) {
  * and footnote definition blocks including indented continuations) so chunk-level preview search counts
  * align closely with rendered DOM `<mark>` elements.
  */
+function stripFootnoteDefinitionIndentForSearch(definitionText: string): string {
+  const lf = definitionText.includes("\r")
+    ? definitionText.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+    : definitionText;
+  const lines = lf.split("\n");
+  if (lines.length === 0) return "";
+  lines[0] = lines[0].replace(/^ {0,3}\[\^[^\[\]\s\r\n]+\]:[ \t]*/, "");
+  for (let i = 1; i < lines.length; i += 1) {
+    if (countLeadingIndentColumns(lines[i]) >= 4) {
+      lines[i] = stripLeadingIndentCols(lines[i], 4);
+    }
+  }
+  return lines.join("\n");
+}
+
 function normalizeChunkTextForPreviewSearch(
   rawText: string,
   options?: { keepFootnoteBodies?: boolean },
@@ -886,36 +911,90 @@ function normalizeChunkTextForPreviewSearch(
   const out: string[] = [];
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
+  const htmlComment = createHtmlCommentBlockState();
   const displayMath = createDisplayMathState();
+  const multilineInline = createMultilineInlineState();
   let inMermaid = false;
-  let inHtmlComment = false;
   let inFootnoteDef = false;
   let fnQuoteDepth = 0;
   let prevBlankInFn = true;
+  let fnCanLazyContinue = false;
 
   for (let i = 0; i < lines.length; i += 1) {
-    let line = lines[i];
+    const line = lines[i];
+    const trimmed = line.trim();
 
-    if (inHtmlComment) {
-      const closeIdx = line.indexOf("-->");
-      if (closeIdx >= 0) {
-        inHtmlComment = false;
-        const rest = line.slice(closeIdx + 3);
-        if (rest.trim() === "") {
+    // Handle active footnote-definition suppression BEFORE top-level fence/display-math checks so
+    // fences or display math inside a 4-space indented footnote body never reset `inFootnoteDef`.
+    if (!options?.keepFootnoteBodies && inFootnoteDef && !fence.inFence && !displayMath.inMath) {
+      const bq =
+        fnQuoteDepth > 0
+          ? stripBlockquotePrefixes(line, fnQuoteDepth, 0)
+          : { depth: 0, rest: line };
+      if (bq.depth < fnQuoteDepth) {
+        const nextLn = i + 1 < lines.length ? lines[i + 1] : undefined;
+        if (
+          fnCanLazyContinue &&
+          !prevBlankInFn &&
+          trimmed !== "" &&
+          !/^ {0,3}\[\^[^\[\]\s\r\n]+\]:/.test(line) &&
+          !isInlineCommentBlockInterrupt(line, nextLn)
+        ) {
+          prevBlankInFn = false;
           out.push("");
           continue;
         }
-        line = rest;
+        inFootnoteDef = false;
+        fnCanLazyContinue = false;
       } else {
+        const fnBody = bq.rest;
+        if (fnBody.trim() === "") {
+          prevBlankInFn = true;
+          fnCanLazyContinue = false;
+          advanceIndentedCodeState(line, indentState);
+          out.push("");
+          continue;
+        }
+        const cols = countLeadingIndentColumns(fnBody);
+        const startsNewBlock =
+          cols < 4 &&
+          (/^ {0,3}(?:\[\^[^\[\]\s\r\n]+\]:|#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|>|<!--|\${2,}[^$]*$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(
+            fnBody,
+          ) ||
+            isCommonMarkHtmlBlockInterrupt(fnBody));
+        if (startsNewBlock || (cols < 4 && (prevBlankInFn || !fnCanLazyContinue))) {
+          inFootnoteDef = false;
+          fnCanLazyContinue = false;
+        } else {
+          prevBlankInFn = false;
+          if (cols >= 4) {
+            const inner = stripLeadingIndentCols(fnBody, 4);
+            fnCanLazyContinue =
+              inner.trim() !== "" &&
+              !/^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|<!--|\${2,}[^$]*$|(?:=+|-+)[ \t]*$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(
+                inner,
+              ) &&
+              !isCommonMarkHtmlBlockInterrupt(inner);
+          }
+          advanceIndentedCodeState(line, indentState);
+          out.push("");
+          continue;
+        }
+      }
+    }
+
+    if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
+      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        resetMultilineInlineState(multilineInline);
         out.push("");
         continue;
       }
     }
 
-    const trimmed = line.trim();
     const wasInFence = fence.inFence;
     if (
       !displayMath.inMath &&
+      !htmlComment.inComment &&
       updateFenceState(line, fence, {
         allowListIndent: indentState.inList,
         listContentIndent: indentState.listContentIndent,
@@ -925,7 +1004,9 @@ function normalizeChunkTextForPreviewSearch(
       })
     ) {
       syncIndentedCodeStateAfterFence(indentState, fence);
+      resetMultilineInlineState(multilineInline);
       inFootnoteDef = false;
+      fnCanLazyContinue = false;
       if (!wasInFence && fence.inFence) {
         const strippedForInfo = line
           .replace(/^(?:[ \t]*>[ \t]?)+/, "")
@@ -944,57 +1025,47 @@ function normalizeChunkTextForPreviewSearch(
       continue;
     }
 
-    if (advanceDisplayMathState(line, displayMath, indentState)) {
+    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+      resetMultilineInlineState(multilineInline);
       inFootnoteDef = false;
+      fnCanLazyContinue = false;
+      out.push("");
+      continue;
+    }
+
+    if (advanceDisplayMathState(line, displayMath, indentState)) {
+      resetMultilineInlineState(multilineInline);
+      inFootnoteDef = false;
+      fnCanLazyContinue = false;
       out.push("");
       continue;
     }
 
     if (!trimmed) {
-      if (inFootnoteDef) prevBlankInFn = true;
+      resetMultilineInlineState(multilineInline);
       advanceIndentedCodeState(line, indentState);
       out.push("");
       continue;
     }
 
     if (!options?.keepFootnoteBodies) {
-      if (inFootnoteDef) {
-        const bq = fnQuoteDepth > 0 ? stripBlockquotePrefixes(line, fnQuoteDepth, 0) : { depth: 0, rest: line };
-        if (bq.depth < fnQuoteDepth) {
-          inFootnoteDef = false;
-        } else {
-          const fnBody = bq.rest;
-          if (fnBody.trim() === "") {
-            prevBlankInFn = true;
-            advanceIndentedCodeState(line, indentState);
-            out.push("");
-            continue;
-          }
-          const cols = countLeadingIndentColumns(fnBody);
-          const startsNewBlock =
-            cols < 4 &&
-            /^ {0,3}(?:\[\^[^\]\s]+\]:|#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|>|<!--|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/.test(
-              fnBody,
-            );
-          if (startsNewBlock || (prevBlankInFn && cols < 4)) {
-            inFootnoteDef = false;
-          } else {
-            prevBlankInFn = false;
-            advanceIndentedCodeState(line, indentState);
-            out.push("");
-            continue;
-          }
-        }
-      }
       const bqProbe = stripBlockquotePrefixes(line, 16, 0);
       const listPeel = bqProbe.rest.replace(/^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/, "");
-      if (
-        !indentState.inIndentedCode &&
-        (/^ {0,3}\[\^[^\]\s]+\]:/.test(bqProbe.rest) || /^ {0,3}\[\^[^\]\s]+\]:/.test(listPeel))
-      ) {
+      const fnHeadMatch =
+        /^ {0,3}\[\^[^\[\]\s\r\n]+\]:(?:[ \t]*(.*))?$/.exec(bqProbe.rest) ??
+        /^ {0,3}\[\^[^\[\]\s\r\n]+\]:(?:[ \t]*(.*))?$/.exec(listPeel);
+      if (!indentState.inIndentedCode && fnHeadMatch) {
         inFootnoteDef = true;
         fnQuoteDepth = bqProbe.depth;
         prevBlankInFn = false;
+        const headBody = (fnHeadMatch[1] ?? "").trim();
+        fnCanLazyContinue =
+          headBody !== "" &&
+          !/^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|<!--|\${2,}[^$]*$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(
+            headBody,
+          ) &&
+          !isCommonMarkHtmlBlockInterrupt(headBody);
+        resetMultilineInlineState(multilineInline);
         advanceIndentedCodeState(line, indentState);
         out.push("");
         continue;
@@ -1002,14 +1073,16 @@ function normalizeChunkTextForPreviewSearch(
     }
 
     if (advanceIndentedCodeState(line, indentState)) {
+      resetMultilineInlineState(multilineInline);
       out.push(line);
       continue;
     }
 
-    // Strip CommonMark reference link definitions (single- and multi-line)
-    if (line.includes("]:")) {
-      const refDef = parseReferenceLinkDefAt(lines, i);
+    // Strip CommonMark reference link definitions (single- and multi-line) honoring `indentState`
+    if (multilineInline.activeKind === "none" && line.includes("]:")) {
+      const refDef = parseReferenceLinkDefAt(lines, i, indentState);
       if (refDef) {
+        markReferenceLinkDefConsumed(indentState);
         for (let k = i; k <= refDef.endIdx; k += 1) {
           out.push("");
         }
@@ -1018,28 +1091,39 @@ function normalizeChunkTextForPreviewSearch(
       }
     }
 
-    // Single-pass left-to-right scan honoring CommonMark precedence between HTML comments and inline code spans
-    // (so `<!-- ` --> `code` target` strips the comment instead of swallowing `-->` inside a bogus code span,
-    // while `` `<!--` `` keeps the literal code span intact).
+    // CommonMark multiline inline comments/tags reset cleanly on blank lines & block interrupters
+    const inlinePart = partitionLineForMultilineInline(line, multilineInline, lines, i, {
+      comments: true,
+      tags: true,
+      math: false,
+    });
+    if (inlinePart.skipEntireLine) {
+      out.push("");
+      continue;
+    }
+    const proseLine = inlinePart.prose;
+
+    // Single-pass left-to-right scan honoring CommonMark precedence across inline code spans,
+    // inline HTML comments, and raw CommonMark HTML tags (stripping tag markup & attributes).
     const codeStash: string[] = [];
     let working = "";
     let ci = 0;
-    while (ci < line.length) {
-      const ch = line[ci];
-      if (ch === "\\" && ci + 1 < line.length) {
-        working += line.slice(ci, ci + 2);
+    while (ci < proseLine.length) {
+      const ch = proseLine[ci];
+      if (ch === "\\" && ci + 1 < proseLine.length) {
+        working += proseLine.slice(ci, ci + 2);
         ci += 2;
         continue;
       }
       if (ch === "`") {
         let run = 1;
-        while (ci + run < line.length && line[ci + run] === "`") run += 1;
+        while (ci + run < proseLine.length && proseLine[ci + run] === "`") run += 1;
         let j = ci + run;
         let closed = -1;
-        while (j < line.length) {
-          if (line[j] === "`") {
+        while (j < proseLine.length) {
+          if (proseLine[j] === "`") {
             let closeRun = 1;
-            while (j + closeRun < line.length && line[j + closeRun] === "`") closeRun += 1;
+            while (j + closeRun < proseLine.length && proseLine[j + closeRun] === "`") closeRun += 1;
             if (closeRun === run) {
               closed = j + closeRun;
               break;
@@ -1051,34 +1135,40 @@ function normalizeChunkTextForPreviewSearch(
         }
         if (closed >= 0) {
           const token = `\uE000CODE${codeStash.length}\uE001`;
-          codeStash.push(line.slice(ci, closed));
+          codeStash.push(proseLine.slice(ci, closed));
           working += token;
           ci = closed;
           continue;
         }
-        working += line.slice(ci, ci + run);
+        working += proseLine.slice(ci, ci + run);
         ci += run;
         continue;
       }
-      if (ch === "<" && line.startsWith("<!--", ci)) {
-        if (line.startsWith("<!-->", ci)) {
+      if (ch === "<") {
+        if (proseLine.startsWith("<!--", ci)) {
+          if (proseLine.startsWith("<!-->", ci)) {
+            working += " ";
+            ci += 5;
+            continue;
+          }
+          if (proseLine.startsWith("<!--->", ci)) {
+            working += " ";
+            ci += 6;
+            continue;
+          }
+          const closeC = proseLine.indexOf("-->", ci + 4);
+          if (closeC >= 0) {
+            working += " ";
+            ci = closeC + 3;
+            continue;
+          }
+        }
+        const rawTag = parseCommonMarkHtmlTagAt(proseLine, ci, { allowNewlines: false });
+        if (rawTag) {
           working += " ";
-          ci += 5;
+          ci = rawTag.end;
           continue;
         }
-        if (line.startsWith("<!--->", ci)) {
-          working += " ";
-          ci += 6;
-          continue;
-        }
-        const closeC = line.indexOf("-->", ci + 4);
-        if (closeC >= 0) {
-          working += " ";
-          ci = closeC + 3;
-          continue;
-        }
-        inHtmlComment = true;
-        break;
       }
       working += ch;
       ci += 1;
@@ -1089,15 +1179,21 @@ function normalizeChunkTextForPreviewSearch(
         : s.replace(/\uE000CODE(\d+)\uE001/g, (_m: string, idxStr: string) => codeStash[Number(idxStr)] ?? "");
 
     // Strip GitHub alert markers, WikiLink targets (keep visible alias), images (alt is not a DOM text node),
-    // inline link destinations (keep label), and inline math (`$$...$$` before `$...$`)
+    // inline link destinations (both bare & angle-bracket `<...>`), and inline math (`$$...$$` before `$...$`)
     const cleaned = working
       .replace(/^(\s*(?:>\s*)+)\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+|$)/i, "$1")
       .replace(/\[\[([^[\]\r\n]+)\]\](?!\()/g, (_whole: string, body: string) => {
         const pipeIdx = body.indexOf("|");
         return (pipeIdx >= 0 ? body.slice(pipeIdx + 1) : body).trim();
       })
-      .replace(/!\[[^[\]\r\n]*\]\((?:[^()\s]+(?:\([^()]*\)[^()\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, " ")
-      .replace(/\[([^[\]\r\n]*)\]\((?:[^()\s]+(?:\([^()]*\)[^()\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, "$1")
+      .replace(
+        /!\[[^[\]\r\n]*\]\(\s*(?:<[^<>\r\n]*>|[^()\s]+(?:\([^()]*\)[^()\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
+        " ",
+      )
+      .replace(
+        /\[([^[\]\r\n]*)\]\(\s*(?:<[^<>\r\n]*>|[^()\s]+(?:\([^()]*\)[^()\s]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
+        "$1",
+      )
       .replace(/(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$/g, " ")
       .replace(/(?<!\\)\$[^$\n]+(?<!\\)\$/g, " ");
     out.push(restore(cleaned));
@@ -1829,6 +1925,7 @@ export function MarkdownPreviewArticle({
         return;
       }
       const targetSlug = slugifyHeading(headingQuery);
+      const plainSlug = slugifyPlainText(headingQuery);
       const lowerQuery = headingQuery.toLowerCase();
 
       const mountedHeadings = Array.from(
@@ -1837,7 +1934,11 @@ export function MarkdownPreviewArticle({
       const mountedMatch = mountedHeadings.find(
         (el) =>
           el.id === targetSlug ||
+          el.id === plainSlug ||
+          el.id === headingQuery ||
+          el.id === lowerQuery ||
           slugifyPlainText(el.textContent ?? "") === targetSlug ||
+          slugifyPlainText(el.textContent ?? "") === plainSlug ||
           (el.textContent ?? "").trim().toLowerCase() === lowerQuery,
       );
       if (mountedMatch && typeof mountedMatch.scrollIntoView === "function") {
@@ -1846,7 +1947,12 @@ export function MarkdownPreviewArticle({
       }
       if (isChunkedActive && partition) {
         for (const [line, slug] of partition.headingSlugsByLine.entries()) {
-          if (slug === targetSlug || slug === headingQuery) {
+          if (
+            slug === targetSlug ||
+            slug === plainSlug ||
+            slug === headingQuery ||
+            slug === lowerQuery
+          ) {
             scrollToHeadingInChunks(line, slug);
             return;
           }
@@ -2230,7 +2336,7 @@ export function MarkdownPreviewArticle({
       const fnProbeText = partition.footnotes
         .map((fn) =>
           normalizeChunkTextForPreviewSearch(
-            fn.definitionText.replace(/^ {0,3}\[\^[^\]\s\r\n]+\]:[ \t]*/, ""),
+            stripFootnoteDefinitionIndentForSearch(fn.definitionText),
             { keepFootnoteBodies: true },
           ),
         )
@@ -3752,16 +3858,29 @@ export function MarkdownEditor({
                 findFrontmatterEndLine(docLines),
               );
               const headings = extractMdHeadingsWithSlug(docText, definedRefLabels);
-              for (const h of headings) {
-                const rawHeading = stripMarkdownHeadingInline(h.text, definedRefLabels)
-                  .replace(/[[\]]/g, "")
-                  .trim();
-                if (!rawHeading) continue;
-                const applyTarget = rawHeading.includes("|")
-                  ? `#${h.slug}|${rawHeading}`
-                  : `#${rawHeading}`;
+              const rawHeadingCounts = new Map<string, number>();
+              const prepared = headings
+                .map((h) => {
+                  const rawHeading = stripMarkdownHeadingInline(h.text, definedRefLabels)
+                    .replace(/[[\]]/g, "")
+                    .trim();
+                  if (rawHeading) {
+                    const key = rawHeading.toLowerCase();
+                    rawHeadingCounts.set(key, (rawHeadingCounts.get(key) ?? 0) + 1);
+                  }
+                  return { h, rawHeading };
+                })
+                .filter((item) => item.rawHeading.length > 0);
+              for (const { h, rawHeading } of prepared) {
+                const isDup = (rawHeadingCounts.get(rawHeading.toLowerCase()) ?? 0) > 1;
+                const hasUnsafeWikiChars = /[|<>$`]/.test(rawHeading);
+                const applyTarget = hasUnsafeWikiChars
+                  ? `#${h.slug}`
+                  : isDup
+                    ? `#${h.slug}|${rawHeading}`
+                    : `#${rawHeading}`;
                 options.push({
-                  label: `#${rawHeading}`,
+                  label: isDup ? `#${rawHeading} (${h.slug})` : `#${rawHeading}`,
                   apply: `${applyTarget}${closeSuffix}`,
                   type: "keyword",
                   detail: `H${h.level}`,

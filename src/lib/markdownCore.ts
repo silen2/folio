@@ -4180,17 +4180,25 @@ export function isLineIndexInsideFence(
   const htmlComment = createHtmlCommentBlockState();
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
+  let inGfmTable = false;
 
   for (let i = startLine; i < limit; i += 1) {
     const line = lines[i];
     if (htmlBlock.type !== 0) {
+      inGfmTable = false;
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) continue;
     }
     if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
-      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
+      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        inGfmTable = false;
+        continue;
+      }
     }
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
-      if (advanceDisplayMathState(line, displayMath, indentState)) continue;
+      if (advanceDisplayMathState(line, displayMath, indentState)) {
+        inGfmTable = false;
+        continue;
+      }
     }
     if (
       !displayMath.inMath &&
@@ -4204,13 +4212,46 @@ export function isLineIndexInsideFence(
       })
     ) {
       syncIndentedCodeStateAfterFence(indentState, fence);
+      inGfmTable = false;
       continue;
     }
     if (fence.inFence) continue;
-    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
-    if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) continue;
-    if (advanceDisplayMathState(line, displayMath, indentState)) continue;
-    if (advanceIndentedCodeState(line, indentState)) continue;
+    if (inGfmTable && isGfmTableTerminatorLine(line)) {
+      inGfmTable = false;
+    }
+    if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+      inGfmTable = false;
+      continue;
+    }
+    if (
+      advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState, {
+        canStartType7: !inGfmTable && !indentState.inParagraph && !indentState.inQuoteParagraph,
+      }) !== 0
+    ) {
+      inGfmTable = false;
+      continue;
+    }
+    if (advanceDisplayMathState(line, displayMath, indentState)) {
+      inGfmTable = false;
+      continue;
+    }
+    if (advanceIndentedCodeState(line, indentState)) {
+      inGfmTable = false;
+      continue;
+    }
+    if (!inGfmTable && i + 1 < lines.length && isGfmTableStart(line, lines[i + 1])) {
+      inGfmTable = true;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+      if (i + 1 < limit) {
+        i += 1;
+      }
+      continue;
+    }
+    if (inGfmTable) {
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+    }
   }
 
   if (!fence.inFence) return false;
@@ -4447,6 +4488,14 @@ export function parseReferenceLinkDefAt(
   if (startIdx + 1 >= lines.length) return null;
   const nextLine = stripContinuationPrefix(lines[startIdx + 1]);
   if (!nextLine || !nextLine.trim()) return null;
+  const afterNextLine =
+    startIdx + 2 < lines.length
+      ? (stripContinuationPrefix(lines[startIdx + 2]) ?? undefined)
+      : undefined;
+  // CommonMark §4.7/§4.8: block-interrupting lines (fences, HRs, Setext underlines, headings,
+  // display math, HTML blocks/comments, blockquotes, lists, GFM tables, footnote defs) terminate
+  // the paragraph before link reference definition extraction and MUST NOT be consumed as a URL.
+  if (isInlineCommentBlockInterrupt(nextLine, afterNextLine)) return null;
   return parseDestAndOptionalTitle(nextLine.trim(), startIdx + 1);
 }
 
@@ -4526,20 +4575,28 @@ export function collectDefinedMarkdownRefLabels(
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
   const multilineInline = createMultilineInlineState();
+  let inGfmTable = false;
 
   for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
     if (htmlBlock.type !== 0) {
+      inGfmTable = false;
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
         resetMultilineInlineState(multilineInline);
         continue;
       }
     }
     if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
-      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
+      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        inGfmTable = false;
+        continue;
+      }
     }
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
-      if (advanceDisplayMathState(line, displayMath, indentState)) continue;
+      if (advanceDisplayMathState(line, displayMath, indentState)) {
+        inGfmTable = false;
+        continue;
+      }
     }
     if (!displayMath.inMath && !htmlComment.inComment) {
       if (
@@ -4553,25 +4610,51 @@ export function collectDefinedMarkdownRefLabels(
       ) {
         syncIndentedCodeStateAfterFence(indentState, fence);
         resetMultilineInlineState(multilineInline);
+        inGfmTable = false;
         continue;
       }
     }
     if (fence.inFence) continue;
+    if (inGfmTable && isGfmTableTerminatorLine(line)) {
+      inGfmTable = false;
+    }
 
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
       resetMultilineInlineState(multilineInline);
+      inGfmTable = false;
       continue;
     }
-    if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+    if (
+      advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState, {
+        canStartType7: !inGfmTable && !indentState.inParagraph && !indentState.inQuoteParagraph,
+      }) !== 0
+    ) {
       resetMultilineInlineState(multilineInline);
+      inGfmTable = false;
       continue;
     }
     if (advanceDisplayMathState(line, displayMath, indentState)) {
       resetMultilineInlineState(multilineInline);
+      inGfmTable = false;
       continue;
     }
     if (advanceIndentedCodeState(line, indentState)) {
       resetMultilineInlineState(multilineInline);
+      inGfmTable = false;
+      continue;
+    }
+
+    if (!inGfmTable && multilineInline.activeKind === "none" && i + 1 < lines.length && isGfmTableStart(line, lines[i + 1])) {
+      inGfmTable = true;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+      resetMultilineInlineState(multilineInline);
+      i += 1;
+      continue;
+    }
+    if (inGfmTable) {
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
       continue;
     }
 
@@ -5333,7 +5416,8 @@ function isGfmTablePairForHeadings(headerLine: string, delimLine: string): boole
   }
   const ht = headerLine.trim();
   const dt = delimLine.trim();
-  if (!ht || !ht.includes("|") || !dt) return false;
+  if (!ht || !dt) return false;
+  if (!ht.includes("|") && !dt.includes("|")) return false;
   // Per GFM §4.10 / CommonMark §5.2, `- | -` starts a bullet list interrupting the paragraph, NOT a table
   if (/^-[ \t]+\S/.test(dt)) return false;
   const hasPipe = dt.includes("|");
@@ -5423,6 +5507,9 @@ export function extractMarkdownHeadingsCore(
       continue;
     }
     if (fence.inFence) continue;
+    if (inGfmTable && isGfmTableTerminatorLine(raw)) {
+      inGfmTable = false;
+    }
     if (advanceHtmlCommentBlockState(raw, htmlComment, indentState)) {
       paragraphLines = [];
       paragraphStartLine = -1;
@@ -5557,6 +5644,8 @@ export function extractMarkdownHeadingsCore(
     if (inGfmTable) {
       paragraphLines = [];
       paragraphStartLine = -1;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
       continue;
     }
 
@@ -5664,22 +5753,23 @@ export function interpolateReverseScrollLine(
  * Returns true if `(headerLine, nextLine)` forms a valid top-level GFM table header + delimiter row.
  */
 export function isGfmTableStart(headerLine: string, nextLine: string): boolean {
-  if (!headerLine.includes("|")) return false;
+  const ht = headerLine.trim();
+  const trimmed = nextLine.trim();
+  if (!ht || !trimmed) return false;
+  if (!ht.includes("|") && !trimmed.includes("|")) return false;
   if (countLeadingIndentColumns(headerLine) >= 4 || countLeadingIndentColumns(nextLine) >= 4) {
     return false;
   }
   if (isGfmTableTerminatorLine(headerLine)) return false;
-  const trimmed = nextLine.trim();
-  if (!trimmed || !trimmed.includes("-")) return false;
+  if (!trimmed.includes("-")) return false;
   if (/^-[ \t]+\S/.test(trimmed)) return false;
   const hasPipe = trimmed.includes("|");
   if (!hasPipe) {
     if (/^-+$/.test(trimmed)) return false;
-    const ht = headerLine.trim();
     if (!(ht.startsWith("|") && ht.endsWith("|"))) return false;
     if (!/^:?-{1,}:?$/.test(trimmed)) return false;
   }
-  const headerCells = splitGfmTableCellsSimple(headerLine);
+  const headerCells = splitGfmTableCellsSimple(ht);
   const sepCells = splitGfmTableCellsSimple(trimmed);
   if (headerCells.length === 0 || sepCells.length !== headerCells.length) return false;
   return sepCells.every((cell) => /^:?-{1,}:?$/.test(cell));

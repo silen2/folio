@@ -118,6 +118,9 @@ export function useCsvTableAsync(options: {
   const latestValidForDocRef = useRef<{
     docIdentity: string;
     sourceContent: string;
+    csvHasHeader: boolean;
+    delimiterKey: string;
+    locale: Locale;
     table: CsvTable;
   } | null>(null);
 
@@ -128,6 +131,9 @@ export function useCsvTableAsync(options: {
     latestValidForDocRef.current = {
       docIdentity,
       sourceContent: content,
+      csvHasHeader,
+      delimiterKey: currentDelimiterKey,
+      locale,
       table: optimisticHit,
     };
   } else if (workerCsvState && workerCsvState.docIdentity === docIdentity && workerCsvState.key === workerCsvKey) {
@@ -135,11 +141,35 @@ export function useCsvTableAsync(options: {
     latestValidForDocRef.current = {
       docIdentity,
       sourceContent: workerCsvState.sourceContent,
+      csvHasHeader,
+      delimiterKey: currentDelimiterKey,
+      locale,
       table: workerCsvState.table,
     };
   } else if (latestValidForDocRef.current?.docIdentity !== docIdentity) {
-    textEditedDirtyRef.current = false;
-    latestValidForDocRef.current = null;
+    const prev = latestValidForDocRef.current;
+    const prevFilePrefix = prev ? prev.docIdentity.split("::")[0] : "";
+    const currFilePrefix = docIdentity.split("::")[0];
+    // Preserve parsed table across an in-place `.xlsx` active-sheet rename (or identical-content duplicate)
+    // so `CsvEditor` never unmounts and wipes `pendingRenamedSheetRef` / column widths / filters / undo stack.
+    if (
+      prev &&
+      prevFilePrefix &&
+      prevFilePrefix === currFilePrefix &&
+      prev.sourceContent === content &&
+      prev.csvHasHeader === csvHasHeader &&
+      prev.delimiterKey === currentDelimiterKey &&
+      prev.locale === locale
+    ) {
+      textEditedDirtyRef.current = false;
+      latestValidForDocRef.current = {
+        ...prev,
+        docIdentity,
+      };
+    } else {
+      textEditedDirtyRef.current = false;
+      latestValidForDocRef.current = null;
+    }
   }
 
   // Invalidate stale cached table immediately if content was edited in raw Text mode

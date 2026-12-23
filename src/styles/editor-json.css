@@ -1628,7 +1628,7 @@
 .json-inline-btn.is-confirm {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--text-inverse);
 }
 
 .json-action-pill.is-icon-only {

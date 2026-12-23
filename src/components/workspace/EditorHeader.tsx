@@ -403,6 +403,7 @@ export function EditorHeader({
             type="button"
             className="tool-btn"
             title={t("取消分页对比")}
+            aria-label={t("退出对比")}
             onClick={onExitCompare}
           >
             <Unlink2 size={13} strokeWidth={1.9} />
@@ -785,6 +786,9 @@ export function EditorHeader({
             type="button"
             className="update-available-pill"
             title={t("发现 Folio {version}，点击查看并静默更新", {
+              version: availableUpdateVersion,
+            })}
+            aria-label={t("发现 Folio {version}，点击查看并静默更新", {
               version: availableUpdateVersion,
             })}
             onClick={onOpenUpdateSettings}

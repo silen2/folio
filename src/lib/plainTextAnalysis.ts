@@ -445,21 +445,20 @@ function parseDoubleQuotedInner(inner: string): {
     if (inner[i] === "\\" && i + 1 < inner.length) {
       const next = inner[i + 1];
       if (next === "\\") {
-        // When the string also contains active `\n`/`\uXXXX` escapes, keep `\\` intact before `[nrtbfu\\]`
-        // so `\\new` or `\\u0041` remains unambiguously distinct from `\n` / `\u0041` on round-trip.
+        // When the string also contains active `\n`/`\uXXXX` escapes, keep `\\` intact in `rawOut`
+        // before `[nrtbfu\\]` so `\\new` or `\\u0041` stays distinct on round-trip. In `decodedOut`
+        // (where `\uXXXX` is already decoded), only keep `\\` doubled before control escapes when
+        // `hasControlEscape` is active, so semantic diffs never vary with `\uXXXX` coexistence.
         const afterSlash = inner[i + 2];
-        if (
+        const keepInRaw =
           keepDoubledSlashBeforeEsc &&
           afterSlash !== undefined &&
           (/[nrtbf\\]/.test(afterSlash) ||
-            (afterSlash === "u" && /^[0-9a-fA-F]{4}/.test(inner.slice(i + 3, i + 7))))
-        ) {
-          rawOut += "\\\\";
-          decodedOut += "\\\\";
-        } else {
-          rawOut += "\\";
-          decodedOut += "\\";
-        }
+            (afterSlash === "u" && /^[0-9a-fA-F]{4}/.test(inner.slice(i + 3, i + 7))));
+        const keepInDecoded =
+          hasControlEscape && afterSlash !== undefined && /[nrtbf\\]/.test(afterSlash);
+        rawOut += keepInRaw ? "\\\\" : "\\";
+        decodedOut += keepInDecoded ? "\\\\" : "\\";
         i += 1;
         continue;
       }
@@ -624,7 +623,7 @@ function findKvSeparator(text: string): number {
 
   let sepIdx = eqIdx;
   const isWindowsDrivePrefix = colonIdx === 1 && /^[A-Za-z]:[\\/]/.test(text);
-  const beforeColon = colonIdx > 0 ? text.slice(0, colonIdx) : "";
+  const beforeColon = colonIdx > 0 ? text.slice(0, colonIdx).trimEnd() : "";
   const validColonSep =
     colonIdx > 0 &&
     !isWindowsDrivePrefix &&
@@ -816,16 +815,19 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
         const closeOnFirst = scanTomlMultilineDelimiterEnd(rhsRaw, delim, 3);
         if (closeOnFirst === -1) {
           const collected = [rhsRaw.slice(3)];
+          let trailingAfterClose = "";
           while (i + 1 < lines.length) {
             i += 1;
             const nextLine = lines[i];
             const closeIdx = scanTomlMultilineDelimiterEnd(nextLine, delim, 0);
             if (closeIdx !== -1) {
               collected.push(nextLine.slice(0, Math.max(0, closeIdx - 3)));
+              trailingAfterClose = nextLine.slice(closeIdx);
               break;
             }
             collected.push(nextLine);
           }
+          const inlineComment = /^\s+[#;]/.test(trailingAfterClose) ? trailingAfterClose : "";
           const rawValue = collected.join("\n").replace(/^\n/, "");
           const hasUnicode = delim === '"""' && hasUnescapedUnicodeEscape(rawValue);
           current.entries.push({
@@ -836,6 +838,8 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
             rawValue,
             decodedValue: hasUnicode ? decodeUnicodeEscapes(rawValue) : rawValue,
             hasUnicodeEscape: hasUnicode,
+            rawQuote: delim,
+            inlineComment: inlineComment || undefined,
             multiline: true,
           });
           continue;
@@ -874,14 +878,67 @@ export function parseKeyValueConfig(text: string): KvConfigSection[] {
           continue;
         }
       } else if (rhsRaw.startsWith("[") || rhsRaw.startsWith("{")) {
+        const stripTomlCommentForContainerLine = (
+          line: string,
+          initialMlQuote: '"""' | "'''" | null,
+        ): string => {
+          let mlQuote = initialMlQuote;
+          let singleQ: '"' | "'" | null = null;
+          let esc = false;
+          for (let j = 0; j < line.length; j += 1) {
+            if (mlQuote) {
+              if (mlQuote === '"""' && esc) {
+                esc = false;
+                continue;
+              }
+              if (mlQuote === '"""' && line[j] === "\\") {
+                esc = true;
+                continue;
+              }
+              if (line.startsWith(mlQuote, j)) {
+                let run = 3;
+                while (line[j + run] === mlQuote[0]) run += 1;
+                j += Math.min(run, 5) - 1;
+                mlQuote = null;
+              }
+              continue;
+            }
+            const ch = line[j];
+            if (singleQ === '"') {
+              if (esc) esc = false;
+              else if (ch === "\\") esc = true;
+              else if (ch === '"') singleQ = null;
+              continue;
+            }
+            if (singleQ === "'") {
+              if (ch === "'") singleQ = null;
+              continue;
+            }
+            if (line.startsWith('"""', j) || line.startsWith("'''", j)) {
+              mlQuote = line.slice(j, j + 3) as '"""' | "'''";
+              j += 2;
+              continue;
+            }
+            if (ch === '"' || ch === "'") {
+              singleQ = ch;
+              continue;
+            }
+            if (ch === "#") {
+              return line.slice(0, j).trim();
+            }
+          }
+          return line.trim();
+        };
         const containerState: { mlQuote: '"""' | "'''" | null } = { mlQuote: null };
+        const firstClean = stripTomlCommentForContainerLine(rhsRaw, containerState.mlQuote);
         let depth = advanceTomlContainerDepth(rhsRaw, containerState);
         if (depth > 0 || containerState.mlQuote !== null) {
-          const collected = [rhsRaw];
+          const collected = firstClean ? [firstClean] : [];
           while ((depth > 0 || containerState.mlQuote !== null) && i + 1 < lines.length) {
             i += 1;
             const nextLine = lines[i];
-            collected.push(nextLine.trim());
+            const cleanNext = stripTomlCommentForContainerLine(nextLine, containerState.mlQuote);
+            if (cleanNext) collected.push(cleanNext);
             depth += advanceTomlContainerDepth(nextLine, containerState);
           }
           const rawValue = collected.join(" ");

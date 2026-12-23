@@ -159,13 +159,14 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
   });
   const block = `${TOC_START_MARKER}${eol}${tocLines.join(eol)}${eol}${TOC_END_MARKER}`;
 
-  // Scan lines skipping fenced code blocks, indented code blocks, display math, and HTML blocks/comments
+  // Scan lines skipping fenced code blocks, indented code blocks, display math, GFM tables, and HTML blocks/comments
   const fence = createFenceState();
   const indentState = createIndentedCodeState();
   const htmlComment = createHtmlCommentBlockState();
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
   const multilineInline = createMultilineInlineState();
+  let inGfmTable = false;
   let tocStartLine = -1;
   let tocEndLine = -1;
   let placeholderLine = -1;
@@ -173,16 +174,23 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
   for (let i = fmEnd; i < lines.length; i += 1) {
     const line = lines[i];
     if (htmlBlock.type !== 0) {
+      inGfmTable = false;
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
         resetMultilineInlineState(multilineInline);
         continue;
       }
     }
     if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
-      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) continue;
+      if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
+        inGfmTable = false;
+        continue;
+      }
     }
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
-      if (advanceDisplayMathState(line, displayMath, indentState)) continue;
+      if (advanceDisplayMathState(line, displayMath, indentState)) {
+        inGfmTable = false;
+        continue;
+      }
     }
     if (
       !displayMath.inMath &&
@@ -197,9 +205,13 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
     ) {
       syncIndentedCodeStateAfterFence(indentState, fence);
       resetMultilineInlineState(multilineInline);
+      inGfmTable = false;
       continue;
     }
     if (fence.inFence) continue;
+    if (inGfmTable && isGfmTableTerminatorLine(line)) {
+      inGfmTable = false;
+    }
     const lineIndent = countLeadingIndentColumns(line);
     const activeListIndent = indentState.inList
       ? deepestListIndentAtOrBelow(indentState.listIndents, lineIndent, 0)
@@ -208,7 +220,7 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
     const isIndentedCodeCandidate =
       lineIndent >= codeThreshold &&
       (indentState.inIndentedCode || indentState.canStartIndentedCode);
-    if (!isIndentedCodeCandidate && multilineInline.activeKind === "none") {
+    if (!inGfmTable && !isIndentedCodeCandidate && multilineInline.activeKind === "none") {
       if (tocStartLine < 0 && TOC_START_LINE_RE.test(line)) {
         tocStartLine = i;
         resetIndentedCodeStateAfterBlock(indentState, false);
@@ -222,18 +234,39 @@ export function insertOrUpdateMarkdownToc(markdown: string): {
     }
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
       resetMultilineInlineState(multilineInline);
+      inGfmTable = false;
       continue;
     }
-    if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
+    if (
+      advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState, {
+        canStartType7: !inGfmTable && !indentState.inParagraph && !indentState.inQuoteParagraph,
+      }) !== 0
+    ) {
       resetMultilineInlineState(multilineInline);
+      inGfmTable = false;
       continue;
     }
     if (advanceDisplayMathState(line, displayMath, indentState)) {
       resetMultilineInlineState(multilineInline);
+      inGfmTable = false;
       continue;
     }
     if (advanceIndentedCodeState(line, indentState)) {
       resetMultilineInlineState(multilineInline);
+      inGfmTable = false;
+      continue;
+    }
+    if (!inGfmTable && multilineInline.activeKind === "none" && i + 1 < lines.length && isGfmTableStart(line, lines[i + 1])) {
+      inGfmTable = true;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+      resetMultilineInlineState(multilineInline);
+      i += 1;
+      continue;
+    }
+    if (inGfmTable) {
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
       continue;
     }
 

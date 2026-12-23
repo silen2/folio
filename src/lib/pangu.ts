@@ -18,6 +18,7 @@ import {
   isEscapedAt,
   isGfmTableStart,
   isGfmTableTerminatorLine,
+  isInlineCommentBlockInterrupt,
   markReferenceLinkDefConsumed,
   normalizeMarkdownRefLabel,
   parseCommonMarkHtmlTagAt,
@@ -569,126 +570,143 @@ export function formatPanguSpacing(
   const htmlBlock = createHtmlBlockState();
   const displayMath = createDisplayMathState();
   const multilineInline = createMultilineInlineState();
-  let inMultilineLinkDest = false;
-  let multilineLinkParenDepth = 0;
-  let multilineLinkInAngle = false;
-  let multilineLinkAtDestStart = false;
+  type LinkDestPhase = "destStart" | "angleDest" | "bareDest" | "afterDest" | "title" | "afterTitle";
+  interface LinkDestState {
+    phase: LinkDestPhase;
+    parenDepth: number;
+    titleDelim: "" | '"' | "'" | "(";
+  }
+  let activeLinkDest: LinkDestState | null = null;
   let inGfmTable = false;
 
-  interface ParenScanResult {
-    depth: number;
-    inAngle: boolean;
-    atDestStart: boolean;
-    closeIdx: number;
-  }
-
-  const scanParenDepth = (
+  const advanceLinkDestLine = (
     segment: string,
-    startDepth: number,
-    startInAngle = false,
-    startAtDestStart = false,
-  ): ParenScanResult => {
-    let depth = startDepth;
-    let inAngle = startInAngle;
-    let atDestStart = startAtDestStart;
+    initial: LinkDestState,
+  ): { state: LinkDestState; closeIdx: number; invalid: boolean } => {
+    let phase: LinkDestPhase = initial.phase;
+    let parenDepth = initial.parenDepth;
+    let titleDelim: "" | '"' | "'" | "(" = initial.titleDelim;
+
     for (let k = 0; k < segment.length; k += 1) {
       const ch = segment[k];
-      if (ch === "\\") {
-        atDestStart = false;
-        k += 1;
-        continue;
-      }
-      if (inAngle) {
-        if (ch === ">") {
-          inAngle = false;
-        }
-        continue;
-      }
-      if (atDestStart) {
+      if (phase === "destStart") {
         if (ch === " " || ch === "\t") continue;
+        if (ch === ")") return { state: { phase: "afterTitle", parenDepth: 0, titleDelim: "" }, closeIdx: k, invalid: false };
         if (ch === "<") {
-          inAngle = true;
-          atDestStart = false;
+          phase = "angleDest";
           continue;
         }
-        atDestStart = false;
+        phase = "bareDest";
+        parenDepth = 1;
+        // Fall through to process current char in bareDest
       }
-      if (ch === "(") {
-        depth += 1;
-      } else if (ch === ")") {
-        depth -= 1;
-        if (depth === 0) {
-          return { depth: 0, inAngle: false, atDestStart: false, closeIdx: k };
+      if (phase === "angleDest") {
+        if (ch === "\\") {
+          k += 1;
+          continue;
         }
+        if (ch === "<") return { state: { phase, parenDepth, titleDelim }, closeIdx: -1, invalid: true };
+        if (ch === ">") {
+          phase = "afterDest";
+        }
+        continue;
+      }
+      if (phase === "bareDest") {
+        if (ch === "\\") {
+          k += 1;
+          continue;
+        }
+        if (ch === " " || ch === "\t") {
+          if (parenDepth !== 1) {
+            return { state: { phase, parenDepth, titleDelim }, closeIdx: -1, invalid: true };
+          }
+          phase = "afterDest";
+          continue;
+        }
+        if (ch === "(") {
+          parenDepth += 1;
+        } else if (ch === ")") {
+          parenDepth -= 1;
+          if (parenDepth === 0) {
+            return { state: { phase: "afterTitle", parenDepth: 0, titleDelim: "" }, closeIdx: k, invalid: false };
+          }
+        }
+        continue;
+      }
+      if (phase === "afterDest") {
+        if (ch === " " || ch === "\t") continue;
+        if (ch === ")") return { state: { phase: "afterTitle", parenDepth: 0, titleDelim: "" }, closeIdx: k, invalid: false };
+        if (ch === '"' || ch === "'" || ch === "(") {
+          phase = "title";
+          titleDelim = ch;
+          continue;
+        }
+        return { state: { phase, parenDepth, titleDelim }, closeIdx: -1, invalid: true };
+      }
+      if (phase === "title") {
+        if (ch === "\\") {
+          k += 1;
+          continue;
+        }
+        if (titleDelim === "(") {
+          if (ch === "(") return { state: { phase, parenDepth, titleDelim }, closeIdx: -1, invalid: true };
+          if (ch === ")") {
+            phase = "afterTitle";
+            titleDelim = "";
+          }
+        } else if (ch === titleDelim) {
+          phase = "afterTitle";
+          titleDelim = "";
+        }
+        continue;
+      }
+      if (phase === "afterTitle") {
+        if (ch === " " || ch === "\t") continue;
+        if (ch === ")") return { state: { phase: "afterTitle", parenDepth: 0, titleDelim: "" }, closeIdx: k, invalid: false };
+        return { state: { phase, parenDepth, titleDelim }, closeIdx: -1, invalid: true };
       }
     }
-    return { depth, inAngle, atDestStart, closeIdx: -1 };
+
+    // End of line transitions per CommonMark §6.3:
+    // - `<...>` destinations cannot span a newline
+    // - bare destinations end at EOL (requiring balanced parens, transitioning to `afterDest`)
+    if (phase === "angleDest") {
+      return { state: { phase, parenDepth, titleDelim }, closeIdx: -1, invalid: true };
+    }
+    if (phase === "bareDest") {
+      if (parenDepth !== 1) {
+        return { state: { phase, parenDepth, titleDelim }, closeIdx: -1, invalid: true };
+      }
+      phase = "afterDest";
+    }
+    return { state: { phase, parenDepth, titleDelim }, closeIdx: -1, invalid: false };
   };
 
-  // Lazily cached per-paragraph suffix minimum paren delta for strictly O(N) unclosed `](` rejection
-  let paraParenCache: { start: number; end: number; minDropAfter: Int32Array } | null = null;
+  // Lazily cached per-paragraph last line containing `)` for strictly O(N) unclosed `](` rejection
+  let paraCloseParenCache: { start: number; end: number; lastCloseParenLine: number } | null = null;
 
-  const getParagraphMinDropAfter = (lineIdx: number): number => {
-    if (!paraParenCache || lineIdx < paraParenCache.start || lineIdx > paraParenCache.end) {
+  const hasCloseParenInRestOfParagraph = (lineIdx: number): boolean => {
+    if (!paraCloseParenCache || lineIdx < paraCloseParenCache.start || lineIdx > paraCloseParenCache.end) {
       let start = lineIdx;
       while (start > 0 && lines[start - 1].trim() !== "") start -= 1;
       let end = lineIdx;
       while (end + 1 < lines.length && lines[end + 1].trim() !== "") end += 1;
-      const count = end - start + 1;
-      const lineDrop = new Int32Array(count);
-      const lineNet = new Int32Array(count);
-      for (let off = 0; off < count; off += 1) {
-        const ln = lines[start + off];
-        let cur = 0;
-        let minCur = 0;
-        let inAng = false;
-        let atStart = true;
-        for (let k = 0; k < ln.length; k += 1) {
-          const ch = ln[k];
-          if (ch === "\\") {
-            atStart = false;
-            k += 1;
-            continue;
-          }
-          if (inAng) {
-            if (ch === ">") inAng = false;
-            continue;
-          }
-          if (atStart) {
-            if (ch === " " || ch === "\t") continue;
-            if (ch === "<") {
-              inAng = true;
-              atStart = false;
-              continue;
-            }
-            atStart = false;
-          }
-          if (ch === "(") {
-            cur += 1;
-          } else if (ch === ")") {
-            cur -= 1;
-            if (cur < minCur) minCur = cur;
-          }
+      let lastCloseParenLine = -1;
+      for (let ln = end; ln >= start; ln -= 1) {
+        if (lines[ln].includes(")")) {
+          lastCloseParenLine = ln;
+          break;
         }
-        lineDrop[off] = minCur;
-        lineNet[off] = cur;
       }
-      const minDropAfter = new Int32Array(count);
-      minDropAfter[count - 1] = 0;
-      for (let off = count - 2; off >= 0; off -= 1) {
-        const nextDrop = lineDrop[off + 1];
-        const viaNext = lineNet[off + 1] + minDropAfter[off + 1];
-        minDropAfter[off] = nextDrop < viaNext ? nextDrop : viaNext;
-      }
-      paraParenCache = { start, end, minDropAfter };
+      paraCloseParenCache = { start, end, lastCloseParenLine };
     }
-    return paraParenCache.minDropAfter[lineIdx - paraParenCache.start];
+    return paraCloseParenCache.lastCloseParenLine > lineIdx;
   };
 
   const findUnclosedLinkDestOpen = (
     prose: string,
     fromLineIdx: number,
-  ): { idx: number; depth: number; inAngle: boolean; atDestStart: boolean } | null => {
+  ): { idx: number; state: LinkDestState } | null => {
     if (fromLineIdx + 1 >= lines.length || !lines[fromLineIdx + 1].trim()) return null;
     if (!prose.includes("](")) return null;
     // Mask inline code spans, inline math spans, and single-line HTML comments
@@ -719,30 +737,23 @@ export function formatPanguSpacing(
     }
     if (markerIdx < 0) return null;
     const tail = prose.slice(markerIdx + 2);
-    const tailScan = scanParenDepth(tail, 1, false, true);
-    if (tailScan.closeIdx >= 0) return null;
-    // Strictly O(1) fast-reject if remaining paragraph lines cannot possibly close `tailScan.depth`
-    if (tailScan.depth + getParagraphMinDropAfter(fromLineIdx) > 0) {
+    const tailScan = advanceLinkDestLine(tail, { phase: "destStart", parenDepth: 1, titleDelim: "" });
+    if (tailScan.invalid || tailScan.closeIdx >= 0) return null;
+    // Strictly O(1) fast-reject if no remaining line in this paragraph contains `)`
+    if (!hasCloseParenInRestOfParagraph(fromLineIdx)) {
       return null;
     }
-    let probeDepth = tailScan.depth;
-    let probeInAngle = tailScan.inAngle;
-    let probeAtDestStart = tailScan.atDestStart;
+    let probeState = tailScan.state;
     for (let j = fromLineIdx + 1; j < lines.length; j += 1) {
       const next = lines[j];
-      if (!next.trim()) break;
-      const nextScan = scanParenDepth(next, probeDepth, probeInAngle, probeAtDestStart);
+      const nextAfter = j + 1 < lines.length ? lines[j + 1] : undefined;
+      if (!next.trim() || isInlineCommentBlockInterrupt(next, nextAfter)) break;
+      const nextScan = advanceLinkDestLine(next, probeState);
+      if (nextScan.invalid) break;
       if (nextScan.closeIdx >= 0) {
-        return {
-          idx: markerIdx,
-          depth: tailScan.depth,
-          inAngle: tailScan.inAngle,
-          atDestStart: tailScan.atDestStart,
-        };
+        return { idx: markerIdx, state: tailScan.state };
       }
-      probeDepth = nextScan.depth;
-      probeInAngle = nextScan.inAngle;
-      probeAtDestStart = nextScan.atDestStart;
+      probeState = nextScan.state;
     }
     return null;
   };
@@ -754,7 +765,7 @@ export function formatPanguSpacing(
       if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
         inGfmTable = false;
         resetMultilineInlineState(multilineInline);
-        inMultilineLinkDest = false;
+        activeLinkDest = null;
         outLines.push(line);
         continue;
       }
@@ -763,7 +774,7 @@ export function formatPanguSpacing(
     if (!fence.inFence && !displayMath.inMath && htmlComment.inComment) {
       if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
         inGfmTable = false;
-        inMultilineLinkDest = false;
+        activeLinkDest = null;
         outLines.push(line);
         continue;
       }
@@ -772,7 +783,7 @@ export function formatPanguSpacing(
     if (!fence.inFence && !htmlComment.inComment && displayMath.inMath) {
       if (advanceDisplayMathState(line, displayMath, indentState)) {
         inGfmTable = false;
-        inMultilineLinkDest = false;
+        activeLinkDest = null;
         outLines.push(line);
         continue;
       }
@@ -792,7 +803,7 @@ export function formatPanguSpacing(
         inGfmTable = false;
         syncIndentedCodeStateAfterFence(indentState, fence);
         resetMultilineInlineState(multilineInline);
-        inMultilineLinkDest = false;
+        activeLinkDest = null;
         outLines.push(line);
         continue;
       }
@@ -808,7 +819,7 @@ export function formatPanguSpacing(
     if (advanceHtmlCommentBlockState(line, htmlComment, indentState)) {
       inGfmTable = false;
       resetMultilineInlineState(multilineInline);
-      inMultilineLinkDest = false;
+      activeLinkDest = null;
       outLines.push(line);
       continue;
     }
@@ -816,7 +827,7 @@ export function formatPanguSpacing(
     if (advanceCommonMarkHtmlBlockState(line, htmlBlock, indentState) !== 0) {
       inGfmTable = false;
       resetMultilineInlineState(multilineInline);
-      inMultilineLinkDest = false;
+      activeLinkDest = null;
       outLines.push(line);
       continue;
     }
@@ -824,7 +835,7 @@ export function formatPanguSpacing(
     if (advanceDisplayMathState(line, displayMath, indentState)) {
       inGfmTable = false;
       resetMultilineInlineState(multilineInline);
-      inMultilineLinkDest = false;
+      activeLinkDest = null;
       outLines.push(line);
       continue;
     }
@@ -840,77 +851,87 @@ export function formatPanguSpacing(
     if (advanceIndentedCodeState(line, indentState)) {
       inGfmTable = false;
       resetMultilineInlineState(multilineInline);
-      inMultilineLinkDest = false;
-      multilineLinkParenDepth = 0;
-      multilineLinkInAngle = false;
-      multilineLinkAtDestStart = false;
+      activeLinkDest = null;
       outLines.push(line);
       continue;
     }
 
     if (!inGfmTable && index + 1 < lines.length && isGfmTableStart(line, lines[index + 1])) {
       inGfmTable = true;
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
+    } else if (inGfmTable) {
+      indentState.inParagraph = false;
+      indentState.canStartIndentedCode = true;
     }
 
     // 4. Preserve Markdown reference link definitions (single-line, multiline, quoted, nested-list)
     if (defLineIndices.has(index)) {
       markReferenceLinkDefConsumed(indentState);
       resetMultilineInlineState(multilineInline);
-      inMultilineLinkDest = false;
+      activeLinkDest = null;
       outLines.push(line);
       continue;
     }
 
-    if (inMultilineLinkDest) {
-      if (!line.trim()) {
-        inMultilineLinkDest = false;
-        multilineLinkParenDepth = 0;
-        multilineLinkInAngle = false;
-        multilineLinkAtDestStart = false;
-        outLines.push(line);
-        continue;
+    if (activeLinkDest) {
+      const nextAfter = index + 1 < lines.length ? lines[index + 1] : undefined;
+      if (!line.trim() || isInlineCommentBlockInterrupt(line, nextAfter)) {
+        activeLinkDest = null;
+      } else {
+        const scan = advanceLinkDestLine(line, activeLinkDest);
+        if (scan.invalid) {
+          activeLinkDest = null;
+        } else if (scan.closeIdx < 0) {
+          activeLinkDest = scan.state;
+          outLines.push(line);
+          continue;
+        } else {
+          activeLinkDest = null;
+          const prefixDest = line.slice(0, scan.closeIdx + 1);
+          const restAfter = line.slice(scan.closeIdx + 1);
+          if (!restAfter) {
+            outLines.push(prefixDest);
+            continue;
+          }
+          // Pass `restAfter` through multiline inline partitioning so comments/tags/math opened
+          // on the link's closing line (e.g. `"title") <!-- 中文\n继续 -->`) stay intact.
+          const restPart = partitionLineForMultilineInline(restAfter, multilineInline, lines, index, {
+            comments: true,
+            tags: true,
+            math: true,
+          });
+          if (restPart.skipEntireLine) {
+            outLines.push(prefixDest + restAfter);
+            continue;
+          }
+          const nextOpen =
+            !restPart.suffixVerbatim && restPart.prose
+              ? findUnclosedLinkDestOpen(restPart.prose, index)
+              : null;
+          if (nextOpen) {
+            const beforeNextDest = restPart.prose.slice(0, nextOpen.idx + 2);
+            const nextDestTail = restPart.prose.slice(nextOpen.idx + 2);
+            const spacedBefore = beforeNextDest
+              ? spaceMarkdownLine(beforeNextDest, definedRefLabels)
+              : { text: "", changes: 0 };
+            activeLinkDest = nextOpen.state;
+            outLines.push(
+              prefixDest + restPart.prefixVerbatim + spacedBefore.text + nextDestTail + restPart.suffixVerbatim,
+            );
+            totalChanges += spacedBefore.changes;
+            continue;
+          }
+          const spacedRest = restPart.prose
+            ? spaceMarkdownLine(restPart.prose, definedRefLabels)
+            : { text: "", changes: 0 };
+          outLines.push(
+            prefixDest + restPart.prefixVerbatim + spacedRest.text + restPart.suffixVerbatim,
+          );
+          totalChanges += spacedRest.changes;
+          continue;
+        }
       }
-      const scan = scanParenDepth(
-        line,
-        multilineLinkParenDepth,
-        multilineLinkInAngle,
-        multilineLinkAtDestStart,
-      );
-      if (scan.closeIdx < 0) {
-        multilineLinkParenDepth = scan.depth;
-        multilineLinkInAngle = scan.inAngle;
-        multilineLinkAtDestStart = scan.atDestStart;
-        outLines.push(line);
-        continue;
-      }
-      inMultilineLinkDest = false;
-      multilineLinkParenDepth = 0;
-      multilineLinkInAngle = false;
-      multilineLinkAtDestStart = false;
-      const prefixDest = line.slice(0, scan.closeIdx + 1);
-      const restAfter = line.slice(scan.closeIdx + 1);
-      // Re-check `restAfter` for a consecutive multiline link opened on the same closing line
-      const nextOpen = restAfter ? findUnclosedLinkDestOpen(restAfter, index) : null;
-      if (nextOpen) {
-        const beforeNextDest = restAfter.slice(0, nextOpen.idx + 2);
-        const nextDestTail = restAfter.slice(nextOpen.idx + 2);
-        const spacedBefore = beforeNextDest
-          ? spaceMarkdownLine(beforeNextDest, definedRefLabels)
-          : { text: "", changes: 0 };
-        inMultilineLinkDest = true;
-        multilineLinkParenDepth = nextOpen.depth;
-        multilineLinkInAngle = nextOpen.inAngle;
-        multilineLinkAtDestStart = nextOpen.atDestStart;
-        outLines.push(prefixDest + spacedBefore.text + nextDestTail);
-        totalChanges += spacedBefore.changes;
-        continue;
-      }
-      const spacedRest = restAfter
-        ? spaceMarkdownLine(restAfter, definedRefLabels)
-        : { text: "", changes: 0 };
-      outLines.push(prefixDest + spacedRest.text);
-      totalChanges += spacedRest.changes;
-      continue;
     }
 
     // 5. Preserve CommonMark §6.6 multiline inline HTML comments/tags & remark-math multiline inline math
@@ -935,10 +956,7 @@ export function formatPanguSpacing(
       const spacedBefore = beforeDest
         ? spaceMarkdownLine(beforeDest, definedRefLabels)
         : { text: "", changes: 0 };
-      inMultilineLinkDest = true;
-      multilineLinkParenDepth = openLink.depth;
-      multilineLinkInAngle = openLink.inAngle;
-      multilineLinkAtDestStart = openLink.atDestStart;
+      activeLinkDest = openLink.state;
       outLines.push(inlinePart.prefixVerbatim + spacedBefore.text + destTail);
       totalChanges += spacedBefore.changes;
       continue;

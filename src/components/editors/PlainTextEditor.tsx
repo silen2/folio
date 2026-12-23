@@ -474,6 +474,7 @@ export function PlainTextEditor({
         setMenuPos(null);
         return;
       }
+      window.dispatchEvent(new CustomEvent("folio:dismiss-popovers"));
       const rect = triggerEl.getBoundingClientRect();
       const menuWidth = 224;
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));

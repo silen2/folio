@@ -340,7 +340,7 @@ export function App() {
   }, []);
   const effectiveSidebarWidth = Math.min(
     prefs.sidebarWidth,
-    Math.max(200, viewportWidth - 460),
+    Math.max(200, viewportWidth - 520),
   );
   const [dragHovering, setDragHovering] = useState(false);
 
@@ -360,6 +360,8 @@ export function App() {
   const [csvSearchCell, setCsvSearchCell] = useState<{ rowId: string; key: string }>();
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuOpenRef = useRef(menuOpen);
+  menuOpenRef.current = menuOpen;
   const [safetyConfirm, setSafetyConfirm] = useState<{
     title: string;
     message: string;
@@ -883,6 +885,16 @@ export function App() {
     };
   }, [flushCsvAndCheckAnyDirty]);
 
+  useEffect(() => {
+    const onDismiss = () => {
+      setMenuOpen(false);
+      setContextMenu(undefined);
+      setTabMenu(undefined);
+    };
+    window.addEventListener("folio:dismiss-popovers", onDismiss);
+    return () => window.removeEventListener("folio:dismiss-popovers", onDismiss);
+  }, []);
+
   const dismissAllFloatingMenus = useCallback(() => {
     setMenuOpen(false);
     setContextMenu(undefined);
@@ -891,10 +903,13 @@ export function App() {
   }, []);
 
   const handleToggleMenu = useCallback(() => {
+    const next = !menuOpenRef.current;
     setContextMenu(undefined);
     setTabMenu(undefined);
-    window.dispatchEvent(new CustomEvent("folio:dismiss-popovers"));
-    setMenuOpen((open) => !open);
+    if (next) {
+      window.dispatchEvent(new CustomEvent("folio:dismiss-popovers"));
+    }
+    setMenuOpen(next);
   }, []);
 
   useEffect(() => {
@@ -6560,6 +6575,13 @@ export function App() {
                             "warning",
                           );
                           return;
+                        }
+                        if (currentTab.xlsxWorkbook.activeSheet === oldName && csvTable) {
+                          registerOptimisticCsvTable(content, csvTable, {
+                            csvHasHeader,
+                            delimiterOverride: csvDelimiterOverride,
+                            locale: prefs.locale,
+                          });
                         }
                         updateActiveTab((tab) => {
                           if (!tab.xlsxWorkbook) return tab;

@@ -2,6 +2,31 @@
 
 This page records all notable new features, experience improvements, and bug fixes for every **Folio** release. Official release notes on GitHub Releases stay synchronized with each version automatically.
 
+## v0.14.6 (2026-12-23)
+
+### 🐛 Bug Fixes
+- **Critical Markdown Multiline Ref-Def Fence Parity Fix (P0)**:
+  - Fixed `parseReferenceLinkDefAt` accepting CommonMark/GFM block interrupters (```` ``` ````, `~~~`, `---`, `===`, `$$`, `<div>`, `<!--`, etc.) as multiline reference-link destinations, which previously swallowed opening fences and inverted fence/math parity across the entire document.
+- **Markdown Tables, Pangu, Footnotes, Preview Search & WikiLink Autocomplete Hardening**:
+  - Unified `inGfmTable` and `indentState` resets across all 5 line scanners (ref-def collection, outline extraction, fence probe, preview chunking, and TOC update) so 4-space indented code immediately after a GFM table is never misclassified; added support for valid 1-column GFM tables without pipes in the header (`Header\n| --- |\n| val |`).
+  - Replaced Pangu's multiline link scanner with a CommonMark §6.3 destination/title state machine handling quoted titles containing `(`/`)`, `<`-prefixed continuations, block-interrupted `](`, and multiline comments/math opened on link closing lines.
+  - Hardened footnote reference extraction (inner links after unbalanced outer `(`, unmatched `](` without `[`, bare GFM autolinks, and `[` inside footnote IDs), footnote boundaries (Setext `===`, GFM tables, and blockquote-nested lazy continuation), and task continuation lines (`===` vs non-interrupting `2. cont`).
+  - Aligned chunked preview search counts with DOM `<mark>` elements across fenced/math blocks inside footnotes, stripped 4-space continuation indents in multiline footnotes, reset unclosed inline `<!--` across blocks, honored `indentState` for ref defs, and stripped angle-bracket link destinations & raw HTML tag markup; disambiguated duplicate headings and unsafe `<>$|` characters in `[[#` autocomplete, and fixed offscreen heading jumps for inline-code HTML entities (`` ## `a &amp; b` ``).
+- **JSON / JSONL / Schema / YAML / TOML / KV / Godot / Selection Regex Fixes**:
+  - Fixed UTF-8 BOM / Unicode whitespace in JSONL shifting record spans by -1, unclosed single-line string autocomplete swallowing `,`/`}`/`]`, and `prefixItems` completions counting malformed preceding JSONL lines.
+  - Fixed cross-line `atTokenStart`/`afterFlowOrQuoted` state loss in YAML multiline flow inline-comment stripping, YAML 1.2 double-quoted `\` EOL escaped line breaks inside flow collections, and block-context multiline double-/single-quoted scalars.
+  - Fixed editing multiline TOML triple-quoted strings (`"""`/`'''`) dropping delimiters and inline comments, multiline TOML inline-table `#` comments after commas failing validation, multiline TOML arrays/inline tables with `#` comments turning into strings on save, KV `key : value` whitespace before `:` and URL `=` mis-splitting, false `"changed"` KV diffs from inconsistent `\\` decoding alongside `\uXXXX`, and Godot localization CSV saves stripping leading UTF-8 BOMs.
+  - Fixed selection-scoped regex right-context detection inside lookbehinds (`(?<=foo$)`, `(?<=foo(?=bar))`, `(?<=foo\b)`), `regex + wholeWord` backtracking at `rangeTo`, rewinding `lastIndex` after rejected range-crossing matches so later in-range hits are never skipped, and leading-zero quantifiers (`\ba{00,3}`), backreferences, octal escapes, and non-hex `\x`/`\u`.
+- **CSV / Excel, TabBar, Popover Coordination & Rust Encoding Detection Fixes**:
+  - Kept `useCsvTableAsync` mounted with its resolved `CsvTable` when renaming the active sheet of a `>= 200 KB` `.xlsx` workbook so `CsvEditor` never unmounts and wipes `pendingRenamedSheetRef`, column widths, filters, sort, or undo history; guarded Formula Bar, multi-line cell editor, and row actions against hidden columns and filtered-out rows.
+  - Suppressed cross-pin reorder drop indicators across all tab strips and fell back cleanly to detach when dragging out of a mixed `[pinned, unpinned]` split capsule; completed bidirectional `folio:dismiss-popovers` coordination across App menus, Sidebar file-type filters, and PlainText toolbar dropdowns.
+  - Fixed Rust `decode_text_bytes` triggering `err_sample` when the first invalid UTF-8 byte straddles the last 1–3 bytes of a non-final 64 KB window, scanning forward near `search_lo` to retain multi-KB pre-error context, and syncing strictly on bytes `< 0x30` so 2/4-byte GB18030/Shift-JIS/EUC-KR characters are never split mid-sequence.
+
+### 🎨 Experience & Visual Polish
+- **Narrow Desktop Topbar Protection & Deep Dark Contrast Compliance**:
+  - Tightened narrow-viewport sidebar clamping to `Math.max(200, viewportWidth - 520)` and added `<= 860px` / `<= 800px` compact topbar rules so frameless window controls remain unclipped at `720px` even with the sidebar open in multi-locale Compare Mode or with update/feedback pills visible.
+  - Replaced hardcoded `#fff`/`#ffffff` with `var(--text-inverse)` across `.btn-danger`, `.tab-drag-ghost-badge.is-detach`, `.text-menu-count`, and `.json-inline-btn.is-confirm`, restoring WCAG AA/AAA contrast in Deep Dark theme.
+
 ## v0.14.5 (2026-12-23)
 
 ### 🐛 Bug Fixes

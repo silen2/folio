@@ -362,7 +362,13 @@ export function Sidebar({
             title={t("筛选文件类型")}
             aria-label={t("筛选文件类型")}
             aria-expanded={filtersOpen}
-            onClick={() => setFiltersOpen((open) => !open)}
+            onClick={() => {
+              const next = !filtersOpen;
+              if (next) {
+                window.dispatchEvent(new CustomEvent("folio:dismiss-popovers"));
+              }
+              setFiltersOpen(next);
+            }}
           >
             <SlidersHorizontal size={13} strokeWidth={2} />
           </button>

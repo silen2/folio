@@ -187,7 +187,7 @@ function isNullableQuantifierAt(query: string, pos: number): boolean {
   const ch = query[pos];
   if (ch === "?" || ch === "*") return true;
   if (ch === "{") {
-    const m = /^\{0(?:,\d*)?\}/.exec(query.slice(pos));
+    const m = /^\{0+(?:,\d*)?\}/.exec(query.slice(pos));
     if (m) return true;
   }
   return false;
@@ -255,15 +255,44 @@ function branchHasMandatoryConsumingAtom(
         i += 2;
         continue;
       }
-      // Advance past escaped atom (\xHH, \uHHHH, \u{...}, \p{...}, \cX, or 2-char escape)
+      // Named backreferences (`\k<name>`) and numeric backreferences / octal escapes (`\1`..`\9...`)
+      // may match empty strings (or carry trailing digits before `?`), so treat as non-mandatory.
+      if (next === "k" && query[i + 2] === "<") {
+        const closeAngle = query.indexOf(">", i + 3);
+        const atomEnd = closeAngle > i + 2 && closeAngle < endLimit ? closeAngle + 1 : i + 2;
+        i = skipQuantifierAt(query, atomEnd);
+        continue;
+      }
+      if (next >= "1" && next <= "9") {
+        let atomEnd = i + 2;
+        while (atomEnd < endLimit && query[atomEnd] >= "0" && query[atomEnd] <= "9") {
+          atomEnd += 1;
+        }
+        i = skipQuantifierAt(query, atomEnd);
+        continue;
+      }
+      // Advance past escaped atom (\xHH, \uHHHH, \u{...}, \p{...}, \cX, \0[0-7]{0,2}, or 2-char escape)
       let atomEnd = i + 2;
-      if (next === "x" && i + 4 <= endLimit) atomEnd = i + 4;
-      else if (next === "c" && i + 3 <= endLimit) atomEnd = i + 3;
-      else if (next === "u") {
-        if (query[i + 2] === "{") {
-          const closeBrace = query.indexOf("}", i + 3);
-          if (closeBrace > i + 2 && closeBrace < endLimit) atomEnd = closeBrace + 1;
-        } else if (i + 6 <= endLimit) {
+      if (next === "0") {
+        let octCount = 0;
+        while (
+          atomEnd < endLimit &&
+          octCount < 2 &&
+          query[atomEnd] >= "0" &&
+          query[atomEnd] <= "7"
+        ) {
+          atomEnd += 1;
+          octCount += 1;
+        }
+      } else if (next === "x" && /^[0-9A-Fa-f]{2}/.test(query.slice(i + 2, endLimit))) {
+        atomEnd = i + 4;
+      } else if (next === "c" && /^[A-Za-z]/.test(query.slice(i + 2, endLimit))) {
+        atomEnd = i + 3;
+      } else if (next === "u") {
+        const braced = /^\{[0-9A-Fa-f]+\}/.exec(query.slice(i + 2, endLimit));
+        if (braced) {
+          atomEnd = i + 2 + braced[0].length;
+        } else if (/^[0-9A-Fa-f]{4}/.test(query.slice(i + 2, endLimit))) {
           atomEnd = i + 6;
         }
       } else if ((next === "p" || next === "P") && query[i + 2] === "{") {
@@ -348,8 +377,47 @@ function branchHasMandatoryConsumingAtom(
   return false;
 }
 
+function lookbehindHasRightContextAssertion(
+  query: string,
+  openIdx: number,
+  closeIdx: number,
+  outerHasMandatorySuffix: boolean,
+): boolean {
+  let inClass = false;
+  for (let k = openIdx + 4; k < closeIdx; k += 1) {
+    const c = query[k];
+    if (c === "\\") {
+      const next = query[k + 1];
+      if (next === undefined || k + 1 >= closeIdx) break;
+      if (!inClass && (next === "b" || next === "B")) {
+        if (!outerHasMandatorySuffix && !branchHasMandatoryConsumingAtom(query, k + 2, closeIdx)) {
+          return true;
+        }
+      }
+      k += 1;
+      continue;
+    }
+    if (inClass) {
+      if (c === "]") inClass = false;
+      continue;
+    }
+    if (c === "[") {
+      inClass = true;
+      continue;
+    }
+    if (c === "$") return true;
+    if (c === "(" && query[k + 1] === "?" && (query[k + 2] === "=" || query[k + 2] === "!")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasRegexRightContextAssertion(query: string, options?: PartialSearchOptions): boolean {
   if (!options?.regex) return false;
+  // Whole-word regex compiles an outer trailing `(?![\p{L}\p{N}_$])`, which must inspect real right context
+  // so optional suffixes like `foo!?` can backtrack cleanly against a word character past `rangeTo`.
+  if (options.wholeWord) return true;
   let inCharClass = false;
   let seenConsumingAtom = false;
   const groupStack: Array<{ prefixConsumed: boolean; anyBranchConsumed: boolean }> = [];
@@ -397,9 +465,15 @@ function hasRegexRightContextAssertion(query: string, options?: PartialSearchOpt
       continue;
     }
     if (ch === "(") {
-      // Skip entire lookbehind group so `\b` inside lookbehind doesn't trigger right-context
+      // Inspect lookbehind groups for embedded right-context assertions (`$`, `(?=`, `(?!`, or
+      // trailing `\b`/`\B` without a mandatory consuming suffix) instead of skipping them blindly.
       if (query[i + 1] === "?" && query[i + 2] === "<" && (query[i + 3] === "=" || query[i + 3] === "!")) {
-        i = findMatchingGroupEnd(query, i);
+        const closeIdx = findMatchingGroupEnd(query, i);
+        const outerHasMandatorySuffix = branchHasMandatoryConsumingAtom(query, closeIdx + 1);
+        if (lookbehindHasRightContextAssertion(query, i, closeIdx, outerHasMandatorySuffix)) {
+          return true;
+        }
+        i = closeIdx;
         continue;
       }
       groupStack.push({ prefixConsumed: seenConsumingAtom, anyBranchConsumed: false });
@@ -540,7 +614,9 @@ export function findAllMatchesInText(
         end > rangeTo ||
         violatesRightWholeWordBoundary(content, match[0], end, rangeTo, options)
       ) {
-        lastNonEmptyEnd = end;
+        // Rewind `lastIndex` past `start` (not `end`) so a rejected range-crossing match
+        // never skips subsequent valid in-range matches (e.g. `foo.*baz|bar\b` on `"foo bar baz"`).
+        regex.lastIndex = Math.max(rangeFrom, advanceZeroLengthIndex(scanTarget, start));
         continue;
       }
     }
@@ -825,17 +901,19 @@ export function replaceAllInRange(
     }
     const start = hit.index;
     const end = start + hit[0].length;
-    lastNonEmptyEnd = end;
     if (start >= to) break;
     if (
       start >= from &&
       end <= to &&
       !violatesRightWholeWordBoundary(content, hit[0], end, to, options)
     ) {
+      lastNonEmptyEnd = end;
       out += content.slice(cursor, start);
       out += options?.regex ? expandRegexReplacement(hit, replacement, content) : replacement;
       cursor = end;
       count += 1;
+    } else {
+      regex.lastIndex = Math.max(from, advanceZeroLengthIndex(scanTarget, start));
     }
   }
 

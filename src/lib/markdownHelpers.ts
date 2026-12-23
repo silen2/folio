@@ -712,8 +712,12 @@ export function toggleTaskListCheckbox(markdown: string, checkboxIndex: number):
       return (
         nextTrim.length > 0 &&
         !isCommonMarkHtmlBlockInterrupt(nextLine) &&
-        !/^ {0,3}\[\^[^\]\s]+\]:/.test(nextLine) &&
-        !/^\s*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/.test(nextLine) &&
+        !/^ {0,3}\[\^[^\[\]\s]+\]:/.test(nextLine) &&
+        // Per CommonMark §5.2, only non-empty bullet items or ordered items starting at `1.`/`1)`
+        // can interrupt a paragraph (`2. cont` continues the task paragraph, while Setext `===`/`---`
+        // turns the task box into a heading rather than a task list item).
+        !/^\s*(?:[-*+]|1[.)])[ \t]+\S/.test(nextLine) &&
+        !/^ {0,3}(?:=+|-+)[ \t]*$/.test(nextLine) &&
         !/^\s*(?:>|\$\$|#{1,6}(?:\s|$)|`{3,}|~{3,}|<!--|(?:\*\s*){3,}$|(?:-\s*){3,}$|(?:_\s*){3,}$)/.test(
           nextLine,
         )

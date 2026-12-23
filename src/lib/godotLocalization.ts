@@ -302,6 +302,7 @@ export function updateCsvLocalizationCell(
     createIfMissing?: boolean;
   },
 ): { content: string; created: boolean; rowIndex: number } {
+  const hadBom = csvContent.startsWith("\uFEFF");
   const parsed = Papa.parse<string[]>(csvContent, { skipEmptyLines: false });
   const delimiter = parsed.meta.delimiter || ",";
   const rows = parsed.data.map((row) => row.map((cell) => cell ?? ""));
@@ -320,8 +321,9 @@ export function updateCsvLocalizationCell(
     const newRow = headers.map((h) =>
       h === options.keyColumn ? options.code : options.updates[h] ?? "",
     );
+    const unparsedEmpty = Papa.unparse([headers, newRow], { delimiter });
     return {
-      content: Papa.unparse([headers, newRow], { delimiter }),
+      content: hadBom ? `\uFEFF${unparsedEmpty}` : unparsedEmpty,
       created: true,
       rowIndex: 0,
     };
@@ -393,8 +395,10 @@ export function updateCsvLocalizationCell(
   const newline = csvContent.includes("\r\n") ? "\r\n" : "\n";
   const hadTrailingNewline = csvContent.endsWith("\n");
   const unparsed = Papa.unparse(normalizedRows, { delimiter, newline });
+  const body =
+    hadTrailingNewline && !unparsed.endsWith("\n") ? `${unparsed}${newline}` : unparsed;
   return {
-    content: hadTrailingNewline && !unparsed.endsWith("\n") ? `${unparsed}${newline}` : unparsed,
+    content: hadBom && !body.startsWith("\uFEFF") ? `\uFEFF${body}` : body,
     created,
     rowIndex: targetRowIdx - 1,
   };

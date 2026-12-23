@@ -223,13 +223,13 @@ textarea:focus-visible {
 .btn-danger {
   background: var(--danger);
   border-color: transparent;
-  color: #ffffff;
+  color: var(--text-inverse);
   box-shadow: 0 2px 8px rgba(220, 38, 38, 0.22);
 }
 
 .btn-danger:hover:not(:disabled) {
   background: var(--danger-hover);
-  color: #ffffff;
+  color: var(--text-inverse);
 }
 
 .btn-sm {

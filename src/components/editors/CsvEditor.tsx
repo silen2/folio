@@ -439,8 +439,21 @@ export function CsvEditor({
     committedSheetRenameRef.current = false;
   }, [renamingSheet]);
 
+  const effectiveHiddenColKeys = useMemo(
+    () => enforceAtLeastOneVisibleColumn(hiddenColKeys, table.keys),
+    [hiddenColKeys, table.keys],
+  );
+
+  const visibleColKeys = useMemo(
+    () => table.keys.filter((k) => !effectiveHiddenColKeys.has(k)),
+    [effectiveHiddenColKeys, table.keys],
+  );
+
   const focusedCellRecord = useMemo(() => {
     if (!focusedCell) return null;
+    if (effectiveHiddenColKeys.has(focusedCell.colKey)) {
+      return null;
+    }
     if (
       (displayedRows.length !== table.rows.length || hasActiveColumnFilter) &&
       !displayedRows.some((r) => r.__rowId === focusedCell.rowId)
@@ -459,7 +472,15 @@ export function CsvEditor({
       colHeader: table.headers[colIdx] || focusedCell.colKey,
       value: table.rows[rowIdx][focusedCell.colKey] ?? "",
     };
-  }, [displayedRows, focusedCell, hasActiveColumnFilter, table.headers, table.keys, table.rows]);
+  }, [
+    displayedRows,
+    effectiveHiddenColKeys,
+    focusedCell,
+    hasActiveColumnFilter,
+    table.headers,
+    table.keys,
+    table.rows,
+  ]);
 
   const activeXlsxFormula = useMemo(() => {
     if (!focusedCellRecord || !xlsxWorkbookSheets || !activeXlsxSheet) return undefined;
@@ -1036,16 +1057,6 @@ export function CsvEditor({
     return set;
   }, [fastMode, table.keys, table.rows]);
 
-  const effectiveHiddenColKeys = useMemo(
-    () => enforceAtLeastOneVisibleColumn(hiddenColKeys, table.keys),
-    [hiddenColKeys, table.keys],
-  );
-
-  const visibleColKeys = useMemo(
-    () => table.keys.filter((k) => !effectiveHiddenColKeys.has(k)),
-    [effectiveHiddenColKeys, table.keys],
-  );
-
   const getVisibleSelectedRows = useCallback((): CsvGridRow[] => {
     const api = gridRef.current?.api;
     if (!api || api.isDestroyed?.()) return [];
@@ -1271,11 +1282,17 @@ export function CsvEditor({
       const idx = table.rows.findIndex((r) => r.__rowId === selected[0].__rowId);
       if (idx >= 0) return idx;
     }
-    if (focusedCell) {
+    const isFiltered = displayedRows.length !== table.rows.length || hasActiveColumnFilter;
+    if (focusedCell && (!isFiltered || displayedRows.some((r) => r.__rowId === focusedCell.rowId))) {
       const idx = table.rows.findIndex((r) => r.__rowId === focusedCell.rowId);
       if (idx >= 0) return idx;
     }
-    return Math.max(0, table.rows.length - 1);
+    if (displayedRows.length > 0) {
+      const lastVisible = displayedRows[displayedRows.length - 1];
+      const idx = table.rows.findIndex((r) => r.__rowId === lastVisible.__rowId);
+      if (idx >= 0) return idx;
+    }
+    return isFiltered ? -1 : Math.max(0, table.rows.length - 1);
   };
 
   const handleToolbarAddRow = () => {
@@ -1314,7 +1331,13 @@ export function CsvEditor({
   };
 
   const handleInsertRowAbove = () => {
+    if (table.rows.length === 0) {
+      commitTableMutation(insertCsvRowAt(table, 0, "above"));
+      onNotify?.(t("已插入空白行"), "success");
+      return;
+    }
     const idx = getTargetRowIndex();
+    if (idx < 0) return;
     commitTableMutation(insertCsvRowAt(table, idx, "above"));
     onNotify?.(t("已插入空白行"), "success");
   };
@@ -1322,6 +1345,7 @@ export function CsvEditor({
   const handleCloneRow = () => {
     if (table.rows.length === 0) return;
     const idx = getTargetRowIndex();
+    if (idx < 0) return;
     commitTableMutation(cloneCsvRowAt(table, idx));
     onNotify?.(t("已克隆行"), "success");
   };
@@ -1343,11 +1367,18 @@ export function CsvEditor({
 
   const handleOpenCellEditor = () => {
     const rowIdx = getTargetRowIndex();
+    if (rowIdx < 0) return;
     const row = table.rows[rowIdx];
     if (!row) return;
-    const colKey = focusedCell?.colKey && table.keys.includes(focusedCell.colKey)
-      ? focusedCell.colKey
-      : activeColKey;
+    const fallbackVisibleCol = visibleColKeys.includes(activeColKey)
+      ? activeColKey
+      : (visibleColKeys[0] ?? activeColKey);
+    const colKey =
+      focusedCell?.colKey &&
+      table.keys.includes(focusedCell.colKey) &&
+      !effectiveHiddenColKeys.has(focusedCell.colKey)
+        ? focusedCell.colKey
+        : fallbackVisibleCol;
     const colIdx = Math.max(0, table.keys.indexOf(colKey));
     setCellEditorTarget({
       rowId: row.__rowId,
@@ -1360,12 +1391,17 @@ export function CsvEditor({
 
   const handleFillDown = useCallback(
     (explicitRowId?: string, explicitColKey?: string) => {
+      const fallbackVisibleCol = visibleColKeys.includes(activeColKey)
+        ? activeColKey
+        : (visibleColKeys[0] ?? activeColKey);
       const colKey =
         explicitColKey && table.keys.includes(explicitColKey)
           ? explicitColKey
-          : focusedCell?.colKey && table.keys.includes(focusedCell.colKey)
+          : focusedCell?.colKey &&
+              table.keys.includes(focusedCell.colKey) &&
+              !effectiveHiddenColKeys.has(focusedCell.colKey)
             ? focusedCell.colKey
-            : activeColKey;
+            : fallbackVisibleCol;
       const visibleSelected = getVisibleSelectedRows();
       const rowIndexById = new Map<string, number>();
       table.rows.forEach((row, idx) => rowIndexById.set(row.__rowId, idx));
@@ -1414,7 +1450,18 @@ export function CsvEditor({
         onNotify?.(t("已向下填充 {count} 个单元格", { count: patches.length }), "success");
       }
     },
-    [activeColKey, commitTableMutation, displayedRows, focusedCell, getVisibleSelectedRows, onNotify, t, table],
+    [
+      activeColKey,
+      commitTableMutation,
+      displayedRows,
+      effectiveHiddenColKeys,
+      focusedCell,
+      getVisibleSelectedRows,
+      onNotify,
+      t,
+      table,
+      visibleColKeys,
+    ],
   );
 
   const handleCopyColumnSqlIn = useCallback(

@@ -285,17 +285,20 @@ export function TabBar({
             }
             const boundaryPath = placeBeforeCapsule ? pairFirstPath : pairLastPath;
             const boundaryMode: "before" | "after" = placeBeforeCapsule ? "before" : "after";
+            const boundaryTab = currentTabs.find((t) => t.node.path === boundaryPath);
+            if (boundaryTab && Boolean(sourceTabObj?.pinned) !== Boolean(boundaryTab.pinned)) {
+              return null;
+            }
             // Check adjacency against the capsule's array start/end so swapped capsules never show phantom indicators
             if (placeBeforeCapsule && sourceIdx === minPairIdx - 1) return null;
             if (!placeBeforeCapsule && sourceIdx === maxPairIdx + 1) return null;
             return { targetPath: boundaryPath, mode: boundaryMode };
           }
-          // When a [pinned, unpinned] capsule straddles the pin boundary, suppress cross-pin targets too
-          if (!sourceInCompare && pairStraddlesPinBoundary) {
-            const targetTabObj = currentTabs.find((t) => t.node.path === targetPath);
-            if (targetTabObj && Boolean(sourceTabObj?.pinned) !== Boolean(targetTabObj.pinned)) {
-              return null;
-            }
+          // `reorderTabs` strictly keeps pinned tabs on the left and unpinned tabs on the right;
+          // suppress cross-pin reorder indicators everywhere (non-compare strips & split capsules).
+          const targetTabObj = currentTabs.find((t) => t.node.path === targetPath);
+          if (targetTabObj && Boolean(sourceTabObj?.pinned) !== Boolean(targetTabObj.pinned)) {
+            return null;
           }
           return isNoOpReorder(targetPath, mode) ? null : { targetPath, mode };
         };
@@ -314,7 +317,7 @@ export function TabBar({
               }
             }
             const mode: "before" | "after" = ratio < 0.5 ? "before" : "after";
-            return resolveBoundaryReorder(entry.path, mode, clientX);
+            return resolveBoundaryReorder(entry.path, mode, clientX) ?? makeDetachTarget();
           }
         }
 

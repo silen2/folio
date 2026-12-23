@@ -837,6 +837,12 @@ function splitTomlTopLevel(inner: string, sep: "," | "="): string[] {
       }
       continue;
     }
+    if (ch === "#") {
+      const nl = inner.indexOf("\n", i + 1);
+      if (nl === -1) break;
+      i = nl;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       quote = ch;
     } else if (ch === "[") {
@@ -970,7 +976,68 @@ function validateTomlInlineTablesInValue(expr: string): string | null {
         j += 1;
       }
       if (depth !== 0) return "Unclosed inline table '{'";
-      const body = expr.slice(i + 1, j - 1).trim();
+      const rawBody = expr.slice(i + 1, j - 1);
+      // Strip TOML `# ...` line comments outside quotes inside multiline inline tables
+      // so comments after commas never bleed into the next entry key or split on commas.
+      let strippedBody = "";
+      let bq: '"' | "'" | null = null;
+      let bEsc = false;
+      for (let bi = 0; bi < rawBody.length; bi += 1) {
+        const bc = rawBody[bi];
+        if (bq === '"') {
+          strippedBody += bc;
+          if (bEsc) bEsc = false;
+          else if (bc === "\\") bEsc = true;
+          else if (bc === '"') bq = null;
+          continue;
+        }
+        if (bq === "'") {
+          strippedBody += bc;
+          if (bc === "'") bq = null;
+          continue;
+        }
+        if (rawBody.startsWith('"""', bi) || rawBody.startsWith("'''", bi)) {
+          const delim = rawBody.slice(bi, bi + 3);
+          const mlStart = bi;
+          bi += 3;
+          let mlEsc = false;
+          while (bi < rawBody.length) {
+            if (delim === '"""' && mlEsc) {
+              mlEsc = false;
+              bi += 1;
+              continue;
+            }
+            if (delim === '"""' && rawBody[bi] === "\\") {
+              mlEsc = true;
+              bi += 1;
+              continue;
+            }
+            if (rawBody.startsWith(delim, bi)) {
+              let run = 3;
+              while (rawBody[bi + run] === delim[0]) run += 1;
+              bi += Math.min(run, 5) - 1;
+              break;
+            }
+            bi += 1;
+          }
+          strippedBody += rawBody.slice(mlStart, bi + 1);
+          continue;
+        }
+        if (bc === '"' || bc === "'") {
+          bq = bc;
+          strippedBody += bc;
+          continue;
+        }
+        if (bc === "#") {
+          const nl = rawBody.indexOf("\n", bi + 1);
+          if (nl === -1) break;
+          strippedBody += "\n";
+          bi = nl;
+          continue;
+        }
+        strippedBody += bc;
+      }
+      const body = strippedBody.trim();
       if (body) {
         const entries = splitTomlTopLevel(body, ",");
         interface TomlInlineNode {

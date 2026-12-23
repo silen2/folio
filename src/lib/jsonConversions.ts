@@ -119,13 +119,21 @@ export function jsonToYaml(value: unknown): string {
 
 function stripYamlInlineComment(
   raw: string,
-  initialFlow?: { bracketDepth: number; braceDepth: number; inSingle?: boolean; inDouble?: boolean },
+  initialFlow?: {
+    bracketDepth: number;
+    braceDepth: number;
+    inSingle?: boolean;
+    inDouble?: boolean;
+    escaped?: boolean;
+    atTokenStart?: boolean;
+    afterFlowOrQuoted?: boolean;
+  },
 ): string {
   let inSingle = Boolean(initialFlow?.inSingle);
   let inDouble = Boolean(initialFlow?.inDouble);
-  let escaped = false;
-  let atTokenStart = !inSingle && !inDouble;
-  let afterFlowOrQuoted = false;
+  let escaped = Boolean(initialFlow?.escaped);
+  let atTokenStart = initialFlow?.atTokenStart ?? (!inSingle && !inDouble);
+  let afterFlowOrQuoted = Boolean(initialFlow?.afterFlowOrQuoted);
   let bracketDepth = initialFlow?.bracketDepth ?? 0;
   let braceDepth = initialFlow?.braceDepth ?? 0;
   for (let i = 0; i < raw.length; i += 1) {
@@ -924,22 +932,37 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
   };
 
   const readMultilineFlowCollection = (initial: string): string => {
-    const parts: string[] = [initial];
+    let joined = initial;
     let bal = countFlowBalance(initial);
     if (bal.bracket < 0 || bal.brace < 0) {
       throw new Error(tLib("YAML 流式集合括号不匹配（第 {line} 行）", { line: Math.min(idx, lines.length) }));
     }
     while ((bal.bracket > 0 || bal.brace > 0) && idx < lines.length && !isDocBoundary(lines[idx])) {
+      const escapedLineBreak = bal.inDouble && bal.escaped;
+      const effectiveBal = escapedLineBreak ? { ...bal, escaped: false } : bal;
       const nextRaw = stripYamlInlineComment(lines[idx].content, {
-        bracketDepth: bal.bracket,
-        braceDepth: bal.brace,
-        inSingle: bal.inSingle,
-        inDouble: bal.inDouble,
+        bracketDepth: effectiveBal.bracket,
+        braceDepth: effectiveBal.brace,
+        inSingle: effectiveBal.inSingle,
+        inDouble: effectiveBal.inDouble,
+        escaped: effectiveBal.escaped,
+        atTokenStart: effectiveBal.atTokenStart,
+        afterFlowOrQuoted: effectiveBal.afterFlowOrQuoted,
       }).trim();
       idx += 1;
-      if (!nextRaw) continue;
-      parts.push(nextRaw);
-      bal = countFlowBalance(` ${nextRaw}`, bal);
+      if (escapedLineBreak) {
+        // YAML 1.2 §7.3.1: unescaped trailing `\` inside a double-quoted scalar escapes the line break
+        // and leading indentation on the continuation line without inserting a space.
+        joined = joined.slice(0, -1);
+        bal = effectiveBal;
+        if (!nextRaw) continue;
+        joined += nextRaw;
+        bal = countFlowBalance(nextRaw, bal);
+      } else {
+        if (!nextRaw) continue;
+        joined += ` ${nextRaw}`;
+        bal = countFlowBalance(` ${nextRaw}`, bal);
+      }
       if (bal.bracket < 0 || bal.brace < 0) {
         throw new Error(tLib("YAML 流式集合括号不匹配（第 {line} 行）", { line: Math.min(idx, lines.length) }));
       }
@@ -947,7 +970,7 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
     if (bal.bracket !== 0 || bal.brace !== 0) {
       throw new Error(tLib("YAML 流式集合括号未闭合（第 {line} 行）", { line: Math.min(idx + 1, lines.length) }));
     }
-    return parts.join(" ");
+    return joined;
   };
 
   const applyMergeKey = (target: Record<string, unknown>, mergeVal: unknown): void => {
@@ -1041,8 +1064,56 @@ export function parseYamlDocuments(yamlText: string): unknown[] {
       return finalize(parseYamlScalar(cleanedVal, resolveYamlAlias, registerYamlAnchor));
     }
 
-    // Multiline plain scalar continuation (indented lines that are neither seq items nor mappings)
+    // Multiline block-context double-quoted / single-quoted scalars (`msg: "hello\n  world"`)
     const startsWithQuote = cleanedVal.startsWith('"') || cleanedVal.startsWith("'");
+    if (startsWithQuote) {
+      let bal = countFlowBalance(cleanedVal);
+      if (bal.inDouble || bal.inSingle) {
+        let joined = cleanedVal;
+        let pendingBlankLines = 0;
+        while ((bal.inDouble || bal.inSingle) && idx < lines.length && !isDocBoundary(lines[idx])) {
+          const peek = lines[idx];
+          if (peek.raw.trim() === "") {
+            pendingBlankLines += 1;
+            idx += 1;
+            continue;
+          }
+          assertNoTabIndent(peek, idx);
+          if (peek.indent <= ownerIndent && !(ownerIndent === 0 && allowSameIndent)) break;
+          const escapedLineBreak = bal.inDouble && bal.escaped;
+          const effectiveBal = escapedLineBreak ? { ...bal, escaped: false } : bal;
+          const nextRaw = stripYamlInlineComment(peek.content, {
+            bracketDepth: 0,
+            braceDepth: 0,
+            inSingle: effectiveBal.inSingle,
+            inDouble: effectiveBal.inDouble,
+            escaped: effectiveBal.escaped,
+            atTokenStart: effectiveBal.atTokenStart,
+            afterFlowOrQuoted: effectiveBal.afterFlowOrQuoted,
+          }).trim();
+          idx += 1;
+          if (escapedLineBreak) {
+            joined = joined.slice(0, -1);
+            bal = effectiveBal;
+            const sep = pendingBlankLines > 0 ? "\\n".repeat(pendingBlankLines) : "";
+            pendingBlankLines = 0;
+            joined += `${sep}${nextRaw}`;
+            bal = countFlowBalance(`${sep}${nextRaw}`, bal);
+          } else {
+            const sep =
+              pendingBlankLines > 0
+                ? (bal.inDouble ? "\\n" : "\n").repeat(pendingBlankLines)
+                : " ";
+            pendingBlankLines = 0;
+            joined += `${sep}${nextRaw}`;
+            bal = countFlowBalance(`${sep}${nextRaw}`, bal);
+          }
+        }
+        return finalize(parseYamlScalar(joined, resolveYamlAlias, registerYamlAnchor));
+      }
+    }
+
+    // Multiline plain scalar continuation (indented lines that are neither seq items nor mappings)
     if (!startsWithQuote && !cleanedVal.startsWith("[") && !cleanedVal.startsWith("{")) {
       const parts = [cleanedVal];
       while (idx < lines.length && !isDocBoundary(lines[idx])) {

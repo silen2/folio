@@ -9,6 +9,7 @@ import {
   compareJsonNumeric,
   isPlainObject,
   isRawBigIntSentinel,
+  isValidJson,
   parseJsonLossless,
   stringifyJsonLossless,
   stripJsoncCommentsAndTrailingCommas,
@@ -176,7 +177,7 @@ export function indexJsonSourceLocations(
   const skipWs = () => {
     while (idx < len) {
       const ch = rawJson[idx];
-      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\uFEFF") {
         idx += 1;
         continue;
       }
@@ -405,8 +406,12 @@ export function indexJsonSourceLocations(
     const lines = rawJson.split("\n");
     for (const rawLine of lines) {
       if (rawLine.trim()) {
-        idx = lineStart;
-        len = lineStart + rawLine.length;
+        // Match `parseJsonlDocument`'s `.trim()` semantics so UTF-8 BOM (`\uFEFF`) and
+        // Unicode whitespace at line boundaries never drop record 0 or shift indices by -1.
+        const leadWs = rawLine.length - rawLine.trimStart().length;
+        const trailWs = rawLine.length - rawLine.trimEnd().length;
+        idx = lineStart + leadWs;
+        len = lineStart + rawLine.length - trailWs;
         const prefix = `/${recordIdx}`;
         const writtenKeys: string[] = [];
         currentLineKeys = writtenKeys;
@@ -1662,11 +1667,40 @@ function analyzeCursorContext(rawJson: string, offset: number): CursorContext | 
       else if (c === '"') break;
       endScan += 1;
     }
-    tokenTo = endScan;
+    let hasValidClosingQuote = false;
     if (rawJson[endScan] === '"') {
       let afterQuote = endScan + 1;
-      while (afterQuote < rawJson.length && /\s/.test(rawJson[afterQuote])) afterQuote += 1;
-      hasColonAfter = rawJson[afterQuote] === ":";
+      while (afterQuote < rawJson.length && (rawJson[afterQuote] === " " || rawJson[afterQuote] === "\t")) {
+        afterQuote += 1;
+      }
+      const nextCh = rawJson[afterQuote];
+      // A real closing quote in JSON/JSONC is followed by `:`, `,`, `}`, `]`, comment `/`, or EOL/EOF;
+      // otherwise we scanned across an unclosed string into the opening quote of a subsequent token.
+      if (
+        afterQuote >= rawJson.length ||
+        nextCh === ":" ||
+        nextCh === "," ||
+        nextCh === "}" ||
+        nextCh === "]" ||
+        nextCh === "/" ||
+        nextCh === "\n" ||
+        nextCh === "\r"
+      ) {
+        hasValidClosingQuote = true;
+        hasColonAfter = nextCh === ":";
+      }
+    }
+    if (hasValidClosingQuote) {
+      tokenTo = endScan;
+    } else {
+      // Unclosed string: never swallow structural delimiters (`,`, `}`, `]`, `:`) or the next token,
+      // while still covering characters up to EOL (including a trailing `\` before `\n`).
+      let safeEnd = limit;
+      while (safeEnd < rawJson.length && !/[\r\n,}\]:"]/.test(rawJson[safeEnd])) {
+        safeEnd += 1;
+      }
+      tokenTo = safeEnd;
+      hasColonAfter = false;
     }
   } else {
     // Check if typing bare word (e.g. `tr` for `true` or bare key)
@@ -1744,7 +1778,7 @@ export function getJsonSchemaCompletions(
         foundLine = true;
         break;
       }
-      if (rawLine.trim()) {
+      if (rawLine.trim() && isValidJson(rawLine)) {
         recordIdx += 1;
       }
       lineStart = lineEnd + 1;

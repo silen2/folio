@@ -936,19 +936,43 @@
   }
 }
 
+@media (max-width: 860px) {
+  .canvas-topbar .tool-feedback {
+    display: none;
+  }
+}
+
 @media (max-width: 800px) {
   .canvas-topbar-left {
-    min-width: 28px;
-    flex: 1 1 36px;
+    min-width: 24px;
+    flex: 1 1 32px;
   }
 
   .breadcrumb-item:last-of-type {
-    min-width: 28px;
+    min-width: 24px;
+  }
+
+  .canvas-topbar .segmented-item {
+    padding: 0 5px;
+    font-size: 11px;
   }
 
   .canvas-topbar .tool-btn {
     padding: 0 5px;
-    gap: 3px;
+    gap: 2px;
+    font-size: 11px;
+  }
+
+  .canvas-topbar .tool-btn svg {
+    display: none;
+  }
+
+  .canvas-topbar .update-available-pill {
+    padding: 0 5px;
+  }
+
+  .canvas-topbar .update-available-pill span {
+    display: none;
   }
 }
 
@@ -1193,7 +1217,7 @@
 
 .tab-drag-ghost-badge.is-detach {
   background: var(--warning);
-  color: #ffffff;
+  color: var(--text-inverse);
 }
 
 .tab-pin-btn {
